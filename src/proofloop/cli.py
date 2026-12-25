@@ -56,7 +56,7 @@ def cmd_eval(a) -> int:
     result = opt.run_suite(project.primary, config, _cases(project, a.split))
     if a.traces:
         TraceStore(a.traces).save_all(result.traces)
-    passed, n = sum(bool(t.passed) for t in result.traces), len(result.traces)
+    passed, n = sum(bool(t.passed) for t in result.scored), len(result.scored)
     lo, hi = wilson(passed, n)
     print(
         f"{project.name} [{a.split}]: {passed}/{n} passed = {passed / max(n, 1):.1%} (95% CI {lo:.1%}–{hi:.1%})"

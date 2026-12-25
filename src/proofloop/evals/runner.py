@@ -26,10 +26,10 @@ class RunResult:
     traces: list[Trace] = field(default_factory=list)
 
     def scores(self) -> dict[str, float]:
-        """Mean score per case over trials."""
+        """Mean score per case over scored trials (unscored runs, where the scorer itself failed, are left out)."""
         acc: dict[str, list[float]] = {}
-        for t in self.traces:
-            acc.setdefault(t.case_id, []).append(float(t.outcome.get("score", 0.0)))
+        for t in self.scored:
+            acc.setdefault(t.case_id, []).append(float(t.outcome.get("score") or 0.0))
         return {k: sum(v) / len(v) for k, v in acc.items()}
 
     @property
@@ -38,11 +38,20 @@ class RunResult:
         return sum(s.values()) / len(s) if s else 0.0
 
     @property
+    def scored(self) -> list[Trace]:
+        return [t for t in self.traces if not t.outcome.get("scorer_error")]
+
+    @property
+    def unscored(self) -> int:
+        return len(self.traces) - len(self.scored)
+
+    @property
     def pass_rate(self) -> float:
-        return sum(bool(t.passed) for t in self.traces) / len(self.traces) if self.traces else 0.0
+        scored = self.scored
+        return sum(bool(t.passed) for t in scored) / len(scored) if scored else 0.0
 
     def failures(self) -> list[Trace]:
-        return [t for t in self.traces if not t.passed]
+        return [t for t in self.scored if not t.passed]
 
     @property
     def replay_misses(self) -> int:
@@ -67,6 +76,7 @@ def run_case(
     cassette: Cassette | None = None,
     name: str = "run",
     replay: set[str] | None = None,
+    scorer_retries: int = 1,
 ) -> Trace:
     meta = {"config": encode(config or {}), "trial": trial, "case_tags": case.tags}
     output, crashed = None, None
@@ -80,10 +90,24 @@ def run_case(
     if crashed:
         score = Score(0.0, False, f"crashed: {crashed}")
     else:
-        try:
-            score = as_score(scorer(case, output, t))
-        except Exception as exc:
-            score = Score(0.0, False, f"scorer failed: {type(exc).__name__}: {exc}")
+        score, error = None, None
+        for _ in range(1 + scorer_retries):  # scorers that call a judge model fail transiently
+            try:
+                score = as_score(scorer(case, output, t))
+                break
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+        if score is None:
+            # The measurement failed, not the target: record it as unscored so it is left out of the
+            # statistics instead of being counted as a failure of the system under test.
+            t.outcome = {
+                "score": None,
+                "passed": None,
+                "detail": f"unscored: {error}"[:500],
+                "expected": case.expected,
+                "scorer_error": True,
+            }
+            return t
     t.outcome = {
         "score": score.value,
         "passed": score.passed,

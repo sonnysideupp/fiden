@@ -22,9 +22,11 @@ def _fmt(v, n: int = 70) -> str:
 
 
 def _rate(run) -> str:
-    passed, n = sum(bool(t.passed) for t in run.traces), len(run.traces)
+    scored = run.scored
+    passed, n = sum(bool(t.passed) for t in scored), len(scored)
     lo, hi = wilson(passed, n)
-    return f"{passed}/{n} = {passed / n:.1%} (95% CI {lo:.0%}–{hi:.0%})" if n else "n/a"
+    text = f"{passed}/{n} = {passed / n:.1%} (95% CI {lo:.0%}–{hi:.0%})" if n else "n/a"
+    return text + (f", {run.unscored} unscored (scorer error)" if run.unscored else "")
 
 
 def _cluster_delta(base_run, best_run, limit: int = 8) -> list[str]:

@@ -189,3 +189,20 @@ def test_evaluate_replays_cassettes_per_case():
         cassettes={"a": pl.Cassette.from_trace(rec)},
     )
     assert calls == [1] and res.mean == 1.0  # each trial gets a fresh copy of the recording
+
+
+def test_a_failing_scorer_is_retried_then_left_unscored():
+    calls = {"n": 0}
+
+    def flaky(case, out, trace):
+        calls["n"] += 1
+        if case.id == "always" or calls["n"] == 1:
+            raise ValueError("judge returned prose")
+        return True
+
+    cases = [Case("once", {"x": 1}), Case("always", {"x": 2}), Case("ok", {"x": 3})]
+    res = evaluate(lambda cfg: lambda x: x, {}, cases, flaky)
+    by = {t.case_id: t for t in res.traces}
+    assert by["once"].passed is True  # retried and recovered
+    assert by["always"].outcome["scorer_error"] and by["always"].passed is None
+    assert res.unscored == 1 and set(res.scores()) == {"once", "ok"} and res.failures() == []
