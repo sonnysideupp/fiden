@@ -1,0 +1,136 @@
+"""Run a target (the agent, or one component of it) over cases, recording a scored trace per run.
+
+A target is any callable taking the case inputs as keyword arguments. Configs are applied by a
+`build(config) -> target` factory, so a candidate fix is just a different config dict: the optimizer
+never edits source files, cases or scorers."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+
+from proofloop.evaluate.cases import Case
+from proofloop.evaluate.scoring import Score, Scorer, as_score
+from proofloop.trace.codec import encode
+from proofloop.trace.recorder import Cassette, set_output, trace
+from proofloop.trace.span import Trace
+from proofloop.trace.store import TraceStore
+
+
+@dataclass
+class RunResult:
+    config: dict
+    traces: list[Trace] = field(default_factory=list)
+
+    def scores(self) -> dict[str, float]:
+        """Mean score per case over trials."""
+        acc: dict[str, list[float]] = {}
+        for t in self.traces:
+            acc.setdefault(t.case_id, []).append(float(t.outcome.get("score", 0.0)))
+        return {k: sum(v) / len(v) for k, v in acc.items()}
+
+    @property
+    def mean(self) -> float:
+        s = self.scores()
+        return sum(s.values()) / len(s) if s else 0.0
+
+    @property
+    def pass_rate(self) -> float:
+        return sum(bool(t.passed) for t in self.traces) / len(self.traces) if self.traces else 0.0
+
+    def failures(self) -> list[Trace]:
+        return [t for t in self.traces if not t.passed]
+
+    @property
+    def replay_misses(self) -> int:
+        return sum(t.meta.get("replay", {}).get("misses", 0) for t in self.traces)
+
+    @property
+    def cost(self) -> dict:
+        lat = [t.duration_s for t in self.traces]
+        llm_calls = sum(len(t.find(kind="llm")) for t in self.traces)
+        return {
+            "mean_latency_s": sum(lat) / len(lat) if lat else 0.0,
+            "llm_calls_per_run": llm_calls / len(self.traces) if self.traces else 0.0,
+        }
+
+
+def run_case(
+    target: Callable[..., Any],
+    case: Case,
+    scorer: Scorer,
+    config: dict | None = None,
+    trial: int = 0,
+    cassette: Cassette | None = None,
+    name: str = "run",
+) -> Trace:
+    meta = {"config": encode(config or {}), "trial": trial, "case_tags": case.tags}
+    output, crashed = None, None
+    with trace(name, case.inputs, case_id=case.id, meta=meta, cassette=cassette) as t:
+        try:
+            output = target(**case.inputs)
+            set_output(t, output)
+        except Exception as exc:  # a crash is a failed case, not a failed evaluation
+            crashed = f"{type(exc).__name__}: {exc}"
+    t.error = crashed
+    if crashed:
+        score = Score(0.0, False, f"crashed: {crashed}")
+    else:
+        try:
+            score = as_score(scorer(case, output, t))
+        except Exception as exc:
+            score = Score(0.0, False, f"scorer failed: {type(exc).__name__}: {exc}")
+    t.outcome = {
+        "score": score.value,
+        "passed": score.passed,
+        "detail": score.detail,
+        "expected": case.expected,
+        **({"labels": score.labels} if score.labels else {}),
+    }
+    return t
+
+
+def evaluate(
+    build: Callable[[dict], Callable[..., Any]],
+    config: dict,
+    cases: list[Case],
+    scorer: Scorer,
+    trials: int = 1,
+    workers: int = 1,
+    cassettes: dict[str, Cassette] | Callable[[Case], Cassette | None] | None = None,
+    store: TraceStore | None = None,
+    name: str = "run",
+    on_trace: Callable[[Trace], None] | None = None,
+) -> RunResult:
+    """`cassettes` maps case id -> recording (or builds one per case) so runs replay recorded tool calls.
+    Use `workers` > 1 only if the target is thread-safe."""
+    target = build(config)
+    jobs = [(c, k) for c in cases for k in range(trials)]
+
+    def one(job):
+        case, k = job
+        cas = cassettes(case) if callable(cassettes) else (cassettes or {}).get(case.id)
+        if isinstance(cas, Cassette):
+            cas = Cassette(
+                {key: q.copy() for key, q in cas._entries.items()}
+            )  # each run consumes its own copy
+        t = run_case(target, case, scorer, config, k, cas, name)
+        if store is not None:
+            store.save(t)
+        if on_trace is not None:
+            on_trace(t)
+        return t
+
+    start = time.time()
+    if workers > 1:
+        with ThreadPoolExecutor(workers) as pool:
+            traces = list(pool.map(one, jobs))
+    else:
+        traces = [one(j) for j in jobs]
+    result = RunResult(dict(config), traces)
+    for t in traces:
+        t.meta.setdefault("eval_started", start)
+    return result

@@ -1,0 +1,89 @@
+"""A Project ties an agent to proofloop: how to build it from a config, what it is tested on, how
+answers are scored, and what the optimizer may change. The CLI loads one by `module:attribute`."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from proofloop.evaluate.cases import Case
+from proofloop.evaluate.scoring import Scorer
+from proofloop.optimize.space import SearchSpace
+
+
+@dataclass
+class Suite:
+    """A set of cases scored one way. Guard suites protect what the optimizer is not targeting: other
+    components of a multi-agent system (with their own `build`), the end-to-end task, safety cases."""
+
+    name: str
+    cases: list[Case]
+    scorer: Scorer
+    build: Callable[[dict], Callable[..., Any]] | None = None  # None: the project's build
+    cassettes: Any = None
+    trials: int | None = None
+
+
+@dataclass
+class Project:
+    name: str
+    build: Callable[[dict], Callable[..., Any]]
+    base_config: dict
+    cases: list[Case]
+    scorer: Scorer
+    space: SearchSpace = field(default_factory=SearchSpace)
+    guards: list[Suite] = field(default_factory=list)
+    holdout: float = 0.5
+    trials: int = 1
+    workers: int = 1
+    cassettes: Any = None
+    code_version: str | None = None  # part of the result-cache key; defaults to the git HEAD of cwd
+    workdir: str = ".proofloop"
+
+    def __post_init__(self):
+        if self.code_version is None:
+            self.code_version = git_head()
+
+    @property
+    def primary(self) -> Suite:
+        return Suite("primary", self.cases, self.scorer, None, self.cassettes, self.trials)
+
+
+def git_head(cwd: str | None = None) -> str:
+    """HEAD plus a hash of uncommitted changes to tracked files, so cached results are reused only for
+    exactly the code that produced them."""
+    try:
+
+        def git(*args: str) -> str:
+            return subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd, check=True).stdout
+
+        sha = git("rev-parse", "HEAD").strip()[:12]
+        changes = git("diff", "HEAD")
+        return sha + (f"+{hashlib.sha256(changes.encode()).hexdigest()[:8]}" if changes else "")
+    except (OSError, subprocess.CalledProcessError):
+        return f"unversioned-{time.time_ns()}"  # never matches a cached result
+
+
+def load_project(spec: str) -> Project:
+    """`package.module:attr` or `path/to/file.py:attr`; attr may be a Project or a zero-arg factory."""
+    target, _, attr = spec.partition(":")
+    attr = attr or "project"
+    if target.endswith(".py"):
+        path = Path(target).resolve()
+        sys.path.insert(0, str(path.parent))
+        module = importlib.import_module(path.stem)
+    else:
+        sys.path.insert(0, str(Path.cwd()))
+        module = importlib.import_module(target)
+    obj = getattr(module, attr)
+    project = obj() if callable(obj) and not isinstance(obj, Project) else obj
+    if not isinstance(project, Project):
+        raise TypeError(f"{spec} is not a proofloop Project")
+    return project

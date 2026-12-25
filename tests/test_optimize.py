@@ -1,0 +1,118 @@
+import json
+
+import pytest
+
+import proofloop as pl
+from proofloop.llm import ScriptedChat
+from proofloop.optimize import Optimizer, Param, ReflectiveProposer, SearchSpace, SweepProposer
+from proofloop.ship import commit_branch, render_report, write_outputs
+
+
+def test_space_rejects_out_of_space_changes():
+    space = SearchSpace([Param("k", [0, 2]), Param("text", text=True, max_chars=10)])
+    base = {"k": 0, "text": "a", "fixed": 1}
+    space.validate({"k": 2, "text": "b", "fixed": 1}, base)
+    for bad in (
+        {"k": 3, "text": "a", "fixed": 1},
+        {"k": 0, "text": "a", "fixed": 2},
+        {"k": 0, "text": "x" * 11, "fixed": 1},
+    ):
+        with pytest.raises(ValueError):
+            space.validate(bad, base)
+    with pytest.raises(ValueError):
+        SearchSpace([Param("k"), Param("k")])
+
+
+def test_sweep_finds_and_gates_a_fix(tiny):
+    report = Optimizer(tiny, [SweepProposer()], rounds=4, verbose=False).run()
+    assert report.gate is not None and report.gate.accepted
+    assert report.best_config["few_shot_k"] == 4 and report.best_config["max_attempts"] >= 2
+    assert set(report.train_ids).isdisjoint(report.heldout_ids)
+    assert any(e.pruned for e in report.history)  # clearly-worse candidates are abandoned early
+    md = render_report(report)
+    assert "Accepted" in md and "`few_shot_k`" in md and "How it was found" in md
+
+
+ACTIVE_RULE = "Headcount questions count only current staff: add status = 'active'."
+
+
+def test_reflective_proposer_edits_text_from_failures(tiny):
+    tiny.base_config = {**tiny.base_config, "few_shot_k": 0, "max_attempts": 2}
+    seen = []
+
+    def reply(prompt):
+        seen.append(prompt)
+        assert "Failure groups" in prompt and "held-out" not in prompt.lower().split("## failure groups")[1]
+        return json.dumps(
+            [
+                {
+                    "changes": {"instructions": "You write SQLite queries. " + ACTIVE_RULE},
+                    "targets": "counts",
+                    "rationale": "active only",
+                },
+                {"changes": {"not_a_param": 1}, "rationale": "should be dropped"},
+                {"changes": {"few_shot_k": 99}, "rationale": "illegal value"},
+            ]
+        )
+
+    report = Optimizer(tiny, [ReflectiveProposer(ScriptedChat(reply))], rounds=1, verbose=False).run()
+    assert ACTIVE_RULE in report.best_config["instructions"]
+    assert len(report.history) == 2  # base + the one legal proposal
+    assert report.gate.accepted is False or report.gate.primary.delta > 0
+    train_questions = {c.inputs["question"] for c in tiny.cases if c.id in report.train_ids}
+    held_questions = {c.inputs["question"] for c in tiny.cases if c.id in report.heldout_ids}
+    assert any(q in seen[0] for q in train_questions)
+    assert not any(q in seen[0] for q in held_questions - train_questions)
+
+
+def test_results_are_cached(tiny):
+    first = Optimizer(tiny, [SweepProposer()], rounds=1, verbose=False)
+    first.run()
+    second = Optimizer(tiny, [SweepProposer()], rounds=1, verbose=False)
+    second.run()
+    assert first.evaluations > 0 and second.evaluations == 0
+
+
+def test_no_improvement_means_no_proposal(tiny):
+    tiny.space = SearchSpace([Param("instructions", text=True)])
+    report = Optimizer(tiny, [SweepProposer()], verbose=False).run()
+    assert not report.improved and report.gate is None
+    assert "nothing is proposed" in render_report(report)
+
+
+def test_guards_are_checked(tiny):
+    guard_cases = [c for c in tiny.cases if "top" in c.tags][:6]
+    tiny.guards = [pl.Suite("top earners", guard_cases, tiny.scorer)]
+    report = Optimizer(tiny, [SweepProposer()], rounds=3, verbose=False).run()
+    assert any(c.name == "guard: top earners" for c in report.gate.checks)
+
+
+def test_outputs_and_local_branch(tiny, tmp_path):
+    import subprocess
+
+    report = Optimizer(tiny, [SweepProposer()], rounds=3, verbose=False).run()
+    paths = write_outputs(report, tmp_path / "out")
+    assert json.loads(paths["config"].read_text()) == report.best_config
+    assert json.loads(paths["run"].read_text())["accepted"] is True
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*a):
+        return subprocess.run(
+            ["git", *a], cwd=repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    (repo / "a.txt").write_text("a")
+    git("add", ".")
+    git("commit", "-qm", "init")
+    sha = commit_branch(
+        repo, "proofloop/fix", {"agent_config.json": paths["config"].read_text()}, "proofloop fix"
+    )
+    assert git("rev-parse", "proofloop/fix") == sha and git("rev-parse", "--abbrev-ref", "HEAD") == "main"
+    (repo / "a.txt").write_text("dirty")
+    with pytest.raises(RuntimeError, match="uncommitted"):
+        commit_branch(repo, "proofloop/fix2", {"x": "y"}, "m")

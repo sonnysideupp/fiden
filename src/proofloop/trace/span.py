@@ -1,0 +1,127 @@
+"""The trace data model: a tree of spans, one per component call, with exact boundary inputs/outputs.
+
+Every part of an agent system (the agent itself, a sub-agent, an LLM call, a tool, a retriever) is a
+span. Inputs and outputs are stored encoded (see codec) so any subtree can be replayed later with the
+recorded values fed back in."""
+
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass, field
+from typing import Any
+
+from proofloop.trace.codec import plain
+
+KINDS = ("agent", "llm", "tool", "retriever", "component")
+
+
+@dataclass
+class Span:
+    span_id: str
+    parent_id: str | None
+    name: str
+    kind: str
+    inputs: Any = None  # encoded
+    output: Any = None  # encoded
+    error: str | None = None
+    start: float = 0.0
+    end: float = 0.0
+    attrs: dict = field(default_factory=dict)
+    replay: str | None = (
+        None  # None (ran live, nothing recorded), "hit" (served from recording), "live" (miss, ran live)
+    )
+
+    @property
+    def duration_s(self) -> float:
+        return max(0.0, self.end - self.start)
+
+    def to_dict(self) -> dict:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Span:
+        return cls(**{f.name: d.get(f.name) for f in dataclasses.fields(cls) if f.name in d})
+
+
+@dataclass
+class Trace:
+    trace_id: str
+    name: str
+    inputs: Any = None  # encoded
+    output: Any = None  # encoded
+    error: str | None = None
+    start: float = 0.0
+    end: float = 0.0
+    spans: list[Span] = field(default_factory=list)
+    case_id: str | None = None
+    outcome: dict = field(default_factory=dict)  # score, passed, detail, expected, feedback
+    meta: dict = field(default_factory=dict)  # config, trial, git sha, replay stats
+
+    @property
+    def passed(self) -> bool | None:
+        return self.outcome.get("passed")
+
+    @property
+    def duration_s(self) -> float:
+        return max(0.0, self.end - self.start)
+
+    def children(self, span_id: str | None) -> list[Span]:
+        return [s for s in self.spans if s.parent_id == span_id]
+
+    def find(self, kind: str | None = None, name: str | None = None) -> list[Span]:
+        return [
+            s for s in self.spans if (kind is None or s.kind == kind) and (name is None or s.name == name)
+        ]
+
+    def errored_spans(self) -> list[Span]:
+        return [s for s in self.spans if s.error]
+
+    @property
+    def replay_misses(self) -> int:
+        return sum(s.replay == "live" for s in self.spans)
+
+    def to_dict(self) -> dict:
+        d = dataclasses.asdict(self)
+        d["spans"] = [s.to_dict() for s in self.spans]
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Trace:
+        names = {f.name for f in dataclasses.fields(cls)}
+        kwargs = {k: v for k, v in d.items() if k in names and k != "spans"}
+        return cls(spans=[Span.from_dict(s) for s in d.get("spans", [])], **kwargs)
+
+    def summary(self, max_chars: int = 3000) -> str:
+        """A compact, readable account of the run for humans and LLM proposers."""
+        lines = [f"trace {self.trace_id} ({self.name})" + (f" case={self.case_id}" if self.case_id else "")]
+        lines.append(f"input: {_short(plain(self.inputs), 600)}")
+        if self.error:
+            lines.append(f"CRASHED: {self.error}")
+        else:
+            lines.append(f"output: {_short(plain(self.output), 600)}")
+        if "expected" in self.outcome:
+            lines.append(f"expected: {_short(self.outcome['expected'], 400)}")
+        if self.outcome:
+            verdict = "PASS" if self.outcome.get("passed") else "FAIL"
+            detail = self.outcome.get("detail")
+            lines.append(f"verdict: {verdict}" + (f" ({detail})" if detail else ""))
+        for s in self.spans:
+            depth = _depth(self, s)
+            out = f"ERROR {s.error}" if s.error else _short(plain(s.output), 300)
+            lines.append(f"{'  ' * depth}- {s.kind}:{s.name} -> {out}")
+        text = "\n".join(lines)
+        return text if len(text) <= max_chars else text[:max_chars] + "\n... [trace cut]"
+
+
+def _depth(trace: Trace, span: Span) -> int:
+    by_id = {s.span_id: s for s in trace.spans}
+    depth, parent = 0, span.parent_id
+    while parent in by_id:
+        depth, parent = depth + 1, by_id[parent].parent_id
+    return depth
+
+
+def _short(value: Any, n: int) -> str:
+    text = value if isinstance(value, str) else repr(value)
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[:n] + "…"

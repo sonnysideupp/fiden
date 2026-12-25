@@ -1,0 +1,192 @@
+"""proofloop command line.
+
+  proofloop eval      PROJECT [--config c.json] [--split all|train|heldout] [--traces out.jsonl]
+  proofloop optimize  PROJECT [--rounds N] [--proposers sweep,reflect] [--llm SPEC] [--out DIR]
+  proofloop gate      PROJECT --candidate c.json [--out DIR]     (exit 1 when rejected: use in CI)
+  proofloop clusters  TRACES.jsonl [--llm SPEC]
+  proofloop show      TRACES.jsonl [--failed] [--limit N]
+  proofloop otlp      TRACES.jsonl OUT.json
+
+PROJECT is `module:attr` or `file.py:attr` naming a proofloop Project. An LLM SPEC is
+`anthropic:<model>` or `openai:<model>[@<base_url>]`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from proofloop.cluster import cluster_failures
+from proofloop.evaluate.cases import split
+from proofloop.evaluate.gate import gate
+from proofloop.evaluate.stats import wilson
+from proofloop.llm import AnthropicChat, ChatModel, OpenAICompatChat
+from proofloop.optimize.engine import Optimizer
+from proofloop.optimize.proposers import ReflectiveProposer, SweepProposer
+from proofloop.project import load_project
+from proofloop.trace.otel import to_otlp
+from proofloop.trace.store import TraceStore
+
+
+def make_llm(spec: str | None) -> ChatModel | None:
+    if not spec:
+        return None
+    provider, _, rest = spec.partition(":")
+    if provider == "anthropic":
+        return AnthropicChat(rest or "claude-sonnet-5-5")
+    if provider == "openai":
+        model, _, url = rest.partition("@")
+        return OpenAICompatChat(model, url or "https://api.openai.com/v1")
+    raise SystemExit(f"unknown LLM provider {provider!r} (use anthropic:<model> or openai:<model>[@url])")
+
+
+def _cases(project, which: str):
+    if which == "all":
+        return project.cases
+    train, held = split(project.cases, project.holdout)
+    return train if which == "train" else held
+
+
+def cmd_eval(a) -> int:
+    project = load_project(a.project)
+    config = json.loads(Path(a.config).read_text()) if a.config else project.base_config
+    project.space.validate(config, project.base_config)
+    opt = Optimizer(project, [], verbose=False, cache=not a.no_cache)
+    result = opt.run_suite(project.primary, config, _cases(project, a.split))
+    if a.traces:
+        TraceStore(a.traces).save_all(result.traces)
+    passed, n = sum(bool(t.passed) for t in result.traces), len(result.traces)
+    lo, hi = wilson(passed, n)
+    print(
+        f"{project.name} [{a.split}]: {passed}/{n} passed = {passed / max(n, 1):.1%} (95% CI {lo:.1%}–{hi:.1%})"
+    )
+    for c in cluster_failures(result.traces)[:10]:
+        print(f"  {c.size:4d}  {c.label}")
+    return 0
+
+
+def cmd_optimize(a) -> int:
+    project = load_project(a.project)
+    llm = make_llm(a.llm)
+    proposers = []
+    for name in a.proposers.split(","):
+        if name == "sweep":
+            proposers.append(SweepProposer())
+        elif name == "reflect":
+            if llm is None:
+                raise SystemExit("the reflect proposer needs --llm")
+            proposers.append(ReflectiveProposer(llm))
+        else:
+            raise SystemExit(f"unknown proposer {name!r}")
+    report = Optimizer(project, proposers, rounds=a.rounds, max_candidates=a.max_candidates).run()
+    from proofloop.ship import write_outputs
+
+    paths = write_outputs(report, a.out)
+    print(f"report: {paths['report']}\nconfig: {paths['config']}")
+    return 0
+
+
+def cmd_gate(a) -> int:
+    project = load_project(a.project)
+    candidate = json.loads(Path(a.candidate).read_text())
+    project.space.validate(candidate, project.base_config)
+    _, held = split(project.cases, project.holdout)
+    opt = Optimizer(project, [], verbose=False)
+    base_run, cand_run = (
+        opt.run_suite(project.primary, project.base_config, held),
+        opt.run_suite(project.primary, candidate, held),
+    )
+    guards = {
+        g.name: (opt.run_suite(g, project.base_config), opt.run_suite(g, candidate), g.cases)
+        for g in project.guards
+    }
+    result = gate(base_run, cand_run, held, guards=guards)
+    for c in result.checks:
+        print(f"{'PASS' if c.passed else 'FAIL'}  {c.name}: {c.detail}")
+    print("ACCEPTED" if result.accepted else "REJECTED")
+    if a.out:
+        Path(a.out).mkdir(parents=True, exist_ok=True)
+        (Path(a.out) / "gate.json").write_text(json.dumps(result.to_dict(), indent=2))
+    return 0 if result.accepted else 1
+
+
+def cmd_clusters(a) -> int:
+    traces = TraceStore(a.traces).load()
+    clusters = cluster_failures(traces, make_llm(a.llm))
+    failed = sum(c.size for c in clusters)
+    print(f"{failed} failed of {len(traces)} traces, {len(clusters)} failure types")
+    for c in clusters:
+        print(f"\n{c.size:4d}  {c.label}" + (f"\n      {c.description}" if c.description else ""))
+        print("      cases: " + ", ".join(c.case_ids[:8]) + (" …" if len(c.case_ids) > 8 else ""))
+    return 0
+
+
+def cmd_show(a) -> int:
+    traces = TraceStore(a.traces).load()
+    if a.failed:
+        traces = [t for t in traces if t.error or t.passed is False]
+    for t in traces[: a.limit]:
+        print(t.summary(4000), end="\n\n")
+    return 0
+
+
+def cmd_otlp(a) -> int:
+    traces = TraceStore(a.traces).load()
+    merged = {"resourceSpans": [rs for t in traces for rs in to_otlp(t)["resourceSpans"]]}
+    Path(a.out).write_text(json.dumps(merged))
+    print(f"wrote {sum(len(t.spans) for t in traces)} spans from {len(traces)} traces to {a.out}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="proofloop", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("eval", help="score a config and summarize its failures")
+    p.add_argument("project")
+    p.add_argument("--config")
+    p.add_argument("--split", choices=["all", "train", "heldout"], default="all")
+    p.add_argument("--traces")
+    p.add_argument("--no-cache", action="store_true")
+    p.set_defaults(fn=cmd_eval)
+
+    p = sub.add_parser("optimize", help="search for a better config and gate it on held-out cases")
+    p.add_argument("project")
+    p.add_argument("--rounds", type=int, default=3)
+    p.add_argument("--max-candidates", type=int, default=8)
+    p.add_argument("--proposers", default="sweep")
+    p.add_argument("--llm")
+    p.add_argument("--out", default=".proofloop/latest")
+    p.set_defaults(fn=cmd_optimize)
+
+    p = sub.add_parser("gate", help="accept or reject a candidate config (exit 1 when rejected)")
+    p.add_argument("project")
+    p.add_argument("--candidate", required=True)
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_gate)
+
+    p = sub.add_parser("clusters", help="group failed traces into failure types")
+    p.add_argument("traces")
+    p.add_argument("--llm")
+    p.set_defaults(fn=cmd_clusters)
+
+    p = sub.add_parser("show", help="print readable trace summaries")
+    p.add_argument("traces")
+    p.add_argument("--failed", action="store_true")
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(fn=cmd_show)
+
+    p = sub.add_parser("otlp", help="export traces as OTLP/JSON")
+    p.add_argument("traces")
+    p.add_argument("out")
+    p.set_defaults(fn=cmd_otlp)
+
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,48 @@
+"""proofloop: improve AI agents with fixes proven on held-out and replayed cases before they merge."""
+
+from proofloop.evaluate import Case, GatePolicy, Score, evaluate, gate, split
+from proofloop.optimize import Optimizer, Param, ReflectiveProposer, SearchSpace, SweepProposer, optimize
+from proofloop.project import Project, Suite
+from proofloop.trace import (
+    Cassette,
+    TraceStore,
+    agent,
+    component,
+    configure,
+    instrument,
+    llm,
+    retriever,
+    set_attrs,
+    tool,
+    trace,
+)
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "Case",
+    "Cassette",
+    "GatePolicy",
+    "Optimizer",
+    "Param",
+    "Project",
+    "ReflectiveProposer",
+    "Score",
+    "SearchSpace",
+    "Suite",
+    "SweepProposer",
+    "TraceStore",
+    "agent",
+    "component",
+    "configure",
+    "evaluate",
+    "gate",
+    "instrument",
+    "llm",
+    "optimize",
+    "retriever",
+    "set_attrs",
+    "split",
+    "tool",
+    "trace",
+]

@@ -1,0 +1,191 @@
+import pytest
+
+import proofloop as pl
+from proofloop.evaluate import (
+    Case,
+    GatePolicy,
+    RunResult,
+    evaluate,
+    expand,
+    fingerprint,
+    gate,
+    paired_compare,
+    paraphrase,
+    sign_test,
+    split,
+    substitute,
+    wilson,
+)
+from proofloop.evaluate.cases import cases_from_traces, load_cases, save_cases
+from proofloop.llm import ScriptedChat
+from proofloop.trace.span import Trace
+
+
+def test_sign_test_matches_exact_binomial():
+    assert sign_test(0, 0) == 1.0
+    assert sign_test(5, 5) == 1.0
+    assert sign_test(10, 0) == pytest.approx(2 / 1024)
+    assert sign_test(8, 2) == pytest.approx(2 * (1 + 10 + 45) / 1024)
+
+
+def test_paired_compare_detects_improvement_and_groups_variants():
+    base = {f"c{i}": 0.0 for i in range(30)}
+    cand = {f"c{i}": 1.0 if i < 20 else 0.0 for i in range(30)}
+    r = paired_compare(base, cand)
+    assert r.n == 30 and r.wins == 20 and r.losses == 0
+    assert r.ci_low > 0.4 and r.delta == pytest.approx(20 / 30)
+    groups = {f"c{i}": "g0" for i in range(20)}  # 20 variants of one case = one unit of evidence
+    g = paired_compare(base, cand, groups)
+    assert g.n == 11 and g.wins == 1
+
+
+def test_paired_compare_only_uses_shared_cases():
+    assert paired_compare({"a": 1.0}, {"b": 1.0}).n == 0
+
+
+def test_wilson_bounds():
+    lo, hi = wilson(0, 10)
+    assert lo == 0.0 and 0.2 < hi < 0.35
+    assert wilson(10, 10)[1] == pytest.approx(1.0)
+
+
+def test_split_is_deterministic_and_keeps_variants_together():
+    cases = [Case(f"c{i}", {"q": i}) for i in range(200)]
+    cases += [Case(f"c{i}~v", {"q": i}, meta={"variant_of": f"c{i}"}) for i in range(200)]
+    train, held = split(cases)
+    assert split(cases) == (train, held)
+    held_groups = {c.group for c in held}
+    assert not held_groups & {c.group for c in train}
+    assert 70 < len(held_groups) < 130
+
+
+def test_cases_roundtrip(tmp_path):
+    cs = [Case("a", {"q": "x"}, [1, 2], ["t"], {"m": 1})]
+    save_cases(cs, tmp_path / "c.jsonl")
+    assert load_cases(tmp_path / "c.jsonl") == cs
+
+
+def test_cases_from_failed_traces():
+    ok = Trace("t1", "run", {"__dict__": {"q": "a"}}, outcome={"passed": True})
+    bad = Trace("t2", "run", {"__dict__": {"q": "b"}}, outcome={"passed": False, "expected": 3})
+    (c,) = cases_from_traces([ok, bad])
+    assert c.inputs == {"q": "b"} and c.expected == 3 and c.meta["source_trace"] == "t2"
+
+
+def test_substitute_swaps_entities_consistently():
+    case = Case(
+        "q1",
+        {"question": "How many wins did the Chicago Bears have? (CHI)"},
+        "SELECT count(*) FROM games WHERE winner = 'CHI'",
+    )
+    pools = {"team": [["CHI", "Chicago Bears"], ["BUF", "Buffalo Bills"], ["DAL", "Dallas Cowboys"]]}
+    variants = substitute(pools, per_case=2)(case)
+    assert len(variants) == 2
+    for v in variants:
+        assert "CHI" not in v.inputs["question"] and "CHI" not in v.expected
+        assert v.group == "q1" and "metamorphic" in v.tags
+    by_team = {v.expected[-4:-1]: v for v in variants}
+    assert set(by_team) == {"BUF", "DAL"}
+    assert (
+        "Buffalo Bills" in by_team["BUF"].inputs["question"] and "(BUF)" in by_team["BUF"].inputs["question"]
+    )
+
+
+def test_substitute_skips_ambiguous_cases_and_respects_word_boundaries():
+    pools = {"team": [["CHI"], ["BUF"]]}
+    assert substitute(pools)(Case("x", {"q": "CHI vs BUF"}, "")) == []
+    assert substitute(pools)(Case("y", {"q": "CHIEFS"}, "")) == []
+
+
+def test_paraphrase_keeps_expected():
+    llm = ScriptedChat(["Count the active staff in Sales\n"])
+    (v,) = paraphrase(llm, "question")(Case("a", {"question": "How many active employees in Sales?"}, 5))
+    assert v.inputs["question"] == "Count the active staff in Sales" and v.expected == 5
+
+
+def test_expand_dedupes():
+    cs = [Case("a", {"q": "CHI"}, "CHI")]
+    out = expand(cs, substitute({"t": [["CHI"], ["BUF"]]}), substitute({"t": [["CHI"], ["BUF"]]}))
+    assert [c.id for c in out] == ["a", "a~t:BUF"]
+
+
+def _run(scores: dict[str, float]) -> RunResult:
+    return RunResult(
+        {}, [Trace(k, "run", case_id=k, outcome={"score": v, "passed": v == 1.0}) for k, v in scores.items()]
+    )
+
+
+def test_gate_accepts_real_improvement_and_rejects_noise():
+    cases = [Case(f"c{i}", {}) for i in range(40)]
+    base = _run({c.id: 0.0 for c in cases})
+    better = _run({c.id: 1.0 if i < 25 else 0.0 for i, c in enumerate(cases)})
+    assert gate(base, better, cases).accepted
+    noisy = _run({c.id: 1.0 if i in (1, 2) else 0.0 for i, c in enumerate(cases)})
+    assert not gate(base, noisy, cases).accepted
+
+
+def test_gate_rejects_regressions_guards_and_tampering():
+    cases = [Case(f"c{i}", {}) for i in range(40)]
+    base = _run({c.id: 1.0 if i >= 30 else 0.0 for i, c in enumerate(cases)})
+    mixed = _run({c.id: 1.0 if i < 30 else 0.0 for i, c in enumerate(cases)})  # +30 / -10
+    res = gate(base, mixed, cases)
+    assert not res.accepted and not next(c for c in res.checks if c.name == "few regressions").passed
+
+    better = _run({c.id: 1.0 for c in cases})
+    g_cases = [Case(f"g{i}", {}) for i in range(30)]
+    g_base, g_worse = _run({c.id: 1.0 for c in g_cases}), _run({c.id: 0.0 for c in g_cases})
+    assert not gate(base, better, cases, guards={"e2e": (g_base, g_worse, g_cases)}).accepted
+
+    def scorer(case, out, trace):
+        return True
+
+    fp = fingerprint(cases, scorer)
+    tampered = [*cases[:-1], Case("c39", {"changed": True})]
+    res = gate(base, better, tampered, expected_fingerprint=fp, scorer=scorer)
+    assert not res.accepted and not next(c for c in res.checks if c.name == "tests untouched").passed
+
+
+def test_gate_rejects_runs_that_mostly_ran_live():
+    cases = [Case(f"c{i}", {}) for i in range(30)]
+    base, better = _run({c.id: 0.0 for c in cases}), _run({c.id: 1.0 for c in cases})
+    for t in better.traces:
+        t.meta["replay"] = {"hits": 1, "misses": 3}
+    assert not gate(base, better, cases).accepted
+    assert gate(base, better, cases, GatePolicy(max_replay_miss_rate=0.8)).accepted
+
+
+def test_evaluate_records_scored_traces_and_crashes():
+    def build(config):
+        def target(x):
+            if x == 0:
+                raise ZeroDivisionError("zero")
+            return config["k"] * x
+
+        return target
+
+    cases = [Case("a", {"x": 2}, 4), Case("b", {"x": 0}, 0)]
+    res = evaluate(build, {"k": 2}, cases, lambda c, out, t: out == c.expected, trials=2)
+    assert len(res.traces) == 4 and res.scores() == {"a": 1.0, "b": 0.0}
+    crashed = [t for t in res.traces if t.case_id == "b"]
+    assert all(t.error.startswith("ZeroDivisionError") and "crashed" in t.outcome["detail"] for t in crashed)
+
+
+def test_evaluate_replays_cassettes_per_case():
+    calls = []
+
+    @pl.tool
+    def fetch(x):
+        calls.append(x)
+        return x + 1
+
+    with pl.trace() as rec:
+        fetch(1)
+    res = evaluate(
+        lambda cfg: fetch,
+        {},
+        [Case("a", {"x": 1}, 2)],
+        lambda c, o, t: o == c.expected,
+        trials=3,
+        cassettes={"a": pl.Cassette.from_trace(rec)},
+    )
+    assert calls == [1] and res.mean == 1.0  # each trial gets a fresh copy of the recording
