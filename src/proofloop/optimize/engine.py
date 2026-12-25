@@ -14,6 +14,7 @@ in CI, does not pay for the baseline again."""
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import time
 from collections.abc import Callable
@@ -220,12 +221,16 @@ class Optimizer:
         state.log(f"base config: train score {base_train.mean:.1%}")
 
         for rnd in range(1, self.rounds + 1):
+            # Interleave proposers before capping, so a prolific one (a sweep) can't starve the others.
+            queues = [list(prop.propose(state)) for prop in self.proposers]
             cands: list[Candidate] = []
-            for prop in self.proposers:
-                for c in prop.propose(state):
-                    if not state.seen(c.key) and all(c.key != x.key for x in cands):
-                        cands.append(c)
-            cands = cands[: self.max_candidates]
+            for c in (c for group in itertools.zip_longest(*queues) for c in group if c is not None):
+                if (
+                    len(cands) < self.max_candidates
+                    and not state.seen(c.key)
+                    and all(c.key != x.key for x in cands)
+                ):
+                    cands.append(c)
             if not cands:
                 state.log(f"round {rnd}: no new candidates")
                 break

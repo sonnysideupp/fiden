@@ -134,12 +134,22 @@ class ReflectiveProposer:
             state.log(f"reflect: no usable proposal ({exc})")
             return []
         out = []
-        for item in spec if isinstance(spec, list) else [spec]:
+        items = spec if isinstance(spec, list) else [spec]
+        for item in items:
             changes = item.get("changes") if isinstance(item, dict) else None
             if not isinstance(changes, dict) or not changes:
+                state.log(f"reflect: dropped a proposal with no changes: {str(item)[:200]}")
                 continue
+            unknown = sorted(set(changes) - set(space.names))
+            if unknown:
+                state.log(f"reflect: ignored changes to non-parameters {unknown}")
             changes = {k: v for k, v in changes.items() if k in space.names}
+            if not changes:
+                continue
             cfg = {**state.best.config, **changes}
+            if cfg == state.best.config:
+                state.log("reflect: dropped a proposal identical to the current config")
+                continue
             try:
                 state.space.validate(cfg, state.base_config)
             except ValueError as exc:
@@ -147,4 +157,5 @@ class ReflectiveProposer:
                 continue
             rationale = f"{item.get('targets', '')}: {item.get('rationale', '')}".strip(": ")
             out.append(Candidate(cfg, self.name, rationale, state.best.key, {"prompt_chars": len(prompt)}))
+        state.log(f"reflect: {len(out)} usable of {len(items)} proposed")
         return out

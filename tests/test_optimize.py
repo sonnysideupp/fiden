@@ -116,3 +116,25 @@ def test_outputs_and_local_branch(tiny, tmp_path):
     (repo / "a.txt").write_text("dirty")
     with pytest.raises(RuntimeError, match="uncommitted"):
         commit_branch(repo, "proofloop/fix2", {"x": "y"}, "m")
+
+
+def test_proposers_are_interleaved_under_the_cap(tiny):
+    class Fixed:
+        name = "fixed"
+
+        def propose(self, state):
+            from proofloop.optimize import Candidate
+
+            return [Candidate({**state.best.config, "instructions": "x " + ACTIVE_RULE}, "fixed", "rule")]
+
+    opt = Optimizer(tiny, [SweepProposer(), Fixed()], rounds=1, max_candidates=2, verbose=False)
+    report = opt.run()
+    assert [e.candidate.origin for e in report.history[1:]] == ["sweep", "fixed"]
+
+
+def test_reflect_logs_why_proposals_are_dropped(tiny):
+    llm = ScriptedChat([json.dumps([{"rationale": "no changes"}, {"changes": {"bogus": 1}}])])
+    opt = Optimizer(tiny, [ReflectiveProposer(llm)], rounds=1, verbose=False)
+    report = opt.run()
+    log = "\n".join(report.messages)
+    assert "no changes" in log and "non-parameters ['bogus']" in log and "0 usable of 2" in log
