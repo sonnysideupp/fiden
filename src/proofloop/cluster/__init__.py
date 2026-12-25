@@ -12,7 +12,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from proofloop.llm import ChatModel, extract_json
-from proofloop.trace.span import Trace
+from proofloop.tracing.span import Trace
 
 _MASKS = [
     (re.compile(r"'[^']*'|\"[^\"]*\""), "<lit>"),

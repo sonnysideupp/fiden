@@ -12,12 +12,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from proofloop.evaluate.cases import Case
-from proofloop.evaluate.scoring import Score, Scorer, as_score
-from proofloop.trace.codec import encode
-from proofloop.trace.recorder import Cassette, set_output, trace
-from proofloop.trace.span import Trace
-from proofloop.trace.store import TraceStore
+from proofloop.evals.cases import Case
+from proofloop.evals.scoring import Score, Scorer, as_score
+from proofloop.tracing.codec import encode
+from proofloop.tracing.recorder import Cassette, set_output, trace
+from proofloop.tracing.span import Trace
+from proofloop.tracing.store import TraceStore
 
 
 @dataclass
@@ -66,10 +66,11 @@ def run_case(
     trial: int = 0,
     cassette: Cassette | None = None,
     name: str = "run",
+    replay: set[str] | None = None,
 ) -> Trace:
     meta = {"config": encode(config or {}), "trial": trial, "case_tags": case.tags}
     output, crashed = None, None
-    with trace(name, case.inputs, case_id=case.id, meta=meta, cassette=cassette) as t:
+    with trace(name, case.inputs, case_id=case.id, meta=meta, cassette=cassette, replay_names=replay) as t:
         try:
             output = target(**case.inputs)
             set_output(t, output)
@@ -104,6 +105,7 @@ def evaluate(
     store: TraceStore | None = None,
     name: str = "run",
     on_trace: Callable[[Trace], None] | None = None,
+    replay: set[str] | None = None,
 ) -> RunResult:
     """`cassettes` maps case id -> recording (or builds one per case) so runs replay recorded tool calls.
     Use `workers` > 1 only if the target is thread-safe."""
@@ -117,7 +119,7 @@ def evaluate(
             cas = Cassette(
                 {key: q.copy() for key, q in cas._entries.items()}
             )  # each run consumes its own copy
-        t = run_case(target, case, scorer, config, k, cas, name)
+        t = run_case(target, case, scorer, config, k, cas, name, replay)
         if store is not None:
             store.save(t)
         if on_trace is not None:

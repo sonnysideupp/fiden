@@ -1,7 +1,7 @@
 import pytest
 
 import proofloop as pl
-from proofloop.evaluate import (
+from proofloop.evals import (
     Case,
     GatePolicy,
     RunResult,
@@ -16,9 +16,9 @@ from proofloop.evaluate import (
     substitute,
     wilson,
 )
-from proofloop.evaluate.cases import cases_from_traces, load_cases, save_cases
+from proofloop.evals.cases import cases_from_traces, load_cases, save_cases
 from proofloop.llm import ScriptedChat
-from proofloop.trace.span import Trace
+from proofloop.tracing.span import Trace
 
 
 def test_sign_test_matches_exact_binomial():

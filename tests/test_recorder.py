@@ -3,7 +3,7 @@ import asyncio
 import pytest
 
 import proofloop as pl
-from proofloop.trace import Cassette, ReplayedError, ReplayMiss, TraceStore
+from proofloop.tracing import Cassette, ReplayedError, ReplayMiss, TraceStore
 
 
 class Agent:

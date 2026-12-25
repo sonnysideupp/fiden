@@ -9,7 +9,7 @@ import threading
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from proofloop.trace.span import Trace
+from proofloop.tracing.span import Trace
 
 
 class TraceStore:

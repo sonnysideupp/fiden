@@ -33,6 +33,7 @@ Mark component boundaries with decorators:
 ```python
 import proofloop as pl
 
+
 class Agent:
     @pl.retriever
     def search(self, q: str, k: int): ...
@@ -76,15 +77,17 @@ they return what they returned in trace `t`, without running. Other settings:
 ```python
 project = pl.Project(
     name="support-agent",
-    build=lambda config: Agent(config).ask,      # a config dict -> a callable target
+    build=lambda config: Agent(config).ask,  # a config dict -> a callable target
     base_config={"instructions": "...", "few_shot_k": 0, "model": "small"},
     cases=[pl.Case("c1", {"question": "..."}, expected=...)],
-    scorer=lambda case, output, trace: ...,        # bool, float or pl.Score
-    space=pl.SearchSpace([
-        pl.Param("instructions", text=True, describe="system prompt"),
-        pl.Param("few_shot_k", [0, 2, 4, 8]),
-        pl.Param("model", ["small", "large"], model=True),
-    ]),
+    scorer=lambda case, output, trace: ...,  # bool, float or pl.Score
+    space=pl.SearchSpace(
+        [
+            pl.Param("instructions", text=True, describe="system prompt"),
+            pl.Param("few_shot_k", [0, 2, 4, 8]),
+            pl.Param("model", ["small", "large"], model=True),
+        ]
+    ),
     guards=[pl.Suite("end-to-end", e2e_cases, e2e_scorer)],
 )
 ```
@@ -93,7 +96,7 @@ Prefer checkable scorers, such as executing the SQL or running the tests, over L
 
 ### Generating more cases
 
-These live in `proofloop.evaluate`:
+These live in `proofloop.evals`:
 
 - **Entity swaps:** `substitute({"team": [["CHI", "Chicago Bears"], ...]})` creates variants by
   swapping an entity consistently in both the input and the expected answer.

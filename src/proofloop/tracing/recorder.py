@@ -24,9 +24,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from proofloop.trace.codec import OpaqueValue, decode, encode
-from proofloop.trace.span import Span, Trace
-from proofloop.trace.store import TraceStore
+from proofloop.tracing.codec import OpaqueValue, decode, encode
+from proofloop.tracing.span import Span, Trace
+from proofloop.tracing.store import TraceStore
 
 REPLAYABLE_BY_DEFAULT = {"tool", "retriever"}
 

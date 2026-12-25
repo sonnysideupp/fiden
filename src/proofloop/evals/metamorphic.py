@@ -17,7 +17,7 @@ import re
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from proofloop.evaluate.cases import Case
+from proofloop.evals.cases import Case
 
 Generator = Callable[[Case], list[Case]]
 

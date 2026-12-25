@@ -18,15 +18,15 @@ import sys
 from pathlib import Path
 
 from proofloop.cluster import cluster_failures
-from proofloop.evaluate.cases import split
-from proofloop.evaluate.gate import gate
-from proofloop.evaluate.stats import wilson
+from proofloop.evals.cases import split
+from proofloop.evals.gate import gate
+from proofloop.evals.stats import wilson
 from proofloop.llm import AnthropicChat, ChatModel, OpenAICompatChat
 from proofloop.optimize.engine import Optimizer
 from proofloop.optimize.proposers import ReflectiveProposer, SweepProposer
 from proofloop.project import load_project
-from proofloop.trace.otel import to_otlp
-from proofloop.trace.store import TraceStore
+from proofloop.tracing.otel import to_otlp
+from proofloop.tracing.store import TraceStore
 
 
 def make_llm(spec: str | None) -> ChatModel | None:

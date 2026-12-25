@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from proofloop.evaluate.cases import Case
-from proofloop.evaluate.scoring import Scorer
+from proofloop.evals.cases import Case
+from proofloop.evals.scoring import Scorer
 from proofloop.optimize.space import SearchSpace
 
 
@@ -29,6 +29,7 @@ class Suite:
     build: Callable[[dict], Callable[..., Any]] | None = None  # None: the project's build
     cassettes: Any = None
     trials: int | None = None
+    replay: set[str] | None = None  # components replayed from cassettes besides tools/retrievers
 
 
 @dataclass
@@ -44,6 +45,7 @@ class Project:
     trials: int = 1
     workers: int = 1
     cassettes: Any = None
+    replay: set[str] | None = None  # e.g. {"planner"}: hold an upstream LLM fixed while testing downstream
     code_version: str | None = None  # part of the result-cache key; defaults to the git HEAD of cwd
     workdir: str = ".proofloop"
 
@@ -53,7 +55,7 @@ class Project:
 
     @property
     def primary(self) -> Suite:
-        return Suite("primary", self.cases, self.scorer, None, self.cassettes, self.trials)
+        return Suite("primary", self.cases, self.scorer, None, self.cassettes, self.trials, self.replay)
 
 
 def git_head(cwd: str | None = None) -> str:

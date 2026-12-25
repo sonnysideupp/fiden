@@ -3,8 +3,8 @@ import json
 from proofloop.cli import main
 from proofloop.cluster import cluster_failures, normalize, signature
 from proofloop.llm import ScriptedChat, extract_json
-from proofloop.trace.span import Span, Trace
-from proofloop.trace.store import TraceStore
+from proofloop.tracing.span import Span, Trace
+from proofloop.tracing.store import TraceStore
 
 
 def _t(tid, spans=(), detail=None, error=None):

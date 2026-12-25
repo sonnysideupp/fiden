@@ -9,8 +9,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from proofloop.trace.codec import plain
-from proofloop.trace.span import Trace
+from proofloop.tracing.codec import plain
+from proofloop.tracing.span import Trace
 
 _OPERATION = {"llm": "chat", "tool": "execute_tool", "agent": "invoke_agent", "retriever": "retrieve"}
 

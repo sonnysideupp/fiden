@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from proofloop.trace.codec import OpaqueValue, decode, encode, plain
+from proofloop.tracing.codec import OpaqueValue, decode, encode, plain
 
 
 class Color(enum.Enum):
@@ -52,7 +52,7 @@ def test_long_strings_are_capped():
 
 
 def test_trace_summary_hides_numeric_bulk():
-    from proofloop.trace.span import Span, Trace
+    from proofloop.tracing.span import Span, Trace
 
     t = Trace(
         "t",

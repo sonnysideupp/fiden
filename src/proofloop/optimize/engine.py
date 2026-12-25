@@ -20,14 +20,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from proofloop.evaluate.cases import Case, split
-from proofloop.evaluate.gate import GatePolicy, GateResult, fingerprint, gate
-from proofloop.evaluate.runner import RunResult, evaluate
-from proofloop.evaluate.stats import paired_compare
+from proofloop.evals.cases import Case, split
+from proofloop.evals.gate import GatePolicy, GateResult, fingerprint, gate
+from proofloop.evals.runner import RunResult, evaluate
+from proofloop.evals.stats import paired_compare
 from proofloop.optimize.proposers import Candidate, Proposer
 from proofloop.optimize.space import SearchSpace, config_key
 from proofloop.project import Project, Suite
-from proofloop.trace.span import Trace
+from proofloop.tracing.span import Trace
 
 
 class ResultCache:
@@ -157,6 +157,7 @@ class Optimizer:
             cassettes=suite.cassettes,
             name=f"{self.project.name}:{suite.name}",
             on_trace=self.on_trace,
+            replay=suite.replay,
         )
         self.evaluations += len(result.traces)
         if key is not None:
@@ -185,6 +186,7 @@ class Optimizer:
                 cassettes=suite.cassettes,
                 name=f"{self.project.name}:race",
                 on_trace=self.on_trace,
+                replay=suite.replay,
             )
             self.evaluations += len(part.traces)
             done.extend(part.traces)

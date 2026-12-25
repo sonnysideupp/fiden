@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 
 from proofloop.cluster import cluster_failures
-from proofloop.evaluate.stats import wilson
+from proofloop.evals.stats import wilson
 from proofloop.optimize.engine import OptimizationReport
 from proofloop.optimize.space import diff
 

@@ -1,5 +1,5 @@
-from proofloop.trace.codec import decode, encode, plain
-from proofloop.trace.recorder import (
+from proofloop.tracing.codec import decode, encode, plain
+from proofloop.tracing.recorder import (
     Cassette,
     ReplayedError,
     ReplayMiss,
@@ -15,8 +15,8 @@ from proofloop.trace.recorder import (
     tool,
     trace,
 )
-from proofloop.trace.span import Span, Trace
-from proofloop.trace.store import TraceStore
+from proofloop.tracing.span import Span, Trace
+from proofloop.tracing.store import TraceStore
 
 __all__ = [
     "Cassette",

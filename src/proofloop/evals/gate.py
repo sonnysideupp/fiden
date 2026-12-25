@@ -15,10 +15,10 @@ import inspect
 import json
 from dataclasses import dataclass, field
 
-from proofloop.evaluate.cases import Case
-from proofloop.evaluate.runner import RunResult
-from proofloop.evaluate.scoring import Scorer
-from proofloop.evaluate.stats import PairedResult, paired_compare
+from proofloop.evals.cases import Case
+from proofloop.evals.runner import RunResult
+from proofloop.evals.scoring import Scorer
+from proofloop.evals.stats import PairedResult, paired_compare
 
 
 def fingerprint(cases: list[Case], scorer: Scorer) -> str:

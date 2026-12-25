@@ -8,8 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from proofloop.evaluate.cases import Case
-from proofloop.trace.span import Trace
+from proofloop.evals.cases import Case
+from proofloop.tracing.span import Trace
 
 
 @dataclass

@@ -1,9 +1,9 @@
 """proofloop: improve AI agents with fixes proven on held-out and replayed cases before they merge."""
 
-from proofloop.evaluate import Case, GatePolicy, Score, evaluate, gate, split
+from proofloop.evals import Case, GatePolicy, Score, evaluate, gate, split
 from proofloop.optimize import Optimizer, Param, ReflectiveProposer, SearchSpace, SweepProposer, optimize
 from proofloop.project import Project, Suite
-from proofloop.trace import (
+from proofloop.tracing import (
     Cassette,
     TraceStore,
     agent,

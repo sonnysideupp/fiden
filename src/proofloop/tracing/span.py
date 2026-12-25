@@ -10,7 +10,7 @@ import dataclasses
 from dataclasses import dataclass, field
 from typing import Any
 
-from proofloop.trace.codec import plain
+from proofloop.tracing.codec import plain
 
 KINDS = ("agent", "llm", "tool", "retriever", "component")
 
