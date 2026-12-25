@@ -40,10 +40,21 @@ def _bucket(key: str, salt: str) -> float:
 
 def split(cases: list[Case], holdout: float = 0.5, salt: str = "proofloop") -> tuple[list[Case], list[Case]]:
     """Deterministic split by case group: a case lands on the same side every run, and its variants
-    always travel with it, so nothing about a held-out case can leak into optimization."""
+    always travel with it, so nothing about a held-out case can leak into optimization.
+
+    A case (or any case in its group) may pin its side with meta["split"] = "train" | "heldout": e.g.
+    generated cases for training, real production cases as the held-out judge."""
+    pinned: dict[str, str] = {}
+    for c in cases:
+        side = c.meta.get("split")
+        if side not in (None, "train", "heldout"):
+            raise ValueError(f"{c.id}: split must be 'train' or 'heldout', not {side!r}")
+        if side and pinned.setdefault(c.group, side) != side:
+            raise ValueError(f"group {c.group} is pinned to both sides")
     train, held = [], []
     for c in cases:
-        (held if _bucket(c.group, salt) < holdout else train).append(c)
+        side = pinned.get(c.group) or ("heldout" if _bucket(c.group, salt) < holdout else "train")
+        (held if side == "heldout" else train).append(c)
     return train, held
 
 
