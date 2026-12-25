@@ -121,7 +121,19 @@ def _depth(trace: Trace, span: Span) -> int:
     return depth
 
 
+def _brief(value: Any) -> Any:
+    """Drop bulk that says nothing to a reader: long numeric arrays (logprobs, embeddings)."""
+    if isinstance(value, list):
+        if len(value) > 10 and all(isinstance(v, int | float) and not isinstance(v, bool) for v in value):
+            return f"<{len(value)} numbers>"
+        return [_brief(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _brief(v) for k, v in value.items()}
+    return value
+
+
 def _short(value: Any, n: int) -> str:
+    value = _brief(value)
     text = value if isinstance(value, str) else repr(value)
     text = " ".join(text.split())
     return text if len(text) <= n else text[:n] + "…"

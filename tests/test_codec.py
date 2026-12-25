@@ -49,3 +49,15 @@ def test_plain_is_readable_json():
 
 def test_long_strings_are_capped():
     assert len(encode("x" * 50_000)) < 21_000
+
+
+def test_trace_summary_hides_numeric_bulk():
+    from proofloop.trace.span import Span, Trace
+
+    t = Trace(
+        "t",
+        "run",
+        spans=[Span("1", None, "gen", "llm", output=encode({"text": "SELECT 1", "lp": [0.1] * 50}))],
+    )
+    text = t.summary()
+    assert "SELECT 1" in text and "<50 numbers>" in text and "0.1, 0.1" not in text

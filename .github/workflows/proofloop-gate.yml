@@ -1,0 +1,35 @@
+# Template: gate an agent config change in CI. Copy into the agent's repository and point PROJECT and
+# CANDIDATE at it. The job fails (exit 1) when proofloop rejects the candidate; the gate result is
+# uploaded as an artifact either way.
+name: proofloop gate
+
+on:
+  pull_request:
+    paths: ["agent_config.json"]
+
+env:
+  PROJECT: app/proofloop_project.py:project
+  CANDIDATE: agent_config.json
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Restore result cache
+        uses: actions/cache@v4
+        with:
+          path: .proofloop/cache
+          key: proofloop-${{ github.base_ref }}-${{ hashFiles('**/*.py') }}
+          restore-keys: proofloop-${{ github.base_ref }}-
+      - run: uv sync
+      - name: Gate
+        run: uv run proofloop gate "$PROJECT" --candidate "$CANDIDATE" --out .proofloop/gate
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proofloop-gate
+          path: .proofloop/gate
