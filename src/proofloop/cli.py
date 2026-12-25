@@ -60,6 +60,7 @@ def cmd_eval(a) -> int:
     lo, hi = wilson(passed, n)
     print(
         f"{project.name} [{a.split}]: {passed}/{n} passed = {passed / max(n, 1):.1%} (95% CI {lo:.1%}–{hi:.1%})"
+        + (f"; {result.unscored} unscored (scorer error)" if result.unscored else "")
     )
     for c in cluster_failures(result.traces)[:10]:
         print(f"  {c.size:4d}  {c.label}")
