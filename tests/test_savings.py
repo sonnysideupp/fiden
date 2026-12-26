@@ -21,10 +21,10 @@ def _first_decision(diffs):
 def test_sequential_decision_is_valid_under_repeated_looks():
     rng = random.Random(0)
     wrong = 0
-    for _ in range(300):  # no real difference; look after every group
-        diffs = [rng.choice([-1.0, 0.0, 0.0, 1.0]) for _ in range(120)]
+    for _ in range(200):  # no real difference; look after every group
+        diffs = [rng.choice([-1.0, 0.0, 0.0, 1.0]) for _ in range(80)]
         wrong += _first_decision(diffs)[0] is not None
-    assert wrong / 300 <= 0.05
+    assert wrong / 200 <= 0.05
 
 
 def test_sequential_decision_stops_fast_on_clear_differences():

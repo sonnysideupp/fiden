@@ -25,7 +25,7 @@ from proofloop.evals.stats import PairedResult, paired_compare
 
 
 def fingerprint(cases: list[Case], scorer: Scorer) -> str:
-    """Hash of the cases and the scorer's source code."""
+    """Hash of the cases, the scorer's source code and any deterministic checks it applies."""
     h = hashlib.sha256()
     for c in sorted(cases, key=lambda c: c.id):
         h.update(json.dumps(c.to_dict(), sort_keys=True, default=str).encode())
@@ -34,6 +34,9 @@ def fingerprint(cases: list[Case], scorer: Scorer) -> str:
     except (OSError, TypeError):
         src = repr(scorer)
     h.update(src.encode())
+    checks = getattr(scorer, "checks", None)  # deterministic checks are part of the scorer
+    if checks is not None:
+        h.update(checks.version.encode())
     return h.hexdigest()[:16]
 
 
