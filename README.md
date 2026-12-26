@@ -268,9 +268,11 @@ true ones) and, for SQL, the agent's execution-accuracy rule. What the numbers d
   insufficient gift-card balance, an exchange of an undelivered order). It catches invalid calls,
   not valid-but-wrong ones: none of the wrong trace drafts were caught.
 - **Generated scenarios are valid, but not yet hard.** 40 retail scenarios (20 plain, 20 with a
-  complication such as several items, a price question first, or a change of mind) were all agreed
-  by a second solver and by an independent Claude Opus audit. τ-bench's own agent (Claude Haiku)
-  passed every one, against 73% on τ-bench's test tasks; its single failure was a fact phrased too
+  complication such as several items, a price question first, or a change of mind): 37 were agreed
+  by a second solver and by an independent Claude Opus audit; the other 3 reached the same end
+  state but were marked as disagreements by a fact-matching bug, now fixed (regenerated from the
+  same seeds, they were agreed and audited). τ-bench's own agent (Claude Haiku) passed every agreed
+  scenario, against 73% on τ-bench's test tasks; its single failure was a fact phrased too
   literally to check. The generator writes correct tests; aiming them at what an agent gets wrong
   (generating from its failure clusters) is the next step.
 
