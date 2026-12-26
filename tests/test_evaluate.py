@@ -257,3 +257,21 @@ def test_a_failing_scorer_is_retried_then_left_unscored():
     assert by["once"].passed is True  # retried and recovered
     assert by["always"].outcome["scorer_error"] and by["always"].passed is None
     assert res.unscored == 1 and set(res.scores()) == {"once", "ok"} and res.failures() == []
+
+
+def test_paraphrases_merge_with_an_embedder():
+    from proofloop.evals.cases import semantic_duplicates
+
+    # A toy embedder: texts about the same topic get the same direction, whatever their words.
+    topics = {"wins": [1.0, 0.0, 0.0], "draft": [0.0, 1.0, 0.0], "weather": [0.0, 0.0, 1.0]}
+
+    def embed(texts):
+        return [next(v for k, v in topics.items() if k in t) for t in texts]
+
+    texts = {"a": "how many wins did they get", "b": "victories count wins tally", "c": "who did they draft"}
+    assert [(x, y) for x, y, _ in semantic_duplicates(texts, embed, 0.92)] == [("a", "b")]
+    cases = [Case(k, {"q": v}) for k, v in texts.items()]
+    cases += [Case(f"w{i}", {"q": f"weather report number {i} " + "z" * i}) for i in range(30)]
+    s = split(cases, embed=embed)
+    side = {n for n in ("train", "val", "test") for c in s[n] if c.id in ("a", "b")}
+    assert len(side) == 1 and s.merged >= 1

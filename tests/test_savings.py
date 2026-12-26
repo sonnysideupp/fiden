@@ -46,7 +46,9 @@ def test_cached_verdicts_skip_the_judge_and_invalidate_on_version(tmp_path):
     scorer = cache_verdicts(judge, path=tmp_path / "v.sqlite", version="v1")
     assert scorer(case, "yes").passed and scorer(case, "yes").passed and not scorer(case, "no").passed
     assert calls == ["yes", "no"]
-    assert scorer.verdict_stats() == {"hits": 1, "misses": 2}
+    assert scorer(case, "  yes\n").passed and calls == ["yes", "no"]  # whitespace-only difference
+    assert scorer.verdict_stats()["hits"] == 2
+    assert scorer.verdict_stats() == {"hits": 2, "misses": 2}
     for _ in range(2):  # a failed judgement is never stored
         with pytest.raises(RuntimeError):
             scorer(case, "boom")

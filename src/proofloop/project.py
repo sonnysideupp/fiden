@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from proofloop.evals.cases import Case, Splits, case_text, split
+from proofloop.evals.gate import fingerprint
 from proofloop.evals.scoring import Scorer
 from proofloop.optimize.space import SearchSpace
 
@@ -44,6 +45,8 @@ class Project:
     fractions: tuple[float, float, float] = (0.6, 0.2, 0.2)  # train / validation / test
     case_text: Callable[[Case], str] | None = case_text  # what near-duplicate detection compares
     max_similarity: float = 0.6  # cases at least this similar are near-duplicates: same group, same split
+    embed: Callable[[list[str]], list[list[float]]] | None = None  # also merge paraphrases (local embedder)
+    max_cosine: float = 0.92
     split_salt: str = "proofloop"
     trials: int = 1
     workers: int = 1
@@ -51,6 +54,7 @@ class Project:
     replay: set[str] | None = None  # e.g. {"planner"}: hold an upstream LLM fixed while testing downstream
     code_version: str | None = None  # part of the result-cache key; defaults to the git HEAD of cwd
     workdir: str = ".proofloop"
+    _splits: tuple[str, Splits] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if self.code_version is None:
@@ -61,7 +65,21 @@ class Project:
                 bind(self.workdir)
 
     def splits(self) -> Splits:
-        return split(self.cases, self.fractions, self.split_salt, self.case_text, self.max_similarity)
+        key = fingerprint(self.cases, self.scorer)  # re-split if the cases change
+        if self._splits is None or self._splits[0] != key:  # embedding is not free: split once
+            self._splits = (
+                key,
+                split(
+                    self.cases,
+                    self.fractions,
+                    self.split_salt,
+                    self.case_text,
+                    self.max_similarity,
+                    self.embed,
+                    self.max_cosine,
+                ),
+            )
+        return self._splits[1]
 
     @property
     def primary(self) -> Suite:

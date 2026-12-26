@@ -102,3 +102,14 @@ def test_generator_survives_unparseable_replies():
 def test_similarity():
     assert similarity("a b c d e f", "a b c d e f") == 1.0
     assert similarity("one two three four", "five six seven eight") == 0.0
+
+
+def test_dev_pin_never_reaches_test():
+    cases = [Case(f"g{i}", {"t": f"generated {i} {'q' * i}"}, meta={"split": "dev"}) for i in range(80)]
+    cases += [Case(f"r{i}", {"t": f"real {i} {'r' * i}"}, meta={"split": "test"}) for i in range(10)]
+    s = split(cases)
+    assert {c.id for c in s.test} == {f"r{i}" for i in range(10)}
+    assert s.train and s.val and all(c.id.startswith("g") for c in s.train + s.val)
+    # a dev case that copies a test case is dropped, never merged into test
+    s2 = split([*cases, Case("copy", {"t": "real 3 rrr"}, meta={"split": "dev"})])
+    assert ("copy", "near-copy of a val/test case") in s2.excluded

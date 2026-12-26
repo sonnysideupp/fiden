@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 import re
 from collections.abc import Callable
@@ -38,7 +39,8 @@ class Case:
 
 
 SPLITS = ("train", "val", "test")
-_PINS = {"train": "train", "val": "val", "test": "test", "eval": "eval", "heldout": "eval"}
+# eval/heldout: val or test by hash (never train). dev: train or val by hash (never test).
+_PINS = {"train": "train", "val": "val", "test": "test", "eval": "eval", "heldout": "eval", "dev": "dev"}
 
 
 def _bucket(key: str, salt: str) -> float:
@@ -100,6 +102,52 @@ def near_duplicates(texts: dict[str, str], threshold: float, bands: int = 32, ro
     return out
 
 
+Embedder = Callable[[list[str]], list[list[float]]]
+
+
+def semantic_duplicates(
+    texts: dict[str, str], embed: Embedder, threshold: float, bands: int = 16, rows: int = 8
+) -> list[tuple]:
+    """Pairs of keys whose embeddings have cosine similarity >= threshold: paraphrases that share few
+    words. Random-hyperplane LSH proposes candidate pairs (a pair at cosine 0.92 is found with
+    probability > 0.99); each is then checked exactly."""
+    keys = [k for k, t in texts.items() if t.strip()]
+    if len(keys) < 2:
+        return []
+    vecs = []
+    for v in embed([texts[k] for k in keys]):
+        v = [float(x) for x in v]
+        norm = math.sqrt(sum(x * x for x in v)) or 1.0
+        vecs.append([x / norm for x in v])
+    rng = random.Random(0)
+    planes = [[rng.gauss(0, 1) for _ in vecs[0]] for _ in range(bands * rows)]
+    buckets: dict[tuple, list[int]] = {}
+    for i, v in enumerate(vecs):
+        bits = [sum(a * b for a, b in zip(v, p, strict=True)) >= 0 for p in planes]
+        for band in range(bands):
+            buckets.setdefault((band, *bits[band * rows : (band + 1) * rows]), []).append(i)
+    seen, out = set(), []
+    for idx in buckets.values():
+        for n, i in enumerate(idx):
+            for j in idx[n + 1 :]:
+                if (i, j) in seen:
+                    continue
+                seen.add((i, j))
+                cos = sum(a * b for a, b in zip(vecs[i], vecs[j], strict=True))
+                if cos >= threshold:
+                    a, b = sorted((keys[i], keys[j]))
+                    out.append((a, b, cos))
+    return out
+
+
+def fastembed_embedder(model: str = "BAAI/bge-small-en-v1.5") -> Embedder:
+    """A local embedder (no text leaves the machine). Needs the optional `fastembed` package."""
+    from fastembed import TextEmbedding  # optional dependency
+
+    encoder = TextEmbedding(model)
+    return lambda texts: [list(map(float, v)) for v in encoder.embed(texts, batch_size=64)]
+
+
 @dataclass
 class Splits:
     """train: what the optimizer learns from. val: what picks between candidates. test: judged once, at
@@ -146,15 +194,19 @@ def split(
     salt: str = "proofloop",
     text: Callable[[Case], str] | None = case_text,
     max_similarity: float = 0.6,
+    embed: Embedder | None = None,
+    max_cosine: float = 0.92,
 ) -> Splits:
     """Deterministic train / validation / test split.
 
     - Cases are split by group (`variant_of`), and near-duplicates (`text` similarity >= max_similarity)
       are merged into one group, so no case has a near-copy in another split and near-copies are not
-      counted as independent samples. Pass text=None to skip similarity merging.
-    - A case may pin its split with meta["split"]: "train", "val", "test", or "heldout"/"eval" (val or
-      test, decided by hash): e.g. generated cases train, real production cases judge.
-    - A training-pinned case that nearly copies a val/test case is dropped rather than merged.
+      counted as independent samples. Pass text=None to skip similarity merging. With `embed`,
+      paraphrases (embedding cosine >= max_cosine) are merged too, not only reworded copies.
+    - A case may pin its split with meta["split"]: "train", "val", "test", "heldout"/"eval" (val or
+      test by hash) or "dev" (train or val by hash): e.g. generated cases train and select, real
+      production cases judge.
+    - A training-eligible case that nearly copies a test-eligible one is dropped rather than merged.
     - Assignment is a hash of the group, not a shuffle: adding cases never moves an existing case to
       another split, so a case once used for testing is never later trained on."""
     if len(fractions) != 3 or min(fractions) < 0 or sum(fractions) <= 0:
@@ -188,23 +240,30 @@ def split(
             return b
         if b is None:
             return a
-        if "train" in (a, b):
-            return None  # conflict, handled by the caller
-        return "test" if "test" in (a, b) else ("val" if "val" in (a, b) else "eval")
+        pair = {a, b}
+        if pair in ({"train", "val"}, {"train", "dev"}):
+            return "train"  # both allow training; train is the stricter for a near-copy of training
+        if pair == {"val", "dev"}:
+            return "val"
+        if "train" in pair or "dev" in pair:
+            return None  # a training-eligible case near a test-eligible one: conflict for the caller
+        return "test" if "test" in pair else ("val" if "val" in pair else "eval")
 
     dropped: set[str] = set()  # roots of excluded training groups
     merged = 0
     if text is not None:
         group_of = {c.id: c.group for c in cases}
-        for a, b, _sim in sorted(
-            near_duplicates({c.id: text(c) for c in cases}, max_similarity), key=lambda x: -x[2]
-        ):
+        texts = {c.id: text(c) for c in cases}
+        pairs = near_duplicates(texts, max_similarity)
+        if embed is not None:
+            pairs += semantic_duplicates(texts, embed, max_cosine)
+        for a, b, _sim in sorted(pairs, key=lambda x: -x[2]):
             ra, rb = find(group_of[a]), find(group_of[b])
             if ra == rb or ra in dropped or rb in dropped:
                 continue
             pa, pb = pins.get(ra), pins.get(rb)
-            if "train" in (pa, pb) and combine(pa, pb) is None:
-                dropped.add(ra if pa == "train" else rb)
+            if pa and pb and combine(pa, pb) is None:  # drop the training-eligible side, keep the judging one
+                dropped.add(ra if pa in ("train", "dev") else rb)
                 continue
             parent[rb] = ra
             merged += 1
@@ -230,6 +289,8 @@ def split(
             side = pin
         elif pin == "eval":
             side = "val" if _bucket(key, salt + ":eval") < va / max(1 - tr, 1e-9) else "test"
+        elif pin == "dev":
+            side = "train" if _bucket(key, salt + ":dev") < tr / max(tr + va, 1e-9) else "val"
         else:
             u = _bucket(key, salt)
             side = "train" if u < tr else ("val" if u < tr + va else "test")

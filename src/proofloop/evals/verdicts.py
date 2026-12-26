@@ -72,10 +72,22 @@ class VerdictStore:
             self._db.commit()
 
 
+def _normalize(value: Any) -> Any:
+    """Whitespace never changes a verdict: collapse runs of it and trim, inside nested outputs too.
+    Case and punctuation are kept: they can (a judge may care about 'Exactly!' vs 'exactly')."""
+    if isinstance(value, str):
+        return " ".join(value.split())
+    if isinstance(value, dict):
+        return {k: _normalize(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize(v) for v in value]
+    return value
+
+
 def verdict_key(version: str, case: Case, output: Any) -> str:
     h = hashlib.sha256(version.encode())
     h.update(json.dumps([case.id, case.inputs, case.expected], sort_keys=True, default=str).encode())
-    h.update(json.dumps(encode(output), sort_keys=True, default=str).encode())
+    h.update(json.dumps(_normalize(encode(output)), sort_keys=True, default=str).encode())
     return h.hexdigest()
 
 
