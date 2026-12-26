@@ -317,6 +317,9 @@ The final JSON object:
  "forbidden_tools": ["..."],  # state-changing tools a correct agent must not call here
  {extra}"rationale": "how the policy and the looked-up data lead to this",
  "confidence": 0.0-1.0}}
+The ground truth is the end of the whole conversation, not the agent's next turn: assume the user
+answers the agent's questions and gives every confirmation the policy requires, as their intent
+describes, and list every state-changing call a correct agent has made by the end.
 Include only the changes the user actually asks for and the policy allows. If the policy forbids the
 request, the correct outcome may be no change at all (an empty "tool_calls") and the refusal facts.
 "facts" are only for information the user explicitly asks for (a total, a count, a status they
@@ -458,7 +461,8 @@ You are given a slice of the system's data. Invent one request a real user of th
 about it, of the kind asked for, then work out exactly what a correct agent must do. Vary the
 details: realistic, specific, sometimes with a complication the policy settles (an item that cannot
 be returned, a payment method that cannot cover a difference). Every id, price and status must come
-from the data or a lookup, never be invented.
+from the data or a lookup, never be invented. The ground truth is the end of the whole conversation:
+assume the user answers the agent's questions and confirms what the policy requires.
 
 The final JSON object:
 {{"intent": "instructions for a person playing the user, in the second person: who they are, the

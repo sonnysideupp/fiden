@@ -99,6 +99,17 @@ def _short(value: Any, n: int = 4000) -> Any:
     return text[:n] + f" … [{len(text) - n} more characters]"
 
 
+def _clip(text: str, n: int) -> str:
+    """At most n characters, cut at a word boundary when one is near."""
+    if len(text) <= n:
+        return text
+    cut = text[: n - 1]
+    space = cut.rfind(" ")
+    if space >= n * 0.6:
+        cut = cut[:space]
+    return cut.rstrip(" ,;:.") + "…"
+
+
 def _preview(value: Any, n: int = 140) -> str:
     """One line of a span's output for the collapsed row: the message text if there is one."""
     if isinstance(value, dict):
@@ -111,7 +122,7 @@ def _preview(value: Any, n: int = 140) -> str:
                 value = "calls " + ", ".join(str(c.get("name")) for c in value["tool_calls"])
     text = value if isinstance(value, str) else json.dumps(value, default=str)
     text = " ".join(text.split())
-    return text if len(text) <= n else text[: n - 1] + "…"
+    return _clip(text, n)
 
 
 def trace_view(t: Trace, redact_keys: tuple[str, ...] = ()) -> dict:
@@ -150,6 +161,7 @@ def trace_view(t: Trace, redact_keys: tuple[str, ...] = ()) -> dict:
 
 
 _TEXT_KEYS = (
+    "intent",
     "question",
     "query",
     "q",
@@ -182,7 +194,13 @@ def _title(inputs: Any, trace: Trace | None = None, n: int = 120) -> str:
     if not text:
         text = json.dumps(plain(inputs), default=str)
     text = " ".join(str(text).split())
-    return text if len(text) <= n else text[: n - 1] + "…"
+    return _clip(text, n)
+
+
+def _source(e) -> str:
+    """Where a draft came from: a trace, a known intent (spec), or a generated scenario."""
+    kind = (e.drafted_by or "").split(":", 1)[0]
+    return kind if kind in ("spec", "scenario") else "trace"
 
 
 def _priority(e) -> tuple:
@@ -220,6 +238,7 @@ class App:
                 "status": e.status,
                 "edited": e.edited,
                 "case_id": e.case_id,
+                "source": _source(e),
             }
             for e in items
         ]
@@ -228,9 +247,10 @@ class App:
         e = self.tests.get(eid)
         if e is None:
             return None
-        t = self.traces.get(e.source_trace)
+        t = self.traces.get(e.source_trace) if e.source_trace else None
         return {
             "expectation": e.to_dict(),
+            "source": _source(e),
             "low_confidence": e.confidence is not None and e.confidence < self.LOW_CONFIDENCE,
             "trace": trace_view(t, self.s.redact) if t is not None else None,
             "keys": [*KEYS, *self.extra_keys],

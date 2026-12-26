@@ -389,3 +389,22 @@ def test_queue_titles_are_readable(served):
     server, _, _ = served
     titles = {x["id"]: x["title"] for x in _call(server, "GET", "/api/tests")[1]}
     assert titles["lo"] == "question 1"  # the request text, not its JSON
+
+
+def test_intent_drafts_show_their_source_and_clip_titles_at_words(tmp_path):
+    from proofloop.review import _clip
+
+    tests = ExpectationStore(tmp_path / "tests.jsonl")
+    long = "You are Ava Li, zip 10001. " + "You want to return the bottle from your last order please. " * 4
+    tests.add(Expectation("s1", {"intent": long}, {"facts": ["x"]}, drafted_by="scenario:sonnet"))
+    tests.add(Expectation("s2", {"intent": "Cancel o1."}, {"facts": ["y"]}, drafted_by="spec:sonnet"))
+    (tmp_path / "traces.jsonl").write_text("")
+    st = settings.Settings(root=tmp_path, traces=tmp_path / "traces.jsonl", tests=tmp_path / "tests.jsonl")
+    app = App(st)
+    q = {x["id"]: x for x in app.test_queue()}
+    assert q["s1"]["source"] == "scenario" and q["s2"]["source"] == "spec"
+    assert q["s1"]["title"].endswith("…") and not q["s1"]["title"][:-1].endswith((" ", "."))
+    assert len(q["s1"]["title"]) <= 120 and q["s2"]["title"] == "Cancel o1."
+    d = app.test_detail("s1")
+    assert d["source"] == "scenario" and d["trace"] is None
+    assert _clip("alpha beta gamma", 12) == "alpha beta…"
