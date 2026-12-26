@@ -267,10 +267,12 @@ true ones) and, for SQL, the agent's execution-accuracy rule. What the numbers d
   answers, 19 of 500 retail train and 4 of 115 test tasks expect a call that its tools reject (an
   insufficient gift-card balance, an exchange of an undelivered order). It catches invalid calls,
   not valid-but-wrong ones: none of the wrong trace drafts were caught.
-- **Generated scenarios are valid but easy without complications.** 20 of 20 retail scenarios were
-  agreed by a second solver and by an independent Claude Opus audit, and τ-bench's agent passed
-  all of them (one false failure was a fact phrased too literally), against 73% on τ-bench's own
-  test tasks. `complications=[...]` draws one hard element into each scenario.
+- **Generated scenarios are valid, but not yet hard.** 40 retail scenarios (20 plain, 20 with a
+  complication such as several items, a price question first, or a change of mind) were all agreed
+  by a second solver and by an independent Claude Opus audit. τ-bench's own agent (Claude Haiku)
+  passed every one, against 73% on τ-bench's test tasks; its single failure was a fact phrased too
+  literally to check. The generator writes correct tests; aiming them at what an agent gets wrong
+  (generating from its failure clusters) is the next step.
 
 ## One system for a team
 
