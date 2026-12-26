@@ -297,3 +297,28 @@ def test_malformed_reply_gets_one_retry():
     with pl.trace("run", {"q": "x"}) as t:
         pl.tracing.set_output(t, "done")
     assert Drafter(chat).draft(t).expected == {"facts": ["#W1"]} and len(chat.calls) == 2
+
+
+def test_corrections_pair_each_draft_with_the_reviewers_decision(tmp_path):
+    from proofloop.groundtruth import Expectation, ExpectationStore, accuracy_by_source, corrections
+
+    store = ExpectationStore(tmp_path / "t.jsonl")
+    store.add(Expectation("a", {"q": 1}, {"facts": ["x"]}, confidence=0.9, drafted_by="claude"))
+    store.add(Expectation("b", {"q": 2}, {"facts": ["y"]}, confidence=0.5, drafted_by="spec:claude"))
+    store.add(Expectation("c", {"q": 3}, {"facts": ["z"]}, drafted_by="claude"))
+    store.add(Expectation("d", {"q": 4}, {"facts": ["w"]}, drafted_by="claude"))  # still a draft
+    store.review("a", "confirm", by="sonny")
+    store.review("b", "confirm", by="sonny", expected={"facts": ["y", "more"]})
+    store.review("c", "reject", by="sonny", note="wrong")
+    rows = {r["id"]: r for r in corrections(store)}
+    assert set(rows) == {"a", "b", "c"}
+    assert rows["a"]["decision"] == "confirmed" and rows["a"]["final"] == {"facts": ["x"]}
+    assert (
+        rows["b"]["decision"] == "edited"
+        and rows["b"]["draft"] == {"facts": ["y"]}
+        and rows["b"]["source"] == "spec"
+    )
+    assert rows["c"]["decision"] == "rejected" and rows["c"]["final"] is None and rows["c"]["note"] == "wrong"
+    acc = accuracy_by_source(store)
+    assert acc["trace"]["as_is_rate"] == 0.5 and acc["trace"]["confident_as_is_rate"] == 1.0
+    assert acc["spec"]["edited"] == 1

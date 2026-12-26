@@ -9,6 +9,7 @@
                                     (agent runs + deterministic checks only; exit 1 on new failures)
   proofloop tests draft  [--traces T] --llm SPEC [--failed] [-n N]   (draft expected outcomes from traces)
   proofloop tests list | stats         (drafted / confirmed ground truth and what it cost)
+  proofloop tests corrections [--out F] (reviewer decisions as drafter training data)
   proofloop review   [--port P]        (local page: confirm tests, label outputs, dashboard)
   proofloop init                       (write a proofloop.toml)
   proofloop comment  GATE.md           (post / update the gate's pull-request comment in CI)
@@ -376,6 +377,29 @@ def cmd_tests_list(a) -> int:
     return 0
 
 
+def cmd_tests_corrections(a) -> int:
+    """Reviewer decisions as drafter training pairs (JSONL), and acceptance rates per draft source."""
+    from proofloop.groundtruth import ExpectationStore, accuracy_by_source, corrections
+
+    st = _settings(a)
+    store = ExpectationStore(_path(a.tests, st.tests, "tests file"))
+    rows = corrections(store)
+    if a.out:
+        Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.out).write_text("".join(json.dumps(r, default=str) + "\n" for r in rows))
+        print(f"wrote {len(rows)} reviewed drafts to {a.out}")
+    for src, r in sorted(accuracy_by_source(store).items()):
+        conf = (
+            f"; {r['confident_as_is_rate']:.0%} of {r['confident']} confident ones" if r["confident"] else ""
+        )
+        print(
+            f"{src:9} {r['reviewed']:4} reviewed: {r['as_is_rate']:.0%} accepted as is, {r['edited']} edited, {r['rejected']} rejected{conf}"
+        )
+    if not rows:
+        print("no reviewed drafts yet: confirm or reject some in `proofloop review`")
+    return 0
+
+
 def cmd_tests_stats(a) -> int:
     from proofloop.groundtruth import ExpectationStore, review_stats
 
@@ -578,6 +602,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tests")
     p.add_argument("--status", choices=["draft", "confirmed", "rejected"])
     p.set_defaults(fn=cmd_tests_list)
+    p = tsub.add_parser(
+        "corrections", help="reviewer decisions as drafter training data, and acceptance rates"
+    )
+    p.add_argument("--tests")
+    p.add_argument("--out", help="write the pairs as JSONL here")
+    p.set_defaults(fn=cmd_tests_corrections)
     p = tsub.add_parser("stats", help="how much ground truth exists and what it cost to review")
     p.add_argument("--tests")
     p.set_defaults(fn=cmd_tests_stats)

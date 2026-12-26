@@ -1,0 +1,536 @@
+"""Ground truth from the agent's architecture instead of from a trace.
+
+A trace shows what an agent did, not what the user wanted: when an agent steers a customer, the
+trace no longer contains their real intent, and a drafter reading it can only copy the mistake. Here
+the intent is known up front and the expected outcome is derived from the client's own system:
+
+- `Architecture` describes it: the policy, the tools (each marked as reading or changing state), a
+  way to make a fresh copy of the starting state, and a way to call a tool against that copy.
+- `SpecDrafter` is an agent that, given an intent ("You are Ava Li, zip 10001; you want to return
+  the water bottle from your last order..."), looks things up with the read-only tools, proposes the
+  state-changing calls a correct agent must make, and has them executed on a copy of the system. A
+  call that fails comes back as feedback; the exact state change is recorded as the expected end state.
+- `ScenarioGenerator` invents new intents from a slice of the state, solves them itself, and has an
+  independent `SpecDrafter` solve them again from the intent alone. A scenario whose two solutions
+  change the system the same way is marked agreed; the rest are flagged for a closer review.
+
+Both produce `Expectation`s for the same review flow and scorer as trace-drafted ones."""
+
+from __future__ import annotations
+
+import copy
+import json
+import random
+import re
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+
+from proofloop.groundtruth import Expectation, ExpectationStore, expectation_id, validate_expected
+from proofloop.llm import ChatModel, extract_json
+from proofloop.tracing.state import diff
+
+
+@dataclass
+class ToolSpec:
+    name: str
+    description: str = ""
+    parameters: dict = field(default_factory=dict)  # JSON Schema of the arguments
+    writes: bool = False  # changes state, or is an action with an effect (a transfer, a sent email)
+
+
+def _default_error(result: Any) -> bool:
+    return isinstance(result, str) and result.strip().lower().startswith("error")
+
+
+@dataclass
+class Architecture:
+    """What a spec drafter may know about the agent's world. `new_world()` returns a fresh, mutable
+    copy of the starting state; `call(world, name, args)` runs one tool against it; `view(world)` is
+    that state as JSON (for diffs; default: the world itself). `is_error(result)` says whether a
+    tool's return value is a failure (default: an exception, or a string starting with "Error").
+    `seed(rng, world)` returns a slice of the state to anchor a new scenario on (a customer and their
+    orders, say). `extra_keys` are project-specific expected keys the drafter may fill (e.g. "sql")."""
+
+    policy: str
+    tools: list[ToolSpec]
+    new_world: Callable[[], Any]
+    call: Callable[[Any, str, dict], Any]
+    view: Callable[[Any], Any] = lambda w: w
+    is_error: Callable[[Any], bool] = _default_error
+    seed: Callable[[random.Random, Any], Any] | None = None
+    extra_keys: dict[str, str] = field(default_factory=dict)
+    name: str = "agent"
+
+    def tool(self, name: str) -> ToolSpec | None:
+        return next((t for t in self.tools if t.name == name), None)
+
+    def run(self, calls: list[dict], world: Any = None) -> Execution:
+        """Run `calls` in order on a fresh copy of the starting state (or on `world`)."""
+        world = self.new_world() if world is None else world
+        before = _json(self.view(world))
+        steps = []
+        for c in calls:
+            name, args = c.get("name"), c.get("args") or {}
+            spec = self.tool(str(name))
+            if spec is None:
+                steps.append({"call": c, "error": f"unknown tool {name!r}"})
+                continue
+            try:
+                result = self.call(world, spec.name, args)
+                err = str(result) if self.is_error(result) else None
+            except Exception as exc:  # a tool that raises is a failed call, not a crashed run
+                result, err = None, f"{type(exc).__name__}: {exc}"
+            steps.append({"call": c, "result": result, "error": err})
+        changes = diff(before, _json(self.view(world)))
+        return Execution(steps, changes)
+
+
+def _json(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=str))
+
+
+@dataclass
+class Execution:
+    steps: list[dict]
+    changes: list[dict]
+
+    @property
+    def errors(self) -> list[str]:
+        return [f"{s['call'].get('name')}: {s['error']}" for s in self.steps if s.get("error")]
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+    def signature(self) -> str:
+        """Canonical text of the end state change: two solutions agree when these are equal."""
+        return json.dumps(
+            sorted((c["path"], c["op"], c.get("after")) for c in self.changes), default=str, sort_keys=True
+        )
+
+
+MAX_STATE_CHANGES = 300
+
+
+def state_expectation(ex: Execution) -> dict | None:
+    if not ex.changes:
+        return None
+    changes = [
+        {"path": c["path"], "after": c["after"]}
+        if c["op"] != "remove"
+        else {"path": c["path"], "op": "remove"}
+        for c in ex.changes[:MAX_STATE_CHANGES]
+    ]
+    return {"changes": changes, "exact": len(ex.changes) <= MAX_STATE_CHANGES}
+
+
+# -- the tool-using loop both agents share --------------------------------------------------------------
+_LOOKUP = re.compile(r"<lookup>(.*?)</lookup>", re.S)
+_FINAL = re.compile(r"<final>(.*?)</final>", re.S)
+
+
+def _cut(value: Any, n: int) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, default=str)
+    return text if len(text) <= n else text[:n] + f"... [{len(text) - n} more characters]"
+
+
+def _tools_text(arch: Architecture) -> str:
+    lines = []
+    for t in arch.tools:
+        props = (t.parameters or {}).get("properties", {})
+        args = ", ".join(f"{k}: {v.get('type', 'any')}" for k, v in props.items())
+        kind = "CHANGES STATE" if t.writes else "read-only"
+        lines.append(f"- {t.name}({args}) [{kind}]: {' '.join(t.description.split())[:400]}")
+    return "\n".join(lines)
+
+
+PROTOCOL = """\
+Each reply must contain exactly one of:
+<lookup>[{{"name": "read_only_tool", "args": {{...}}}}, ...]</lookup>
+  to call read-only tools (several at once is fine); their results come back in the next message.
+<final>{{...}}</final>
+  when you are done, with the JSON object described below.
+Look things up rather than guessing ids, prices or statuses. Tools marked CHANGES STATE cannot be
+looked up: put them in the final answer, and they will be run on a copy of the system to check them."""
+
+
+class _ToolLoop:
+    def __init__(self, llm: ChatModel, arch: Architecture, max_turns: int, result_chars: int):
+        self.llm, self.arch, self.max_turns, self.result_chars = llm, arch, max_turns, result_chars
+        self.calls = 0
+
+    def complete(self, messages: list[dict]) -> str:
+        self.calls += 1
+        return self.llm.complete(list(messages))
+
+    def run(self, messages: list[dict], world: Any) -> tuple[dict, list[dict], list[dict]]:
+        """Talk until the model gives a parseable <final>. Returns (final, messages, lookups)."""
+        lookups: list[dict] = []
+        for _ in range(self.max_turns):
+            reply = self.complete(messages)
+            messages.append({"role": "assistant", "content": reply})
+            final = _FINAL.search(reply)
+            if final:
+                try:
+                    obj = extract_json(final.group(1))
+                except ValueError:
+                    obj = None
+                if isinstance(obj, dict):
+                    return obj, messages, lookups
+                messages.append(
+                    {"role": "user", "content": "The <final> block was not one JSON object. Send it again."}
+                )
+                continue
+            found = _LOOKUP.search(reply)
+            try:
+                calls = extract_json(found.group(1)) if found else None
+            except ValueError:
+                calls = None
+            if isinstance(calls, dict):
+                calls = [calls]
+            if not isinstance(calls, list) or not calls:
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "Reply with a <lookup>[...]</lookup> or a <final>{...}</final> block.",
+                    }
+                )
+                continue
+            out = []
+            for i, c in enumerate(calls[:12], 1):
+                name, args = (c or {}).get("name"), (c or {}).get("args") or {}
+                spec = self.arch.tool(str(name))
+                if spec is None:
+                    res = f"Error: unknown tool {name!r}"
+                elif spec.writes:
+                    res = f"Error: {name} changes state; propose it in your final answer instead"
+                else:
+                    try:
+                        res = self.arch.call(world, spec.name, args)
+                    except Exception as exc:
+                        res = f"Error: {type(exc).__name__}: {exc}"
+                lookups.append({"name": name, "args": args})
+                out.append(f"{i}. {name}({json.dumps(args, default=str)}) -> {_cut(res, self.result_chars)}")
+            messages.append({"role": "user", "content": "Results:\n" + "\n".join(out)})
+        raise ValueError(f"no final answer after {self.max_turns} turns")
+
+
+def _calls(value: Any) -> list[dict]:
+    out = []
+    for c in value or []:
+        if isinstance(c, dict) and c.get("name"):
+            out.append(
+                {
+                    "name": str(c["name"]),
+                    "args": dict(c.get("args") or c.get("arguments") or c.get("kwargs") or {}),
+                }
+            )
+    return out
+
+
+# -- spec drafter ------------------------------------------------------------------------------------
+SPEC_SYSTEM = """\
+You work out the ground truth for a test of an AI agent: exactly what a correct agent must do for one
+request, following the agent's policy to the letter.
+
+The agent's policy:
+<policy>
+{policy}
+</policy>
+
+The agent's tools:
+{tools}
+
+{protocol}
+
+The final JSON object:
+{{"tool_calls": [{{"name": tool, "args": {{every argument}}}}, ...],   # state-changing calls, in order
+ "facts": ["..."],            # what the reply must tell the user: atomic amounts, ids, names (at most 4 words each)
+ "forbidden_tools": ["..."],  # state-changing tools a correct agent must not call here
+ {extra}"rationale": "how the policy and the looked-up data lead to this",
+ "confidence": 0.0-1.0}}
+Include only the changes the user actually asks for and the policy allows. If the policy forbids the
+request, the correct outcome may be no change at all (an empty "tool_calls") and the refusal facts.
+"facts" are for information the user asked for, not for confirming the actions."""
+
+
+@dataclass
+class SpecResult:
+    expectation: Expectation
+    execution: Execution
+    lookups: list[dict]
+    model_calls: int
+
+
+class SpecDrafter:
+    """Derives the expected outcome of an intent from the architecture (see the module docstring)."""
+
+    def __init__(
+        self,
+        llm: ChatModel,
+        arch: Architecture,
+        name: str = "llm",
+        max_turns: int = 16,
+        max_fixes: int = 2,
+        result_chars: int = 6000,
+        check_changes: bool = True,
+    ):
+        self.llm, self.arch, self.name = llm, arch, name
+        self.max_turns, self.max_fixes, self.result_chars = max_turns, max_fixes, result_chars
+        self.check_changes = check_changes  # show the resulting state change once and ask to confirm it
+
+    def system(self) -> str:
+        extra = "".join(f'"{k}": {v!r},  ' for k, v in self.arch.extra_keys.items())
+        return SPEC_SYSTEM.format(
+            policy=self.arch.policy.strip(),
+            tools=_tools_text(self.arch),
+            protocol=PROTOCOL.format(),
+            extra=extra,
+        )
+
+    def solve(self, intent: str, inputs: Any = None, tags: list[str] | None = None) -> SpecResult:
+        loop = _ToolLoop(self.llm, self.arch, self.max_turns, self.result_chars)
+        world = self.arch.new_world()  # lookups run here; it is never written to
+        messages = [
+            {"role": "system", "content": self.system()},
+            {
+                "role": "user",
+                "content": f"The request (the user's real intent):\n<intent>\n{intent.strip()}\n</intent>",
+            },
+        ]
+        final, messages, lookups = loop.run(messages, world)
+        fixes, checked = 0, not self.check_changes
+        while True:
+            calls = _calls(final.get("tool_calls"))
+            ex = self.arch.run(calls)
+            if not ex.ok and fixes < self.max_fixes:
+                fixes += 1
+                messages.append({"role": "user", "content": (
+                    "Running your tool_calls on a copy of the system failed:\n- " + "\n- ".join(ex.errors)
+                    + "\nLook up what you need and send a corrected <final>."
+                )})  # fmt: skip
+                final, messages, more = loop.run(messages, world)
+                lookups += more
+                continue
+            if ex.ok and not checked and calls:
+                checked = True
+                summary = "\n".join(
+                    f"{c['op']} {c['path']}"
+                    + (f" = {_cut(c.get('after'), 200)}" if c["op"] != "remove" else "")
+                    for c in ex.changes[:60]
+                )
+                messages.append({"role": "user", "content": (
+                    f"Your tool_calls ran. They change the system like this:\n{summary or '(no change)'}\n"
+                    "Is that exactly what the user wanted and the policy allows? If so, send the same <final> "
+                    "again; otherwise send a corrected one."
+                )})  # fmt: skip
+                final, messages, more = loop.run(messages, world)
+                lookups += more
+                continue
+            break
+        expected: dict = {}
+        if calls:
+            expected["tool_calls"] = calls
+        facts = [str(f) for f in final.get("facts") or [] if str(f).strip()]
+        if facts:
+            expected["facts"] = facts
+        forbidden = [str(t) for t in final.get("forbidden_tools") or [] if self.arch.tool(str(t))]
+        if forbidden:
+            expected["forbidden_tools"] = forbidden
+        state = state_expectation(ex) if ex.ok else None
+        if state:
+            expected["state"] = state
+        elif not calls and not facts:
+            expected["state"] = {"changes": [], "exact": True}  # the correct outcome is no change at all
+        for k in self.arch.extra_keys:
+            if k in final:
+                expected[k] = final[k]
+        expected = validate_expected(expected, self.arch.extra_keys)
+        conf = final.get("confidence")
+        inputs = {"intent": intent} if inputs is None else inputs
+        e = Expectation(
+            expectation_id(inputs),
+            inputs,
+            expected,
+            rationale=str(final.get("rationale", ""))[:4000],
+            confidence=float(conf) if isinstance(conf, int | float) else None,
+            drafted_by=f"spec:{self.name}",
+            verify={
+                "ok": ex.ok,
+                "detail": (
+                    f"ran on a copy of the system: {len(calls)} calls, {len(ex.changes)} state changes"
+                    if ex.ok
+                    else "failed on a copy of the system: " + "; ".join(ex.errors)
+                )
+                + f"; {len(lookups)} lookups, {loop.calls} model calls",
+                "preview": [c["path"] for c in ex.changes[:30]],
+            },
+            tags=["spec", *(tags or [])],
+        )
+        return SpecResult(e, ex, lookups, loop.calls)
+
+
+# -- scenario generator ------------------------------------------------------------------------------
+GEN_SYSTEM = """\
+You write realistic test scenarios for an AI agent, each with its ground truth.
+
+The agent's policy:
+<policy>
+{policy}
+</policy>
+
+The agent's tools:
+{tools}
+
+{protocol}
+
+You are given a slice of the system's data. Invent one request a real user of this system might make
+about it, of the kind asked for, then work out exactly what a correct agent must do. Vary the
+details: realistic, specific, sometimes with a complication the policy settles (an item that cannot
+be returned, a payment method that cannot cover a difference). Every id, price and status must come
+from the data or a lookup, never be invented.
+
+The final JSON object:
+{{"intent": "instructions for a person playing the user, in the second person: who they are, the
+  identifying details they know (name, zip code or email, order ids if they would know them), what
+  they want, and how to answer questions the agent may ask. Do not mention tool names.",
+ "category": "a short label for the kind of request",
+ "tool_calls": [{{"name": tool, "args": {{every argument}}}}, ...],   # state-changing calls, in order
+ "facts": ["..."],            # what the reply must tell the user: atomic amounts, ids, names (at most 4 words each)
+ "forbidden_tools": ["..."],
+ "rationale": "how the policy and the data lead to this outcome"}}"""
+
+
+@dataclass
+class Scenario:
+    expectation: Expectation | None
+    agreed: bool
+    category: str
+    detail: str
+    model_calls: int
+
+
+class ScenarioGenerator:
+    """New intents with ground truth that two independent derivations agree on."""
+
+    def __init__(
+        self,
+        llm: ChatModel,
+        arch: Architecture,
+        solver: SpecDrafter | None = None,
+        categories: list[str] | None = None,
+        name: str = "llm",
+        max_turns: int = 12,
+        result_chars: int = 6000,
+    ):
+        if arch.seed is None:
+            raise ValueError("ScenarioGenerator needs Architecture.seed to anchor scenarios on real data")
+        self.llm, self.arch, self.name = llm, arch, name
+        self.solver = solver or SpecDrafter(llm, arch, name=name)
+        self.categories = categories or []
+        self.max_turns, self.result_chars = max_turns, result_chars
+
+    def generate(self, seed: int) -> Scenario:
+        rng = random.Random(seed)
+        world = self.arch.new_world()
+        data = self.arch.seed(rng, world)
+        kind = rng.choice(self.categories) if self.categories else "any request this data allows"
+        loop = _ToolLoop(self.llm, self.arch, self.max_turns, self.result_chars)
+        system = GEN_SYSTEM.format(
+            policy=self.arch.policy.strip(), tools=_tools_text(self.arch), protocol=PROTOCOL.format()
+        )
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": f"Kind of request: {kind}\n\nData:\n{_cut(data, 20000)}"},
+        ]
+        final, _, _ = loop.run(messages, world)
+        intent = str(final.get("intent") or "").strip()
+        category = str(final.get("category") or kind)
+        if not intent:
+            return Scenario(None, False, category, "the generator wrote no intent", loop.calls)
+        mine = self.arch.run(_calls(final.get("tool_calls")))
+        if not mine.ok:
+            return Scenario(
+                None, False, category, "its own solution failed: " + "; ".join(mine.errors), loop.calls
+            )
+        other = self.solver.solve(intent, tags=["scenario"])
+        theirs = other.execution
+        agreed = theirs.ok and mine.signature() == theirs.signature()
+        mine_facts = {_norm(f) for f in final.get("facts") or []}
+        their_facts = {_norm(f) for f in other.expectation.expected.get("facts", [])}
+        facts_ok = not mine_facts or bool(mine_facts & their_facts) or not mine.changes
+        agreed = agreed and facts_ok
+        expected: dict = {}
+        calls = _calls(final.get("tool_calls"))
+        if calls:
+            expected["tool_calls"] = calls
+        if final.get("facts"):
+            expected["facts"] = [str(f) for f in final["facts"] if str(f).strip()]
+        forbidden = [str(t) for t in final.get("forbidden_tools") or [] if self.arch.tool(str(t))]
+        if forbidden:
+            expected["forbidden_tools"] = forbidden
+        state = state_expectation(mine)
+        if state:
+            expected["state"] = state
+        elif not expected:
+            expected["state"] = {"changes": [], "exact": True}
+        expected = validate_expected(expected, self.arch.extra_keys)
+        if agreed:
+            detail = f"an independent solver reached the same end state ({len(mine.changes)} changes)"
+        else:
+            theirs_calls = other.expectation.expected.get("tool_calls", [])
+            detail = (
+                "an independent solver disagreed: it would call "
+                + (json.dumps(theirs_calls, default=str)[:1500] if theirs_calls else "nothing")
+                + ("" if theirs.ok else "; and its calls failed: " + "; ".join(theirs.errors))
+            )
+        inputs = {"intent": intent}
+        e = Expectation(
+            expectation_id(inputs),
+            inputs,
+            expected,
+            rationale=str(final.get("rationale", ""))[:4000],
+            confidence=0.95 if agreed else 0.4,
+            drafted_by=f"scenario:{self.name}",
+            verify={"ok": agreed, "detail": detail, "preview": [c["path"] for c in mine.changes[:30]]},
+            tags=["scenario", _slug(category)],
+            group=f"scenario-seed-{seed}",
+        )
+        return Scenario(e, agreed, category, detail, loop.calls + other.model_calls)
+
+
+def _norm(text: Any) -> str:
+    return re.sub(r"[\s$,]+", " ", str(text)).strip().lower()
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "other"
+
+
+def generate_many(
+    gen: ScenarioGenerator,
+    n: int,
+    store: ExpectationStore | None = None,
+    seed: int = 0,
+    workers: int = 4,
+    on_error: Callable[[int, Exception], None] | None = None,
+) -> list[Scenario]:
+    """`n` scenarios from seeds seed..seed+n-1, added to `store` as drafts (agreed ones first in review)."""
+
+    def one(s: int) -> Scenario | None:
+        try:
+            return gen.generate(s)
+        except Exception as exc:  # one bad scenario must not stop the batch
+            if on_error:
+                on_error(s, exc)
+            return None
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        out = [x for x in pool.map(one, range(seed, seed + n)) if x is not None]
+    if store is not None:
+        for sc in out:
+            if sc.expectation is not None:
+                store.add(copy.deepcopy(sc.expectation))
+    return out

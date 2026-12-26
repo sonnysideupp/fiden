@@ -203,6 +203,64 @@ def review_stats(store: ExpectationStore) -> dict:
     }
 
 
+def _source(e: Expectation) -> str:
+    return e.drafted_by.split(":", 1)[0] if e.drafted_by.split(":", 1)[0] in ("spec", "scenario") else "trace"
+
+
+def corrections(store: ExpectationStore) -> list[dict]:
+    """Every reviewed draft as a training pair for the drafter: what it proposed, what a person
+    decided (confirmed as is, edited, rejected) and the final expectation. The input a drafter saw is
+    referenced (the source trace, or the intent for spec and scenario drafts), not copied."""
+    first: dict[str, Expectation] = {}
+    for v in store.versions():
+        first.setdefault(v.id, v)
+    out = []
+    for e in store.load().values():
+        if e.status == "draft":
+            continue
+        d = first[e.id]
+        decision = "rejected" if e.status == "rejected" else "edited" if e.edited else "confirmed"
+        out.append(
+            {
+                "id": e.id,
+                "source": _source(d),
+                "drafted_by": d.drafted_by,
+                "inputs": e.inputs,
+                "source_trace": e.source_trace,
+                "draft": d.expected,
+                "draft_rationale": d.rationale,
+                "draft_confidence": d.confidence,
+                "decision": decision,
+                "final": e.expected if decision != "rejected" else None,
+                "note": e.note,
+                "reviewed_by": e.reviewed_by,
+                "review_s": e.review_s,
+                "tags": e.tags,
+            }
+        )
+    return sorted(out, key=lambda r: r["id"])
+
+
+def accuracy_by_source(store: ExpectationStore) -> dict[str, dict]:
+    """How often people accepted each kind of draft unchanged: the drafter's accuracy as measured by
+    review, per source (trace, spec, scenario) and confidence band."""
+    out: dict[str, dict] = {}
+    for r in corrections(store):
+        row = out.setdefault(
+            r["source"],
+            {"reviewed": 0, "confirmed": 0, "edited": 0, "rejected": 0, "confident": 0, "confident_ok": 0},
+        )
+        row["reviewed"] += 1
+        row[r["decision"]] += 1
+        if (r["draft_confidence"] or 0) >= 0.85:
+            row["confident"] += 1
+            row["confident_ok"] += r["decision"] == "confirmed"
+    for row in out.values():
+        row["as_is_rate"] = row["confirmed"] / row["reviewed"]
+        row["confident_as_is_rate"] = row["confident_ok"] / row["confident"] if row["confident"] else None
+    return out
+
+
 # -- drafting ----------------------------------------------------------------------------------------
 def redact(value: Any, keys: tuple[str, ...] | list[str] = ()) -> Any:
     """`value` without the top-level `keys` (a grader's answer key carried in the agent's output)."""
