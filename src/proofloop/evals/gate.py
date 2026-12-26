@@ -84,14 +84,28 @@ class GateResult:
     primary: PairedResult
     guards: dict[str, PairedResult] = field(default_factory=dict)
     checks: list[Check] = field(default_factory=list)
+    inconclusive: bool = False  # some test cases were not scored: no verdict either way
+
+    @property
+    def verdict(self) -> str:
+        return "ACCEPTED" if self.accepted else ("INCONCLUSIVE" if self.inconclusive else "REJECTED")
 
     def to_dict(self) -> dict:
         return {
             "accepted": self.accepted,
+            "verdict": self.verdict,
             "primary": self.primary.to_dict(),
             "guards": {k: v.to_dict() for k, v in self.guards.items()},
             "checks": [c.__dict__ for c in self.checks],
         }
+
+
+def _unscored_reason(*runs: RunResult) -> str:
+    for run in runs:
+        for t in run.traces:
+            if t.outcome.get("unavailable") or t.outcome.get("scorer_error"):
+                return f"; first reason: {t.outcome.get('detail', '')[:200]}"
+    return ""
 
 
 def _groups(cases: list[Case]) -> dict[str, str]:
@@ -115,6 +129,20 @@ def gate(
     test_uses: int | None = None,
 ) -> GateResult:
     policy = policy or GatePolicy()
+    ids = {c.id for c in cases}
+    missing = {
+        side: sorted(ids - set(run.scores()))
+        for side, run in (("baseline", baseline), ("candidate", candidate))
+        if ids - set(run.scores())
+    }
+    complete = Check(
+        "all test cases scored",
+        not missing,
+        "every test case ran and was scored on both sides"
+        if not missing
+        else "; ".join(f"{side}: {len(v)} unscored (e.g. {v[0]})" for side, v in missing.items())
+        + _unscored_reason(baseline, candidate),
+    )
     primary = paired_compare(
         baseline.scores(), candidate.scores(), _groups(cases), confidence=policy.confidence
     )
@@ -169,4 +197,7 @@ def gate(
                 + ("" if test_uses <= policy.max_test_uses else "; add new test cases before trusting it"),
             )
         )
-    return GateResult(all(c.passed for c in checks), primary, guard_results, checks)
+    checks.insert(0, complete)
+    return GateResult(
+        all(c.passed for c in checks), primary, guard_results, checks, inconclusive=not complete.passed
+    )

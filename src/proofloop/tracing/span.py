@@ -7,6 +7,7 @@ recorded values fed back in."""
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -81,15 +82,23 @@ class Trace:
         return sum(s.replay == "live" for s in self.spans)
 
     def to_dict(self) -> dict:
+        """Long strings are stored once per trace and referenced from each span: an agent's model calls
+        each carry the whole conversation so far, so storing every copy grows with the square of the
+        conversation's length. (The references still do, at about 25 bytes each.)"""
         d = dataclasses.asdict(self)
-        d["spans"] = [s.to_dict() for s in self.spans]
+        blobs: dict[str, str] = {}
+        d["spans"] = [_intern(s.to_dict(), blobs) for s in self.spans]
+        if blobs:
+            d["blobs"] = blobs
         return d
 
     @classmethod
     def from_dict(cls, d: dict) -> Trace:
         names = {f.name for f in dataclasses.fields(cls)}
         kwargs = {k: v for k, v in d.items() if k in names and k != "spans"}
-        return cls(spans=[Span.from_dict(s) for s in d.get("spans", [])], **kwargs)
+        blobs = d.get("blobs") or {}
+        spans = [Span.from_dict(_expand(s, blobs) if blobs else s) for s in d.get("spans", [])]
+        return cls(spans=spans, **kwargs)
 
     def summary(self, max_chars: int = 3000) -> str:
         """A compact, readable account of the run for humans and LLM proposers."""
@@ -111,6 +120,32 @@ class Trace:
             lines.append(f"{'  ' * depth}- {s.kind}:{s.name} -> {out}")
         text = "\n".join(lines)
         return text if len(text) <= max_chars else text[:max_chars] + "\n... [trace cut]"
+
+
+_BLOB_MIN = 512
+_BLOB_KEY = "$blob"  # codec keys never start with "$"
+
+
+def _intern(value: Any, blobs: dict[str, str]) -> Any:
+    if isinstance(value, str) and len(value) >= _BLOB_MIN:
+        h = hashlib.sha256(value.encode()).hexdigest()[:12]
+        blobs[h] = value
+        return {_BLOB_KEY: h}
+    if isinstance(value, dict):
+        return {k: _intern(v, blobs) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_intern(v, blobs) for v in value]
+    return value
+
+
+def _expand(value: Any, blobs: dict[str, str]) -> Any:
+    if isinstance(value, dict):
+        if len(value) == 1 and _BLOB_KEY in value:
+            return blobs[value[_BLOB_KEY]]
+        return {k: _expand(v, blobs) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_expand(v, blobs) for v in value]
+    return value
 
 
 def _depth(trace: Trace, span: Span) -> int:

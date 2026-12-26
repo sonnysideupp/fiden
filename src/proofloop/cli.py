@@ -3,7 +3,7 @@
   proofloop eval      PROJECT [--config c.json] [--split all|train|val|test] [--traces out.jsonl]
   proofloop splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
   proofloop optimize  PROJECT [--rounds N] [--proposers sweep,reflect] [--llm SPEC] [--out DIR]
-  proofloop gate      PROJECT --candidate c.json [--out DIR]     (exit 1 when rejected: use in CI)
+  proofloop gate      PROJECT --candidate c.json [--out DIR]     (exit 1 when rejected, 2 when inconclusive)
   proofloop checks synth PROJECT --traces T.jsonl --llm SPEC [--checks F] [--brief TEXT]
   proofloop checks ci    PROJECT [--checks F] [--split S] [--limit N] [--update | --accept]
                                     (agent runs + deterministic checks only; exit 1 on new failures)
@@ -112,11 +112,11 @@ def cmd_gate(a) -> int:
     result = gate(base_run, cand_run, test, guards=guards, test_uses=uses)
     for c in result.checks:
         print(f"{'PASS' if c.passed else 'FAIL'}  {c.name}: {c.detail}")
-    print("ACCEPTED" if result.accepted else "REJECTED")
+    print(result.verdict)
     if a.out:
         Path(a.out).mkdir(parents=True, exist_ok=True)
         (Path(a.out) / "gate.json").write_text(json.dumps(result.to_dict(), indent=2))
-    return 0 if result.accepted else 1
+    return 0 if result.accepted else (2 if result.inconclusive else 1)  # 2: no verdict, re-run
 
 
 def cmd_splits(a) -> int:

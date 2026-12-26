@@ -410,7 +410,7 @@ class Optimizer:
                 guard_runs[g.name] = (gb, gc)
             uses = GateLedger(p.workdir).record(fp, best_cfg)
             gate_result = gate(base_test, best_test, test, self.policy, guards, fp, p.scorer, uses)
-            verdict = "ACCEPTED" if gate_result.accepted else "REJECTED"
+            verdict = gate_result.verdict
             state.log(f"test gate: {verdict} ({base_test.mean:.1%} -> {best_test.mean:.1%})")
         else:
             state.log("no candidate beat the base config on validation")

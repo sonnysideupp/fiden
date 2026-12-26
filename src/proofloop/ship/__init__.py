@@ -92,7 +92,9 @@ def render_report(r: OptimizationReport) -> str:
     if not r.improved or r.gate is None:
         out += ["No candidate beat the current config on the validation cases, so nothing is proposed.", ""]
     else:
-        verdict = "✅ **Accepted**" if r.gate.accepted else "❌ **Rejected**"
+        verdict = {"ACCEPTED": "✅ **Accepted**", "REJECTED": "❌ **Rejected**"}.get(
+            r.gate.verdict, "⚠️ **Inconclusive** (no verdict: some test cases were not scored)"
+        )
         g = r.gate.primary
         out += [
             f"{verdict}: test score {g.baseline:.1%} → {g.candidate:.1%} averaged over {g.n} case groups "

@@ -15,6 +15,8 @@ import urllib.request
 from collections.abc import Callable, Iterable
 from typing import Protocol
 
+from proofloop.errors import Unavailable
+
 
 class ChatModel(Protocol):
     def complete(self, messages: list[dict]) -> str: ...
@@ -102,7 +104,7 @@ class ClaudeCodeChat:
 
         with self._lock:
             if self.calls >= self.max_calls:
-                raise RuntimeError(f"ClaudeCodeChat: max_calls={self.max_calls} reached")
+                raise Unavailable(f"ClaudeCodeChat: max_calls={self.max_calls} reached")
             self.calls += 1
         system, prompt = self._prompt(messages)
         cmd = [
@@ -133,7 +135,7 @@ class ClaudeCodeChat:
                 return out.get("result") or ""
             msg = str(out.get("result", ""))
             if "limit" in msg.lower() and "reset" in msg.lower():
-                raise RuntimeError(f"Claude plan usage limit reached: {msg[:300]}")
+                raise Unavailable(f"Claude plan usage limit reached: {msg[:300]}")
             if attempt < 3:
                 time.sleep(2 ** (attempt + 1))
         raise RuntimeError(f"claude -p failed: {msg[:500]}")

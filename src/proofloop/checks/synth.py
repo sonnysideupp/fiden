@@ -44,7 +44,7 @@ def examples_from_traces(traces: list[Trace], cases: list[Case] | None = None) -
     by_id = {c.id: c for c in cases or []}
     out = []
     for t in traces:
-        if t.error or t.outcome.get("scorer_error") or t.outcome.get("passed") is None:
+        if t.error or t.outcome.get("passed") is None:  # crashed, unscored or not run
             continue
         case = by_id.get(t.case_id) or Case(
             t.case_id or t.trace_id, {}, tags=list(t.meta.get("case_tags", []))

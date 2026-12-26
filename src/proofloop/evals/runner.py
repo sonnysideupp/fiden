@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+from proofloop.errors import unavailable_cause
 from proofloop.evals.cases import Case
 from proofloop.evals.scoring import Score, Scorer, as_score
 from proofloop.tracing.codec import encode
@@ -43,7 +44,12 @@ class RunResult:
 
     @property
     def scored(self) -> list[Trace]:
-        return [t for t in self.traces if not t.outcome.get("scorer_error")]
+        return [t for t in self.traces if not (t.outcome.get("scorer_error") or t.outcome.get("unavailable"))]
+
+    @property
+    def unavailable(self) -> int:
+        """Runs that could not happen (model budget or quota exhausted, provider down)."""
+        return sum(bool(t.outcome.get("unavailable")) for t in self.traces)
 
     @property
     def unscored(self) -> int:
@@ -90,6 +96,16 @@ def run_case(
             set_output(t, output)
         except Exception as exc:  # a crash is a failed case, not a failed evaluation
             crashed = f"{type(exc).__name__}: {exc}"
+            if (cause := unavailable_cause(exc)) is not None:
+                t.error = crashed
+                t.outcome = {  # could not be run (budget, quota, outage): not the agent's failure
+                    "score": None,
+                    "passed": None,
+                    "detail": f"not run: {cause}"[:500],
+                    "expected": case.expected,
+                    "unavailable": True,
+                }
+                return t
     t.error = crashed
     if crashed:
         score = Score(0.0, False, f"crashed: {crashed}")
