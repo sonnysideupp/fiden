@@ -24,7 +24,7 @@ from pathlib import Path
 from proofloop.cluster import cluster_failures
 from proofloop.evals.gate import GateLedger, fingerprint, gate
 from proofloop.evals.stats import wilson
-from proofloop.llm import AnthropicChat, ChatModel, OpenAICompatChat
+from proofloop.llm import AnthropicChat, ChatModel, ClaudeCodeChat, OpenAICompatChat
 from proofloop.optimize.engine import Optimizer
 from proofloop.optimize.proposers import ReflectiveProposer, SweepProposer
 from proofloop.project import load_project
@@ -38,10 +38,14 @@ def make_llm(spec: str | None) -> ChatModel | None:
     provider, _, rest = spec.partition(":")
     if provider == "anthropic":
         return AnthropicChat(rest or "claude-sonnet-5-5")
+    if provider == "claude-code":  # the local Claude Code CLI, billed to the signed-in plan
+        return ClaudeCodeChat(rest or "haiku")
     if provider == "openai":
         model, _, url = rest.partition("@")
         return OpenAICompatChat(model, url or "https://api.openai.com/v1")
-    raise SystemExit(f"unknown LLM provider {provider!r} (use anthropic:<model> or openai:<model>[@url])")
+    raise SystemExit(
+        f"unknown LLM provider {provider!r} (use anthropic:<model>, claude-code:<model> or openai:<model>[@url])"
+    )
 
 
 def _cases(project, which: str):

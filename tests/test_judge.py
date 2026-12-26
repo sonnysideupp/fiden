@@ -124,3 +124,40 @@ def test_label_then_calibrate_from_the_cli(tmp_path, capsys):
     assert len(LabelStore(A.labels).load()) == 6
     assert main(["judge", "calibrate", "--traces", A.traces, "--labels", A.labels]) == 0
     assert "false pass 100.0%" in capsys.readouterr().out
+
+
+def test_claude_code_backend_drops_the_api_key_and_caps_calls(tmp_path, monkeypatch):
+    import json as _json
+    import stat
+
+    from proofloop.llm import ClaudeCodeChat
+
+    fake = tmp_path / "claude"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "prompt = sys.stdin.read()\n"
+        "sp = sys.argv[sys.argv.index('--system-prompt') + 1]\n"
+        "print(json.dumps({'is_error': False, 'total_cost_usd': 0.001,\n"
+        "  'result': json.dumps({'key': 'ANTHROPIC_API_KEY' in os.environ, 'system': sp, 'prompt': prompt})}))\n"
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    chat = ClaudeCodeChat("haiku", max_calls=2, binary=str(fake))
+    seen = _json.loads(chat.complete([{"role": "system", "content": "S"}, {"role": "user", "content": "hi"}]))
+    assert seen == {"key": False, "system": "S", "prompt": "hi"}
+    multi = _json.loads(
+        chat.complete(
+            [
+                {"role": "user", "content": "a"},
+                {"role": "assistant", "content": "b"},
+                {"role": "user", "content": "c"},
+            ]
+        )
+    )
+    assert "<assistant>\nb\n</assistant>" in multi["prompt"]
+    try:
+        chat.complete([{"role": "user", "content": "x"}])
+        raise AssertionError("budget not enforced")
+    except RuntimeError as exc:
+        assert "max_calls" in str(exc)
