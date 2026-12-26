@@ -14,12 +14,17 @@ from proofloop.tracing.recorder import (
     set_output,
     tool,
     trace,
+    track_state,
 )
 from proofloop.tracing.span import Span, Trace
+from proofloop.tracing.state import DictState, SnapshotStore, SQLiteState
 from proofloop.tracing.store import TraceStore
 
 __all__ = [
     "Cassette",
+    "DictState",
+    "SQLiteState",
+    "SnapshotStore",
     "ReplayMiss",
     "ReplayedError",
     "Span",
@@ -39,4 +44,5 @@ __all__ = [
     "set_output",
     "tool",
     "trace",
+    "track_state",
 ]

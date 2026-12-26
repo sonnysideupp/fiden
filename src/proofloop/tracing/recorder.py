@@ -22,8 +22,10 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+from proofloop.tracing import state as _state
 from proofloop.tracing.codec import OpaqueValue, decode, encode
 from proofloop.tracing.span import Span, Trace
 from proofloop.tracing.store import TraceStore
@@ -49,20 +51,38 @@ def _key(name: str, encoded_inputs: Any) -> str:
 
 class Cassette:
     """Recorded outputs of replayable calls, matched by component name + exact inputs. Repeated
-    identical calls are answered in the order they were recorded."""
+    identical calls are answered in the order they were recorded. A cassette can also carry the
+    starting state of tracked environments (see `track_state`), restored when the replay starts."""
 
-    def __init__(self, entries: dict[str, deque] | None = None):
+    def __init__(self, entries: dict[str, deque] | None = None, states: dict[str, Any] | None = None):
         self._entries: dict[str, deque] = entries or defaultdict(deque)
+        self.states: dict[str, Any] = dict(states or {})
 
     @classmethod
-    def from_trace(cls, trace: Trace, include: set[str] | None = None) -> Cassette:
+    def from_trace(
+        cls,
+        trace: Trace,
+        include: set[str] | None = None,
+        snapshots: str | Path | _state.SnapshotStore | None = None,
+    ) -> Cassette:
         """Recordings of the trace's replayable calls, plus any component named in `include` (e.g. an
-        upstream LLM call, to hold it fixed while testing a downstream component)."""
+        upstream LLM call, to hold it fixed while testing a downstream component). With `snapshots`,
+        also the starting state of each environment the run tracked."""
         entries: dict[str, deque] = defaultdict(deque)
         for s in trace.spans:
             if s.attrs.get("replayable") or (include and s.name in include):
                 entries[_key(s.name, s.inputs)].append((s.output, s.error))
-        return cls(entries)
+        states: dict[str, Any] = {}
+        store = _snapshot_store(snapshots)
+        for name, info in (trace.meta.get("state") or {}).items():
+            key = (info.get("before") or {}).get("snapshot")
+            if store is not None and key and key in store:
+                states[name] = store.get(key)
+        return cls(entries, states)
+
+    def copy(self) -> Cassette:
+        """An independent copy: each run consumes its own recordings."""
+        return Cassette({k: q.copy() for k, q in self._entries.items()}, self.states)
 
     def take(self, name: str, encoded_inputs: Any):
         q = self._entries.get(_key(name, encoded_inputs))
@@ -79,6 +99,8 @@ class _Session:
     policy: str = "live"  # "live" | "strict"
     replay_names: set[str] | None = None  # also replay these (e.g. an LLM call, to test one component)
     live_names: set[str] = field(default_factory=set)  # never replay these, even if replayable
+    snapshots: _state.SnapshotStore | None = None
+    tracked: list = field(default_factory=list)  # (adapter, starting snapshot, restored?)
 
     def should_replay(self, name: str, replayable: bool) -> bool:
         if self.cassette is None or name in self.live_names:
@@ -89,13 +111,66 @@ class _Session:
 _session: contextvars.ContextVar[_Session | None] = contextvars.ContextVar("proofloop_session", default=None)
 _parent: contextvars.ContextVar[str | None] = contextvars.ContextVar("proofloop_parent", default=None)
 _default_store: TraceStore | None = None
+_default_snapshots: _state.SnapshotStore | None = None
 
 
-def configure(store: str | TraceStore | None = None) -> None:
+def _snapshot_store(value) -> _state.SnapshotStore | None:
+    if value is None or isinstance(value, _state.SnapshotStore):
+        return value
+    return _state.SnapshotStore(value)
+
+
+def configure(
+    store: str | TraceStore | None = None, snapshots: str | Path | _state.SnapshotStore | None = None
+) -> None:
     """Production mode: `agent`-kind calls made outside a trace block start their own trace and are
-    appended to this store."""
-    global _default_store
+    appended to `store`. `snapshots` is where `track_state` keeps starting states (needed to replay
+    runs of agents whose tools change things); without it only their hashes and diffs are recorded."""
+    global _default_store, _default_snapshots
     _default_store = TraceStore(store) if isinstance(store, str) else store
+    _default_snapshots = _snapshot_store(snapshots)
+
+
+def track_state(adapter):
+    """Track the state an agent acts on for the current traced run (see `proofloop.tracing.state`).
+    When replaying a run whose cassette carries this state's starting snapshot, the state is first
+    restored to it. Returns the adapter. Outside a trace it does nothing."""
+    s = _session.get()
+    if s is None:
+        return adapter
+    if any(a.name == adapter.name for a, _, _ in s.tracked):
+        raise ValueError(f"state {adapter.name!r} is already tracked in this run")
+    restored = s.cassette is not None and adapter.name in s.cassette.states
+    if restored:
+        adapter.restore(s.cassette.states[adapter.name])
+    s.tracked.append((adapter, adapter.snapshot(), restored))
+    return adapter
+
+
+def _finish_states(s: _Session) -> None:
+    out = {}
+    for adapter, before, restored in s.tracked:
+        try:
+            after = adapter.snapshot()
+            changes = _state.changes(adapter, before, after)
+            out[adapter.name] = {
+                "before": _ref(before, s.snapshots),
+                "after": _ref(after, s.snapshots),
+                "changes": changes[: _state.MAX_CHANGES],
+                "n_changes": len(changes),
+                "restored": restored,
+            }
+        except Exception as exc:  # a broken adapter must not lose the run's trace
+            out[adapter.name] = {"error": f"{type(exc).__name__}: {exc}", "restored": restored}
+    if out:
+        s.trace.meta["state"] = out
+
+
+def _ref(snapshot: Any, store: _state.SnapshotStore | None) -> dict:
+    if store is None:
+        return {"sha": _state.snapshot_hash(snapshot)}
+    key = store.put(snapshot)
+    return {"sha": key, "snapshot": key}
 
 
 def current_trace() -> Trace | None:
@@ -125,9 +200,17 @@ def trace(
     policy: str = "live",
     replay_names: set[str] | None = None,
     live_names: set[str] | None = None,
+    snapshots: str | Path | _state.SnapshotStore | None = None,
 ) -> Iterator[Trace]:
     t = Trace(new_id(), name, encode(inputs), case_id=case_id, meta=dict(meta or {}), start=time.time())
-    session = _Session(t, cassette, policy, replay_names, set(live_names or ()))
+    session = _Session(
+        t,
+        cassette,
+        policy,
+        replay_names,
+        set(live_names or ()),
+        _snapshot_store(snapshots) or _default_snapshots,
+    )
     tok_s, tok_p = _session.set(session), _parent.set(None)
     try:
         yield t
@@ -137,6 +220,7 @@ def trace(
     finally:
         _session.reset(tok_s)
         _parent.reset(tok_p)
+        _finish_states(session)
         t.end = time.time()
         t.meta["replay"] = {
             "hits": sum(s.replay == "hit" for s in t.spans),

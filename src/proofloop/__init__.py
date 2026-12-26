@@ -5,6 +5,9 @@ from proofloop.optimize import Optimizer, Param, ReflectiveProposer, SearchSpace
 from proofloop.project import Project, Suite
 from proofloop.tracing import (
     Cassette,
+    DictState,
+    SnapshotStore,
+    SQLiteState,
     TraceStore,
     agent,
     component,
@@ -15,6 +18,7 @@ from proofloop.tracing import (
     set_attrs,
     tool,
     trace,
+    track_state,
 )
 
 __version__ = "0.1.0"
@@ -22,6 +26,9 @@ __version__ = "0.1.0"
 __all__ = [
     "Case",
     "Cassette",
+    "DictState",
+    "SQLiteState",
+    "SnapshotStore",
     "GatePolicy",
     "Optimizer",
     "Param",
@@ -45,4 +52,5 @@ __all__ = [
     "split",
     "tool",
     "trace",
+    "track_state",
 ]

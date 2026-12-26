@@ -160,9 +160,7 @@ def evaluate(
         case, k = job
         cas = cassettes(case) if callable(cassettes) else (cassettes or {}).get(case.id)
         if isinstance(cas, Cassette):
-            cas = Cassette(
-                {key: q.copy() for key, q in cas._entries.items()}
-            )  # each run consumes its own copy
+            cas = cas.copy()  # each run consumes its own recordings
         t = run_case(target, case, scorer, config, k, cas, name, replay)
         if store is not None:
             store.save(t)
