@@ -245,3 +245,15 @@ def test_render_trace_keeps_tool_evidence_and_drops_prompts():
     text = render_trace(t)
     assert "SYSTEM PROMPT" not in text and "MODEL writer said: draft reply" in text
     assert 'TOOL get_order({"order_id": "#W1"})' in text and "54.04" in text and "FINAL OUTPUT: final" in text
+
+
+def test_blind_drafting_hides_the_agents_decisions():
+    t = traced()
+    hide = lambda s: s.name == "cancel_order"  # noqa: E731
+    text = render_trace(t, hide=hide)
+    assert "cancel_order" not in text and "TOOL get_order" in text
+    assert "FINAL OUTPUT" not in text and "STATE db" not in text
+    chat = ScriptedChat([json.dumps({"expected": {"facts": ["x"]}})])
+    Drafter(chat, hide=hide).draft(t)
+    prompt = chat.calls[0][0]["content"]
+    assert "hidden from you" in prompt and "cancel_order(" not in prompt

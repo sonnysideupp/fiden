@@ -44,7 +44,7 @@ from proofloop.evals.cases import Case
 from proofloop.evals.scoring import Score, as_score
 from proofloop.llm import ChatModel, extract_json
 from proofloop.tracing.codec import plain
-from proofloop.tracing.span import Trace
+from proofloop.tracing.span import Span, Trace
 from proofloop.tracing.state import pointer_get
 
 KEYS = ("answer", "facts", "tool_calls", "tool_calls_ordered", "forbidden_tools", "state")
@@ -203,10 +203,16 @@ def review_stats(store: ExpectationStore) -> dict:
 
 
 # -- drafting ----------------------------------------------------------------------------------------
-def render_trace(trace: Trace, max_chars: int = 30_000) -> str:
+def render_trace(
+    trace: Trace, max_chars: int = 30_000, model_chars: int = 300, hide: Callable[[Span], bool] | None = None
+) -> str:
     """The trace as evidence for a drafter: the request, every tool call with its arguments and
-    result, short model outputs, and the final reply. Model prompts are left out (long, and they
-    say what the agent was told, not what is true)."""
+    result, model outputs (up to `model_chars` each; raise it when model calls carry the conversation,
+    e.g. a simulated user), and the final reply. Model prompts are left out (long, and they say what
+    the agent was told, not what is true).
+
+    With `hide`, spans for which `hide(span)` is true are left out, and so are the final output and
+    the state diff: a blind draft, which cannot copy the agent's own decisions."""
 
     def cut(value: Any, n: int) -> str:
         text = value if isinstance(value, str) else json.dumps(value, default=str)
@@ -214,23 +220,24 @@ def render_trace(trace: Trace, max_chars: int = 30_000) -> str:
 
     lines = [f"REQUEST: {cut(plain(trace.inputs), 3000)}"]
     for s in trace.spans:
+        if hide is not None and hide(s):
+            continue
         if s.kind in ("tool", "retriever"):
             result = f"ERROR {s.error}" if s.error else cut(plain(s.output), 1500)
             lines.append(f"TOOL {s.name}({cut(plain(s.inputs), 800)}) -> {result}")
         elif s.kind == "llm":
-            lines.append(f"MODEL {s.name} said: {cut(plain(s.output), 300)}")
-    lines.append(
-        "CRASHED: " + trace.error if trace.error else f"FINAL OUTPUT: {cut(plain(trace.output), 8000)}"
-    )
-    for name, info in (trace.meta.get("state") or {}).items():
-        if "changes" in info:
-            lines.append(f"STATE {name} CHANGES MADE BY THE AGENT: {cut(info['changes'], 3000)}")
+            lines.append(f"MODEL {s.name} said: {cut(plain(s.output), model_chars)}")
+    if hide is None:
+        lines.append(
+            "CRASHED: " + trace.error if trace.error else f"FINAL OUTPUT: {cut(plain(trace.output), 8000)}"
+        )
+        for name, info in (trace.meta.get("state") or {}).items():
+            if "changes" in info:
+                lines.append(f"STATE {name} CHANGES MADE BY THE AGENT: {cut(info['changes'], 3000)}")
     text = "\n".join(lines)
-    return (
-        text
-        if len(text) <= max_chars
-        else text[: max_chars // 2] + "\n... [cut] ...\n" + text[-max_chars // 2 :]
-    )
+    if len(text) <= max_chars:
+        return text
+    return text[: max_chars // 2] + "\n... [cut] ...\n" + text[-max_chars // 2 :]
 
 
 DRAFT_PROMPT = """You are writing the ground truth for one test of an AI agent: what a CORRECT run on this \
@@ -240,8 +247,7 @@ The agent's own run is shown as evidence, but it may be wrong: the trace was pic
 failed. Derive the expected outcome from the request and from what the tool results show is true. Do not \
 copy the agent's reply or actions unless the evidence supports them.
 
-{brief}
-
+{brief}{blind}
 Use only these keys (all optional; include the ones this request needs):
 - "answer": the correct final answer, when there is one: a value, or {{"value": v, "match": "exact"|"normalized"|"number", "tol": 0.01}}
 - "facts": short strings the reply must contain (numbers, ids, commitments), copied exactly as they should appear
@@ -278,14 +284,24 @@ class Drafter:
         name: str = "llm",
         inputs_of: Callable[[Trace], Any] | None = None,
         max_chars: int = 30_000,
+        model_chars: int = 300,
+        hide: Callable[[Span], bool] | None = None,
     ):
         self.llm, self.brief, self.extra_keys, self.verify = llm, brief, dict(extra_keys or {}), verify
-        self.name, self.inputs_of, self.max_chars = name, inputs_of, max_chars
+        self.name, self.inputs_of, self.max_chars, self.model_chars = name, inputs_of, max_chars, model_chars
+        self.hide = hide  # blind drafting: hide the agent's own decisions (its replies, its changing calls)
 
     def prompt(self, trace: Trace) -> str:
         extra = "".join(f'- "{k}": {v}\n' for k, v in self.extra_keys.items())
         brief = f"About this agent:\n{self.brief.strip()}\n" if self.brief.strip() else ""
-        return DRAFT_PROMPT.format(brief=brief, extra=extra, trace=render_trace(trace, self.max_chars))
+        blind = (
+            "\nThe agent's own replies and actions are hidden from you, so you cannot copy them. Work out the "
+            "correct outcome yourself from the request and the information the lookups returned.\n"
+            if self.hide
+            else ""
+        )
+        trace_text = render_trace(trace, self.max_chars, self.model_chars, self.hide)
+        return DRAFT_PROMPT.format(brief=brief, blind=blind, extra=extra, trace=trace_text)
 
     def draft(self, trace: Trace) -> Expectation:
         inputs = self.inputs_of(trace) if self.inputs_of else plain(trace.inputs)
