@@ -8,7 +8,10 @@
    ones that improve train are scored on validation, and the one that improves validation most
    becomes the new best. A candidate that improves train but not validation is fitting the training
    cases, not the task; it is logged and dropped.
-4. Gate the final best against the base config, once, on the test cases and on every guard suite.
+4. Simplify: try reverting each changed parameter of the final best to its base value. A revert that
+   scores no lower on train and on validation is kept, so the change that ships carries only the
+   parts that earn their place (a smaller diff to review, fewer prompt tokens, less to overfit).
+5. Gate the final best against the base config, once, on the test cases and on every guard suite.
    The test set never influences a choice; it only accepts or rejects the final one.
 
 Every evaluation is cached on disk by (config, cases, scorer, code version), so a re-run, or the gate
@@ -137,6 +140,7 @@ class Optimizer:
         on_trace: Callable[[Trace], None] | None = None,
         settle_after: int = 3,
         audit_share: float = 0.1,
+        simplify: bool = True,
     ):
         self.project = project
         self.proposers = proposers
@@ -154,6 +158,7 @@ class Optimizer:
         self.settle_after = settle_after  # configs that must agree before a training case is skipped
         self.audit_share = audit_share  # share of settled cases still run, to catch a candidate breaking them
         self.observed: dict[str, dict[str, float]] = {}  # case id -> config key -> score
+        self.simplify = simplify  # drop changed params that don't earn their place (see module doc)
 
     # -- evaluation -------------------------------------------------------------------------------
     def run_suite(self, suite: Suite, config: dict, cases: list[Case] | None = None) -> RunResult:
@@ -335,6 +340,43 @@ class Optimizer:
         if self.cache is not None:
             self.cache.put(self.cache.key(self.project, self.project.primary, cand.config, val), cand.val)
 
+    def _simplify(self, state: OptState, train, val, tgroups, vgroups) -> None:
+        """Revert changed params one at a time (text first, then discrete, in declaration order) and
+        keep each revert that scores no lower than the current best on train and on validation."""
+        base = self.project.base_config
+        changed = [k for k in self.project.space.names if state.best.config.get(k) != base.get(k)]
+        order = sorted(changed, key=lambda k: not self.project.space[k].text)
+        for name in order:
+            best = state.best
+            if best.config.get(name) == base.get(name):
+                continue
+            cfg = {**best.config, name: base.get(name)}
+            if cfg == base:  # that would undo the whole change, which the search already measured
+                continue
+            cand = Candidate(cfg, "simplify", f"revert {name} to the base value", best.key)
+            res, pruned = self.race(cand, train, best.result)
+            self._observe(res)
+            cmp = paired_compare(best.result.scores(), res.scores(), tgroups)
+            ev = Evaluated(cand, res, pruned, cmp.to_dict())
+            state.history.append(ev)
+            head = f"simplify: revert {name} -> "
+            if pruned or cmp.delta < 0:
+                state.log(
+                    head
+                    + ("clearly worse on train" if pruned else f"train Δ {cmp.delta:+.3f}")
+                    + ": kept the change"
+                )
+                continue
+            ev.val, decision = self.validate(cand, val, best.val)
+            vcmp = paired_compare(best.val.scores(), ev.val.scores(), vgroups)
+            ev.vs_parent_val = {**vcmp.to_dict(), "decision": decision}
+            if decision == "loss" or (decision is None and vcmp.delta < 0):
+                state.log(head + f"train Δ {cmp.delta:+.3f}, val Δ {vcmp.delta:+.3f}: kept the change")
+                continue
+            self.complete(ev, val)
+            state.best = ev
+            state.log(head + f"train Δ {cmp.delta:+.3f}, val Δ {vcmp.delta:+.3f}: not needed, reverted")
+
     # -- the loop ---------------------------------------------------------------------------------
     def run(self) -> OptimizationReport:
         started = time.time()
@@ -408,6 +450,9 @@ class Optimizer:
             state.log(
                 f"round {rnd}: new best: val {round_best.val.mean:.1%} ({round_best.candidate.rationale[:80]})"
             )
+
+        if self.simplify and state.best.config != p.base_config:
+            self._simplify(state, train, val, tgroups, vgroups)
 
         best_cfg = state.best.config
         base_test = best_test = gate_result = None

@@ -65,6 +65,24 @@ pl.instrument(ReadOnlyDB, "execute", kind="tool")
 pl.instrument(ExampleRetriever, "search", kind="retriever")
 ```
 
+### LangChain and LangGraph
+
+A LangChain or LangGraph agent needs no decorators. Pass the tracer in the run's callbacks
+(`pip install 'proofloop[langchain]'`):
+
+```python
+from proofloop.integrations.langchain import ProofloopTracer
+
+with pl.trace("run", question, case_id=case.id):
+    graph.invoke({"messages": [("user", question)]}, config={"callbacks": [ProofloopTracer()]})
+```
+
+Model calls (messages, tool calls, token usage), tool calls (arguments and results), retriever calls,
+the graph and its named nodes all become spans. Callbacks can only observe, so these tool spans are
+not replayable; to replay, wrap the tool functions with `pl.tool` before building the tools.
+`PromptedToolChat(chat=...)` runs a LangChain agent on any proofloop `ChatModel` (tool calls in
+text), e.g. on the local Claude Code CLI during development.
+
 In production, `pl.configure("traces/prod.jsonl")` appends every `@pl.agent` call as one trace.
 `proofloop otlp traces.jsonl out.json` exports traces as OTLP/JSON spans using GenAI semantic
 conventions.
@@ -131,6 +149,10 @@ Proposers:
 Candidates are raced on the training cases and abandoned early once their paired CI against the
 incumbent is entirely below zero. Every evaluation is cached by config, cases, scorer and code
 version, so the baseline is never paid for twice.
+
+Before the gate, the winner is simplified: each changed parameter is reverted to its base value in
+turn, and a revert that scores no lower on train and validation is kept. A proposal that changed four
+settings when two did the work ships as a two-setting change. Pass `simplify=False` to skip this.
 
 `optimize` writes three files:
 
