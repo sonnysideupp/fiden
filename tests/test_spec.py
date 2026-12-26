@@ -139,3 +139,106 @@ def test_generator_requires_a_seed():
     with pytest.raises(ValueError, match="seed"):
         ScenarioGenerator(ScriptedChat(lambda p: ""), arch())
     random.Random(0)
+
+
+def test_replay_verifier_checks_calls_and_expected_state():
+    from proofloop.groundtruth import Expectation
+    from proofloop.groundtruth.spec import replay_verifier
+
+    v = replay_verifier(arch())
+    good = {
+        "tool_calls": [{"name": "cancel_order", "args": {"order_id": "o1"}}],
+        "state": {"changes": [{"path": "/orders/o1/status", "after": "cancelled"}], "exact": True},
+    }
+    r = v(Expectation("a", {}, good))
+    assert r.ok and r.preview == [{"op": "change", "path": "/orders/o1/status", "after": "cancelled"}]
+    assert not v(
+        Expectation("b", {}, {"tool_calls": [{"name": "cancel_order", "args": {"order_id": "o9"}}]})
+    ).ok
+    wrong = {**good, "state": {"changes": [{"path": "/orders/o1/status", "after": "refunded"}]}}
+    assert "as cancelled, not refunded" in v(Expectation("c", {}, wrong)).detail
+    clash = {**good, "forbidden_tools": ["cancel_order"]}
+    assert "both expected and forbidden" in v(Expectation("d", {}, clash)).detail
+    assert v(Expectation("e", {}, {"facts": ["x"]})).ok  # nothing to replay
+
+
+def test_a_final_sent_with_lookups_waits_for_the_results():
+    chat = scripted(
+        '<lookup>[{"name": "get_order", "args": {"order_id": "o1"}}]</lookup> <final>{"tool_calls": []}</final>',
+        FINAL,
+        FINAL,
+    )
+    r = SpecDrafter(chat, arch()).solve("Cancel o1.")
+    assert "was ignored" in chat.calls[1][-1]["content"] and r.expectation.expected["tool_calls"]
+
+
+def test_replay_verifier_accepts_a_parent_path_for_field_changes():
+    from proofloop.groundtruth import Expectation
+    from proofloop.groundtruth.spec import replay_verifier
+
+    whole = {
+        "tool_calls": [{"name": "cancel_order", "args": {"order_id": "o1"}}],
+        "state": {
+            "changes": [{"path": "/orders/o1", "after": {"status": "cancelled", "item": "mug"}}],
+            "exact": True,
+        },
+    }
+    assert replay_verifier(arch())(Expectation("a", {}, whole)).ok
+    wrong = {
+        **whole,
+        "state": {"changes": [{"path": "/orders/o1", "after": {"status": "pending", "item": "mug"}}]},
+    }
+    assert "not" in replay_verifier(arch())(Expectation("b", {}, wrong)).detail
+
+
+def test_cli_spec_and_generate_use_the_projects_architecture(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from proofloop import cli
+    from proofloop.groundtruth import GroundTruthSpec
+
+    seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
+    gt = GroundTruthSpec(architecture=arch(seed), categories=["cancel"])
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_project", lambda a: SimpleNamespace(groundtruth=gt))
+    gen_final = json.dumps(
+        {
+            "intent": "Ava wants o1 cancelled.",
+            "category": "cancel",
+            "tool_calls": [{"name": "cancel_order", "args": {"order_id": "o1"}}],
+        }
+    )
+    replies = {"gen": f"<final>{gen_final}</final>"}
+    monkeypatch.setattr(
+        cli,
+        "make_llm",
+        lambda spec: ScriptedChat(lambda prompt: replies["gen"] if "Kind of request" in prompt else FINAL),
+    )
+    (tmp_path / "intents.txt").write_text("Cancel o1 for Ava.\n\n")
+    tests = str(tmp_path / "t.jsonl")
+    assert cli.main(["tests", "spec", "intents.txt", "--project", "x", "--tests", tests, "--llm", "x"]) == 0
+    assert "derived 1 expected outcomes" in capsys.readouterr().out
+    assert (
+        cli.main(
+            [
+                "tests",
+                "generate",
+                "-n",
+                "1",
+                "--project",
+                "x",
+                "--tests",
+                tests,
+                "--llm",
+                "x",
+                "--workers",
+                "1",
+            ]
+        )
+        == 0
+    )
+    assert "1 agreed by an independent solver" in capsys.readouterr().out
+    rows = ExpectationStore(tests).load().values()
+    assert sorted(e.drafted_by.split(":")[0] for e in rows) == ["scenario", "spec"]
+    assert all(e.verify["ok"] for e in rows)
+    assert gt.verifier() is not None  # trace drafts get the replay check too

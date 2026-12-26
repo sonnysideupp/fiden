@@ -351,7 +351,10 @@ class GroundTruthSpec:
     only as good as it). `extra_keys`: project-specific expected keys and what they mean, e.g.
     {"sql": "the gold SQL query"}, each checked by the matching `checks` entry when scoring.
     `verify`: checks a draft against the real system before review. `hide`: blind drafting.
-    `model_chars`: how much of each model output the drafter sees."""
+    `model_chars`: how much of each model output the drafter sees. `architecture`: a
+    `proofloop.groundtruth.spec.Architecture` (policy, tools, a fresh copy of the system) for
+    drafting from known intents and generating scenarios; when set and `verify` is not, drafts are
+    verified by replaying their tool calls on it. `categories`: kinds of request to generate."""
 
     brief: str = ""
     extra_keys: dict[str, str] = field(default_factory=dict)
@@ -359,6 +362,15 @@ class GroundTruthSpec:
     verify: Callable[[Expectation], Verification] | None = None
     hide: Callable[[Span], bool] | None = None
     model_chars: int = 300
+    architecture: Any = None
+    categories: list[str] = field(default_factory=list)
+
+    def verifier(self) -> Callable[[Expectation], Verification] | None:
+        if self.verify is not None or self.architecture is None:
+            return self.verify
+        from proofloop.groundtruth.spec import replay_verifier
+
+        return replay_verifier(self.architecture)
 
     def drafter(
         self, llm: ChatModel, name: str = "llm", brief: str | None = None, redact_keys: tuple[str, ...] = ()
@@ -367,7 +379,7 @@ class GroundTruthSpec:
             llm,
             brief or self.brief,
             self.extra_keys,
-            self.verify,
+            self.verifier(),
             name=name,
             model_chars=self.model_chars,
             hide=self.hide,

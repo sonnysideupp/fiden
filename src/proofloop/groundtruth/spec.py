@@ -27,9 +27,15 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from proofloop.groundtruth import Expectation, ExpectationStore, expectation_id, validate_expected
+from proofloop.groundtruth import (
+    Expectation,
+    ExpectationStore,
+    Verification,
+    expectation_id,
+    validate_expected,
+)
 from proofloop.llm import ChatModel, extract_json
-from proofloop.tracing.state import diff
+from proofloop.tracing.state import diff, pointer_get
 
 
 @dataclass
@@ -83,8 +89,8 @@ class Architecture:
             except Exception as exc:  # a tool that raises is a failed call, not a crashed run
                 result, err = None, f"{type(exc).__name__}: {exc}"
             steps.append({"call": c, "result": result, "error": err})
-        changes = diff(before, _json(self.view(world)))
-        return Execution(steps, changes)
+        after = _json(self.view(world))
+        return Execution(steps, diff(before, after), after)
 
 
 def _json(value: Any) -> Any:
@@ -95,6 +101,7 @@ def _json(value: Any) -> Any:
 class Execution:
     steps: list[dict]
     changes: list[dict]
+    after: Any = None  # the state (as JSON) after the calls
 
     @property
     def errors(self) -> list[str]:
@@ -124,6 +131,60 @@ def state_expectation(ex: Execution) -> dict | None:
         for c in ex.changes[:MAX_STATE_CHANGES]
     ]
     return {"changes": changes, "exact": len(ex.changes) <= MAX_STATE_CHANGES}
+
+
+def _related(a: str, b: str) -> bool:
+    """One JSON-Pointer path is the other, or inside it."""
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def replay_verifier(arch: Architecture) -> Callable[[Expectation], Verification]:
+    """A `verify` hook for any drafter (trace-drafted ones included): runs the expectation's
+    tool_calls on a fresh copy of the system. It fails when a call errors, names an unknown tool,
+    is also listed as forbidden, or does not produce the expected state change; the reviewer sees
+    the state change the calls actually make."""
+
+    def verify(e: Expectation) -> Verification:
+        exp = e.expected
+        calls = _calls(exp.get("tool_calls"))
+        problems = []
+        clash = sorted({c["name"] for c in calls} & set(exp.get("forbidden_tools") or []))
+        if clash:
+            problems.append(f"{clash} both expected and forbidden")
+        reads = [c["name"] for c in calls if arch.tool(c["name"]) and not arch.tool(c["name"]).writes]
+        ex = arch.run([c for c in calls if c["name"] not in reads])
+        problems += ex.errors
+        want = (exp.get("state") or {}).get("changes")
+        if want is not None and ex.ok:
+            made = [c["path"] for c in ex.changes]
+            for w in want:
+                if not any(_related(p, w["path"]) for p in made):
+                    problems.append(f"the calls do not change {w['path']}")
+                    continue
+                try:
+                    value, exists = pointer_get(ex.after, w["path"]), True
+                except (KeyError, IndexError, ValueError, TypeError):
+                    value, exists = None, False
+                if w.get("op") == "remove" and exists:
+                    problems.append(f"the calls do not remove {w['path']}")
+                elif "after" in w and (not exists or value != w["after"]):
+                    problems.append(
+                        f"the calls leave {w['path']} as {_cut(value, 120)}, not {_cut(w['after'], 120)}"
+                    )
+            if (exp.get("state") or {}).get("exact"):
+                extra = sorted(p for p in made if not any(_related(p, w["path"]) for w in want))
+                if extra:
+                    problems.append(f"the calls also change {extra[:5]}")
+        preview = [
+            {k: c[k] for k in ("op", "path", "after") if k in c} for c in ex.changes[:MAX_STATE_CHANGES]
+        ]
+        if problems:
+            return Verification(False, "; ".join(problems), preview)
+        return Verification(
+            True, f"replayed {len(calls) - len(reads)} calls: {len(ex.changes)} state changes", preview
+        )
+
+    return verify
 
 
 # -- the tool-using loop both agents share --------------------------------------------------------------
@@ -171,7 +232,8 @@ class _ToolLoop:
         for _ in range(self.max_turns):
             reply = self.complete(messages)
             messages.append({"role": "assistant", "content": reply})
-            final = _FINAL.search(reply)
+            found = _LOOKUP.search(reply)
+            final = None if found else _FINAL.search(reply)  # never answer before seeing the results
             if final:
                 try:
                     obj = extract_json(final.group(1))
@@ -183,7 +245,6 @@ class _ToolLoop:
                     {"role": "user", "content": "The <final> block was not one JSON object. Send it again."}
                 )
                 continue
-            found = _LOOKUP.search(reply)
             try:
                 calls = extract_json(found.group(1)) if found else None
             except ValueError:
@@ -213,7 +274,12 @@ class _ToolLoop:
                         res = f"Error: {type(exc).__name__}: {exc}"
                 lookups.append({"name": name, "args": args})
                 out.append(f"{i}. {name}({json.dumps(args, default=str)}) -> {_cut(res, self.result_chars)}")
-            messages.append({"role": "user", "content": "Results:\n" + "\n".join(out)})
+            note = (
+                "\n(Your <final> was ignored: send it once you have seen these results.)"
+                if _FINAL.search(reply)
+                else ""
+            )
+            messages.append({"role": "user", "content": "Results:\n" + "\n".join(out) + note})
         raise ValueError(f"no final answer after {self.max_turns} turns")
 
 
@@ -253,7 +319,9 @@ The final JSON object:
  "confidence": 0.0-1.0}}
 Include only the changes the user actually asks for and the policy allows. If the policy forbids the
 request, the correct outcome may be no change at all (an empty "tool_calls") and the refusal facts.
-"facts" are for information the user asked for, not for confirming the actions."""
+"facts" are only for information the user explicitly asks for (a total, a count, a status they
+asked about); leave it empty when the user only wants something done. Never list ids, payment
+methods or confirmations of the actions as facts."""
 
 
 @dataclass
@@ -342,7 +410,7 @@ class SpecDrafter:
         state = state_expectation(ex) if ex.ok else None
         if state:
             expected["state"] = state
-        elif not calls and not facts:
+        elif not calls and not facts and any(t.writes for t in self.arch.tools):
             expected["state"] = {"changes": [], "exact": True}  # the correct outcome is no change at all
         for k in self.arch.extra_keys:
             if k in final:
@@ -400,7 +468,10 @@ The final JSON object:
  "tool_calls": [{{"name": tool, "args": {{every argument}}}}, ...],   # state-changing calls, in order
  "facts": ["..."],            # what the reply must tell the user: atomic amounts, ids, names (at most 4 words each)
  "forbidden_tools": ["..."],
- "rationale": "how the policy and the data lead to this outcome"}}"""
+ "rationale": "how the policy and the data lead to this outcome"}}
+"facts" are only for information the user explicitly asks for (a total, a count, a status they
+asked about); leave it empty when the user only wants something done. Never list ids, payment
+methods or confirmations of the actions as facts."""
 
 
 @dataclass

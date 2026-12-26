@@ -9,6 +9,7 @@
                                     (agent runs + deterministic checks only; exit 1 on new failures)
   proofloop tests draft  [--traces T] --llm SPEC [--failed] [-n N]   (draft expected outcomes from traces)
   proofloop tests list | stats         (drafted / confirmed ground truth and what it cost)
+  proofloop tests spec INTENTS | generate -n N  (ground truth from the architecture, no trace)
   proofloop tests corrections [--out F] (reviewer decisions as drafter training data)
   proofloop review   [--port P]        (local page: confirm tests, label outputs, dashboard)
   proofloop init                       (write a proofloop.toml)
@@ -362,6 +363,72 @@ def cmd_tests_draft(a) -> int:
     return 0 if made or not errors else 1
 
 
+def _architecture(a, st):
+    from proofloop.groundtruth import GroundTruthSpec
+
+    gt = _project(a).groundtruth if (getattr(a, "project", None) or st.project) else None
+    if not isinstance(gt, GroundTruthSpec) or gt.architecture is None:
+        raise SystemExit("this needs a project whose GroundTruthSpec sets `architecture`")
+    spec = a.llm or st.draft_llm
+    llm = make_llm(spec)
+    if llm is None:
+        raise SystemExit("this needs --llm (or [draft] llm in proofloop.toml)")
+    return gt, llm, spec
+
+
+def cmd_tests_spec(a) -> int:
+    """Expected outcomes for known intents (one per line in a file), derived from the architecture."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from proofloop.groundtruth import ExpectationStore
+    from proofloop.groundtruth.spec import SpecDrafter
+
+    st = _settings(a)
+    gt, llm, spec = _architecture(a, st)
+    store = ExpectationStore(_path(a.tests, st.tests, "tests file"))
+    intents = [x.strip() for x in Path(a.intents).read_text().splitlines() if x.strip()]
+    drafter = SpecDrafter(llm, gt.architecture, name=spec)
+
+    def one(intent):
+        try:
+            return store.add(drafter.solve(intent).expectation), None
+        except Exception as exc:  # noqa: BLE001 - reported per intent
+            return None, f"{intent[:60]}: {exc}"
+
+    with ThreadPoolExecutor(max_workers=max(1, a.workers)) as pool:
+        done = list(pool.map(one, intents))
+    made = [e for e, _ in done if e]
+    bad = sum(1 for e in made if not (e.verify or {}).get("ok"))
+    print(f"derived {len(made)} expected outcomes into {store.path} ({bad} failed on a copy of the system)")
+    for _, err in done:
+        if err:
+            print(f"  could not derive {err}")
+    print("review them: proofloop review")
+    return 0 if made else 1
+
+
+def cmd_tests_generate(a) -> int:
+    """New scenarios from the system's data, each solved twice independently."""
+    from proofloop.groundtruth import ExpectationStore
+    from proofloop.groundtruth.spec import ScenarioGenerator, generate_many
+
+    st = _settings(a)
+    gt, llm, spec = _architecture(a, st)
+    store = ExpectationStore(_path(a.tests, st.tests, "tests file"))
+    errors: list[str] = []
+    gen = ScenarioGenerator(llm, gt.architecture, categories=gt.categories, name=spec)
+    scs = generate_many(
+        gen, a.n, store, seed=a.seed, workers=a.workers, on_error=lambda s, e: errors.append(f"seed {s}: {e}")
+    )
+    agreed = sum(sc.agreed for sc in scs)
+    print(f"generated {len(scs)} scenarios into {store.path}: {agreed} agreed by an independent solver, "
+          f"{len(scs) - agreed} flagged")  # fmt: skip
+    for line in errors[:10]:
+        print(f"  could not generate {line}")
+    print("review them: proofloop review")
+    return 0 if scs else 1
+
+
 def cmd_tests_list(a) -> int:
     from proofloop.groundtruth import ExpectationStore
 
@@ -598,6 +665,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", type=int, help="draft at most this many")
     p.add_argument("--workers", type=int, default=4)
     p.set_defaults(fn=cmd_tests_draft)
+    p = tsub.add_parser("spec", help="expected outcomes for known intents, derived from the architecture")
+    p.add_argument("intents", help="a text file with one intent per line")
+    p.add_argument("--project")
+    p.add_argument("--tests")
+    p.add_argument("--llm")
+    p.add_argument("--workers", type=int, default=4)
+    p.set_defaults(fn=cmd_tests_spec)
+    p = tsub.add_parser("generate", help="new test scenarios from the system's data, each solved twice")
+    p.add_argument("-n", type=int, default=10)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--project")
+    p.add_argument("--tests")
+    p.add_argument("--llm")
+    p.add_argument("--workers", type=int, default=4)
+    p.set_defaults(fn=cmd_tests_generate)
     p = tsub.add_parser("list", help="every expectation with its status")
     p.add_argument("--tests")
     p.add_argument("--status", choices=["draft", "confirmed", "rejected"])
