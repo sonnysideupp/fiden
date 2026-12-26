@@ -53,3 +53,31 @@ def test_long_strings_are_stored_once_per_trace():
     assert len(text) < naive / 10
     back = Trace.from_dict(json.loads(json.dumps(t.to_dict())))
     assert back.spans[-1].inputs == t.spans[-1].inputs and back.to_dict() == t.to_dict()
+
+
+def test_cached_runs_that_never_happened_are_retried(tmp_path):
+    from proofloop.optimize.engine import Optimizer
+
+    budget = {"left": 5}
+    ran = []
+
+    def build(cfg):
+        def target(q):
+            if budget["left"] <= 0:
+                raise Unavailable("out of calls")
+            budget["left"] -= 1
+            ran.append(q)
+            return True
+
+        return target
+
+    cases = [pl.Case(f"c{i}", {"q": i}) for i in range(8)]
+    project = pl.Project(
+        "p", build, {}, cases, lambda c, o, t: bool(o), workdir=str(tmp_path), code_version="v"
+    )
+    opt = Optimizer(project, [], verbose=False)
+    first = opt.run_suite(project.primary, {}, cases)
+    assert first.unavailable == 3 and len(ran) == 5
+    budget["left"] = 100
+    second = Optimizer(project, [], verbose=False).run_suite(project.primary, {}, cases)
+    assert second.unavailable == 0 and len(second.scores()) == 8 and len(ran) == 8  # only the 3 re-ran

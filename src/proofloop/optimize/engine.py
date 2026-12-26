@@ -163,8 +163,20 @@ class Optimizer:
             key = self.cache.key(self.project, suite, config, cases)
             hit = self.cache.get(key)
             if hit is not None:
-                self._observe(hit)
-                return hit
+                # Runs that never happened (budget, outage) or were never scored are retried, not reused.
+                redo = {
+                    t.case_id
+                    for t in hit.traces
+                    if t.outcome.get("unavailable") or t.outcome.get("scorer_error")
+                }
+                if not redo:
+                    self._observe(hit)
+                    return hit
+                fresh = self._evaluate(suite, config, [c for c in cases if c.id in redo], suite.name)
+                result = RunResult(config, [t for t in hit.traces if t.case_id not in redo] + fresh.traces)
+                self._observe(result)
+                self.cache.put(key, result)
+                return result
         result = self._evaluate(suite, config, cases, suite.name)
         self._observe(result)
         if key is not None:
