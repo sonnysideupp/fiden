@@ -269,6 +269,38 @@ class Verification:
     preview: Any = None  # what the reviewer should see (query result rows, the replayed state diff)
 
 
+@dataclass
+class GroundTruthSpec:
+    """How a project drafts and checks its ground truth; set it as `Project.groundtruth`.
+
+    `brief`: the agent's policy and what counts as correct (put the real policy here: drafts are
+    only as good as it). `extra_keys`: project-specific expected keys and what they mean, e.g.
+    {"sql": "the gold SQL query"}, each checked by the matching `checks` entry when scoring.
+    `verify`: checks a draft against the real system before review. `hide`: blind drafting.
+    `model_chars`: how much of each model output the drafter sees."""
+
+    brief: str = ""
+    extra_keys: dict[str, str] = field(default_factory=dict)
+    checks: dict[str, Callable[[Any, Any, Trace], Any]] = field(default_factory=dict)
+    verify: Callable[[Expectation], Verification] | None = None
+    hide: Callable[[Span], bool] | None = None
+    model_chars: int = 300
+
+    def drafter(self, llm: ChatModel, name: str = "llm", brief: str | None = None) -> Drafter:
+        return Drafter(
+            llm,
+            brief or self.brief,
+            self.extra_keys,
+            self.verify,
+            name=name,
+            model_chars=self.model_chars,
+            hide=self.hide,
+        )
+
+    def scorer(self, **kw) -> Callable:
+        return expectation_scorer(extra={**self.checks, **kw.pop("extra", {})}, **kw)
+
+
 class Drafter:
     """Drafts an Expectation from a trace with an LLM. `brief` describes the domain (the agent's
     policy, the tools, what counts as correct); `extra_keys` documents project-specific keys (e.g.

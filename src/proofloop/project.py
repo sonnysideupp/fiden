@@ -54,6 +54,7 @@ class Project:
     replay: set[str] | None = None  # e.g. {"planner"}: hold an upstream LLM fixed while testing downstream
     code_version: str | None = None  # part of the result-cache key; defaults to the git HEAD of cwd
     workdir: str = ".proofloop"
+    groundtruth: Any = None  # a proofloop.groundtruth.GroundTruthSpec: drafting brief, extra keys, verify
     _splits: tuple[str, Splits] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):

@@ -1,0 +1,336 @@
+"""The pieces that make proofloop one system: project file, run history, review server, PR comment."""
+
+import http.client
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+import proofloop as pl
+from proofloop import cli, history, settings
+from proofloop.groundtruth import Expectation, ExpectationStore, GroundTruthSpec
+from proofloop.judge import LabelStore
+from proofloop.llm import ScriptedChat
+from proofloop.review import App, make_server
+from proofloop.ship.github import MARKER, gate_comment, pr_from_env, upsert_comment
+
+PROJECT_PY = """
+import proofloop as pl
+from proofloop.groundtruth import GroundTruthSpec, cases_from, ExpectationStore
+
+def build(cfg):
+    def run(q):
+        return {"answer": q.upper() if cfg["shout"] else q}
+    return run
+
+def exact(case, out, trace):
+    return out["answer"] == case.expected
+
+def project():
+    cases = [pl.Case(f"c{i}", {"q": f"word{i} " + "x" * i}, (f"word{i} " + "x" * i).upper()) for i in range(40)]
+    return pl.Project("toy", build, {"shout": False}, cases, exact,
+                      pl.SearchSpace([pl.Param("shout", [False, True])]),
+                      groundtruth=GroundTruthSpec(brief="Shouts back.", extra_keys={"sql": "gold"}))
+"""
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    (tmp_path / "app.py").write_text(PROJECT_PY)
+    (tmp_path / "proofloop.toml").write_text(
+        'project = "app.py:project"\ntraces = "traces.jsonl"\n[draft]\nllm = "anthropic:x"\n[review]\nby = "sonny"\n'
+    )
+    (tmp_path / "sub").mkdir()
+    monkeypatch.chdir(tmp_path / "sub")  # commands find the file in a parent directory
+    yield tmp_path
+
+
+def test_settings_resolve_paths_relative_to_the_file(repo):
+    s = settings.load()
+    assert s.path == repo / "proofloop.toml" and s.root == repo
+    assert s.project == f"{repo / 'app.py'}:project"
+    assert s.traces == repo / "traces.jsonl" and s.tests == repo / "proofloop/tests.jsonl"
+    assert s.workdir == repo / ".proofloop" and s.review_by == "sonny" and s.draft_llm == "anthropic:x"
+    (repo / "bad.toml").write_text("bogus = 1\n")
+    with pytest.raises(ValueError, match="unknown keys"):
+        settings.load(path=repo / "bad.toml")
+
+
+def test_defaults_without_a_file(tmp_path):
+    s = settings.load(tmp_path)
+    assert s.path is None and s.project is None and s.tests == tmp_path / "proofloop/tests.jsonl"
+
+
+def test_init_writes_a_template_once(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["init"]) == 0
+    assert settings.load().review_port == 8765
+    assert cli.main(["init"]) == 1  # does not overwrite
+
+
+def test_eval_and_gate_from_the_project_file_record_history(repo, capsys):
+    (repo / "cand.json").write_text(json.dumps({"shout": True}))
+    assert cli.main(["eval"]) == 0
+    assert cli.main(["gate", "--candidate", str(repo / "cand.json"), "--comment", str(repo / "c.md")]) == 0
+    runs = history.load(repo / ".proofloop")
+    assert [r["kind"] for r in runs] == ["eval", "gate"]
+    ev, gate = runs
+    assert ev["mean"] == 0.0 and ev["n"] == 40 and ev["failure_types"][0]["size"] == 40
+    assert gate["verdict"] == "ACCEPTED" and gate["change"] == {"shout": True} and gate["cand_mean"] == 1.0
+    body = (repo / "c.md").read_text()
+    assert body.startswith(MARKER) and "proofloop gate: accepted" in body and "`shout`" in body
+
+
+def test_history_survives_a_torn_line(tmp_path):
+    history.record(tmp_path, "eval", mean=0.5)
+    with (tmp_path / "history.jsonl").open("a") as f:
+        f.write('{"kind": "ev')
+    assert [r["mean"] for r in history.load(tmp_path)] == [0.5]
+
+
+def _trace_file(path: Path, n=3):
+    store = pl.TraceStore(path)
+    out = []
+    for i in range(n):
+        with pl.trace("run", {"q": f"question {i}"}, case_id=f"c{i}") as t:
+            pl.tracing.set_output(t, f"answer {i}")
+        t.outcome = {"passed": i % 2 == 0, "score": float(i % 2 == 0), "detail": "judge: looks fine"}
+        store.save(t)
+        out.append(t)
+    return out
+
+
+def test_tests_draft_uses_the_projects_spec(repo, monkeypatch, capsys):
+    _trace_file(repo / "traces.jsonl")
+    reply = json.dumps({"expected": {"facts": ["answer"], "sql": "SELECT 1"}, "confidence": 0.6})
+    chat = ScriptedChat(lambda prompt: reply)
+    monkeypatch.setattr(cli, "make_llm", lambda spec: chat)
+    assert cli.main(["tests", "draft", "-n", "2"]) == 0
+    assert "Shouts back." in chat.calls[0][0]["content"] and '"sql": gold' in chat.calls[0][0]["content"]
+    assert "2 low-confidence" in capsys.readouterr().out
+    assert len(ExpectationStore(repo / "proofloop/tests.jsonl").load()) == 2
+    assert cli.main(["tests", "stats"]) == 0
+    assert "0 confirmed, 2 waiting" in capsys.readouterr().out
+
+
+# -- review server -----------------------------------------------------------------------------------
+@pytest.fixture
+def served(tmp_path):
+    traces = _trace_file(tmp_path / "traces.jsonl")
+    tests = ExpectationStore(tmp_path / "tests.jsonl")
+    tests.add(
+        Expectation(
+            "hi",
+            {"q": "question 0"},
+            {"facts": ["answer 0"]},
+            confidence=0.95,
+            source_trace=traces[0].trace_id,
+        )
+    )
+    tests.add(
+        Expectation(
+            "lo",
+            {"q": "question 1"},
+            {"facts": ["answer 1"]},
+            confidence=0.4,
+            source_trace=traces[1].trace_id,
+        )
+    )
+    tests.add(
+        Expectation(
+            "bad",
+            {"q": "question 2"},
+            {"facts": ["x"]},
+            confidence=0.99,
+            verify={"ok": False, "detail": "SQL error"},
+        )
+    )
+    s = settings.Settings(root=tmp_path, traces=tmp_path / "traces.jsonl", tests=tmp_path / "tests.jsonl",
+                          labels=tmp_path / "labels.jsonl", workdir=tmp_path / ".proofloop", review_by="sonny")  # fmt: skip
+    history.record(s.workdir, "eval", mean=0.5, n=4, failure_types=[{"label": "wrong team", "size": 2}])
+    server = make_server(App(s, ["sql"], "toy"), 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server, s, traces
+    server.shutdown()
+    server.server_close()
+
+
+def _call(server, method, path, body=None, token=True, host=None):
+    port = server.server_address[1]
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {"Host": host or f"127.0.0.1:{port}", "Content-Type": "application/json"}
+    if token:
+        headers["X-Proofloop-Token"] = server.token
+    conn.request(method, path, json.dumps(body) if body is not None else None, headers)
+    r = conn.getresponse()
+    data = r.read()
+    return r.status, (
+        json.loads(data) if r.getheader("Content-Type", "").startswith("application/json") else data.decode()
+    )
+
+
+def test_page_carries_the_token_and_security_headers(served):
+    server, _, _ = served
+    status, page = _call(server, "GET", "/")
+    assert status == 200 and server.token in page and "__PROOFLOOP_TOKEN__" not in page
+
+
+def test_writes_need_the_token_and_the_right_host(served):
+    server, _, _ = served
+    assert _call(server, "POST", "/api/tests/hi", {"action": "confirm"}, token=False)[0] == 403
+    assert _call(server, "GET", "/api/tests", host="evil.example:80")[0] == 403  # DNS rebinding
+    assert _call(server, "POST", "/api/tests/hi", {"action": "confirm"}, host="evil.example")[0] == 403
+
+
+def test_queue_puts_failed_checks_then_low_confidence_first(served):
+    server, _, _ = served
+    status, items = _call(server, "GET", "/api/tests")
+    assert status == 200 and [x["id"] for x in items] == ["bad", "lo", "hi"]
+    assert items[1]["low_confidence"] and not items[2]["low_confidence"] and items[0]["verify_ok"] is False
+
+
+def test_detail_includes_the_source_trace(served):
+    server, _, traces = served
+    status, d = _call(server, "GET", "/api/tests/lo")
+    assert (
+        status == 200 and d["trace"]["trace_id"] == traces[1].trace_id and d["trace"]["output"] == "answer 1"
+    )
+    assert "sql" in d["keys"] and d["low_confidence"]
+    assert _call(server, "GET", "/api/tests/nope")[0] == 404
+
+
+def test_confirm_edit_reject_through_the_api(served):
+    server, s, _ = served
+    status, e = _call(
+        server,
+        "POST",
+        "/api/tests/lo",
+        {"action": "confirm", "expected": {"facts": ["answer 1", "more"]}, "review_s": 12.5},
+    )
+    assert status == 200 and e["status"] == "confirmed" and e["edited"] and e["reviewed_by"] == "sonny"
+    assert _call(server, "POST", "/api/tests/hi", {"action": "confirm", "expected": {"bogus": 1}})[0] == 400
+    assert _call(server, "POST", "/api/tests/hi", {"action": "explode"})[0] == 400
+    assert (
+        _call(server, "POST", "/api/tests/bad", {"action": "reject", "note": "wrong"})[1]["status"]
+        == "rejected"
+    )
+    assert [x["id"] for x in _call(server, "GET", "/api/tests")[1]] == ["hi"]
+    stats = _call(server, "GET", "/api/dashboard")[1]["groundtruth"]
+    assert stats["confirmed"] == 1 and stats["rejected"] == 1 and stats["edited"] == 1
+
+
+def test_labels_are_blind_and_feed_calibration(served):
+    server, s, traces = served
+    status, todo = _call(server, "GET", "/api/labels?n=10")
+    assert status == 200 and len(todo) == 3
+    assert all(set(x) == {"trace_id", "case_id", "input", "output"} for x in todo)  # no judge verdict
+    assert "judge" not in json.dumps(todo)
+    for x in todo:  # people agree with the judge on two, not on the third
+        judged = next(t for t in traces if t.trace_id == x["trace_id"]).outcome["passed"]
+        human = judged if x["case_id"] != "c2" else not judged
+        assert _call(server, "POST", "/api/labels", {"trace_id": x["trace_id"], "passed": human})[0] == 200
+    assert _call(server, "POST", "/api/labels", {"trace_id": todo[0]["trace_id"], "passed": "yes"})[0] == 400
+    assert _call(server, "POST", "/api/labels", {"trace_id": "nope", "passed": True})[0] == 404
+    assert _call(server, "GET", "/api/labels")[1] == []
+    d = _call(server, "GET", "/api/dashboard")[1]
+    assert d["labels"]["random"] == 3 and d["judge"]["n"] == 3 and abs(d["judge"]["agreement"] - 2 / 3) < 1e-9
+    assert d["failure_types"][0]["label"] == "wrong team" and d["by"] == "sonny" and d["project"] == "toy"
+    assert len(LabelStore(s.labels).load()) == 3
+
+
+def test_trace_index_sees_appended_traces(served):
+    server, s, _ = served
+    with pl.trace("run", {"q": "late"}, case_id="late") as t:
+        pl.tracing.set_output(t, "x")
+    t.outcome = {"passed": True}
+    pl.TraceStore(s.traces).save(t)
+    assert App(s).traces.get(t.trace_id).case_id == "late"
+    assert any(x["case_id"] == "late" for x in _call(server, "GET", "/api/labels?n=10")[1])
+
+
+# -- pull-request comment ----------------------------------------------------------------------------
+class FakeGitHub(BaseHTTPRequestHandler):
+    comments: list = []
+    seen: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def _reply(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):  # noqa: N802
+        type(self).seen.append(("GET", self.path, self.headers["Authorization"]))
+        self._reply(200, type(self).comments)
+
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        c = {"id": len(type(self).comments) + 1, "body": body["body"], "html_url": "https://gh/c/new"}
+        type(self).comments.append(c)
+        type(self).seen.append(("POST", self.path, None))
+        self._reply(201, c)
+
+    def do_PATCH(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        cid = int(self.path.rsplit("/", 1)[1])
+        c = next(c for c in type(self).comments if c["id"] == cid)
+        c["body"] = body["body"]
+        type(self).seen.append(("PATCH", self.path, None))
+        self._reply(200, {**c, "html_url": "https://gh/c/1"})
+
+
+def test_comment_is_created_once_then_updated_in_place():
+    FakeGitHub.comments, FakeGitHub.seen = [{"id": 1, "body": "someone else's comment"}], []
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    api = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        first = upsert_comment("acme/agent", 7, MARKER + "\nrejected", "tok", api)
+        second = upsert_comment("acme/agent", 7, "accepted now", "tok", api)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert first["action"] == "created" and second["action"] == "updated"
+    assert [c["body"] for c in FakeGitHub.comments] == ["someone else's comment", MARKER + "\naccepted now"]
+    assert FakeGitHub.seen[0] == (
+        "GET",
+        "/repos/acme/agent/issues/7/comments?per_page=100&page=1",
+        "Bearer tok",
+    )
+    assert ("PATCH", "/repos/acme/agent/issues/comments/2", None) in FakeGitHub.seen
+
+
+def test_pr_from_env(tmp_path):
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"number": 42}}))
+    assert pr_from_env({"GITHUB_REPOSITORY": "acme/agent", "GITHUB_EVENT_PATH": str(event)}) == (
+        "acme/agent",
+        42,
+    )
+    assert pr_from_env({}) is None
+
+
+def test_gate_comment_renders_every_verdict():
+    from proofloop.evals.gate import Check, GateResult
+    from proofloop.evals.stats import PairedResult
+
+    p = PairedResult(24, 0.72, 0.67, -0.05, -0.26, 0.15, 4, 4, 1.0)
+    rejected = GateResult(False, p, {"safety": p}, [Check("improves test score", False, "CI includes 0")])
+    md = gate_comment("tau", {"notes": ""}, {"notes": "Always | confirm `first`"}, rejected)
+    assert "❌ proofloop gate: rejected" in md and "Don't merge" in md and "guard: safety" in md
+    assert "Always \\| confirm 'first'" in md and "-5.0% (-26.0% to +15.0%)" in md
+    inconclusive = GateResult(False, p, {}, [], inconclusive=True)
+    assert "Re-run the gate" in gate_comment("tau", {}, {}, inconclusive)
+
+
+def test_groundtruth_spec_scorer_uses_project_checks():
+    spec = GroundTruthSpec(checks={"sql": lambda want, out, trace: out == want})
+    case = pl.Case("gt", {}, {"sql": "SELECT 1"}, meta={"source": "groundtruth"})
+    assert spec.scorer()(case, "SELECT 1", None).passed

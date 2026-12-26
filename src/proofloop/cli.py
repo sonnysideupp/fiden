@@ -7,12 +7,18 @@
   proofloop checks synth PROJECT --traces T.jsonl --llm SPEC [--checks F] [--brief TEXT]
   proofloop checks ci    PROJECT [--checks F] [--split S] [--limit N] [--update | --accept]
                                     (agent runs + deterministic checks only; exit 1 on new failures)
+  proofloop tests draft  [--traces T] --llm SPEC [--failed] [-n N]   (draft expected outcomes from traces)
+  proofloop tests list | stats         (drafted / confirmed ground truth and what it cost)
+  proofloop review   [--port P]        (local page: confirm tests, label outputs, dashboard)
+  proofloop init                       (write a proofloop.toml)
+  proofloop comment  GATE.md           (post / update the gate's pull-request comment in CI)
   proofloop clusters  TRACES.jsonl [--llm SPEC]
   proofloop show      TRACES.jsonl [--failed] [--limit N]
   proofloop otlp      TRACES.jsonl OUT.json
 
-PROJECT is `module:attr` or `file.py:attr` naming a proofloop Project. An LLM SPEC is
-`anthropic:<model>` or `openai:<model>[@<base_url>]`."""
+PROJECT is `module:attr` or `file.py:attr` naming a proofloop Project; it, and every path, defaults
+from the nearest proofloop.toml (see `proofloop init`). An LLM SPEC is `anthropic:<model>`,
+`claude-code:<model>` or `openai:<model>[@<base_url>]`."""
 
 from __future__ import annotations
 
@@ -21,6 +27,8 @@ import json
 import sys
 from pathlib import Path
 
+from proofloop import history
+from proofloop import settings as settings_mod
 from proofloop.cluster import cluster_failures
 from proofloop.evals.gate import GateLedger, fingerprint, gate
 from proofloop.evals.stats import wilson
@@ -48,6 +56,32 @@ def make_llm(spec: str | None) -> ChatModel | None:
     )
 
 
+def _settings(a) -> settings_mod.Settings:
+    return settings_mod.load(path=getattr(a, "settings", None))
+
+
+def _project(a):
+    st = _settings(a)
+    spec = getattr(a, "project", None) or st.project
+    if not spec:
+        raise SystemExit("no project: pass PROJECT (module:attr) or set `project` in proofloop.toml")
+    project = load_project(spec)
+    if st.path is not None and getattr(a, "project", None) is None:
+        project.workdir = str(st.workdir)  # the project file says where the work dir is
+        for scorer in [project.scorer, *(g.scorer for g in project.guards)]:
+            bind = getattr(scorer, "bind_workdir", None)
+            if bind is not None:
+                bind(project.workdir)
+    return project
+
+
+def _path(value, default, what: str) -> Path:
+    path = value or default
+    if path is None:
+        raise SystemExit(f"no {what}: pass it, or set it in proofloop.toml")
+    return Path(path)
+
+
 def _cases(project, which: str):
     if which == "all":
         return project.cases
@@ -55,7 +89,7 @@ def _cases(project, which: str):
 
 
 def cmd_eval(a) -> int:
-    project = load_project(a.project)
+    project = _project(a)
     config = json.loads(Path(a.config).read_text()) if a.config else project.base_config
     project.space.validate(config, project.base_config)
     opt = Optimizer(project, [], verbose=False, cache=not a.no_cache)
@@ -68,13 +102,26 @@ def cmd_eval(a) -> int:
         f"{project.name} [{a.split}]: {passed}/{n} passed = {passed / max(n, 1):.1%} (95% CI {lo:.1%}–{hi:.1%})"
         + (f"; {result.unscored} unscored (scorer error)" if result.unscored else "")
     )
-    for c in cluster_failures(result.traces)[:10]:
+    clusters = cluster_failures(result.traces)
+    for c in clusters[:10]:
         print(f"  {c.size:4d}  {c.label}")
+    history.record(
+        project.workdir,
+        "eval",
+        project=project.name,
+        split=a.split,
+        n=n,
+        passed=passed,
+        mean=result.mean,
+        unscored=result.unscored,
+        config=config,
+        failure_types=[{"label": c.label, "size": c.size, "cases": c.case_ids[:20]} for c in clusters[:30]],
+    )
     return 0
 
 
 def cmd_optimize(a) -> int:
-    project = load_project(a.project)
+    project = _project(a)
     llm = make_llm(a.llm)
     proposers = []
     for name in a.proposers.split(","):
@@ -90,12 +137,26 @@ def cmd_optimize(a) -> int:
     from proofloop.ship import write_outputs
 
     paths = write_outputs(report, a.out)
+    g = report.gate
+    history.record(
+        project.workdir,
+        "optimize",
+        project=project.name,
+        verdict=g.verdict if g else None,
+        base_mean=g.primary.baseline if g else None,
+        cand_mean=g.primary.candidate if g else None,
+        delta=g.primary.delta if g else None,
+        ci=[g.primary.ci_low, g.primary.ci_high] if g else None,
+        change={k: v for k, v in report.best_config.items() if report.base_config.get(k) != v},
+        cost=report.cost,
+        report=str(paths["report"]),
+    )
     print(f"report: {paths['report']}\nconfig: {paths['config']}")
     return 0
 
 
 def cmd_gate(a) -> int:
-    project = load_project(a.project)
+    project = _project(a)
     candidate = json.loads(Path(a.candidate).read_text())
     project.space.validate(candidate, project.base_config)
     test = project.splits().test
@@ -113,14 +174,29 @@ def cmd_gate(a) -> int:
     for c in result.checks:
         print(f"{'PASS' if c.passed else 'FAIL'}  {c.name}: {c.detail}")
     print(result.verdict)
+    history.record(
+        project.workdir,
+        "gate",
+        project=project.name,
+        verdict=result.verdict,
+        base_mean=result.primary.baseline,
+        cand_mean=result.primary.candidate,
+        delta=result.primary.delta,
+        ci=[result.primary.ci_low, result.primary.ci_high],
+        groups=result.primary.n,
+        change={k: v for k, v in candidate.items() if project.base_config.get(k) != v},
+        checks=[{"name": c.name, "passed": c.passed, "detail": c.detail} for c in result.checks],
+    )
     if a.out:
         Path(a.out).mkdir(parents=True, exist_ok=True)
         (Path(a.out) / "gate.json").write_text(json.dumps(result.to_dict(), indent=2))
+    if getattr(a, "comment", None):
+        Path(a.comment).write_text(_gate_comment(project, candidate, result))
     return 0 if result.accepted else (2 if result.inconclusive else 1)  # 2: no verdict, re-run
 
 
 def cmd_splits(a) -> int:
-    project = load_project(a.project)
+    project = _project(a)
     s = project.splits()
     for line in s.summary():
         print(line)
@@ -133,9 +209,13 @@ def cmd_checks_synth(a) -> int:
     from proofloop.checks import CheckSet
     from proofloop.checks.synth import examples_from_traces, synthesize_checks
 
-    project = load_project(a.project)
+    project = _project(a)
+    st = _settings(a)
+    a.checks = str(_path(a.checks, st.checks, "checks file"))
     existing = CheckSet.load(a.checks)
-    examples = examples_from_traces(TraceStore(a.traces).load(), project.cases)
+    examples = examples_from_traces(
+        TraceStore(_path(a.traces, st.traces, "traces file")).load(), project.cases
+    )
     brief = a.brief or f"The agent '{project.name}'."
     llm = make_llm(a.llm)
     if llm is None:
@@ -155,7 +235,8 @@ def cmd_checks_ci(a) -> int:
     from proofloop.checks import CheckSet
     from proofloop.checks.ci import accept_failures, run_ci, update_baseline
 
-    project = load_project(a.project)
+    project = _project(a)
+    a.checks = str(_path(a.checks, _settings(a).checks, "checks file"))
     checks = CheckSet.load(a.checks)
     if not len(checks):
         raise SystemExit(f"no checks in {a.checks}")
@@ -167,6 +248,10 @@ def cmd_checks_ci(a) -> int:
     config = json.loads(Path(a.config).read_text()) if a.config else None
     result = run_ci(project, checks, cases, config, reruns=a.reruns)
     print(result.render())
+    history.record(
+        project.workdir, "checks_ci", project=project.name, passed=result.passed, cases=result.cases,
+        new=len(result.new), flaky=len(result.flaky), known=len(result.known), fixed=len(result.fixed),
+    )  # fmt: skip
     if a.update or a.accept:
         update_baseline(checks, result)
         if a.accept:
@@ -181,8 +266,11 @@ def cmd_judge_label(a, ask=input) -> int:
     """Label judged outputs blind: the judge's verdict is never shown, so it cannot anchor people."""
     from proofloop.judge import Label, LabelStore, sample_for_labeling
 
-    store = LabelStore(a.labels)
-    todo = sample_for_labeling(TraceStore(a.traces).load(), a.n, a.seed, store.load())
+    st = _settings(a)
+    store = LabelStore(_path(a.labels, st.labels, "labels file"))
+    todo = sample_for_labeling(
+        TraceStore(_path(a.traces, st.traces, "traces file")).load(), a.n, a.seed, store.load()
+    )
     print(f"{len(todo)} outputs to label (random sample). p = pass, f = fail, s = skip, q = quit")
     for i, t in enumerate(todo, 1):
         print(f"\n[{i}/{len(todo)}] case {t.case_id}\ninput: {json.dumps(t.inputs, default=str)[:1500]}")
@@ -192,15 +280,24 @@ def cmd_judge_label(a, ask=input) -> int:
         if answer == "q":
             break
         if answer != "s":
-            store.add(Label(t.case_id or t.trace_id, t.output, answer == "p", by=a.by))
+            store.add(Label(t.case_id or t.trace_id, t.output, answer == "p", by=a.by or st.review_by))
     return 0
 
 
 def cmd_judge_calibrate(a) -> int:
     from proofloop.judge import LabelStore, calibrate, judge_vs_labels, ppi_mean
 
-    traces = [t for t in TraceStore(a.traces).load() if t.outcome.get("passed") is not None]
-    labels = {k: v for k, v in LabelStore(a.labels).load().items() if v.sampled == "random"}
+    st = _settings(a)
+    traces = [
+        t
+        for t in TraceStore(_path(a.traces, st.traces, "traces file")).load()
+        if t.outcome.get("passed") is not None
+    ]
+    labels = {
+        k: v
+        for k, v in LabelStore(_path(a.labels, st.labels, "labels file")).load().items()
+        if v.sampled == "random"
+    }
     pairs = judge_vs_labels(traces, labels)
     if not pairs:
         print("no labeled outputs match these traces; run `proofloop judge label` first")
@@ -211,6 +308,145 @@ def cmd_judge_calibrate(a) -> int:
         f"pass rate: judge says {est.judge_only:.1%}; corrected for the judge's errors "
         f"{est.value:.1%} (95% CI {est.ci_low:.1%}-{est.ci_high:.1%}) from {est.n_labeled} labels"
     )
+    return 0
+
+
+def cmd_init(a) -> int:
+    import getpass
+
+    path = Path(settings_mod.FILENAME)
+    if path.exists() and not a.force:
+        print(f"{path} already exists (use --force to overwrite)")
+        return 1
+    path.write_text(settings_mod.TEMPLATE.format(by=getpass.getuser()))
+    print(
+        f"wrote {path}: set `project` and `traces`, then run `proofloop tests draft` and `proofloop review`"
+    )
+    return 0
+
+
+def _drafter(a, st):
+    from proofloop.groundtruth import GroundTruthSpec
+
+    spec = a.llm or st.draft_llm
+    llm = make_llm(spec)
+    if llm is None:
+        raise SystemExit("tests draft needs --llm (or [draft] llm in proofloop.toml)")
+    gt = None
+    if getattr(a, "project", None) or st.project:  # a project may say how to draft and verify
+        gt = _project(a).groundtruth
+    gt = gt if isinstance(gt, GroundTruthSpec) else GroundTruthSpec()
+    d = gt.drafter(llm, name=spec, brief=a.brief or st.draft_brief or None)
+    if st.draft_blind and d.hide is None:
+        raise SystemExit("[draft] blind = true needs a `hide` rule in the project's GroundTruthSpec")
+    return d
+
+
+def cmd_tests_draft(a) -> int:
+    from proofloop.groundtruth import ExpectationStore, draft_many
+
+    st = _settings(a)
+    traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
+    store = ExpectationStore(_path(a.tests, st.tests, "tests file"))
+    errors: list = []
+    made = draft_many(
+        traces, _drafter(a, st), store, only_failed=a.failed, limit=a.n, workers=a.workers,
+        on_error=lambda t, e: errors.append(f"{t.case_id or t.trace_id}: {e}"),
+    )  # fmt: skip
+    low = sum(1 for e in made if e.confidence is not None and e.confidence < 0.85)
+    print(f"drafted {len(made)} expected outcomes into {store.path} ({low} low-confidence: look carefully)")
+    for line in errors[:10]:
+        print(f"  could not draft {line}")
+    print("review them: proofloop review")
+    return 0 if made or not errors else 1
+
+
+def cmd_tests_list(a) -> int:
+    from proofloop.groundtruth import ExpectationStore
+
+    st = _settings(a)
+    store = ExpectationStore(_path(a.tests, st.tests, "tests file"))
+    rows = sorted(store.load().values(), key=lambda e: (e.status, e.id))
+    for e in rows:
+        if a.status and e.status != a.status:
+            continue
+        conf = f"{e.confidence:.0%}" if e.confidence is not None else "  - "
+        req = json.dumps(e.inputs, default=str)
+        print(f"{e.id}  {e.status:9}  {conf:>4}  {req[:90]}")
+    return 0
+
+
+def cmd_tests_stats(a) -> int:
+    from proofloop.groundtruth import ExpectationStore, review_stats
+
+    st = _settings(a)
+    s = review_stats(ExpectationStore(_path(a.tests, st.tests, "tests file")))
+    print(
+        f"{s['confirmed']} confirmed, {s['draft']} waiting, {s['rejected']} rejected"
+        + (f"; {s['edited']} confirmed after edits ({s['edit_rate']:.0%})" if s["confirmed"] else "")
+        + (
+            f"; median review {s['median_review_s']:.0f}s, {s['total_review_min']:.1f} min in all"
+            if s["median_review_s"] is not None
+            else ""
+        )
+    )
+    return 0
+
+
+def cmd_review(a) -> int:
+    import webbrowser
+
+    from proofloop.review import App, make_server
+
+    st = _settings(a)
+    for key in ("tests", "labels", "traces"):
+        value = getattr(a, key, None)
+        if value:
+            setattr(st, key, Path(value).resolve())
+    name, extra = None, []
+    if getattr(a, "project", None) or st.project:
+        try:
+            p = _project(a)
+            name, extra = p.name, list(getattr(p.groundtruth, "extra_keys", None) or {})
+            st.workdir = Path(p.workdir)
+        except (SystemExit, ImportError, AttributeError) as exc:
+            print(f"(could not load the project, showing files only: {exc})")
+    server = make_server(App(st, extra, name), a.port or st.review_port)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"proofloop review at {url}  (Ctrl-C to stop)")
+    if not a.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+def _gate_comment(project, candidate: dict, result) -> str:
+    from proofloop.ship.github import gate_comment
+
+    return gate_comment(project.name, project.base_config, candidate, result)
+
+
+def cmd_comment(a) -> int:
+    """Post (or update) the gate's comment on the pull request this CI run is for."""
+    import os
+
+    from proofloop.ship.github import pr_from_env, upsert_comment
+
+    body = Path(a.file).read_text()
+    target = (a.repo, a.pr) if a.repo and a.pr else pr_from_env()
+    if target is None:
+        print("not a pull-request run (no GITHUB_REPOSITORY / event): comment not posted")
+        return 0 if a.optional else 1
+    token = os.environ.get(a.token_env)
+    if not token:
+        raise SystemExit(f"${a.token_env} is not set")
+    out = upsert_comment(target[0], target[1], body, token, a.api)
+    print(f"{out['action']} the proofloop comment on {target[0]}#{target[1]}: {out['url']}")
     return 0
 
 
@@ -246,10 +482,15 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="proofloop", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    ap.add_argument("--settings", help="proofloop.toml to use (default: the nearest one)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
+    p = sub.add_parser("init", help="write a proofloop.toml in this directory")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(fn=cmd_init)
+
     p = sub.add_parser("eval", help="score a config and summarize its failures")
-    p.add_argument("project")
+    p.add_argument("project", nargs="?")
     p.add_argument("--config")
     p.add_argument("--split", choices=["all", "train", "val", "test"], default="all")
     p.add_argument("--traces")
@@ -257,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_eval)
 
     p = sub.add_parser("optimize", help="search for a better config and gate it on test cases")
-    p.add_argument("project")
+    p.add_argument("project", nargs="?")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--max-candidates", type=int, default=8)
     p.add_argument("--proposers", default="sweep")
@@ -266,29 +507,30 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_optimize)
 
     p = sub.add_parser("gate", help="accept or reject a candidate config (exit 1 when rejected)")
-    p.add_argument("project")
+    p.add_argument("project", nargs="?")
     p.add_argument("--candidate", required=True)
     p.add_argument("--out")
+    p.add_argument("--comment", help="also write the verdict as a pull-request comment (markdown) here")
     p.set_defaults(fn=cmd_gate)
 
     p = sub.add_parser("splits", help="show how cases split into train / val / test")
-    p.add_argument("project")
+    p.add_argument("project", nargs="?")
     p.set_defaults(fn=cmd_splits)
 
     checks = sub.add_parser("checks", help="deterministic checks: synthesize from judged traces, gate in CI")
     csub = checks.add_subparsers(dest="checks_cmd", required=True)
     p = csub.add_parser("synth", help="propose checks from judged traces and keep those that validate")
-    p.add_argument("project")
-    p.add_argument("--traces", required=True)
+    p.add_argument("project", nargs="?")
+    p.add_argument("--traces")
     p.add_argument("--llm", required=True)
-    p.add_argument("--checks", default="proofloop_checks.json")
+    p.add_argument("--checks")
     p.add_argument("--brief", help="one paragraph on what the agent does and what a good output is")
     p.add_argument("-n", type=int, default=8)
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=cmd_checks_synth)
     p = csub.add_parser("ci", help="run the agent with checks only; exit 1 on new failures")
-    p.add_argument("project")
-    p.add_argument("--checks", default="proofloop_checks.json")
+    p.add_argument("project", nargs="?")
+    p.add_argument("--checks")
     p.add_argument("--config")
     p.add_argument("--split", choices=["all", "train", "val", "test"], default="all")
     p.add_argument("--limit", type=int, help="run at most this many cases (a fixed, deterministic subset)")
@@ -300,16 +542,54 @@ def main(argv: list[str] | None = None) -> int:
     judge = sub.add_parser("judge", help="check the LLM judge against human labels")
     jsub = judge.add_subparsers(dest="judge_cmd", required=True)
     p = jsub.add_parser("label", help="label a random sample of judged outputs, blind to the judge")
-    p.add_argument("--traces", required=True)
-    p.add_argument("--labels", default=".proofloop/labels.jsonl")
+    p.add_argument("--traces")
+    p.add_argument("--labels")
     p.add_argument("-n", type=int, default=30)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--by", default="human")
+    p.add_argument("--by")
     p.set_defaults(fn=cmd_judge_label)
     p = jsub.add_parser("calibrate", help="judge-vs-human agreement and a corrected pass rate")
-    p.add_argument("--traces", required=True)
-    p.add_argument("--labels", default=".proofloop/labels.jsonl")
+    p.add_argument("--traces")
+    p.add_argument("--labels")
     p.set_defaults(fn=cmd_judge_calibrate)
+
+    tests = sub.add_parser("tests", help="ground truth: draft expected outcomes from traces, list, stats")
+    tsub = tests.add_subparsers(dest="tests_cmd", required=True)
+    p = tsub.add_parser("draft", help="draft an expected outcome for each new request in the traces")
+    p.add_argument("--project", help="a Project whose `groundtruth` dict gives brief / extra_keys / verify")
+    p.add_argument("--traces")
+    p.add_argument("--tests")
+    p.add_argument("--llm")
+    p.add_argument("--brief")
+    p.add_argument("--failed", action="store_true", help="only traces that failed or crashed")
+    p.add_argument("-n", type=int, help="draft at most this many")
+    p.add_argument("--workers", type=int, default=4)
+    p.set_defaults(fn=cmd_tests_draft)
+    p = tsub.add_parser("list", help="every expectation with its status")
+    p.add_argument("--tests")
+    p.add_argument("--status", choices=["draft", "confirmed", "rejected"])
+    p.set_defaults(fn=cmd_tests_list)
+    p = tsub.add_parser("stats", help="how much ground truth exists and what it cost to review")
+    p.add_argument("--tests")
+    p.set_defaults(fn=cmd_tests_stats)
+
+    p = sub.add_parser("comment", help="post or update the gate's comment on this CI run's pull request")
+    p.add_argument("file", help="markdown written by `proofloop gate --comment FILE`")
+    p.add_argument("--repo", help="owner/repo (default: from the GitHub Actions environment)")
+    p.add_argument("--pr", type=int, help="pull-request number (default: from the Actions event)")
+    p.add_argument("--token-env", default="GITHUB_TOKEN")
+    p.add_argument("--api", default="https://api.github.com")
+    p.add_argument("--optional", action="store_true", help="exit 0 when not in a pull-request run")
+    p.set_defaults(fn=cmd_comment)
+
+    p = sub.add_parser("review", help="open the local review page: tests, labels, dashboard")
+    p.add_argument("--project")
+    p.add_argument("--traces")
+    p.add_argument("--tests")
+    p.add_argument("--labels")
+    p.add_argument("--port", type=int)
+    p.add_argument("--no-browser", action="store_true")
+    p.set_defaults(fn=cmd_review)
 
     p = sub.add_parser("clusters", help="group failed traces into failure types")
     p.add_argument("traces")
