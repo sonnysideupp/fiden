@@ -18,7 +18,8 @@ def record(workdir: str | Path, kind: str, **data: Any) -> dict | None:
     """Append one record; returns it, or None if it could not be written (the run itself goes on)."""
     from proofloop.project import git_head
 
-    rec = {"kind": kind, "at": time.time(), "code": git_head(), **data}
+    code = git_head()
+    rec = {"kind": kind, "at": time.time(), "code": None if code.startswith("unversioned-") else code, **data}
     try:
         path = Path(workdir) / "history.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)

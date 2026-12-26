@@ -34,6 +34,9 @@ tests = "proofloop/tests.jsonl"
 labels = "proofloop/labels.jsonl"
 checks = "proofloop_checks.json"
 workdir = ".proofloop"
+# Output keys that carry the answer (a grader's reward, the expected actions): kept from reviewers
+# and drafters, who would otherwise just copy them.
+# redact = ["reward", "expected_actions"]
 
 [draft]
 llm = "anthropic:claude-sonnet-5-5"
@@ -60,6 +63,7 @@ class Settings:
     draft_blind: bool = False
     review_port: int = 8765
     review_by: str = "human"
+    redact: tuple[str, ...] = ()  # output keys people and drafters must not see (e.g. a grader's answer key)
     path: Path | None = None  # the file these came from, if any
 
     @property
@@ -85,7 +89,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         return s
     data = tomllib.loads(file.read_text())
     root = file.parent.resolve()
-    known = {"project", "traces", "tests", "labels", "checks", "workdir", "draft", "review"}
+    known = {"project", "traces", "tests", "labels", "checks", "workdir", "redact", "draft", "review"}
     unknown = set(data) - known
     if unknown:
         raise ValueError(f"{file}: unknown keys {sorted(unknown)}")
@@ -95,6 +99,9 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         return None if value is None else (root / value).resolve()
 
     draft, review = data.get("draft", {}), data.get("review", {})
+    redact = data.get("redact", [])
+    if not isinstance(redact, list) or not all(isinstance(k, str) for k in redact):
+        raise ValueError(f"{file}: redact must be a list of output keys")
     brief = draft.get("brief", "")
     if draft.get("brief_file"):
         brief = (root / draft["brief_file"]).read_text()
@@ -116,5 +123,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         draft_blind=bool(draft.get("blind", False)),
         review_port=int(review.get("port", 8765)),
         review_by=str(review.get("by", "human")),
+        redact=tuple(redact),
         path=file,
     )

@@ -203,8 +203,19 @@ def review_stats(store: ExpectationStore) -> dict:
 
 
 # -- drafting ----------------------------------------------------------------------------------------
+def redact(value: Any, keys: tuple[str, ...] | list[str] = ()) -> Any:
+    """`value` without the top-level `keys` (a grader's answer key carried in the agent's output)."""
+    if keys and isinstance(value, dict):
+        return {k: v for k, v in value.items() if k not in keys}
+    return value
+
+
 def render_trace(
-    trace: Trace, max_chars: int = 30_000, model_chars: int = 300, hide: Callable[[Span], bool] | None = None
+    trace: Trace,
+    max_chars: int = 30_000,
+    model_chars: int = 300,
+    hide: Callable[[Span], bool] | None = None,
+    redact_keys: tuple[str, ...] = (),
 ) -> str:
     """The trace as evidence for a drafter: the request, every tool call with its arguments and
     result, model outputs (up to `model_chars` each; raise it when model calls carry the conversation,
@@ -229,7 +240,9 @@ def render_trace(
             lines.append(f"MODEL {s.name} said: {cut(plain(s.output), model_chars)}")
     if hide is None:
         lines.append(
-            "CRASHED: " + trace.error if trace.error else f"FINAL OUTPUT: {cut(plain(trace.output), 8000)}"
+            "CRASHED: " + trace.error
+            if trace.error
+            else f"FINAL OUTPUT: {cut(redact(plain(trace.output), redact_keys), 8000)}"
         )
         for name, info in (trace.meta.get("state") or {}).items():
             if "changes" in info:
@@ -286,7 +299,9 @@ class GroundTruthSpec:
     hide: Callable[[Span], bool] | None = None
     model_chars: int = 300
 
-    def drafter(self, llm: ChatModel, name: str = "llm", brief: str | None = None) -> Drafter:
+    def drafter(
+        self, llm: ChatModel, name: str = "llm", brief: str | None = None, redact_keys: tuple[str, ...] = ()
+    ) -> Drafter:
         return Drafter(
             llm,
             brief or self.brief,
@@ -295,6 +310,7 @@ class GroundTruthSpec:
             name=name,
             model_chars=self.model_chars,
             hide=self.hide,
+            redact_keys=redact_keys,
         )
 
     def scorer(self, **kw) -> Callable:
@@ -318,7 +334,9 @@ class Drafter:
         max_chars: int = 30_000,
         model_chars: int = 300,
         hide: Callable[[Span], bool] | None = None,
+        redact_keys: tuple[str, ...] = (),
     ):
+        self.redact_keys = tuple(redact_keys)  # output keys the drafter must not see (an answer key)
         self.llm, self.brief, self.extra_keys, self.verify = llm, brief, dict(extra_keys or {}), verify
         self.name, self.inputs_of, self.max_chars, self.model_chars = name, inputs_of, max_chars, model_chars
         self.hide = hide  # blind drafting: hide the agent's own decisions (its replies, its changing calls)
@@ -332,7 +350,7 @@ class Drafter:
             if self.hide
             else ""
         )
-        trace_text = render_trace(trace, self.max_chars, self.model_chars, self.hide)
+        trace_text = render_trace(trace, self.max_chars, self.model_chars, self.hide, self.redact_keys)
         return DRAFT_PROMPT.format(brief=brief, blind=blind, extra=extra, trace=trace_text)
 
     def draft(self, trace: Trace) -> Expectation:

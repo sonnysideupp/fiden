@@ -26,7 +26,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from proofloop import history
-from proofloop.groundtruth import KEYS, ExpectationStore, review_stats
+from proofloop.groundtruth import KEYS, ExpectationStore, redact, review_stats
 from proofloop.judge import Label, LabelStore, calibrate, judge_vs_labels, sample_for_labeling
 from proofloop.settings import Settings
 from proofloop.tracing.codec import plain
@@ -93,18 +93,34 @@ class TraceIndex:
 
 
 def _short(value: Any, n: int = 4000) -> Any:
-    text = value if isinstance(value, str) else json.dumps(value, default=str)
+    text = value if isinstance(value, str) else json.dumps(value, indent=2, default=str)
     if len(text) <= n:
         return value
     return text[:n] + f" … [{len(text) - n} more characters]"
 
 
-def trace_view(t: Trace) -> dict:
+def _preview(value: Any, n: int = 140) -> str:
+    """One line of a span's output for the collapsed row: the message text if there is one."""
+    if isinstance(value, dict):
+        for key in ("content", "text", "answer", "message", "result"):
+            if isinstance(value.get(key), str) and value[key].strip():
+                value = value[key]
+                break
+        else:
+            if value.get("tool_calls"):
+                value = "calls " + ", ".join(str(c.get("name")) for c in value["tool_calls"])
+    text = value if isinstance(value, str) else json.dumps(value, default=str)
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def trace_view(t: Trace, redact_keys: tuple[str, ...] = ()) -> dict:
     """A trace as the page shows it: the run, then each span as a row of a tree."""
     depth: dict[str, int] = {}
     spans = []
     for s in t.spans:
         d = depth[s.span_id] = depth.get(s.parent_id, -1) + 1 if s.parent_id else 0
+        out = redact(plain(s.output), redact_keys) if s.kind in ("agent", "component") else plain(s.output)
         spans.append(
             {
                 "id": s.span_id,
@@ -112,8 +128,9 @@ def trace_view(t: Trace) -> dict:
                 "kind": s.kind,
                 "name": s.name,
                 "inputs": _short(plain(s.inputs)),
-                "output": _short(plain(s.output)),
+                "output": _short(out),
                 "error": s.error,
+                "preview": _preview(out) if not s.error else "",
                 "ms": round(s.duration_s * 1000),
                 "replay": s.replay,
             }
@@ -122,7 +139,7 @@ def trace_view(t: Trace) -> dict:
         "trace_id": t.trace_id,
         "case_id": t.case_id,
         "inputs": _short(plain(t.inputs)),
-        "output": _short(plain(t.output), 12000),
+        "output": _short(redact(plain(t.output), redact_keys), 12000),
         "error": t.error,
         "spans": spans,
         "state": {
@@ -130,6 +147,42 @@ def trace_view(t: Trace) -> dict:
             for k, v in (t.meta.get("state") or {}).items()
         },
     }
+
+
+_TEXT_KEYS = (
+    "question",
+    "query",
+    "q",
+    "message",
+    "input",
+    "request",
+    "prompt",
+    "text",
+    "task",
+    "instruction",
+)
+
+
+def _title(inputs: Any, trace: Trace | None = None, n: int = 120) -> str:
+    """A line a person can recognise a case by: the request text if the inputs carry one, otherwise the
+    first thing said in the run (for a simulated-user benchmark, the user's opening message)."""
+    text = None
+    if isinstance(inputs, str):
+        text = inputs
+    elif isinstance(inputs, dict):
+        text = next(
+            (inputs[k] for k in _TEXT_KEYS if isinstance(inputs.get(k), str) and inputs[k].strip()), None
+        )
+    if text is None and trace is not None:
+        for s in trace.spans:
+            if s.kind in ("llm", "tool", "retriever") and not s.error:
+                text = _preview(plain(s.output), n)
+                if text:
+                    break
+    if not text:
+        text = json.dumps(plain(inputs), default=str)
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[: n - 1] + "…"
 
 
 def _priority(e) -> tuple:
@@ -151,7 +204,7 @@ class App:
         self.labels = LabelStore(settings.labels)
         self.traces = TraceIndex(settings.traces)
         self.extra_keys = list(extra_keys or [])
-        self.project_name = project_name or (settings.project or "proofloop project")
+        self.project_name = project_name or (settings.project or settings.root.name)
 
     # -- tests ---------------------------------------------------------------------------------------
     def test_queue(self, status: str = "draft") -> list[dict]:
@@ -159,6 +212,7 @@ class App:
         return [
             {
                 "id": e.id,
+                "title": _title(e.inputs, self.traces.get(e.source_trace) if e.source_trace else None),
                 "request": _short(e.inputs, 300),
                 "confidence": e.confidence,
                 "low_confidence": e.confidence is not None and e.confidence < self.LOW_CONFIDENCE,
@@ -178,7 +232,7 @@ class App:
         return {
             "expectation": e.to_dict(),
             "low_confidence": e.confidence is not None and e.confidence < self.LOW_CONFIDENCE,
-            "trace": trace_view(t) if t is not None else None,
+            "trace": trace_view(t, self.s.redact) if t is not None else None,
             "keys": [*KEYS, *self.extra_keys],
         }
 
@@ -202,8 +256,9 @@ class App:
             {
                 "trace_id": t.trace_id,
                 "case_id": t.case_id,
+                "title": _title(t.inputs, t),
                 "input": _short(plain(t.inputs), 6000),
-                "output": _short(plain(t.output), 12000),
+                "output": _short(redact(plain(t.output), self.s.redact), 12000),
             }
             for t in todo
         ]

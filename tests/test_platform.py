@@ -225,7 +225,9 @@ def test_labels_are_blind_and_feed_calibration(served):
     server, s, traces = served
     status, todo = _call(server, "GET", "/api/labels?n=10")
     assert status == 200 and len(todo) == 3
-    assert all(set(x) == {"trace_id", "case_id", "input", "output"} for x in todo)  # no judge verdict
+    assert all(
+        set(x) == {"trace_id", "case_id", "title", "input", "output"} for x in todo
+    )  # no judge verdict
     assert "judge" not in json.dumps(todo)
     for x in todo:  # people agree with the judge on two, not on the third
         judged = next(t for t in traces if t.trace_id == x["trace_id"]).outcome["passed"]
@@ -334,3 +336,56 @@ def test_groundtruth_spec_scorer_uses_project_checks():
     spec = GroundTruthSpec(checks={"sql": lambda want, out, trace: out == want})
     case = pl.Case("gt", {}, {"sql": "SELECT 1"}, meta={"source": "groundtruth"})
     assert spec.scorer()(case, "SELECT 1", None).passed
+
+
+def test_review_falls_back_to_a_free_port_when_busy(tmp_path, monkeypatch, capsys):
+    import socket
+
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen()
+    port = busy.getsockname()[1]
+    started = {}
+
+    def fake_serve(self):
+        started["port"] = self.server_address[1]
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", fake_serve)
+    monkeypatch.chdir(tmp_path)
+    try:
+        assert cli.main(["review", "--no-browser", "--port", str(port)]) == 0
+    finally:
+        busy.close()
+    assert started["port"] != port and f"port {port} is in use" in capsys.readouterr().out
+
+
+def test_redacted_output_keys_never_reach_reviewers_or_drafters(tmp_path):
+    from proofloop.groundtruth import Drafter
+
+    with pl.trace("run", {"q": "refund"}, case_id="r1") as t:
+        pl.tracing.set_output(t, {"reply": "done", "reward": 1.0, "expected_actions": ["refund(7)"]})
+    t.outcome = {"passed": True}
+    pl.TraceStore(tmp_path / "traces.jsonl").save(t)
+    (tmp_path / "proofloop.toml").write_text(
+        'traces = "traces.jsonl"\nredact = ["reward", "expected_actions"]\n'
+    )
+    s = settings.load(tmp_path)
+    assert s.redact == ("reward", "expected_actions")
+    ExpectationStore(s.tests).add(
+        Expectation("e", {"q": "refund"}, {"facts": ["done"]}, source_trace=t.trace_id)
+    )
+    app = App(s)
+    shown = json.dumps([app.test_detail("e"), app.label_queue(5)])
+    assert "refund(7)" not in shown and "reward" not in shown and "done" in shown
+    prompt = Drafter(ScriptedChat(lambda p: ""), redact_keys=s.redact).prompt(t)
+    assert "refund(7)" not in prompt and '"reply": "done"' in prompt
+    (tmp_path / "proofloop.toml").write_text('redact = "reward"\n')
+    with pytest.raises(ValueError, match="list of output keys"):
+        settings.load(tmp_path)
+
+
+def test_queue_titles_are_readable(served):
+    server, _, _ = served
+    titles = {x["id"]: x["title"] for x in _call(server, "GET", "/api/tests")[1]}
+    assert titles["lo"] == "question 1"  # the request text, not its JSON

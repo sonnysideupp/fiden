@@ -336,7 +336,7 @@ def _drafter(a, st):
     if getattr(a, "project", None) or st.project:  # a project may say how to draft and verify
         gt = _project(a).groundtruth
     gt = gt if isinstance(gt, GroundTruthSpec) else GroundTruthSpec()
-    d = gt.drafter(llm, name=spec, brief=a.brief or st.draft_brief or None)
+    d = gt.drafter(llm, name=spec, brief=a.brief or st.draft_brief or None, redact_keys=st.redact)
     if st.draft_blind and d.hide is None:
         raise SystemExit("[draft] blind = true needs a `hide` rule in the project's GroundTruthSpec")
     return d
@@ -411,9 +411,18 @@ def cmd_review(a) -> int:
             st.workdir = Path(p.workdir)
         except (SystemExit, ImportError, AttributeError) as exc:
             print(f"(could not load the project, showing files only: {exc})")
-    server = make_server(App(st, extra, name), a.port or st.review_port)
+    import errno
+
+    app, port = App(st, extra, name), a.port or st.review_port
+    try:
+        server = make_server(app, port)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        server = make_server(app, 0)  # busy: any free port, and say which
+        print(f"port {port} is in use; using {server.server_address[1]} instead", flush=True)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"proofloop review at {url}  (Ctrl-C to stop)")
+    print(f"proofloop review at {url}  (Ctrl-C to stop)", flush=True)
     if not a.no_browser:
         webbrowser.open(url)
     try:
