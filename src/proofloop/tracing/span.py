@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -84,9 +85,9 @@ class Trace:
     def to_dict(self) -> dict:
         """Long strings are stored once per trace and referenced from each span: an agent's model calls
         each carry the whole conversation so far, so storing every copy grows with the square of the
-        conversation's length. (The references still do, at about 25 bytes each.)"""
+        conversation's length."""
         d = dataclasses.asdict(self)
-        blobs: dict[str, str] = {}
+        blobs: dict[str, Any] = {}
         d["spans"] = [_intern(s.to_dict(), blobs) for s in self.spans]
         if blobs:
             d["blobs"] = blobs
@@ -122,26 +123,56 @@ class Trace:
         return text if len(text) <= max_chars else text[:max_chars] + "\n... [trace cut]"
 
 
-_BLOB_MIN = 512
+_BLOB_MIN = 256
 _BLOB_KEY = "$blob"  # codec keys never start with "$"
 
 
-def _intern(value: Any, blobs: dict[str, str]) -> Any:
-    if isinstance(value, str) and len(value) >= _BLOB_MIN:
-        h = hashlib.sha256(value.encode()).hexdigest()[:12]
-        blobs[h] = value
-        return {_BLOB_KEY: h}
+def _intern(value: Any, blobs: dict[str, Any]) -> Any:
+    """Children first, then the parent: any string, list or object whose stored form is at least
+    _BLOB_MIN bytes goes into `blobs` once, keyed by content, and is replaced by a reference. Inside
+    such a value, entries of _REF_MIN bytes or more are stored the same way. Equal values share
+    storage, so a large record passed to many calls, or changed in one field between calls, is not
+    copied whole each time."""
+    return _walk(value, blobs)[0]
+
+
+_REF_MIN = 64
+_REF_SIZE = 30  # {"$blob": "<16 hex>"}
+
+
+def _walk(value: Any, blobs: dict[str, Any]) -> tuple[Any, int]:
+    """(value with large parts replaced by references, approximate stored size in bytes)."""
+    if isinstance(value, str):
+        size = len(value) + 2
+        return (_store(value, blobs), _REF_SIZE) if size >= _BLOB_MIN else (value, size)
     if isinstance(value, dict):
-        return {k: _intern(v, blobs) for k, v in value.items()}
+        items = [(k, *_walk(v, blobs)) for k, v in value.items()]
+        size = sum(len(str(k)) + 4 + n for k, _, n in items) + 2
+        if size < _BLOB_MIN:
+            return {k: v for k, v, _ in items}, size
+        return _store({k: _store(v, blobs) if n >= _REF_MIN else v for k, v, n in items}, blobs), _REF_SIZE
     if isinstance(value, list):
-        return [_intern(v, blobs) for v in value]
-    return value
+        items = [_walk(v, blobs) for v in value]
+        size = sum(n + 2 for _, n in items) + 2
+        if size < _BLOB_MIN:
+            return [v for v, _ in items], size
+        return _store([_store(v, blobs) if n >= _REF_MIN else v for v, n in items], blobs), _REF_SIZE
+    return value, len(str(value))
 
 
-def _expand(value: Any, blobs: dict[str, str]) -> Any:
+def _store(value: Any, blobs: dict[str, Any]) -> Any:
+    if isinstance(value, dict) and len(value) == 1 and _BLOB_KEY in value:
+        return value  # already a reference
+    body = value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
+    h = hashlib.sha256(body.encode()).hexdigest()[:16]
+    blobs[h] = value
+    return {_BLOB_KEY: h}
+
+
+def _expand(value: Any, blobs: dict[str, Any]) -> Any:
     if isinstance(value, dict):
         if len(value) == 1 and _BLOB_KEY in value:
-            return blobs[value[_BLOB_KEY]]
+            return _expand(blobs[value[_BLOB_KEY]], blobs)
         return {k: _expand(v, blobs) for k, v in value.items()}
     if isinstance(value, list):
         return [_expand(v, blobs) for v in value]

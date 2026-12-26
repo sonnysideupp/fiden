@@ -51,6 +51,21 @@ def test_long_strings_are_stored_once_per_trace():
     assert text.count("POLICY-START") == 1 and text.count("turn 59 ") == 1  # each long string once
     naive = sum(len(json.dumps(s.to_dict())) for s in t.spans)
     assert len(text) < naive / 10
+    short, long = (len(json.dumps(_agent_trace(n).to_dict())) for n in (30, 60))
+    assert long < 2.6 * short  # close to linear: storing every copy grows ~4x
+
+
+def test_a_large_record_changed_between_calls_shares_its_unchanged_parts():
+    db = {f"order{i}": {"id": i, "items": ["thing " * 20] * 3, "status": "pending"} for i in range(200)}
+    spans = []
+    for i in range(10):  # each tool call sees the database with one more order changed
+        db = {**db, f"order{i}": {**db[f"order{i}"], "status": "cancelled"}}
+        spans.append(Span(f"s{i}", None, "tool.cancel", "tool", inputs={"data": db, "order": i}))
+    t = Trace("t", "run", spans=spans)
+    text = json.dumps(t.to_dict())
+    one_copy = len(json.dumps(db))
+    assert len(text) < 1.5 * one_copy  # ten versions of the database cost about one
+    assert Trace.from_dict(json.loads(text)).spans[-1].inputs == spans[-1].inputs
     back = Trace.from_dict(json.loads(json.dumps(t.to_dict())))
     assert back.spans[-1].inputs == t.spans[-1].inputs and back.to_dict() == t.to_dict()
 
