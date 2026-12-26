@@ -125,10 +125,14 @@ class Splits:
             lines.append(f"{self.merged} near-duplicate groups merged so they share a split")
         if self.excluded:
             lines.append(f"{len(self.excluded)} training cases dropped as near-copies of val/test cases")
-        strata = sorted({_stratum(c) for c in self.train + self.val + self.test} - {""})
-        missing = [s for s in strata if sum(_stratum(c) == s for c in self.val + self.test) == 0]
+        # A stratum big enough that a random split should have put some of it in val/test, but didn't.
+        groups: dict[str, set[str]] = {}
+        for c in self.train + self.val + self.test:
+            groups.setdefault(_stratum(c), set()).add(c.group)
+        held = {_stratum(c) for c in self.val + self.test}
+        missing = sorted(s for s, g in groups.items() if s and len(g) >= 5 and s not in held)
         if missing:
-            lines.append(f"strata with no val/test cases: {', '.join(missing[:10])}")
+            lines.append(f"strata with 5+ groups but no val/test cases: {', '.join(missing[:10])}")
         return lines
 
 
