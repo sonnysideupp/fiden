@@ -1,0 +1,126 @@
+import random
+
+import proofloop as pl
+from proofloop.judge import (
+    Label,
+    LabelStore,
+    calibrate,
+    judge_project,
+    output_key,
+    ppi_mean,
+    ppi_paired,
+)
+from proofloop.optimize.space import Param, SearchSpace
+
+
+def _biased_world(rng, n, p_human=0.6, false_pass=0.4, false_fail=0.05):
+    """Human truth plus a lenient judge: it passes 40% of what people fail."""
+    out = []
+    for _ in range(n):
+        h = rng.random() < p_human
+        j = (rng.random() >= false_fail) if h else (rng.random() < false_pass)
+        out.append((float(j), float(h)))
+    return out
+
+
+def test_calibration_counts_each_error_kind():
+    pairs = [(True, True)] * 40 + [(False, False)] * 40 + [(True, False)] * 15 + [(False, True)] * 5
+    c = calibrate(pairs)
+    assert c.n == 100 and c.agreement == 0.8
+    assert c.false_pass_rate == 15 / 55 and c.false_fail_rate == 5 / 45
+    assert 0.55 < c.kappa < 0.65 and c.agreement_ci[0] < 0.8 < c.agreement_ci[1]
+    assert "kappa" in c.render()
+
+
+def test_ppi_corrects_a_lenient_judge_and_covers():
+    rng = random.Random(1)
+    covered, judge_bias = 0, []
+    for _ in range(300):
+        world = _biased_world(rng, 400)
+        labeled = rng.sample(world, 60)
+        est = ppi_mean([j for j, _ in world], labeled)
+        truth = 0.6
+        covered += est.ci_low <= truth <= est.ci_high
+        judge_bias.append(est.judge_only - truth)
+    assert covered / 300 >= 0.92  # nominal 95%
+    assert sum(judge_bias) / 300 > 0.1  # the judge alone overstates the pass rate by ~0.13
+
+
+def test_ppi_paired_catches_a_judge_pleasing_gain():
+    """The candidate learned to please the judge: the judge sees +30 points, people see nothing."""
+    rng = random.Random(2)
+    judged, rows = [], []
+    for _ in range(300):
+        h = float(rng.random() < 0.5)
+        jb = h if rng.random() < 0.9 else 1 - h
+        jc = 1.0 if rng.random() < 0.8 else h  # pleases the judge whatever the truth
+        judged.append((jb, jc))
+        rows.append((jb, jc, h, h))
+    est = ppi_paired(judged, rng.sample(rows, 80))
+    assert est.judge_only > 0.2
+    assert est.ci_low <= 0.0 <= est.ci_high
+
+
+def test_labels_store_latest_wins(tmp_path):
+    store = LabelStore(tmp_path / "labels.jsonl")
+    store.add(Label("c1", "Right, exactly.", False))
+    store.add(Label("c1", "Right,  exactly. ", True, note="changed my mind"))  # same output, spacing
+    labels = store.load()
+    assert len(labels) == 1 and labels[output_key("c1", "Right, exactly.")].passed
+
+
+def test_optimizer_picks_the_judge_that_agrees_with_people():
+    rng = random.Random(3)
+    outputs = []
+    for i in range(80):
+        good = rng.random() < 0.5
+        text = f"reply {i} " + ("calm question?" if good else "Right, exactly! " + "so " * (i % 5))
+        outputs.append((pl.Case(f"m{i}", {"q": str(i)}, tags=["coding"]), Label(f"m{i}", text, good)))
+
+    def build_judge(config):
+        if config["rubric"] == "strict":
+            return lambda case, out: "Right, exactly" not in out
+        return lambda case, out: True  # a judge that passes everything
+
+    project = judge_project(
+        "judge",
+        outputs,
+        build_judge,
+        {"rubric": "lenient"},
+        SearchSpace([Param("rubric", ["lenient", "strict"])]),
+    )
+    s = project.splits()
+    assert s.train and s.val and s.test
+    run = pl.evaluate(project.build, {"rubric": "strict"}, s.test, project.scorer)
+    base = pl.evaluate(project.build, {"rubric": "lenient"}, s.test, project.scorer)
+    assert run.mean == 1.0 and base.mean < 0.8
+
+
+def test_label_then_calibrate_from_the_cli(tmp_path, capsys):
+    from proofloop.cli import cmd_judge_label, main
+    from proofloop.tracing.span import Trace
+    from proofloop.tracing.store import TraceStore
+
+    store = TraceStore(tmp_path / "traces.jsonl")
+    for i in range(6):  # the judge passes everything; people pass the even ones
+        store.save(
+            Trace(
+                trace_id=f"t{i}",
+                name="run",
+                case_id=f"c{i}",
+                inputs={"q": i},
+                output=f"out {i}",
+                outcome={"passed": True, "score": 1.0},
+            )
+        )
+    answers = iter(["?", "p", "f", "p", "f", "p", "f"])
+
+    class A:
+        traces, labels, n, seed, by = str(tmp_path / "traces.jsonl"), str(tmp_path / "l.jsonl"), 6, 0, "me"
+
+    cmd_judge_label(A, ask=lambda prompt: next(answers))
+    shown = capsys.readouterr().out
+    assert "PASS" not in shown and "passed" not in shown  # blind to the judge
+    assert len(LabelStore(A.labels).load()) == 6
+    assert main(["judge", "calibrate", "--traces", A.traces, "--labels", A.labels]) == 0
+    assert "false pass 100.0%" in capsys.readouterr().out

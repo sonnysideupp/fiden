@@ -173,6 +173,43 @@ def cmd_checks_ci(a) -> int:
     return 0 if result.passed else 1
 
 
+def cmd_judge_label(a, ask=input) -> int:
+    """Label judged outputs blind: the judge's verdict is never shown, so it cannot anchor people."""
+    from proofloop.judge import Label, LabelStore, sample_for_labeling
+
+    store = LabelStore(a.labels)
+    todo = sample_for_labeling(TraceStore(a.traces).load(), a.n, a.seed, store.load())
+    print(f"{len(todo)} outputs to label (random sample). p = pass, f = fail, s = skip, q = quit")
+    for i, t in enumerate(todo, 1):
+        print(f"\n[{i}/{len(todo)}] case {t.case_id}\ninput: {json.dumps(t.inputs, default=str)[:1500]}")
+        print(f"output: {json.dumps(t.output, default=str)[:3000]}")
+        while (answer := ask("pass/fail/skip/quit? ").strip().lower()[:1]) not in ("p", "f", "s", "q"):
+            pass
+        if answer == "q":
+            break
+        if answer != "s":
+            store.add(Label(t.case_id or t.trace_id, t.output, answer == "p", by=a.by))
+    return 0
+
+
+def cmd_judge_calibrate(a) -> int:
+    from proofloop.judge import LabelStore, calibrate, judge_vs_labels, ppi_mean
+
+    traces = [t for t in TraceStore(a.traces).load() if t.outcome.get("passed") is not None]
+    labels = {k: v for k, v in LabelStore(a.labels).load().items() if v.sampled == "random"}
+    pairs = judge_vs_labels(traces, labels)
+    if not pairs:
+        print("no labeled outputs match these traces; run `proofloop judge label` first")
+        return 1
+    print(calibrate(pairs).render())
+    est = ppi_mean([float(t.outcome["passed"]) for t in traces], [(float(j), float(h)) for j, h in pairs])
+    print(
+        f"pass rate: judge says {est.judge_only:.1%}; corrected for the judge's errors "
+        f"{est.value:.1%} (95% CI {est.ci_low:.1%}-{est.ci_high:.1%}) from {est.n_labeled} labels"
+    )
+    return 0
+
+
 def cmd_clusters(a) -> int:
     traces = TraceStore(a.traces).load()
     clusters = cluster_failures(traces, make_llm(a.llm))
@@ -255,6 +292,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--update", action="store_true", help="drop known failures that now pass")
     p.add_argument("--accept", action="store_true", help="also record current failures as known")
     p.set_defaults(fn=cmd_checks_ci)
+
+    judge = sub.add_parser("judge", help="check the LLM judge against human labels")
+    jsub = judge.add_subparsers(dest="judge_cmd", required=True)
+    p = jsub.add_parser("label", help="label a random sample of judged outputs, blind to the judge")
+    p.add_argument("--traces", required=True)
+    p.add_argument("--labels", default=".proofloop/labels.jsonl")
+    p.add_argument("-n", type=int, default=30)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--by", default="human")
+    p.set_defaults(fn=cmd_judge_label)
+    p = jsub.add_parser("calibrate", help="judge-vs-human agreement and a corrected pass rate")
+    p.add_argument("--traces", required=True)
+    p.add_argument("--labels", default=".proofloop/labels.jsonl")
+    p.set_defaults(fn=cmd_judge_calibrate)
 
     p = sub.add_parser("clusters", help="group failed traces into failure types")
     p.add_argument("traces")

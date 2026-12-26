@@ -179,3 +179,18 @@ and those belong in a free check that runs on every pull request.
   `--update` drops known failures that now pass, so the baseline only tightens. See
   `.github/workflows/proofloop-checks.yml`.
 
+
+## Checking the judge
+
+The LLM judge measures everything else, so an optimizer can learn to please the judge instead of
+people. `proofloop.judge` keeps it honest with a small number of human labels:
+
+- `proofloop judge label --traces ...` shows a random sample of judged outputs without the judge's
+  verdict, so the verdict cannot anchor the labeler.
+- `proofloop judge calibrate` reports agreement, Cohen's kappa, and false-pass and false-fail
+  rates with confidence intervals, plus the pass rate corrected for the judge's errors.
+- `ppi_mean` and `ppi_paired` use prediction-powered inference: the judge scores every output,
+  people label a random sample, and the estimate is unbiased for what people would say. The paired
+  form checks a candidate's gain, so a gain only the judge sees is caught.
+- `judge_project` turns the judge into a proofloop project, scored on agreement with the labels,
+  so the optimizer can find the cheapest judge model and rubric that still agrees with people.
