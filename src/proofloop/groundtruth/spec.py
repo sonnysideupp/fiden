@@ -488,7 +488,10 @@ class Scenario:
 
 
 class ScenarioGenerator:
-    """New intents with ground truth that two independent derivations agree on."""
+    """New intents with ground truth that two independent derivations agree on. `categories` are
+    kinds of request; `complications` are what makes a request hard for this agent (several items
+    at once, a customer who changes their mind): one is drawn per scenario, since scenarios written
+    without them tend to be easier than real traffic."""
 
     def __init__(
         self,
@@ -496,6 +499,7 @@ class ScenarioGenerator:
         arch: Architecture,
         solver: SpecDrafter | None = None,
         categories: list[str] | None = None,
+        complications: list[str] | None = None,
         name: str = "llm",
         max_turns: int = 12,
         result_chars: int = 6000,
@@ -505,6 +509,7 @@ class ScenarioGenerator:
         self.llm, self.arch, self.name = llm, arch, name
         self.solver = solver or SpecDrafter(llm, arch, name=name)
         self.categories = categories or []
+        self.complications = complications or []  # what makes a request hard for this kind of agent
         self.max_turns, self.result_chars = max_turns, result_chars
 
     def generate(self, seed: int) -> Scenario:
@@ -512,6 +517,8 @@ class ScenarioGenerator:
         world = self.arch.new_world()
         data = self.arch.seed(rng, world)
         kind = rng.choice(self.categories) if self.categories else "any request this data allows"
+        if self.complications:
+            kind += f"\nMake it harder with this complication: {rng.choice(self.complications)}"
         loop = _ToolLoop(self.llm, self.arch, self.max_turns, self.result_chars)
         system = GEN_SYSTEM.format(
             policy=self.arch.policy.strip(), tools=_tools_text(self.arch), protocol=PROTOCOL.format()
@@ -532,11 +539,11 @@ class ScenarioGenerator:
             )
         other = self.solver.solve(intent, tags=["scenario"])
         theirs = other.execution
-        agreed = theirs.ok and mine.signature() == theirs.signature()
-        mine_facts = {_norm(f) for f in final.get("facts") or []}
-        their_facts = {_norm(f) for f in other.expectation.expected.get("facts", [])}
-        facts_ok = not mine_facts or bool(mine_facts & their_facts) or not mine.changes
-        agreed = agreed and facts_ok
+        same_state = theirs.ok and mine.signature() == theirs.signature()
+        # facts are phrased freely ("$1,234.50 total" vs "1234.5"): compare the numbers they state
+        mine_nums = _numbers(final.get("facts") or [])
+        missing = sorted(mine_nums - _numbers(other.expectation.expected.get("facts", [])))
+        agreed = same_state and not missing
         expected: dict = {}
         calls = _calls(final.get("tool_calls"))
         if calls:
@@ -556,11 +563,19 @@ class ScenarioGenerator:
             detail = f"an independent solver reached the same end state ({len(mine.changes)} changes)"
         else:
             theirs_calls = other.expectation.expected.get("tool_calls", [])
-            detail = (
-                "an independent solver disagreed: it would call "
-                + (json.dumps(theirs_calls, default=str)[:1500] if theirs_calls else "nothing")
-                + ("" if theirs.ok else "; and its calls failed: " + "; ".join(theirs.errors))
-            )
+            if not theirs.ok:
+                detail = "an independent solver's calls failed: " + "; ".join(theirs.errors)
+            elif not same_state:
+                detail = "an independent solver reached a different end state: it would call " + (
+                    json.dumps(theirs_calls, default=str)[:1500] if theirs_calls else "nothing"
+                )
+            else:
+                detail = (
+                    "an independent solver reached the same end state but does not state "
+                    + ", ".join(f"{x:g}" for x in missing)
+                    + "; its facts: "
+                    + json.dumps(other.expectation.expected.get("facts", []))[:500]
+                )
         inputs = {"intent": intent}
         e = Expectation(
             expectation_id(inputs),
@@ -576,8 +591,12 @@ class ScenarioGenerator:
         return Scenario(e, agreed, category, detail, loop.calls + other.model_calls)
 
 
-def _norm(text: Any) -> str:
-    return re.sub(r"[\s$,]+", " ", str(text)).strip().lower()
+def _numbers(facts: list) -> set[float]:
+    out = set()
+    for f in facts:
+        for m in re.findall(r"-?\d[\d,]*(?:\.\d+)?", str(f)):
+            out.add(round(float(m.replace(",", "")), 2))
+    return out
 
 
 def _slug(text: str) -> str:

@@ -121,7 +121,7 @@ def test_scenarios_are_agreed_only_when_an_independent_solver_matches():
     nothing = '<final>{"tool_calls": [], "confidence": 0.5}</final>'
     disagreed = ScenarioGenerator(chat_for(nothing), arch(seed)).generate(2)
     assert (
-        not disagreed.agreed and "disagreed" in disagreed.detail and disagreed.expectation.confidence == 0.4
+        not disagreed.agreed and "different end state" in disagreed.detail and disagreed.expectation.confidence == 0.4
     )
 
 
@@ -242,3 +242,46 @@ def test_cli_spec_and_generate_use_the_projects_architecture(tmp_path, monkeypat
     assert sorted(e.drafted_by.split(":")[0] for e in rows) == ["scenario", "spec"]
     assert all(e.verify["ok"] for e in rows)
     assert gt.verifier() is not None  # trace drafts get the replay check too
+
+
+def test_a_complication_is_drawn_into_each_scenario_request():
+    seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
+    gen_final = json.dumps(
+        {
+            "intent": "Ava cancels o1.",
+            "category": "cancel",
+            "tool_calls": [{"name": "cancel_order", "args": {"order_id": "o1"}}],
+        }
+    )
+    chat = ScriptedChat(lambda p: f"<final>{gen_final}</final>" if "Kind of request" in p else FINAL)
+    ScenarioGenerator(
+        chat, arch(seed), categories=["cancel"], complications=["the user changes their mind"]
+    ).generate(3)
+    assert (
+        "Make it harder with this complication: the user changes their mind" in chat.calls[0][-1]["content"]
+    )
+
+
+def test_scenario_facts_agree_by_the_numbers_they_state():
+    seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
+
+    def run(gen_facts, solver_facts):
+        gen_final = json.dumps(
+            {
+                "intent": "Ava asks the total, then cancels o1.",
+                "category": "cancel",
+                "tool_calls": [{"name": "cancel_order", "args": {"order_id": "o1"}}],
+                "facts": gen_facts,
+            }
+        )
+        solver = json.dumps(
+            {"tool_calls": [{"name": "cancel_order", "args": {"order_id": "o1"}}], "facts": solver_facts}
+        )
+        chat = ScriptedChat(
+            lambda p: f"<final>{gen_final}</final>" if "Kind of request" in p else f"<final>{solver}</final>"
+        )
+        return ScenarioGenerator(chat, arch(seed)).generate(1)
+
+    assert run(["$1,234.50 total"], ["1234.5"]).agreed
+    sc = run(["$1,234.50 total"], ["$99"])
+    assert not sc.agreed and "does not state 1234.5" in sc.detail

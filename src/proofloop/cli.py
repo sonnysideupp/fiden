@@ -416,7 +416,9 @@ def cmd_tests_generate(a) -> int:
     gt, llm, spec = _architecture(a, st)
     store = ExpectationStore(_path(a.tests, st.tests, "tests file"))
     errors: list[str] = []
-    gen = ScenarioGenerator(llm, gt.architecture, categories=gt.categories, name=spec)
+    gen = ScenarioGenerator(
+        llm, gt.architecture, categories=gt.categories, complications=gt.complications, name=spec
+    )
     scs = generate_many(
         gen, a.n, store, seed=a.seed, workers=a.workers, on_error=lambda s, e: errors.append(f"seed {s}: {e}")
     )

@@ -354,7 +354,8 @@ class GroundTruthSpec:
     `model_chars`: how much of each model output the drafter sees. `architecture`: a
     `proofloop.groundtruth.spec.Architecture` (policy, tools, a fresh copy of the system) for
     drafting from known intents and generating scenarios; when set and `verify` is not, drafts are
-    verified by replaying their tool calls on it. `categories`: kinds of request to generate."""
+    verified by replaying their tool calls on it. `categories`: kinds of request to generate;
+    `complications`: what makes a request hard for this agent, one drawn per generated scenario."""
 
     brief: str = ""
     extra_keys: dict[str, str] = field(default_factory=dict)
@@ -364,6 +365,7 @@ class GroundTruthSpec:
     model_chars: int = 300
     architecture: Any = None
     categories: list[str] = field(default_factory=list)
+    complications: list[str] = field(default_factory=list)
 
     def verifier(self) -> Callable[[Expectation], Verification] | None:
         if self.verify is not None or self.architecture is None:
