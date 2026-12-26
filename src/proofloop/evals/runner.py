@@ -24,6 +24,10 @@ from proofloop.tracing.store import TraceStore
 class RunResult:
     config: dict
     traces: list[Trace] = field(default_factory=list)
+    # Cases not run because every config so far scored them identically, with that settled score.
+    # They count toward `mean` (so means stay comparable) but never toward paired statistics.
+    imputed: dict[str, float] = field(default_factory=dict)
+    partial: bool = False  # stopped early: not every case was run
 
     def scores(self) -> dict[str, float]:
         """Mean score per case over scored trials (unscored runs, where the scorer itself failed, are left out)."""
@@ -34,7 +38,7 @@ class RunResult:
 
     @property
     def mean(self) -> float:
-        s = self.scores()
+        s = {**self.imputed, **self.scores()}
         return sum(s.values()) / len(s) if s else 0.0
 
     @property

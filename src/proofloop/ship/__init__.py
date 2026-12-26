@@ -166,6 +166,21 @@ def render_report(r: OptimizationReport) -> str:
         f"test fingerprint `{r.fingerprint}` · {r.elapsed_s / 60:.1f} min",
     ]
     out += [f"- {line}" for line in r.split_summary[1:]]
+    if r.cost:
+        c = r.cost
+        saved = 1 - c["runs"] / c["exhaustive_runs"] if c["exhaustive_runs"] else 0.0
+        out += [
+            "",
+            "## Cost",
+            "",
+            f"- runs: {c['runs']} of {c['exhaustive_runs']} an exhaustive search would make ({saved:.0%} saved by "
+            f"stopping clear losers and winners early, skipping {c['settled_skipped']} settled training runs, "
+            "and reusing cached results)",
+        ]
+        if c["judged"] or c["verdicts_reused"]:
+            out.append(
+                f"- judge calls: {c['judged']}; {c['verdicts_reused']} verdicts reused for outputs already judged"
+            )
     return "\n".join(out) + "\n"
 
 

@@ -95,3 +95,35 @@ def wilson(passed: int, n: int, z: float = 1.96) -> tuple[float, float]:
     centre = (p + z * z / (2 * n)) / denom
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
     return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def _wealth(xs: list[float], c: float = 0.8) -> float:
+    """Capital of a bettor who wagers, on each observation x in [-1, 1], that its mean is positive:
+    wealth *= 1 + lam * x, with lam chosen from earlier observations only (aGRAPA: lam = mean /
+    (variance + mean^2), clipped to [0, c]). If the true mean is <= 0 this is a nonnegative
+    supermartingale, so by Ville's inequality it ever reaches 1/alpha with probability <= alpha."""
+    wealth, n, total, sq = 1.0, 0, 0.0, 0.0
+    for x in xs:
+        mean = (total + 0.0) / (n + 1)  # shrunk toward 0 by one pseudo-observation
+        var = (sq + 0.25) / (n + 1) - mean**2
+        lam = min(max(mean / max(var + mean**2, 1e-9), 0.0), c)
+        wealth *= 1 + lam * x
+        n, total, sq = n + 1, total + x, sq + x * x
+    return wealth
+
+
+def sequential_decision(diffs: list[float], alpha: float = 0.05) -> str | None:
+    """Anytime-valid paired decision on per-group differences (candidate - baseline) in [-1, 1].
+
+    'win' once there is strong evidence the candidate is better, 'loss' once it is worse, None until
+    then. You may call it after every group and stop at the first decision: the chance of ever
+    declaring a wrong direction stays <= alpha / 2 per side. (A fixed-n test such as a bootstrap CI or
+    a sign test, re-checked after every group, does not have this guarantee.) Ties move neither bettor,
+    so like the sign test only disagreeing groups carry evidence; unlike it, a large mean shift counts
+    for more than a small one."""
+    threshold = 2 / alpha
+    if _wealth([-d for d in diffs]) >= threshold:
+        return "loss"
+    if _wealth(diffs) >= threshold:
+        return "win"
+    return None

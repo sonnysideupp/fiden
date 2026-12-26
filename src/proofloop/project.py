@@ -55,6 +55,10 @@ class Project:
     def __post_init__(self):
         if self.code_version is None:
             self.code_version = git_head()
+        for scorer in [self.scorer, *(g.scorer for g in self.guards)]:
+            bind = getattr(scorer, "bind_workdir", None)  # cache_verdicts() stores verdicts here
+            if bind is not None:
+                bind(self.workdir)
 
     def splits(self) -> Splits:
         return split(self.cases, self.fractions, self.split_salt, self.case_text, self.max_similarity)
