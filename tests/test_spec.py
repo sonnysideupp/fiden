@@ -121,7 +121,9 @@ def test_scenarios_are_agreed_only_when_an_independent_solver_matches():
     nothing = '<final>{"tool_calls": [], "confidence": 0.5}</final>'
     disagreed = ScenarioGenerator(chat_for(nothing), arch(seed)).generate(2)
     assert (
-        not disagreed.agreed and "different end state" in disagreed.detail and disagreed.expectation.confidence == 0.4
+        not disagreed.agreed
+        and "different end state" in disagreed.detail
+        and disagreed.expectation.confidence == 0.4
     )
 
 
@@ -285,3 +287,99 @@ def test_scenario_facts_agree_by_the_numbers_they_state():
     assert run(["$1,234.50 total"], ["1234.5"]).agreed
     sc = run(["$1,234.50 total"], ["$99"])
     assert not sc.agreed and "does not state 1234.5" in sc.detail
+
+
+def test_scenarios_aim_at_failure_types_in_turn():
+    from proofloop.groundtruth.spec import Target
+
+    seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
+    gen_final = json.dumps(
+        {
+            "intent": "Ava cancels o1.",
+            "category": "cancel",
+            "tool_calls": [{"name": "cancel_order", "args": {"order_id": "o1"}}],
+        }
+    )
+    chat = ScriptedChat(lambda p: f"<final>{gen_final}</final>" if "Kind of request" in p else FINAL)
+    targets = [Target("drops items", "returns only one of several items", "trace A"), Target("wrong payment")]
+    sc = ScenarioGenerator(chat, arch(seed), targets=targets).generate(2)
+    prompt = chat.calls[0][-1]["content"]
+    assert "known failure type of this agent: drops items: returns only one" in prompt and "trace A" in prompt
+    assert sc.target == "drops items" and "target:drops-items" in sc.expectation.tags
+    n = len(chat.calls)
+    ScenarioGenerator(chat, arch(seed), targets=targets).generate(3)  # seeds take the targets in turn
+    assert "known failure type of this agent: wrong payment" in chat.calls[n][-1]["content"]
+
+
+def test_targets_from_clusters_redact_the_answer_key():
+    from proofloop.cluster import Cluster
+    from proofloop.groundtruth.spec import targets_from_clusters
+    from proofloop.tracing.span import Trace
+
+    t = Trace(
+        trace_id="t1", name="run", inputs={"q": 1}, output={"answer": "a", "expected_actions": ["SECRET"]}
+    )
+    (target,) = targets_from_clusters(
+        [Cluster("k", "drops items", [t], "desc")], redact_keys=("expected_actions",)
+    )
+    assert target.label == "drops items" and "SECRET" not in target.example and "answer" in target.example
+
+
+def test_cli_generate_aim_clusters_the_failing_traces(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from proofloop import cli
+    from proofloop.groundtruth import GroundTruthSpec
+    from proofloop.tracing.span import Trace
+    from proofloop.tracing.store import TraceStore
+
+    seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        cli, "_project", lambda a: SimpleNamespace(groundtruth=GroundTruthSpec(architecture=arch(seed)))
+    )
+    store = TraceStore(tmp_path / "traces.jsonl")
+    store.save(
+        Trace(
+            "t1", "run", {"q": 1}, {"a": 1}, outcome={"passed": False, "detail": "never called cancel_order"}
+        )
+    )
+    store.save(Trace("t2", "run", {"q": 2}, {"a": 2}, outcome={"passed": True}))
+    gen_final = json.dumps(
+        {
+            "intent": "Ava cancels o1.",
+            "category": "cancel",
+            "tool_calls": [{"name": "cancel_order", "args": {"order_id": "o1"}}],
+        }
+    )
+    chat = ScriptedChat(
+        lambda p: (
+            f"<final>{gen_final}</final>"
+            if "Kind of request" in p
+            else '[{"groups": [0], "label": "skips the cancel", "description": "d"}]'
+            if "groups of failed runs" in p
+            else FINAL
+        )
+    )
+    monkeypatch.setattr(cli, "make_llm", lambda spec: chat)
+    args = [
+        "tests",
+        "generate",
+        "-n",
+        "1",
+        "--aim",
+        "--traces",
+        "traces.jsonl",
+        "--project",
+        "x",
+        "--tests",
+        "t.jsonl",
+        "--llm",
+        "x",
+        "--workers",
+        "1",
+    ]
+    assert cli.main(args) == 0
+    assert "aiming at 1 failure types: skips the cancel (1)" in capsys.readouterr().out
+    (e,) = ExpectationStore(tmp_path / "t.jsonl").load().values()
+    assert "target:skips-the-cancel" in e.tags

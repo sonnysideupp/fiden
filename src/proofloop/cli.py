@@ -410,14 +410,31 @@ def cmd_tests_spec(a) -> int:
 def cmd_tests_generate(a) -> int:
     """New scenarios from the system's data, each solved twice independently."""
     from proofloop.groundtruth import ExpectationStore
-    from proofloop.groundtruth.spec import ScenarioGenerator, generate_many
+    from proofloop.groundtruth.spec import ScenarioGenerator, generate_many, targets_from_clusters
 
     st = _settings(a)
     gt, llm, spec = _architecture(a, st)
     store = ExpectationStore(_path(a.tests, st.tests, "tests file"))
     errors: list[str] = []
+    targets = None
+    if a.aim:
+        from proofloop.cluster import cluster_failures
+
+        traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
+        clusters = cluster_failures(traces, llm)
+        if not clusters:
+            raise SystemExit("--aim found no failing traces to aim at")
+        targets = targets_from_clusters(clusters, redact_keys=st.redact)
+        print(
+            f"aiming at {len(targets)} failure types: " + "; ".join(f"{c.label} ({c.size})" for c in clusters)
+        )
     gen = ScenarioGenerator(
-        llm, gt.architecture, categories=gt.categories, complications=gt.complications, name=spec
+        llm,
+        gt.architecture,
+        categories=gt.categories,
+        complications=gt.complications,
+        targets=targets,
+        name=spec,
     )
     scs = generate_many(
         gen, a.n, store, seed=a.seed, workers=a.workers, on_error=lambda s, e: errors.append(f"seed {s}: {e}")
@@ -677,6 +694,8 @@ def main(argv: list[str] | None = None) -> int:
     p = tsub.add_parser("generate", help="new test scenarios from the system's data, each solved twice")
     p.add_argument("-n", type=int, default=10)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--aim", action="store_true", help="aim scenarios at the failure types in the traces")
+    p.add_argument("--traces")
     p.add_argument("--project")
     p.add_argument("--tests")
     p.add_argument("--llm")

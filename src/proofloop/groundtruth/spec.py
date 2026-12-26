@@ -485,6 +485,33 @@ class Scenario:
     category: str
     detail: str
     model_calls: int
+    target: str | None = None  # the failure type it was aimed at
+
+
+@dataclass
+class Target:
+    """A known failure type of the agent to aim scenarios at, with a run that failed that way."""
+
+    label: str
+    description: str = ""
+    example: str = ""
+
+
+def targets_from_clusters(
+    clusters: list, example_chars: int = 2500, redact_keys: tuple[str, ...] = ()
+) -> list[Target]:
+    """Failure clusters (`proofloop.cluster.cluster_failures`, named by an LLM) as scenario targets.
+    `redact_keys` strips a grader's fields from the example run, as in drafting."""
+    from proofloop.groundtruth import render_trace
+
+    return [
+        Target(
+            c.label,
+            c.description,
+            render_trace(c.traces[0], max_chars=example_chars, redact_keys=redact_keys) if c.traces else "",
+        )
+        for c in clusters
+    ]
 
 
 class ScenarioGenerator:
@@ -500,6 +527,7 @@ class ScenarioGenerator:
         solver: SpecDrafter | None = None,
         categories: list[str] | None = None,
         complications: list[str] | None = None,
+        targets: list[Target] | None = None,
         name: str = "llm",
         max_turns: int = 12,
         result_chars: int = 6000,
@@ -510,6 +538,7 @@ class ScenarioGenerator:
         self.solver = solver or SpecDrafter(llm, arch, name=name)
         self.categories = categories or []
         self.complications = complications or []  # what makes a request hard for this kind of agent
+        self.targets = targets or []  # known failure types of this agent, taken in turn by seed
         self.max_turns, self.result_chars = max_turns, result_chars
 
     def generate(self, seed: int) -> Scenario:
@@ -519,6 +548,19 @@ class ScenarioGenerator:
         kind = rng.choice(self.categories) if self.categories else "any request this data allows"
         if self.complications:
             kind += f"\nMake it harder with this complication: {rng.choice(self.complications)}"
+        target = self.targets[seed % len(self.targets)] if self.targets else None
+        if target is not None:
+            kind += (
+                f"\nAim it at a known failure type of this agent: {target.label}"
+                + (f": {target.description}" if target.description else "")
+                + "\nWrite a request where an agent with this weakness would go wrong, while the correct outcome"
+                " stays exactly what the policy requires (never what a failing run did)."
+                + (
+                    f"\nA run that failed this way, for context only:\n{target.example}"
+                    if target.example
+                    else ""
+                )
+            )
         loop = _ToolLoop(self.llm, self.arch, self.max_turns, self.result_chars)
         system = GEN_SYSTEM.format(
             policy=self.arch.policy.strip(), tools=_tools_text(self.arch), protocol=PROTOCOL.format()
@@ -531,7 +573,9 @@ class ScenarioGenerator:
         intent = str(final.get("intent") or "").strip()
         category = str(final.get("category") or kind)
         if not intent:
-            return Scenario(None, False, category, "the generator wrote no intent", loop.calls)
+            return Scenario(
+                None, False, category, "the generator wrote no intent", loop.calls, target and target.label
+            )
         mine = self.arch.run(_calls(final.get("tool_calls")))
         if not mine.ok:
             return Scenario(
@@ -585,10 +629,10 @@ class ScenarioGenerator:
             confidence=0.95 if agreed else 0.4,
             drafted_by=f"scenario:{self.name}",
             verify={"ok": agreed, "detail": detail, "preview": [c["path"] for c in mine.changes[:30]]},
-            tags=["scenario", _slug(category)],
+            tags=["scenario", _slug(category), *([f"target:{_slug(target.label)}"] if target else [])],
             group=f"scenario-seed-{seed}",
         )
-        return Scenario(e, agreed, category, detail, loop.calls + other.model_calls)
+        return Scenario(e, agreed, category, detail, loop.calls + other.model_calls, target and target.label)
 
 
 def _numbers(facts: list) -> set[float]:
