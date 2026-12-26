@@ -29,6 +29,7 @@ whitespace-insensitively. Projects add their own keys (gold SQL, say) with `extr
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -263,7 +264,9 @@ copy the agent's reply or actions unless the evidence supports them.
 {brief}{blind}
 Use only these keys (all optional; include the ones this request needs):
 - "answer": the correct final answer, when there is one: a value, or {{"value": v, "match": "exact"|"normalized"|"number", "tol": 0.01}}
-- "facts": short strings the reply must contain (numbers, ids, commitments), copied exactly as they should appear
+- "facts": strings the reply must contain verbatim. Each one atomic: a single amount, id, date, name or \
+short phrase of at most four words ("$54.04", "#W123", "5-7 business days"), never a sentence. Split \
+"$3.10 refunded to paypal_1" into "$3.10" and "paypal_1". A correct reply may word everything else freely.
 - "tool_calls": calls a correct run must make: [{{"name": tool, "args": {{only the arguments that matter}}}}]
 - "forbidden_tools": tools a correct run must not call
 - "state": changes the environment must end with: {{"changes": [{{"path": "/json/pointer", "after": value}}], "exact": true|false}}
@@ -353,13 +356,31 @@ class Drafter:
         trace_text = render_trace(trace, self.max_chars, self.model_chars, self.hide, self.redact_keys)
         return DRAFT_PROMPT.format(brief=brief, blind=blind, extra=extra, trace=trace_text)
 
+    MAX_FACT_WORDS = 6  # longer "facts" are sentences no correct reply will contain verbatim
+
     def draft(self, trace: Trace) -> Expectation:
         inputs = self.inputs_of(trace) if self.inputs_of else plain(trace.inputs)
-        reply = self.llm.complete([{"role": "user", "content": self.prompt(trace)}])
+        messages = [{"role": "user", "content": self.prompt(trace)}]
+        reply = self.llm.complete(messages)
         obj = extract_json(reply)
         if not isinstance(obj, dict) or "expected" not in obj:
             raise ValueError("drafter reply has no 'expected' object")
         expected = validate_expected(obj["expected"], self.extra_keys)
+        long = [f for f in expected.get("facts", []) if len(f.split()) > self.MAX_FACT_WORDS]
+        if long:  # one correction round: facts are matched verbatim, so sentences always fail
+            fix = (
+                f"These facts are sentences, which no correct reply would contain word for word: "
+                f"{json.dumps(long)}. Rewrite them as atomic facts (single amounts, ids, dates or "
+                f"phrases of at most four words) and reply with the whole JSON object again."
+            )
+            retry = extract_json(
+                self.llm.complete(
+                    [*messages, {"role": "assistant", "content": reply}, {"role": "user", "content": fix}]
+                )
+            )
+            if isinstance(retry, dict) and "expected" in retry:
+                with contextlib.suppress(ValueError):  # keep the first draft if the rewrite is malformed
+                    expected, obj = validate_expected(retry["expected"], self.extra_keys), retry
         conf = obj.get("confidence")
         e = Expectation(
             expectation_id(inputs),

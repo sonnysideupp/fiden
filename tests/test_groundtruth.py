@@ -257,3 +257,28 @@ def test_blind_drafting_hides_the_agents_decisions():
     Drafter(chat, hide=hide).draft(t)
     prompt = chat.calls[0][0]["content"]
     assert "hidden from you" in prompt and "cancel_order(" not in prompt
+
+
+def test_sentence_facts_get_one_rewrite():
+    import json as _json
+
+    from proofloop.groundtruth import Drafter
+    from proofloop.llm import ScriptedChat
+
+    replies = iter(
+        [
+            _json.dumps(
+                {
+                    "expected": {"facts": ["#W1 cancelled and $3.10 refunded to the paypal account"]},
+                    "confidence": 0.9,
+                }
+            ),
+            _json.dumps({"expected": {"facts": ["#W1", "$3.10", "paypal"]}, "confidence": 0.9}),
+        ]
+    )
+    chat = ScriptedChat(lambda prompt: next(replies))
+    with pl.trace("run", {"q": "cancel"}) as t:
+        pl.tracing.set_output(t, "done")
+    e = Drafter(chat).draft(t)
+    assert e.expected["facts"] == ["#W1", "$3.10", "paypal"] and len(chat.calls) == 2
+    assert "word for word" in chat.calls[1][-1]["content"]
