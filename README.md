@@ -98,6 +98,23 @@ they return what they returned in trace `t`, without running. Other settings:
   `include={"planner.generate"}` to the cassette and `replay_names={"planner.generate"}` to the
   trace.
 
+### Environment state
+
+Replaying an agent that writes (orders, tickets, database rows) needs the world it wrote to.
+`pl.track_state(adapter)` snapshots the state when a trace starts and records a JSON-Pointer diff of
+what the run changed when it ends. Under a cassette, the snapshot is restored first, so model calls
+come from the recording while side-effecting tools run for real against the same starting state.
+
+```python
+with pl.trace("run", inputs) as t:
+    pl.track_state(pl.SQLiteState(conn))     # or pl.DictState(env, "data")
+    agent(inputs)
+t.meta["state"]["db"]["changes"]             # [{"op": "replace", "path": "/orders/7/status", ...}]
+```
+
+Snapshots are content-addressed (gzip JSON in a `SnapshotStore`), so identical starting states are
+stored once. Adapters are a two-method protocol (`snapshot`, `restore`) for anything else.
+
 ## 2. Describe the project
 
 ```python
@@ -163,6 +180,47 @@ settings when two did the work ships as a two-setting change. Pass `simplify=Fal
 
 `proofloop.ship.commit_branch` commits the config on a new **local** branch. Pushing is left to you.
 `.github/workflows/proofloop-gate.yml` is a CI template that runs the gate on pull requests.
+
+## 4. Ground truth from traces
+
+Most agents have no labeled answers, and an LLM judge alone is a noisy scorer. proofloop drafts
+expected outcomes from real traces and has a person confirm them: what a correct run must say
+(`facts`, `answer`), the tool calls it must and must not make, and the state it must leave.
+
+```bash
+proofloop tests draft --failed -n 50     # an LLM drafts an expectation per trace
+proofloop review                          # confirm, edit or reject them in the browser
+proofloop tests stats                     # what is confirmed and what it cost in review time
+```
+
+- **Drafts are derived, not copied.** The drafter is told the run may be wrong and must justify each
+  expectation from the request and the tool results. `GroundTruthSpec(brief=...)` gives it the
+  agent's real policy; `verify=` checks a draft against the live system (run the gold SQL, say)
+  before anyone looks at it.
+- **Reviewers look where it matters.** Drafts whose check failed come first, then low confidence.
+  On τ-bench retail every draft at 85% confidence or above was exactly right, so those are the ones
+  marked "look carefully".
+- **Answer keys stay hidden.** `redact = ["reward", "expected_actions"]` in `proofloop.toml` strips a
+  grader's fields from what drafters and reviewers see.
+- **Confirmed tests become cases.** `cases_from(store)` yields `pl.Case`s scored by
+  `expectation_scorer` (partial credit per key), split and gated like any other case.
+
+## One system for a team
+
+`proofloop init` writes a `proofloop.toml` naming the project, the traces, the test and label stores
+and the drafting model; every command reads it from the nearest parent directory, so most commands
+need no arguments.
+
+- **`proofloop review`** is a local page (bound to 127.0.0.1, host-checked, writes need a per-session
+  token) with three sections: tests to confirm, outputs to label blind to the judge, and a dashboard
+  of score over time, open failure types, gate verdicts, ground-truth cost and judge agreement.
+  It is keyboard-driven (`?` lists the keys) and has light and dark themes.
+- **Run history.** `eval`, `optimize`, `gate` and `checks ci` append a record (with the git commit)
+  to `.proofloop/history.jsonl`; the dashboard reads it.
+- **Pull-request comments.** `proofloop gate --comment gate.md` writes the verdict as markdown, and
+  `proofloop comment gate.md` posts it to the pull request in GitHub Actions, editing its earlier
+  comment instead of adding one per push. The gate workflow template does both; it needs only
+  `pull-requests: write` and the built-in `GITHUB_TOKEN`.
 
 ## Example
 
