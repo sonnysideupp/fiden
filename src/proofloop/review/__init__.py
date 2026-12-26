@@ -194,7 +194,7 @@ def _priority(e) -> tuple:
 class App:
     """The page's data and actions, independent of HTTP (tested directly)."""
 
-    LOW_CONFIDENCE = 0.85  # on tau-bench, every draft at or above this was exactly right
+    LOW_CONFIDENCE = 0.85  # tau-bench retail: 88% of drafts at or above were exact, 60% below
 
     def __init__(
         self, settings: Settings, extra_keys: list[str] | None = None, project_name: str | None = None

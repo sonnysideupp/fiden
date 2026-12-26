@@ -320,6 +320,13 @@ class GroundTruthSpec:
         return expectation_scorer(extra={**self.checks, **kw.pop("extra", {})}, **kw)
 
 
+def _json_or_none(reply: str) -> Any:
+    try:
+        return extract_json(reply)
+    except ValueError:
+        return None
+
+
 class Drafter:
     """Drafts an Expectation from a trace with an LLM. `brief` describes the domain (the agent's
     policy, the tools, what counts as correct); `extra_keys` documents project-specific keys (e.g.
@@ -362,7 +369,16 @@ class Drafter:
         inputs = self.inputs_of(trace) if self.inputs_of else plain(trace.inputs)
         messages = [{"role": "user", "content": self.prompt(trace)}]
         reply = self.llm.complete(messages)
-        obj = extract_json(reply)
+        obj = _json_or_none(reply)
+        if not isinstance(obj, dict) or "expected" not in obj:  # one retry: models occasionally drift
+            nudge = 'That reply had no JSON object with an "expected" key. Reply with only the JSON object.'
+            messages = [
+                *messages,
+                {"role": "assistant", "content": reply},
+                {"role": "user", "content": nudge},
+            ]
+            reply = self.llm.complete(messages)
+            obj = _json_or_none(reply)
         if not isinstance(obj, dict) or "expected" not in obj:
             raise ValueError("drafter reply has no 'expected' object")
         expected = validate_expected(obj["expected"], self.extra_keys)
@@ -373,7 +389,7 @@ class Drafter:
                 f"{json.dumps(long)}. Rewrite them as atomic facts (single amounts, ids, dates or "
                 f"phrases of at most four words) and reply with the whole JSON object again."
             )
-            retry = extract_json(
+            retry = _json_or_none(
                 self.llm.complete(
                     [*messages, {"role": "assistant", "content": reply}, {"role": "user", "content": fix}]
                 )

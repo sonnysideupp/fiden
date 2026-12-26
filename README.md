@@ -107,9 +107,9 @@ come from the recording while side-effecting tools run for real against the same
 
 ```python
 with pl.trace("run", inputs) as t:
-    pl.track_state(pl.SQLiteState(conn))     # or pl.DictState(env, "data")
+    pl.track_state(pl.SQLiteState(conn))  # or pl.DictState(env, "data")
     agent(inputs)
-t.meta["state"]["db"]["changes"]             # [{"op": "replace", "path": "/orders/7/status", ...}]
+t.meta["state"]["db"]["changes"]  # [{"op": "replace", "path": "/orders/7/status", ...}]
 ```
 
 Snapshots are content-addressed (gzip JSON in a `SnapshotStore`), so identical starting states are
@@ -197,9 +197,11 @@ proofloop tests stats                     # what is confirmed and what it cost i
   expectation from the request and the tool results. `GroundTruthSpec(brief=...)` gives it the
   agent's real policy; `verify=` checks a draft against the live system (run the gold SQL, say)
   before anyone looks at it.
-- **Reviewers look where it matters.** Drafts whose check failed come first, then low confidence.
-  On τ-bench retail every draft at 85% confidence or above was exactly right, so those are the ones
-  marked "look carefully".
+- **Reviewers look where it matters.** Drafts whose check failed come first, then the least
+  confident, marked "look carefully". On 30 τ-bench retail traces (Claude Sonnet, answer key hidden)
+  83% of drafts could be confirmed unchanged: 92% from runs that passed, none from runs that
+  failed, where the agent had steered the simulated customer and the trace no longer shows what
+  they wanted. Confidence helps but is no guarantee: 21 of 24 drafts at 85% or above were exact.
 - **Answer keys stay hidden.** `redact = ["reward", "expected_actions"]` in `proofloop.toml` strips a
   grader's fields from what drafters and reviewers see.
 - **Confirmed tests become cases.** `cases_from(store)` yields `pl.Case`s scored by

@@ -282,3 +282,18 @@ def test_sentence_facts_get_one_rewrite():
     e = Drafter(chat).draft(t)
     assert e.expected["facts"] == ["#W1", "$3.10", "paypal"] and len(chat.calls) == 2
     assert "word for word" in chat.calls[1][-1]["content"]
+
+
+def test_malformed_reply_gets_one_retry():
+    import json as _json
+
+    from proofloop.groundtruth import Drafter
+    from proofloop.llm import ScriptedChat
+
+    replies = iter(
+        ["Sure! Here is my analysis.", _json.dumps({"expected": {"facts": ["#W1"]}, "confidence": 0.7})]
+    )
+    chat = ScriptedChat(lambda prompt: next(replies))
+    with pl.trace("run", {"q": "x"}) as t:
+        pl.tracing.set_output(t, "done")
+    assert Drafter(chat).draft(t).expected == {"facts": ["#W1"]} and len(chat.calls) == 2
