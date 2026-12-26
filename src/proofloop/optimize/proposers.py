@@ -67,7 +67,7 @@ by failure type.
 
 Propose {n} different edits most likely to fix the largest failure groups without breaking cases that \
 pass now. Fix general causes: never mention a specific test question, entity or expected answer in an \
-edit (it would not generalize and will be rejected on held-out cases). Keep text edits minimal: add or \
+edit (it would not generalize and will be rejected on validation cases). Keep text edits minimal: add or \
 reword the rules that address a failure; keep everything else verbatim.
 
 ## Parameters

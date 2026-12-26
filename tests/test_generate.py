@@ -30,10 +30,15 @@ def test_covering_array_covers_every_allowed_pair_with_few_rows():
 
 
 def test_split_honors_pins_and_rejects_conflicts():
-    cases = [Case(f"g{i}", {}, meta={"split": "train"}) for i in range(20)]
-    cases += [Case(f"r{i}", {}, meta={"split": "heldout"}) for i in range(5)]
-    train, held = split(cases)
-    assert {c.id for c in held} == {f"r{i}" for i in range(5)}
+    cases = [Case(f"g{i}", {"t": f"generated case {i}"}, meta={"split": "train"}) for i in range(20)]
+    cases += [
+        Case(f"r{i}", {"t": f"real moment {i} {'y' * i}"}, meta={"split": "heldout"}) for i in range(40)
+    ]
+    cases += [Case("t0", {"t": "pinned test"}, meta={"split": "test"})]
+    s = split(cases)
+    assert {c.id for c in s.train} == {f"g{i}" for i in range(20)}
+    assert {c.id for c in s.val + s.test} == {f"r{i}" for i in range(40)} | {"t0"}
+    assert "t0" in {c.id for c in s.test} and s.val  # heldout is shared between val and test
     with pytest.raises(ValueError):
         split(
             [
@@ -41,6 +46,8 @@ def test_split_honors_pins_and_rejects_conflicts():
                 Case("b", {}, meta={"variant_of": "a", "split": "heldout"}),
             ]
         )
+    with pytest.raises(ValueError):
+        split([Case("a", {}, meta={"split": "holdout"})])
 
 
 def _to_case(raw, spec, i):

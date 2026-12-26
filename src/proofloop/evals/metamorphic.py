@@ -7,7 +7,7 @@ on the right answer is known.
 - `paraphrase`: rewrite the input without changing its meaning. The relation: same expected value.
 
 Variants record `variant_of`, so they are split and resampled together with their source case and an
-optimizer can never be trained on a variant of a held-out case."""
+optimizer can never be trained on a variant of a validation or test case."""
 
 from __future__ import annotations
 

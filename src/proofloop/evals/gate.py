@@ -1,12 +1,14 @@
 """The merge gate: is a candidate config really better than the baseline, on cases it never saw?
 
 A candidate passes only if every check holds:
-- it improves the held-out score, with a paired confidence interval above the margin;
-- it does not lose more held-out case groups than allowed;
+- it improves the test score, with a paired confidence interval above the margin;
+- it does not lose more test case groups than allowed;
 - every guard suite (other components, end-to-end, safety) is non-inferior;
 - the cases and scorers it was judged on are byte-for-byte the ones fixed before optimizing
   (an optimizer that can rewrite its tests will "pass" them);
-- the runs replayed cleanly enough to trust (few calls fell back to live execution)."""
+- the runs replayed cleanly enough to trust (few calls fell back to live execution);
+- the test set has not judged so many candidates that passing it is luck (every look at a test set
+  leaks a little: pick the best of enough candidates on it and one will pass by chance)."""
 
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import hashlib
 import inspect
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from proofloop.evals.cases import Case
 from proofloop.evals.runner import RunResult
@@ -36,11 +39,33 @@ def fingerprint(cases: list[Case], scorer: Scorer) -> str:
 
 @dataclass
 class GatePolicy:
-    min_delta: float = 0.0  # held-out improvement the CI's lower bound must exceed
+    min_delta: float = 0.0  # test improvement the CI's lower bound must exceed
     confidence: float = 0.95
-    max_loss_share: float = 0.10  # at most this share of held-out groups may get worse
+    max_loss_share: float = 0.10  # at most this share of test groups may get worse
     guard_margin: float = 0.02  # guards may drop by at most this much (CI lower bound)
     max_replay_miss_rate: float = 0.5  # share of replayable calls that fell back to live execution
+    max_test_uses: int | None = 10  # distinct candidates one test set may judge before it must be refreshed
+
+
+class GateLedger:
+    """Which candidate configs each test set (by fingerprint) has judged, kept in the project work dir."""
+
+    def __init__(self, workdir: str | Path):
+        self.path = Path(workdir) / "test_ledger.json"
+
+    def _load(self) -> dict[str, list[str]]:
+        return json.loads(self.path.read_text()) if self.path.exists() else {}
+
+    def record(self, test_fingerprint: str, config: dict) -> int:
+        """Record that `config` was judged on this test set; returns how many distinct configs have been."""
+        data = self._load()
+        key = hashlib.sha256(json.dumps(config, sort_keys=True, default=str).encode()).hexdigest()[:16]
+        seen = data.setdefault(test_fingerprint, [])
+        if key not in seen:
+            seen.append(key)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(data, indent=1))
+        return len(seen)
 
 
 @dataclass
@@ -84,6 +109,7 @@ def gate(
     guards: dict[str, tuple[RunResult, RunResult, list[Case]]] | None = None,
     expected_fingerprint: str | None = None,
     scorer: Scorer | None = None,
+    test_uses: int | None = None,
 ) -> GateResult:
     policy = policy or GatePolicy()
     primary = paired_compare(
@@ -91,7 +117,7 @@ def gate(
     )
     checks = [
         Check(
-            "held-out improvement",
+            "test improvement",
             primary.ci_low > policy.min_delta,
             f"Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI [{primary.ci_low:+.3f}, {primary.ci_high:+.3f}], "
             f"n={primary.n}, sign-test p={primary.p_value:.3g}",
@@ -131,4 +157,13 @@ def gate(
             f"{rate:.0%} of replayable calls ran live",
         )
     )
+    if test_uses is not None and policy.max_test_uses is not None:
+        checks.append(
+            Check(
+                "test set fresh",
+                test_uses <= policy.max_test_uses,
+                f"this test set has judged {test_uses} candidate(s) (limit {policy.max_test_uses})"
+                + ("" if test_uses <= policy.max_test_uses else "; add new test cases before trusting it"),
+            )
+        )
     return GateResult(all(c.passed for c in checks), primary, guard_results, checks)

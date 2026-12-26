@@ -1,6 +1,16 @@
-from proofloop.evals.cases import Case, cases_from_traces, load_cases, save_cases, split
-from proofloop.evals.gate import Check, GatePolicy, GateResult, fingerprint, gate
-from proofloop.evals.generate import Axis, CaseGenerator, Generated, covering_array, similarity
+from proofloop.evals.cases import (
+    Case,
+    Splits,
+    case_text,
+    cases_from_traces,
+    load_cases,
+    near_duplicates,
+    save_cases,
+    similarity,
+    split,
+)
+from proofloop.evals.gate import Check, GateLedger, GatePolicy, GateResult, fingerprint, gate
+from proofloop.evals.generate import Axis, CaseGenerator, Generated, covering_array
 from proofloop.evals.metamorphic import expand, paraphrase, substitute
 from proofloop.evals.runner import RunResult, evaluate, run_case
 from proofloop.evals.scoring import Score, as_score, exact_match
@@ -14,6 +24,7 @@ __all__ = [
     "similarity",
     "Case",
     "Check",
+    "GateLedger",
     "GatePolicy",
     "GateResult",
     "PairedResult",
@@ -33,6 +44,9 @@ __all__ = [
     "save_cases",
     "sign_test",
     "split",
+    "Splits",
+    "case_text",
+    "near_duplicates",
     "substitute",
     "wilson",
 ]

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from proofloop.evals.cases import Case
+from proofloop.evals.cases import Case, Splits, case_text, split
 from proofloop.evals.scoring import Scorer
 from proofloop.optimize.space import SearchSpace
 
@@ -41,7 +41,10 @@ class Project:
     scorer: Scorer
     space: SearchSpace = field(default_factory=SearchSpace)
     guards: list[Suite] = field(default_factory=list)
-    holdout: float = 0.5
+    fractions: tuple[float, float, float] = (0.6, 0.2, 0.2)  # train / validation / test
+    case_text: Callable[[Case], str] | None = case_text  # what near-duplicate detection compares
+    max_similarity: float = 0.6  # cases at least this similar are near-duplicates: same group, same split
+    split_salt: str = "proofloop"
     trials: int = 1
     workers: int = 1
     cassettes: Any = None
@@ -52,6 +55,9 @@ class Project:
     def __post_init__(self):
         if self.code_version is None:
             self.code_version = git_head()
+
+    def splits(self) -> Splits:
+        return split(self.cases, self.fractions, self.split_salt, self.case_text, self.max_similarity)
 
     @property
     def primary(self) -> Suite:

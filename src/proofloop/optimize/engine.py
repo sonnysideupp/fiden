@@ -1,12 +1,15 @@
 """The optimization loop.
 
-1. Split cases (by group) into a training half the optimizer may look at and a held-out half it never
-   sees. Fingerprint the held-out cases and the scorer.
-2. Score the base config on the training cases.
-3. Each round: proposers suggest candidates from the current best and its failures; each candidate is
-   raced on the training cases against the current best (abandoned early once it is clearly worse);
-   the best surviving candidate becomes the new best if it is better on paired comparison.
-4. Gate the final best against the base config on the held-out cases and on every guard suite.
+1. Split cases (by group, near-duplicates kept together) into train, validation and test.
+   Fingerprint the test cases and the scorer.
+2. Score the base config on train and validation.
+3. Each round: proposers suggest candidates from the current best and its *training* failures; each
+   candidate is raced on train against the current best (abandoned early once clearly worse). The
+   ones that improve train are scored on validation, and the one that improves validation most
+   becomes the new best. A candidate that improves train but not validation is fitting the training
+   cases, not the task; it is logged and dropped.
+4. Gate the final best against the base config, once, on the test cases and on every guard suite.
+   The test set never influences a choice; it only accepts or rejects the final one.
 
 Every evaluation is cached on disk by (config, cases, scorer, code version), so a re-run, or the gate
 in CI, does not pay for the baseline again."""
@@ -21,8 +24,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from proofloop.evals.cases import Case, split
-from proofloop.evals.gate import GatePolicy, GateResult, fingerprint, gate
+from proofloop.evals.cases import Case, Splits
+from proofloop.evals.gate import GateLedger, GatePolicy, GateResult, fingerprint, gate
 from proofloop.evals.runner import RunResult, evaluate
 from proofloop.evals.stats import paired_compare
 from proofloop.optimize.proposers import Candidate, Proposer
@@ -63,9 +66,11 @@ class ResultCache:
 @dataclass
 class Evaluated:
     candidate: Candidate
-    result: RunResult
+    result: RunResult  # on the training cases
     pruned: bool = False
-    vs_parent: dict | None = None
+    vs_parent: dict | None = None  # paired comparison with the best at the time, on train
+    val: RunResult | None = None  # on the validation cases, if it got that far
+    vs_parent_val: dict | None = None
 
     @property
     def config(self) -> dict:
@@ -100,15 +105,17 @@ class OptimizationReport:
     base_config: dict
     best_config: dict
     train_ids: list[str]
-    heldout_ids: list[str]
+    val_ids: list[str]
+    test_ids: list[str]
     history: list[Evaluated]
-    baseline_heldout: RunResult | None
-    best_heldout: RunResult | None
+    baseline_test: RunResult | None
+    best_test: RunResult | None
     gate: GateResult | None
     guards: dict[str, tuple[RunResult, RunResult]]
     fingerprint: str
     messages: list[str]
     elapsed_s: float
+    split_summary: list[str] = field(default_factory=list)
 
     @property
     def improved(self) -> bool:
@@ -206,19 +213,28 @@ class Optimizer:
         started = time.time()
         p = self.project
         p.space.validate(p.base_config, p.base_config)
-        train, held = split(p.cases, p.holdout)
-        if not train or not held:
+        splits: Splits = p.splits()
+        train, val, test = splits
+        if not (train and val and test):
             raise ValueError(
-                f"need cases on both sides of the split (train={len(train)}, held-out={len(held)})"
+                f"need cases in every split (train={len(train)}, val={len(val)}, test={len(test)}); "
+                "add cases or change Project.fractions"
             )
-        fp = fingerprint(held, p.scorer)
+        fp = fingerprint(test, p.scorer)
+        tgroups = {c.id: c.group for c in train}
+        vgroups = {c.id: c.group for c in val}
         base = Candidate(dict(p.base_config), "base")
         state = OptState(p.space, dict(p.base_config), None, verbose=self.verbose)  # type: ignore[arg-type]
-        state.log(f"{p.name}: {len(train)} training cases, {len(held)} held-out (fingerprint {fp})")
-        base_train = self.run_suite(p.primary, base.config, train)
-        state.best = Evaluated(base, base_train)
+        for line in splits.summary():
+            state.log(line)
+        state.log(f"test fingerprint {fp}")
+        state.best = Evaluated(
+            base,
+            self.run_suite(p.primary, base.config, train),
+            val=self.run_suite(p.primary, base.config, val),
+        )
         state.history.append(state.best)
-        state.log(f"base config: train score {base_train.mean:.1%}")
+        state.log(f"base config: train {state.best.result.mean:.1%}, val {state.best.val.mean:.1%}")
 
         for rnd in range(1, self.rounds + 1):
             # Interleave proposers before capping, so a prolific one (a sweep) can't starve the others.
@@ -237,55 +253,64 @@ class Optimizer:
             round_best: Evaluated | None = None
             for c in cands:
                 res, pruned = self.race(c, train, state.best.result)
-                cmp = paired_compare(state.best.result.scores(), res.scores(), {x.id: x.group for x in train})
+                cmp = paired_compare(state.best.result.scores(), res.scores(), tgroups)
                 ev = Evaluated(c, res, pruned, cmp.to_dict())
                 state.history.append(ev)
-                tag = "pruned" if pruned else f"{res.mean:.1%}"
-                state.log(f"round {rnd}: [{c.origin}] {c.rationale[:90]} -> {tag} (Δ {cmp.delta:+.3f})")
-                if (
-                    not pruned
-                    and cmp.delta > 0
-                    and (round_best is None or cmp.delta > round_best.vs_parent["delta"])
-                ):
+                head = f"round {rnd}: [{c.origin}] {c.rationale[:90]} -> "
+                if pruned or cmp.delta <= 0:
+                    state.log(head + ("pruned" if pruned else f"train {res.mean:.1%} (Δ {cmp.delta:+.3f})"))
+                    continue
+                ev.val = self.run_suite(p.primary, c.config, val)
+                vcmp = paired_compare(state.best.val.scores(), ev.val.scores(), vgroups)
+                ev.vs_parent_val = vcmp.to_dict()
+                note = "" if vcmp.delta > 0 else "  (train only: overfitting, dropped)"
+                state.log(
+                    head + f"train {res.mean:.1%} (Δ {cmp.delta:+.3f}), val {ev.val.mean:.1%} "
+                    f"(Δ {vcmp.delta:+.3f}){note}"
+                )
+                if vcmp.delta > 0 and (round_best is None or vcmp.delta > round_best.vs_parent_val["delta"]):
                     round_best = ev
             if round_best is None:
-                state.log(f"round {rnd}: nothing beat the current best; stopping")
+                state.log(f"round {rnd}: nothing beat the current best on validation; stopping")
                 break
             state.best = round_best
             state.log(
-                f"round {rnd}: new best {round_best.result.mean:.1%} ({round_best.candidate.rationale[:80]})"
+                f"round {rnd}: new best: val {round_best.val.mean:.1%} ({round_best.candidate.rationale[:80]})"
             )
 
         best_cfg = state.best.config
-        base_held = best_held = gate_result = None
+        base_test = best_test = gate_result = None
         guard_runs: dict[str, tuple[RunResult, RunResult]] = {}
         if best_cfg != p.base_config:
-            base_held = self.run_suite(p.primary, p.base_config, held)
-            best_held = self.run_suite(p.primary, best_cfg, held)
+            base_test = self.run_suite(p.primary, p.base_config, test)
+            best_test = self.run_suite(p.primary, best_cfg, test)
             guards = {}
             for g in p.guards:
                 gb, gc = self.run_suite(g, p.base_config), self.run_suite(g, best_cfg)
                 guards[g.name] = (gb, gc, g.cases)
                 guard_runs[g.name] = (gb, gc)
-            gate_result = gate(base_held, best_held, held, self.policy, guards, fp, p.scorer)
+            uses = GateLedger(p.workdir).record(fp, best_cfg)
+            gate_result = gate(base_test, best_test, test, self.policy, guards, fp, p.scorer, uses)
             verdict = "ACCEPTED" if gate_result.accepted else "REJECTED"
-            state.log(f"held-out gate: {verdict} ({base_held.mean:.1%} -> {best_held.mean:.1%})")
+            state.log(f"test gate: {verdict} ({base_test.mean:.1%} -> {best_test.mean:.1%})")
         else:
-            state.log("no candidate beat the base config on training cases")
+            state.log("no candidate beat the base config on validation")
         return OptimizationReport(
             p.name,
             dict(p.base_config),
             best_cfg,
             [c.id for c in train],
-            [c.id for c in held],
+            [c.id for c in val],
+            [c.id for c in test],
             state.history,
-            base_held,
-            best_held,
+            base_test,
+            best_test,
             gate_result,
             guard_runs,
             fp,
             state.messages,
             time.time() - started,
+            splits.summary(),
         )
 
 

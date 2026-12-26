@@ -7,7 +7,7 @@ and accepts one only if it wins on cases the optimizer never saw, without regres
 guard. Everything runs on your machine or in your CI. Traces stay in your own storage.
 
 ```
-trace ──► cluster failures ──► propose changes ──► race on training cases ──► gate on held-out + guards ──► report / branch
+trace ──► cluster failures ──► propose (train) ──► select (validation) ──► gate once (test + guards) ──► report / branch
 ```
 
 ## Why another tool
@@ -16,12 +16,20 @@ Prompt optimizers report a score on the cases they were tuned on. Tracing platfo
 failures, and then a person decides. proofloop sits in the gap. Its unit of output is an
 evidence-backed change, and the evidence is built to be hard to fool:
 
-- **Held-out split by case group.** The split is deterministic. Metamorphic variants of a case always
-  land on the same side as the original, so nothing about a held-out case can leak into optimization.
+- **Train / validation / test, each with one job.** Proposers see only training failures. Validation
+  picks between candidates, so a change that helps train but not validation is caught as overfitting
+  and dropped. The test set never influences a choice: it judges the final config once.
+- **Orthogonal splits.** Variants and near-duplicates (by text similarity, MinHash-LSH plus an exact
+  check) form one group that lands in one split, so no case has a near-copy on the other side, and
+  copies don't count as independent evidence. A training case that nearly copies a val/test case is
+  dropped. Assignment is a stable hash: adding cases never moves an existing test case into train.
+- **Test-set budget.** A ledger counts how many candidates each test set has judged; past the limit
+  the gate fails until the test set is refreshed (pick the best of enough candidates on a fixed test
+  set and one passes by chance).
 - **Paired statistics.** A cluster bootstrap CI and an exact sign test are computed on per-case
   differences. Variants count as one unit, not as independent evidence.
 - **Guard suites.** Other components, end-to-end tasks and safety cases must stay non-inferior.
-- **Tamper check.** The held-out cases and the scorer source are fingerprinted before optimizing and
+- **Tamper check.** The test cases and the scorer source are fingerprinted before optimizing and
   checked at the gate. Candidates may only change declared parameters.
 - **Replay fidelity.** Tool calls replay from recordings. The gate rejects runs where too many calls
   had to fall back to live execution.

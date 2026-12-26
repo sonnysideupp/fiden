@@ -1,6 +1,7 @@
 """proofloop command line.
 
-  proofloop eval      PROJECT [--config c.json] [--split all|train|heldout] [--traces out.jsonl]
+  proofloop eval      PROJECT [--config c.json] [--split all|train|val|test] [--traces out.jsonl]
+  proofloop splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
   proofloop optimize  PROJECT [--rounds N] [--proposers sweep,reflect] [--llm SPEC] [--out DIR]
   proofloop gate      PROJECT --candidate c.json [--out DIR]     (exit 1 when rejected: use in CI)
   proofloop clusters  TRACES.jsonl [--llm SPEC]
@@ -18,8 +19,7 @@ import sys
 from pathlib import Path
 
 from proofloop.cluster import cluster_failures
-from proofloop.evals.cases import split
-from proofloop.evals.gate import gate
+from proofloop.evals.gate import GateLedger, fingerprint, gate
 from proofloop.evals.stats import wilson
 from proofloop.llm import AnthropicChat, ChatModel, OpenAICompatChat
 from proofloop.optimize.engine import Optimizer
@@ -44,8 +44,7 @@ def make_llm(spec: str | None) -> ChatModel | None:
 def _cases(project, which: str):
     if which == "all":
         return project.cases
-    train, held = split(project.cases, project.holdout)
-    return train if which == "train" else held
+    return project.splits()[which]
 
 
 def cmd_eval(a) -> int:
@@ -92,17 +91,18 @@ def cmd_gate(a) -> int:
     project = load_project(a.project)
     candidate = json.loads(Path(a.candidate).read_text())
     project.space.validate(candidate, project.base_config)
-    _, held = split(project.cases, project.holdout)
+    test = project.splits().test
     opt = Optimizer(project, [], verbose=False)
     base_run, cand_run = (
-        opt.run_suite(project.primary, project.base_config, held),
-        opt.run_suite(project.primary, candidate, held),
+        opt.run_suite(project.primary, project.base_config, test),
+        opt.run_suite(project.primary, candidate, test),
     )
     guards = {
         g.name: (opt.run_suite(g, project.base_config), opt.run_suite(g, candidate), g.cases)
         for g in project.guards
     }
-    result = gate(base_run, cand_run, held, guards=guards)
+    uses = GateLedger(project.workdir).record(fingerprint(test, project.scorer), candidate)
+    result = gate(base_run, cand_run, test, guards=guards, test_uses=uses)
     for c in result.checks:
         print(f"{'PASS' if c.passed else 'FAIL'}  {c.name}: {c.detail}")
     print("ACCEPTED" if result.accepted else "REJECTED")
@@ -110,6 +110,16 @@ def cmd_gate(a) -> int:
         Path(a.out).mkdir(parents=True, exist_ok=True)
         (Path(a.out) / "gate.json").write_text(json.dumps(result.to_dict(), indent=2))
     return 0 if result.accepted else 1
+
+
+def cmd_splits(a) -> int:
+    project = load_project(a.project)
+    s = project.splits()
+    for line in s.summary():
+        print(line)
+    for cid, why in s.excluded[:20]:
+        print(f"  dropped {cid}: {why}")
+    return 0
 
 
 def cmd_clusters(a) -> int:
@@ -149,12 +159,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("eval", help="score a config and summarize its failures")
     p.add_argument("project")
     p.add_argument("--config")
-    p.add_argument("--split", choices=["all", "train", "heldout"], default="all")
+    p.add_argument("--split", choices=["all", "train", "val", "test"], default="all")
     p.add_argument("--traces")
     p.add_argument("--no-cache", action="store_true")
     p.set_defaults(fn=cmd_eval)
 
-    p = sub.add_parser("optimize", help="search for a better config and gate it on held-out cases")
+    p = sub.add_parser("optimize", help="search for a better config and gate it on test cases")
     p.add_argument("project")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--max-candidates", type=int, default=8)
@@ -168,6 +178,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--candidate", required=True)
     p.add_argument("--out")
     p.set_defaults(fn=cmd_gate)
+
+    p = sub.add_parser("splits", help="show how cases split into train / val / test")
+    p.add_argument("project")
+    p.set_defaults(fn=cmd_splits)
 
     p = sub.add_parser("clusters", help="group failed traces into failure types")
     p.add_argument("traces")

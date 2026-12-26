@@ -1,10 +1,14 @@
-"""Test cases, deterministic train/held-out splits, and building cases from production traces."""
+"""Test cases, deterministic train / validation / test splits that keep near-duplicates together, and
+building cases from production traces."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass, field
+import random
+import re
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,8 +26,8 @@ class Case:
 
     @property
     def group(self) -> str:
-        """Variants of one case are statistically one unit, not independent samples."""
-        return self.meta.get("variant_of", self.id)
+        """Variants and near-duplicates of one case are one statistical unit, not independent samples."""
+        return self.meta.get("group") or self.meta.get("variant_of") or self.id
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -33,29 +37,204 @@ class Case:
         return cls(d["id"], d["inputs"], d.get("expected"), list(d.get("tags", [])), dict(d.get("meta", {})))
 
 
+SPLITS = ("train", "val", "test")
+_PINS = {"train": "train", "val": "val", "test": "test", "eval": "eval", "heldout": "eval"}
+
+
 def _bucket(key: str, salt: str) -> float:
     digest = hashlib.sha256(f"{salt}:{key}".encode()).hexdigest()
     return int(digest[:12], 16) / 16**12
 
 
-def split(cases: list[Case], holdout: float = 0.5, salt: str = "proofloop") -> tuple[list[Case], list[Case]]:
-    """Deterministic split by case group: a case lands on the same side every run, and its variants
-    always travel with it, so nothing about a held-out case can leak into optimization.
+def _shingles(text: str, k: int = 4) -> set[str]:
+    words = re.findall(r"\w+", text.lower())
+    return {" ".join(words[i : i + k]) for i in range(max(1, len(words) - k + 1))} if words else set()
 
-    A case (or any case in its group) may pin its side with meta["split"] = "train" | "heldout": e.g.
-    generated cases for training, real production cases as the held-out judge."""
-    pinned: dict[str, str] = {}
+
+def similarity(a: str, b: str) -> float:
+    """Jaccard similarity of word 4-gram sets: 1.0 for copies, ~0.5+ for light rewordings."""
+    sa, sb = _shingles(a), _shingles(b)
+    return len(sa & sb) / len(sa | sb) if sa and sb else 0.0
+
+
+def case_text(c: Case) -> str:
+    """Default text a case is compared by: its string inputs and expected value."""
+    parts = [v for v in c.inputs.values() if isinstance(v, str)]
+    if isinstance(c.expected, str):
+        parts.append(c.expected)
+    elif isinstance(c.expected, dict):
+        parts += [v for v in c.expected.values() if isinstance(v, str)]
+    return "\n".join(parts)
+
+
+_PRIME = (1 << 61) - 1
+
+
+def near_duplicates(texts: dict[str, str], threshold: float, bands: int = 32, rows: int = 3) -> list[tuple]:
+    """Pairs of keys whose texts have Jaccard similarity >= threshold. MinHash LSH finds candidate pairs
+    in near-linear time (a pair at the 0.6 default is found with probability > 0.999); each candidate
+    is then checked exactly, so no reported pair is a false positive."""
+    rng = random.Random(0)
+    coeffs = [(rng.randrange(1, _PRIME), rng.randrange(_PRIME)) for _ in range(bands * rows)]
+    sh = {k: _shingles(t) for k, t in texts.items()}
+    buckets: dict[tuple, list[str]] = {}
+    for k, s in sh.items():
+        if not s:
+            continue
+        xs = [int.from_bytes(hashlib.blake2b(x.encode(), digest_size=8).digest(), "big") for x in s]
+        sig = [min((a * x + b) % _PRIME for x in xs) for a, b in coeffs]
+        for band in range(bands):
+            buckets.setdefault((band, *sig[band * rows : (band + 1) * rows]), []).append(k)
+    seen, out = set(), []
+    for keys in buckets.values():
+        for i, a in enumerate(keys):
+            for b in keys[i + 1 :]:
+                pair = (a, b) if a < b else (b, a)
+                if pair in seen:
+                    continue
+                seen.add(pair)
+                sa, sb = sh[a], sh[b]
+                j = len(sa & sb) / len(sa | sb)
+                if j >= threshold:
+                    out.append((*pair, j))
+    return out
+
+
+@dataclass
+class Splits:
+    """train: what the optimizer learns from. val: what picks between candidates. test: judged once, at
+    the gate. Near-duplicate cases share a group and a split; `excluded` lists training cases dropped
+    because they nearly copy a validation or test case."""
+
+    train: list[Case]
+    val: list[Case]
+    test: list[Case]
+    excluded: list[tuple[str, str]] = field(default_factory=list)  # (case id, reason)
+    merged: int = 0  # near-duplicate case groups merged into one
+
+    def __iter__(self):
+        return iter((self.train, self.val, self.test))
+
+    def __getitem__(self, name: str) -> list[Case]:
+        return {"train": self.train, "val": self.val, "test": self.test, "heldout": self.test}[name]
+
+    def summary(self) -> list[str]:
+        n = {s: (len(self[s]), len({c.group for c in self[s]})) for s in SPLITS}
+        lines = [", ".join(f"{s} {c} cases / {g} groups" for s, (c, g) in n.items())]
+        if self.merged:
+            lines.append(f"{self.merged} near-duplicate groups merged so they share a split")
+        if self.excluded:
+            lines.append(f"{len(self.excluded)} training cases dropped as near-copies of val/test cases")
+        strata = sorted({_stratum(c) for c in self.train + self.val + self.test} - {""})
+        missing = [s for s in strata if sum(_stratum(c) == s for c in self.val + self.test) == 0]
+        if missing:
+            lines.append(f"strata with no val/test cases: {', '.join(missing[:10])}")
+        return lines
+
+
+def _stratum(c: Case) -> str:
+    return str(c.meta.get("stratum") or (c.tags[0] if c.tags else ""))
+
+
+def split(
+    cases: list[Case],
+    fractions: tuple[float, float, float] = (0.6, 0.2, 0.2),
+    salt: str = "proofloop",
+    text: Callable[[Case], str] | None = case_text,
+    max_similarity: float = 0.6,
+) -> Splits:
+    """Deterministic train / validation / test split.
+
+    - Cases are split by group (`variant_of`), and near-duplicates (`text` similarity >= max_similarity)
+      are merged into one group, so no case has a near-copy in another split and near-copies are not
+      counted as independent samples. Pass text=None to skip similarity merging.
+    - A case may pin its split with meta["split"]: "train", "val", "test", or "heldout"/"eval" (val or
+      test, decided by hash): e.g. generated cases train, real production cases judge.
+    - A training-pinned case that nearly copies a val/test case is dropped rather than merged.
+    - Assignment is a hash of the group, not a shuffle: adding cases never moves an existing case to
+      another split, so a case once used for testing is never later trained on."""
+    if len(fractions) != 3 or min(fractions) < 0 or sum(fractions) <= 0:
+        raise ValueError(f"fractions must be three non-negative numbers, got {fractions}")
+    tr, va, _ = (f / sum(fractions) for f in fractions)
+    ids = [c.id for c in cases]
+    if len(set(ids)) != len(ids):
+        raise ValueError("case ids must be unique")
+
+    parent: dict[str, str] = {}
+
+    def find(x: str) -> str:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    pins: dict[str, str] = {}  # root -> pin
     for c in cases:
-        side = c.meta.get("split")
-        if side not in (None, "train", "heldout"):
-            raise ValueError(f"{c.id}: split must be 'train' or 'heldout', not {side!r}")
-        if side and pinned.setdefault(c.group, side) != side:
-            raise ValueError(f"group {c.group} is pinned to both sides")
-    train, held = [], []
+        p = c.meta.get("split")
+        if p is not None and p not in _PINS:
+            raise ValueError(f"{c.id}: split must be one of {sorted(_PINS)}, not {p!r}")
+        p = _PINS.get(p) if p else None
+        root = find(c.group)
+        if p and pins.setdefault(root, p) != p:
+            raise ValueError(f"group {c.group} is pinned to both {pins[root]} and {p}")
+
+    def combine(a: str | None, b: str | None) -> str | None:
+        if a is None or a == b:
+            return b
+        if b is None:
+            return a
+        if "train" in (a, b):
+            return None  # conflict, handled by the caller
+        return "test" if "test" in (a, b) else ("val" if "val" in (a, b) else "eval")
+
+    dropped: set[str] = set()  # roots of excluded training groups
+    merged = 0
+    if text is not None:
+        group_of = {c.id: c.group for c in cases}
+        for a, b, _sim in sorted(
+            near_duplicates({c.id: text(c) for c in cases}, max_similarity), key=lambda x: -x[2]
+        ):
+            ra, rb = find(group_of[a]), find(group_of[b])
+            if ra == rb or ra in dropped or rb in dropped:
+                continue
+            pa, pb = pins.get(ra), pins.get(rb)
+            if "train" in (pa, pb) and combine(pa, pb) is None:
+                dropped.add(ra if pa == "train" else rb)
+                continue
+            parent[rb] = ra
+            merged += 1
+            p = combine(pa, pb)
+            pins.pop(rb, None)
+            if p:
+                pins[ra] = p
+
+    units: dict[str, list[Case]] = {}
+    excluded: list[tuple[str, str]] = []
     for c in cases:
-        side = pinned.get(c.group) or ("heldout" if _bucket(c.group, salt) < holdout else "train")
-        (held if side == "heldout" else train).append(c)
-    return train, held
+        root = find(c.group)
+        if root in dropped:
+            excluded.append((c.id, "near-copy of a val/test case"))
+        else:
+            units.setdefault(root, []).append(c)
+
+    out = {s: [] for s in SPLITS}
+    for root, members in units.items():
+        key = min(m.group for m in members)  # stable under unrelated additions
+        pin = pins.get(root)
+        if pin in SPLITS:
+            side = pin
+        elif pin == "eval":
+            side = "val" if _bucket(key, salt + ":eval") < va / max(1 - tr, 1e-9) else "test"
+        else:
+            u = _bucket(key, salt)
+            side = "train" if u < tr else ("val" if u < tr + va else "test")
+        groups = {m.group for m in members}
+        for m in members:
+            if len(groups) > 1:
+                m = replace(m, meta={**m.meta, "group": key})
+            out[side].append(m)
+    return Splits(out["train"], out["val"], out["test"], excluded, merged)
 
 
 def save_cases(cases: list[Case], path: str | Path) -> None:

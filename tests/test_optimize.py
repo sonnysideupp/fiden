@@ -27,10 +27,15 @@ def test_sweep_finds_and_gates_a_fix(tiny):
     report = Optimizer(tiny, [SweepProposer()], rounds=4, verbose=False).run()
     assert report.gate is not None and report.gate.accepted
     assert report.best_config["few_shot_k"] == 4 and report.best_config["max_attempts"] >= 2
-    assert set(report.train_ids).isdisjoint(report.heldout_ids)
+    ids = [set(report.train_ids), set(report.val_ids), set(report.test_ids)]
+    assert not (ids[0] & ids[1] or ids[0] & ids[2] or ids[1] & ids[2])
+    assert all(
+        e.val is not None for e in report.history if not e.pruned and e.vs_parent and e.vs_parent["delta"] > 0
+    )
     assert any(e.pruned for e in report.history)  # clearly-worse candidates are abandoned early
     md = render_report(report)
     assert "Accepted" in md and "`few_shot_k`" in md and "How it was found" in md
+    assert "| before |" in md and "| train | val | test |" in md
 
 
 ACTIVE_RULE = "Headcount questions count only current staff: add status = 'active'."
@@ -60,7 +65,7 @@ def test_reflective_proposer_edits_text_from_failures(tiny):
     assert len(report.history) == 2  # base + the one legal proposal
     assert report.gate.accepted is False or report.gate.primary.delta > 0
     train_questions = {c.inputs["question"] for c in tiny.cases if c.id in report.train_ids}
-    held_questions = {c.inputs["question"] for c in tiny.cases if c.id in report.heldout_ids}
+    held_questions = {c.inputs["question"] for c in tiny.cases if c.id in report.val_ids + report.test_ids}
     assert any(q in seen[0] for q in train_questions)
     assert not any(q in seen[0] for q in held_questions - train_questions)
 

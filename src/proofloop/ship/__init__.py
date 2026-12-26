@@ -11,7 +11,7 @@ from pathlib import Path
 
 from proofloop.cluster import cluster_failures
 from proofloop.evals.stats import wilson
-from proofloop.optimize.engine import OptimizationReport
+from proofloop.optimize.engine import Evaluated, OptimizationReport
 from proofloop.optimize.space import diff
 
 
@@ -68,20 +68,41 @@ def lineage(r: OptimizationReport) -> list:
     return steps[::-1]
 
 
+def _split_table(r: OptimizationReport) -> list[str]:
+    """Base vs best on all three splits: a train gain that val and test don't show is overfitting."""
+    base = r.history[0]
+    best = next((e for e in r.history if e.config == r.best_config), None)
+    if best is None or best.val is None or base.val is None:
+        return []
+
+    def cell(e: Evaluated, which: str) -> str:
+        run = {"train": e.result, "val": e.val}.get(which)
+        if which == "test":
+            run = r.baseline_test if e is base else r.best_test
+        return f"{run.mean:.1%}" if run is not None else "–"
+
+    rows = ["Pass rate per case:", "", "| | train | val | test |", "|---|---|---|---|"]
+    for label, e in (("before", base), ("after", best)):
+        rows.append(f"| {label} | {cell(e, 'train')} | {cell(e, 'val')} | {cell(e, 'test')} |")
+    return [*rows, ""]
+
+
 def render_report(r: OptimizationReport) -> str:
     out = [f"# proofloop: {r.project}", ""]
     if not r.improved or r.gate is None:
-        out += ["No candidate beat the current config on the training cases, so nothing is proposed.", ""]
+        out += ["No candidate beat the current config on the validation cases, so nothing is proposed.", ""]
     else:
         verdict = "✅ **Accepted**" if r.gate.accepted else "❌ **Rejected**"
         g = r.gate.primary
         out += [
-            f"{verdict}: held-out score {g.baseline:.1%} → {g.candidate:.1%} "
-            f"(Δ {g.delta:+.1%}, 95% CI [{g.ci_low:+.1%}, {g.ci_high:+.1%}], {g.wins} better / {g.losses} worse "
-            f"of {g.n} case groups, sign-test p = {g.p_value:.2g}).",
+            f"{verdict}: test score {g.baseline:.1%} → {g.candidate:.1%} averaged over {g.n} case groups "
+            f"(Δ {g.delta:+.1%}, 95% CI [{g.ci_low:+.1%}, {g.ci_high:+.1%}], {g.wins} better / {g.losses} worse, "
+            f"sign-test p = {g.p_value:.2g}).",
             "",
-            "The held-out cases were fixed before optimizing and never shown to the optimizer.",
+            "The optimizer learned from the training cases and chose between candidates on the validation "
+            "cases; the test cases were fixed before optimizing and used only for this verdict.",
             "",
+            *_split_table(r),
             "## Change",
             "",
             "| parameter | before | after |",
@@ -98,24 +119,24 @@ def render_report(r: OptimizationReport) -> str:
             out.append(f"| {c.name} | {'pass' if c.passed else '**FAIL**'} | {c.detail} |")
         out += [
             "",
-            "## Held-out results",
+            "## Test results",
             "",
-            f"- before: {_rate(r.baseline_heldout)}",
-            f"- after: {_rate(r.best_heldout)}",
+            f"- before: {_rate(r.baseline_test)}",
+            f"- after: {_rate(r.best_test)}",
         ]
-        bc, cc = r.baseline_heldout.cost, r.best_heldout.cost
+        bc, cc = r.baseline_test.cost, r.best_test.cost
         out.append(
             f"- cost per run: {bc['mean_latency_s']:.2f}s → {cc['mean_latency_s']:.2f}s, "
             f"LLM calls {bc['llm_calls_per_run']:.2f} → {cc['llm_calls_per_run']:.2f}"
         )
-        tags = _tag_rows(r.baseline_heldout, r.best_heldout)
+        tags = _tag_rows(r.baseline_test, r.best_test)
         if tags:
             out += ["", "| tag | cases | before | after |", "|---|---|---|---|", *tags]
-        rows = _cluster_delta(r.baseline_heldout, r.best_heldout)
+        rows = _cluster_delta(r.baseline_test, r.best_test)
         if rows:
             out += [
                 "",
-                "### Failure types (held-out)",
+                "### Failure types (test)",
                 "",
                 "| failure | before | after |",
                 "|---|---|---|",
@@ -123,16 +144,28 @@ def render_report(r: OptimizationReport) -> str:
             ]
         for name, (gb, gc) in r.guards.items():
             out += ["", f"### Guard: {name}", "", f"- before: {_rate(gb)}", f"- after: {_rate(gc)}"]
-    out += ["", "## Search", "", "| # | origin | change | train score | status |", "|---|---|---|---|---|"]
+    out += [
+        "",
+        "## Search",
+        "",
+        "| # | origin | change | train | val | status |",
+        "|---|---|---|---|---|---|",
+    ]
     for i, e in enumerate(r.history):
         change = ", ".join(f"{k}" for k in diff(r.base_config, e.config)) or "(base)"
         status = "pruned" if e.pruned else ("**best**" if e.config == r.best_config else "")
-        out.append(f"| {i} | {e.candidate.origin} | {_fmt(change, 50)} | {e.result.mean:.1%} | {status} |")
+        if not status and e.vs_parent_val and e.vs_parent_val["delta"] <= 0:
+            status = "train only"
+        v = f"{e.val.mean:.1%}" if e.val is not None else "–"
+        out.append(
+            f"| {i} | {e.candidate.origin} | {_fmt(change, 50)} | {e.result.mean:.1%} | {v} | {status} |"
+        )
     out += [
         "",
-        f"{len(r.train_ids)} training / {len(r.heldout_ids)} held-out cases · held-out fingerprint `{r.fingerprint}` · "
-        f"{r.elapsed_s / 60:.1f} min",
+        f"{len(r.train_ids)} train / {len(r.val_ids)} val / {len(r.test_ids)} test cases · "
+        f"test fingerprint `{r.fingerprint}` · {r.elapsed_s / 60:.1f} min",
     ]
+    out += [f"- {line}" for line in r.split_summary[1:]]
     return "\n".join(out) + "\n"
 
 
@@ -151,7 +184,9 @@ def write_outputs(r: OptimizationReport, outdir: str | Path) -> dict[str, Path]:
                 "base_config": r.base_config,
                 "best_config": r.best_config,
                 "train_ids": r.train_ids,
-                "heldout_ids": r.heldout_ids,
+                "val_ids": r.val_ids,
+                "test_ids": r.test_ids,
+                "splits": r.split_summary,
                 "fingerprint": r.fingerprint,
                 "history": [
                     {
@@ -159,6 +194,7 @@ def write_outputs(r: OptimizationReport, outdir: str | Path) -> dict[str, Path]:
                         "rationale": e.candidate.rationale,
                         "config": e.config,
                         "train_score": e.result.mean,
+                        "val_score": e.val.mean if e.val is not None else None,
                         "pruned": e.pruned,
                         "vs_parent": e.vs_parent,
                     }

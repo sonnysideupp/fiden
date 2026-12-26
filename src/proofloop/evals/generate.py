@@ -8,18 +8,17 @@ from another model family reject cases that are malformed, unrealistic or unpass
 of existing cases are dropped.
 
 Generated cases are marked `split="train"`: the optimizer learns from them, while real cases can be
-pinned to the held-out side so the final verdict is still on real traffic."""
+pinned to validation and test (`split="heldout"`) so the verdict is still on real traffic."""
 
 from __future__ import annotations
 
 import itertools
 import json
 import random
-import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from proofloop.evals.cases import Case
+from proofloop.evals.cases import Case, similarity
 from proofloop.llm import ChatModel, extract_json
 
 
@@ -77,16 +76,6 @@ def covering_array(
         rows.append(best)
         uncovered -= combos(best)
     return rows
-
-
-def _shingles(text: str, k: int = 4) -> set[str]:
-    words = re.findall(r"\w+", text.lower())
-    return {" ".join(words[i : i + k]) for i in range(max(1, len(words) - k + 1))}
-
-
-def similarity(a: str, b: str) -> float:
-    sa, sb = _shingles(a), _shingles(b)
-    return len(sa & sb) / len(sa | sb) if sa and sb else 0.0
 
 
 GEN_PROMPT = """{brief}

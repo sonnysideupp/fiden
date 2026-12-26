@@ -9,6 +9,7 @@ from proofloop.evals import (
     expand,
     fingerprint,
     gate,
+    near_duplicates,
     paired_compare,
     paraphrase,
     sign_test,
@@ -50,13 +51,63 @@ def test_wilson_bounds():
 
 
 def test_split_is_deterministic_and_keeps_variants_together():
-    cases = [Case(f"c{i}", {"q": i}) for i in range(200)]
-    cases += [Case(f"c{i}~v", {"q": i}, meta={"variant_of": f"c{i}"}) for i in range(200)]
-    train, held = split(cases)
-    assert split(cases) == (train, held)
-    held_groups = {c.group for c in held}
-    assert not held_groups & {c.group for c in train}
-    assert 70 < len(held_groups) < 130
+    cases = [Case(f"c{i}", {"q": f"question number {i}"}) for i in range(300)]
+    cases += [Case(f"c{i}~v", {"q": f"variant {i}"}, meta={"variant_of": f"c{i}"}) for i in range(300)]
+    train, val, test = split(cases)
+    assert tuple(split(cases)) == (train, val, test)
+    groups = [{c.group for c in part} for part in (train, val, test)]
+    assert not (groups[0] & groups[1] or groups[0] & groups[2] or groups[1] & groups[2])
+    assert 140 < len(groups[0]) < 220 and 35 < len(groups[1]) < 85 and 35 < len(groups[2]) < 85
+
+
+def test_split_is_stable_when_cases_are_added():
+    cases = [Case(f"c{i}", {"q": f"question about topic {i} and nothing else"}) for i in range(100)]
+    before = split(cases)
+    more = cases + [Case(f"n{i}", {"q": f"a new question {i} on another subject"}) for i in range(100)]
+    after = split(more)
+    for name in ("train", "val", "test"):
+        assert {c.id for c in before[name]} <= {c.id for c in after[name]}
+
+
+def test_near_duplicates_share_a_split_and_a_group():
+    base = "How many touchdown passes did the quarterback throw in the 2019 regular season for"
+    cases = [Case(f"q{i}", {"q": f"{base} team {i}"}) for i in range(60)]  # near-copies of each other
+    cases += [Case(f"u{i}", {"q": f"completely unrelated question {i} {'x' * i}"}) for i in range(60)]
+    s = split(cases)
+    sides = {name for name in ("train", "val", "test") if any(c.id.startswith("q") for c in s[name])}
+    assert len(sides) == 1  # all 60 near-copies landed together
+    assert len({c.group for part in s for c in part if c.id.startswith("q")}) == 1
+    assert s.merged >= 59
+    # without similarity merging they scatter
+    loose = split(cases, text=None)
+    assert len({n for n in ("train", "val", "test") if any(c.id.startswith("q") for c in loose[n])}) > 1
+
+
+def test_training_copy_of_an_eval_case_is_dropped():
+    text = "The candidate says their solution works and asks the interviewer to confirm it is right"
+    cases = [
+        Case("real", {"t": text}, meta={"split": "heldout"}),
+        Case("gen-copy", {"t": text + " now"}, meta={"split": "train"}),
+        Case(
+            "gen-other",
+            {"t": "A candidate is silent for a long time on a graph problem"},
+            meta={"split": "train"},
+        ),
+    ]
+    s = split(cases)
+    assert [c.id for c in s.train] == ["gen-other"]
+    assert s.excluded == [("gen-copy", "near-copy of a val/test case")]
+    assert {c.id for c in s.val + s.test} == {"real"}
+
+
+def test_near_duplicates_finds_every_close_pair():
+    from proofloop.evals.cases import similarity
+
+    rng_words = [f"w{i}" for i in range(400)]
+    texts = {f"t{i}": " ".join(rng_words[i : i + 40]) for i in range(0, 360, 3)}
+    exact = {(a, b) for a in texts for b in texts if a < b and similarity(texts[a], texts[b]) >= 0.6}
+    found = {(a, b) for a, b, _ in near_duplicates(texts, 0.6)}
+    assert found == exact and exact
 
 
 def test_cases_roundtrip(tmp_path):
