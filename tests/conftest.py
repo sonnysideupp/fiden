@@ -18,3 +18,11 @@ def tiny(tmp_path):
     return dataclasses.replace(
         p, base_config=dict(p.base_config), guards=[], workdir=str(tmp_path / ".fiden")
     )
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    """The example agent as a git repo with agent_config.json, and settings for fiden loop."""
+    from loop_support import make_app
+
+    return make_app(tmp_path, monkeypatch)

@@ -798,6 +798,38 @@ def cmd_loop(a) -> int:
             return 0
 
 
+def cmd_worker(a) -> int:
+    import socket
+
+    from fiden.project import load_project
+    from fiden.worker import Client, Worker
+
+    st = _settings(a)
+    spec = a.project or st.project
+    if not spec:
+        raise SystemExit("fiden worker runs a project: set `project` in fiden.toml or pass --project")
+    token = os.environ.get(a.token_env)
+    if not token:
+        raise SystemExit(f"${a.token_env} is not set: make a worker token on the cloud's Workers page")
+    name = load_project(spec).name
+    redact = lambda text: text  # noqa: E731
+    if st.pii or st.pii_patterns:
+        from fiden.redact import Redactor
+
+        redact = Redactor(st.pii, st.pii_patterns).redact
+    worker = Worker(Client(a.server, token), a.name or socket.gethostname(), {name: spec},
+                    lambda project, params, on_event: _loop(a, params, on_event), redact=redact)  # fmt: skip
+    if a.once:  # one job if there is one: for cron, or to check the setup
+        worker.hello()
+        job = worker.claim()
+        if job is None:
+            print("no job waiting")
+            return 0
+        return 0 if worker.run_job(job) else 1
+    worker.run_forever()
+    return 0
+
+
 def _gate_comment(project, candidate: dict, result) -> str:
     from fiden.ship.github import gate_comment
 
@@ -1105,6 +1137,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-llm-usd", type=float)
     p.add_argument("--max-runs", type=int)
     p.set_defaults(fn=cmd_loop)
+
+    p = sub.add_parser("worker", help="run loop jobs for fiden cloud, inside your infrastructure")
+    p.add_argument("--server", required=True, help="the control plane, e.g. https://cloud.fiden.ai")
+    p.add_argument("--project", help="the project (default: project in fiden.toml)")
+    p.add_argument("--name", help="how this worker is shown (default: the host name)")
+    p.add_argument("--token-env", default="FIDEN_WORKER_TOKEN", help="environment variable with the token")
+    p.add_argument("--llm")
+    p.add_argument("--once", action="store_true", help="run one waiting job, then exit")
+    p.add_argument("--max-llm-calls", type=int)
+    p.add_argument("--max-llm-usd", type=float)
+    p.add_argument("--max-runs", type=int)
+    p.set_defaults(fn=cmd_worker)
 
     p = sub.add_parser("reviewers", help="who may sign in to a shared review server")
     rsub = p.add_subparsers(dest="reviewers_cmd", required=True)
