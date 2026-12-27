@@ -3,9 +3,11 @@
 import json
 
 import pytest
+from loop_support import model
 
 from fiden import monitor, settings
 from fiden.judge import Label, LabelStore
+from fiden.llm import ScriptedChat
 from fiden.loop import Loop, LoopPolicy
 from fiden.redact import Redactor
 from fiden.tracing.span import Span, Trace
@@ -187,3 +189,39 @@ def test_a_worker_can_run_a_monitoring_only_project_by_name(tmp_path, monkeypatc
     monkeypatch.setattr("fiden.worker.Worker", FakeWorker)
     assert cli.main(["worker", "--server", "http://127.0.0.1:1"]) == 0
     assert made["projects"] == {"chat": ""} and made["examples"] is True and made["loop"].project() is None
+
+
+def test_the_workers_own_settings_are_not_mangled_by_the_trace_redactor():
+    rep = {"types": [], "labeling": {"queue": 3, "review_url": "http://127.0.0.1:8792/#labels"},
+           "judge": {"model": "gpt-6-luna", "agent_model": "gpt-6-luna", "audit": {"judged": 2, "view": "views.py:v5"}}}  # fmt: skip
+    out = summary(rep, Redactor(["ip", "email"]).redact)
+    assert out["labeling"] == {"queue": 3, "review_url": "http://127.0.0.1:8792/#labels"}
+    assert out["judge"]["model"] == "gpt-6-luna" and out["judge"]["audit"]["view"] == "views.py:v5"
+    assert rep["labeling"]["review_url"] == "http://127.0.0.1:8792/#labels"  # the report itself is untouched
+
+
+def test_draft_per_tick_zero_drafts_nothing(tmp_path):
+    from fiden.groundtruth import ExpectationStore, draft_many
+
+    class Drafter:
+        inputs_of = None
+
+        def draft(self, t):
+            raise AssertionError("no drafting at limit 0")
+
+    assert (
+        draft_many([trace(0, passed=False)], Drafter(), ExpectationStore(tmp_path / "t.jsonl"), limit=0) == []
+    )
+    st = write_settings(tmp_path)
+    TraceStore(st.traces).save_all([trace(i, passed=False) for i in range(6)])
+    calls = []
+
+    def scripted(prompt):
+        calls.append(prompt)
+        return model(prompt)
+
+    lp = Loop(st, None, ScriptedChat(scripted), LoopPolicy(min_cases=2, draft_per_tick=0))
+    r = lp.tick()
+    assert [t["status"] for t in r["types"]] == ["new"]  # typed, so drafting was reached
+    assert not any("Put each run" not in c and "share one failure signature" not in c for c in calls)
+    assert not st.tests.exists() and "drafted_tests" not in [e["kind"] for e in lp.events()]

@@ -393,7 +393,9 @@ class Loop:
             ty["examples"] = list(state.types.get(ty["key"], {}).get("examples", []))[:2]
 
         # 5. tests for the failures of new and growing types
-        to_draft = [t for t in failed if types.get(t.trace_id) in active]
+        to_draft = (
+            [t for t in failed if types.get(t.trace_id) in active] if self.policy.draft_per_tick > 0 else []
+        )
         if to_draft:
             guard("drafting tests", lambda: self._draft(to_draft, project, report, state))
         report["tests"] = self._test_counts(report)

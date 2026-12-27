@@ -84,11 +84,31 @@ def summary(report: dict, redact: Callable[[str], str], examples: bool = False) 
         r["optimize"] = {k: v for k, v in r["optimize"].items() if k != "report"}  # a local path
     if r.get("change"):
         r["change"] = {k: r["change"].get(k) for k in ("kind", "url", "branch", "number", "state")}
+    # the worker's own settings, not text from traces: kept as they are (the redactor would turn the
+    # review UI's 127.0.0.1 into a placeholder), only cut short
+    own = {}
+    if isinstance(r.get("labeling"), dict):
+        r["labeling"] = dict(r["labeling"])
+        own["labeling"] = {"review_url": r["labeling"].pop("review_url", None)}
+    if isinstance(r.get("judge"), dict):
+        r["judge"] = dict(r["judge"])
+        own["judge"] = {k: r["judge"].pop(k, None) for k in ("model", "agent_model")}
+        if isinstance(r["judge"].get("audit"), dict):
+            r["judge"]["audit"] = dict(r["judge"]["audit"])
+            own["audit"] = r["judge"]["audit"].pop("view", None)
     keys = ("key", "label", "description", "count", "rate", "status", "recent", "recent_rate")
     r["types"] = [{k: t.get(k) for k in keys if k in t} | (
                    {"examples": [str(e) for e in (t.get("examples") or [])][:EXAMPLES_PER_TYPE]} if examples else {})
                   for t in r.get("types") or []]  # fmt: skip
-    return _scrub(r, redact, EXAMPLE_CHARS)
+    out = _scrub(r, redact, EXAMPLE_CHARS)
+    keep = lambda v: v[:300] if isinstance(v, str) else None  # noqa: E731
+    if "labeling" in own:
+        out["labeling"]["review_url"] = keep(own["labeling"]["review_url"])
+    if "judge" in own:
+        out["judge"].update({k: keep(v) for k, v in own["judge"].items()})
+        if isinstance(out["judge"].get("audit"), dict):
+            out["judge"]["audit"]["view"] = keep(own.get("audit"))
+    return out
 
 
 class Worker:

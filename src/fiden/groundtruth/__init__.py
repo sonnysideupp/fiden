@@ -513,6 +513,8 @@ def draft_many(
     have = set(store.load())
     todo: list[Trace] = []
     for t in traces:
+        if limit is not None and len(todo) >= limit:
+            break
         if only_failed and not (t.error or t.passed is False):
             continue
         inputs = drafter.inputs_of(t) if drafter.inputs_of else plain(t.inputs)
@@ -521,8 +523,6 @@ def draft_many(
             continue
         have.add(eid)
         todo.append(t)
-        if limit is not None and len(todo) >= limit:
-            break
 
     def one(t: Trace) -> Expectation | None:
         try:
