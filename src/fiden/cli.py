@@ -54,16 +54,48 @@ def make_llm(spec: str | None) -> ChatModel | None:
         raise SystemExit(str(exc)) from exc
 
 
+def _budget(a):
+    """One budget per command, shared by every model it uses: [budget] in fiden.toml, flags win."""
+    if getattr(a, "_budget", None) is None:
+        from fiden.budget import Budget
+
+        st = _settings(a)
+        a._budget = Budget(
+            llm_calls=getattr(a, "max_llm_calls", None) or st.budget_llm_calls,
+            llm_usd=getattr(a, "max_llm_usd", None) or st.budget_llm_usd,
+            price_input=st.budget_price.get("input"),
+            price_output=st.budget_price.get("output"),
+            agent_runs=getattr(a, "max_runs", None) or st.budget_agent_runs,
+        )
+    return a._budget
+
+
+def _failures(errors: list[tuple[str, BaseException]], verb: str) -> None:
+    """Per-item failures; a spent budget is one line, not one per item it stopped."""
+    from fiden.errors import Unavailable
+
+    stopped = [x for x, e in errors if isinstance(e, Unavailable) and str(e).startswith("budget:")]
+    for label, exc in [(x, e) for x, e in errors if x not in stopped][:10]:
+        print(f"  could not {verb} {label}: {exc}")
+    if stopped:
+        reason = next(str(e) for _, e in errors if str(e).startswith("budget:"))
+        print(f"stopped at the budget ({reason.removeprefix('budget: ')}): {len(stopped)} not done; "
+              "run again to continue, finished ones are kept")  # fmt: skip
+
+
 def _private(llm: ChatModel | None, a) -> ChatModel | None:
-    """Every model fiden talks to goes through the privacy filter ([privacy] in fiden.toml)."""
+    """Every model fiden talks to goes through the privacy filter ([privacy] in fiden.toml) and the
+    command's budget ([budget])."""
     if llm is None:
         return None
-    st = _settings(a)
-    if not st.pii and not st.pii_patterns:
-        return llm
-    from fiden.redact import RedactingChat
+    from fiden.budget import BudgetChat
 
-    return RedactingChat(llm, st.pii, st.pii_patterns)
+    st = _settings(a)
+    if st.pii or st.pii_patterns:
+        from fiden.redact import RedactingChat
+
+        llm = RedactingChat(llm, st.pii, st.pii_patterns)
+    return BudgetChat(llm, _budget(a))
 
 
 def _settings(a) -> settings_mod.Settings:
@@ -172,7 +204,19 @@ def cmd_optimize(a) -> int:
             proposers.append(ReflectiveProposer(llm))
         else:
             raise SystemExit(f"unknown proposer {name!r}")
-    report = Optimizer(project, proposers, rounds=a.rounds, max_candidates=a.max_candidates).run()
+    opt = Optimizer(
+        project, proposers, rounds=a.rounds, max_candidates=a.max_candidates, max_runs=_budget(a).agent_runs
+    )
+    if a.estimate:
+        e = opt.estimate()
+        print(f"at most {e['max_total']:,} agent runs (trials={project.trials}):")
+        print(f"  base config        {e['base']:>8,}")
+        print(f"  candidates         {e['per_candidate']:>8,} each, up to {e['max_candidates']}")
+        print(f"  simplification     {e['simplify']:>8,}")
+        print(f"  gate (test+guards) {e['gate']:>8,}")
+        print("cached results, racing and settled cases usually cut this a lot; cap it with --max-runs")
+        return 0
+    report = opt.run()
     from fiden.ship import write_outputs
 
     paths = write_outputs(report, a.out)
@@ -411,12 +455,11 @@ def cmd_tests_draft(a) -> int:
     errors: list = []
     made = draft_many(
         traces, _drafter(a, st), store, only_failed=a.failed, limit=a.n, workers=a.workers,
-        on_error=lambda t, e: errors.append(f"{t.case_id or t.trace_id}: {e}"),
+        on_error=lambda t, e: errors.append((t.case_id or t.trace_id, e)),
     )  # fmt: skip
     low = sum(1 for e in made if e.confidence is not None and e.confidence < 0.85)
     print(f"drafted {len(made)} expected outcomes into {store.path} ({low} low-confidence: look carefully)")
-    for line in errors[:10]:
-        print(f"  could not draft {line}")
+    _failures(errors, "draft")
     print("review them: fiden review")
     return 0 if made or not errors else 1
 
@@ -451,16 +494,14 @@ def cmd_tests_spec(a) -> int:
         try:
             return store.add(drafter.solve(intent).expectation), None
         except Exception as exc:  # noqa: BLE001 - reported per intent
-            return None, f"{intent[:60]}: {exc}"
+            return None, (intent[:60], exc)
 
     with ThreadPoolExecutor(max_workers=max(1, a.workers)) as pool:
         done = list(pool.map(one, intents))
     made = [e for e, _ in done if e]
     bad = sum(1 for e in made if not (e.verify or {}).get("ok"))
     print(f"derived {len(made)} expected outcomes into {store.path} ({bad} failed on a copy of the system)")
-    for _, err in done:
-        if err:
-            print(f"  could not derive {err}")
+    _failures([err for _, err in done if err], "derive")
     print("review them: fiden review")
     return 0 if made else 1
 
@@ -496,15 +537,14 @@ def cmd_tests_generate(a) -> int:
         name=spec,
     )
     scs = generate_many(
-        gen, a.n, store, seed=a.seed, workers=a.workers, on_error=lambda s, e: errors.append(f"seed {s}: {e}")
+        gen, a.n, store, seed=a.seed, workers=a.workers, on_error=lambda s, e: errors.append((f"seed {s}", e))
     )
     written = [sc for sc in scs if sc.expectation is not None]
-    errors += [f"({sc.category}): {sc.detail}" for sc in scs if sc.expectation is None]
+    errors += [(f"({sc.category})", ValueError(sc.detail)) for sc in scs if sc.expectation is None]
     agreed = sum(sc.agreed for sc in written)
     print(f"generated {len(written)} of {a.n} scenarios into {store.path}: {agreed} agreed by an independent "
           f"solver, {len(written) - agreed} flagged")  # fmt: skip
-    for line in errors[:10]:
-        print(f"  could not generate {line}")
+    _failures(errors, "generate")
     if written:
         print("review them: fiden review")
     return 0 if written else 1
@@ -747,11 +787,17 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("optimize", help="search for a better config and gate it on test cases")
     p.add_argument("project", nargs="?")
+    p.add_argument(
+        "--estimate", action="store_true", help="print the most agent runs this could take, then stop"
+    )
+    p.add_argument("--max-runs", type=int, help="agent runs for the whole optimization (gate runs reserved)")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--max-candidates", type=int, default=8)
     p.add_argument("--proposers", default="sweep")
     p.add_argument("--llm")
     p.add_argument("--out", default=".fiden/latest")
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
+    p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_optimize)
 
     p = sub.add_parser("gate", help="accept or reject a candidate config (exit 1 when rejected)")
@@ -824,6 +870,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--failed", action="store_true", help="only traces that failed or crashed")
     p.add_argument("-n", type=int, help="draft at most this many")
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
+    p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_tests_draft)
     p = tsub.add_parser("spec", help="expected outcomes for known intents, derived from the architecture")
     p.add_argument("intents", help="a text file with one intent per line")
@@ -831,6 +879,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tests")
     p.add_argument("--llm")
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
+    p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_tests_spec)
     p = tsub.add_parser("generate", help="new test scenarios from the system's data, each solved twice")
     p.add_argument("-n", type=int, default=10)
@@ -846,6 +896,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tests")
     p.add_argument("--llm")
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
+    p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_tests_generate)
     p = tsub.add_parser("list", help="every expectation with its status")
     p.add_argument("--tests")
@@ -883,6 +935,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("traces")
     p.add_argument("--llm")
     p.add_argument("--min-fail-rate", type=float, help="only cases failing at least this share of their runs")
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
+    p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_clusters)
 
     p = sub.add_parser("show", help="print readable trace summaries")
@@ -919,7 +973,12 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_otlp)
 
     a = ap.parse_args(argv)
-    return a.fn(a)
+    try:
+        return a.fn(a)
+    finally:
+        b = getattr(a, "_budget", None)
+        if b is not None and b.calls:
+            print(b.summary(), file=sys.stderr)
 
 
 if __name__ == "__main__":

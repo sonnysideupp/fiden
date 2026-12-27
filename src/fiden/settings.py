@@ -52,6 +52,13 @@ by = "{by}"
 # Default: all of these. pii = [] turns it off.
 # pii = ["secret", "email", "card", "ssn", "phone", "ip"]
 # patterns = {{ account = "ACC-\\d{{8}}" }}   # your own formats
+
+[budget]
+# Limits per command; reaching one stops cleanly and leaves unrun cases unscored.
+# llm_calls = 2000
+# llm_usd = 20.0
+# price = {{ input = 3.0, output = 15.0 }}   # USD per million tokens, for providers that report no cost
+# agent_runs = 5000                         # per optimize; the gate's runs are reserved
 """
 
 
@@ -79,6 +86,10 @@ class Settings:
         "ip",
     )  # kept from models (fiden.redact)
     pii_patterns: dict[str, str] = field(default_factory=dict)
+    budget_llm_calls: int | None = None
+    budget_llm_usd: float | None = None
+    budget_price: dict[str, float] = field(default_factory=dict)  # input / output, USD per million tokens
+    budget_agent_runs: int | None = None
     path: Path | None = None  # the file these came from, if any
 
     @property
@@ -115,6 +126,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         "draft",
         "review",
         "privacy",
+        "budget",
     }
     unknown = set(data) - known
     if unknown:
@@ -141,6 +153,13 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         Redactor(pii, patterns)
     except (ValueError, Exception) as exc:  # noqa: BLE001 - re.error included: a bad pattern
         raise ValueError(f"{file}: [privacy] {exc}") from exc
+    budget = data.get("budget", {})
+    unknown_budget = set(budget) - {"llm_calls", "llm_usd", "price", "agent_runs"}
+    if unknown_budget:
+        raise ValueError(f"{file}: unknown [budget] keys {sorted(unknown_budget)}")
+    price = budget.get("price", {})
+    if not isinstance(price, dict) or set(price) - {"input", "output"}:
+        raise ValueError(f"{file}: budget.price is {{ input = <USD per Mtok>, output = <USD per Mtok> }}")
     brief = draft.get("brief", "")
     if draft.get("brief_file"):
         brief = (root / draft["brief_file"]).read_text()
@@ -165,5 +184,9 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         redact=tuple(redact),
         pii=tuple(pii),
         pii_patterns=dict(patterns),
+        budget_llm_calls=budget.get("llm_calls"),
+        budget_llm_usd=budget.get("llm_usd"),
+        budget_price={k: float(v) for k, v in price.items()},
+        budget_agent_runs=budget.get("agent_runs"),
         path=file,
     )

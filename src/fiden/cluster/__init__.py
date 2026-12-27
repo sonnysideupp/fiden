@@ -147,7 +147,7 @@ def _label(clusters: list[Cluster], llm: ChatModel, examples: int) -> list[Clust
     )
     try:
         spec = extract_json(llm.complete([{"role": "user", "content": prompt}]))
-    except (ValueError, RuntimeError):
+    except (ValueError, RuntimeError):  # a spent budget included: the mechanical groups still stand
         return clusters
     merged, used = [], set()
     for item in spec if isinstance(spec, list) else []:

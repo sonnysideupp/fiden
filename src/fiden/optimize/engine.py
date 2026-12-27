@@ -141,6 +141,7 @@ class Optimizer:
         settle_after: int = 3,
         audit_share: float = 0.1,
         simplify: bool = True,
+        max_runs: int | None = None,  # agent runs for the whole optimization, the gate's runs reserved
     ):
         self.project = project
         self.proposers = proposers
@@ -158,6 +159,7 @@ class Optimizer:
         self.settle_after = settle_after  # configs that must agree before a training case is skipped
         self.audit_share = audit_share  # share of settled cases still run, to catch a candidate breaking them
         self.observed: dict[str, dict[str, float]] = {}  # case id -> config key -> score
+        self.max_runs = max_runs
         self.simplify = simplify  # drop changed params that don't earn their place (see module doc)
 
     # -- evaluation -------------------------------------------------------------------------------
@@ -377,6 +379,29 @@ class Optimizer:
             state.best = ev
             state.log(head + f"train Δ {cmp.delta:+.3f}, val Δ {vcmp.delta:+.3f}: not needed, reverted")
 
+    # -- budget ---------------------------------------------------------------------------------
+    def estimate(self) -> dict:
+        """Upper bounds on agent runs, before anything runs. Cached results, racing (dropping a
+        candidate once it is clearly worse) and settled training cases make the real count lower."""
+        p = self.project
+        train, val, test = p.splits()
+        t = p.trials
+        per = t * (len(train) + len(val))
+        gate_runs = 2 * t * len(test) + 2 * sum((g.trials or t) * len(g.cases) for g in p.guards)
+        cands = self.rounds * self.max_candidates
+        simplify = per * len(p.space.params) if self.simplify else 0
+        return {
+            "base": per,
+            "per_candidate": per,
+            "max_candidates": cands,
+            "simplify": simplify,
+            "gate": gate_runs,
+            "max_total": per * (1 + cands) + simplify + gate_runs,
+        }
+
+    def _affordable(self, runs: int, reserve: int) -> bool:
+        return self.max_runs is None or self.evaluations + runs + reserve <= self.max_runs
+
     # -- the loop ---------------------------------------------------------------------------------
     def run(self) -> OptimizationReport:
         started = time.time()
@@ -390,6 +415,13 @@ class Optimizer:
                 "add cases or change Project.fractions"
             )
         fp = project_fingerprint(p, test)
+        est = self.estimate()
+        reserve = est["gate"]  # the gate's runs are set aside: a verdict on half a test set is no verdict
+        if self.max_runs is not None and est["base"] + reserve > self.max_runs:
+            raise ValueError(
+                f"budget.agent_runs={self.max_runs} is too small: the base config needs {est['base']} runs "
+                f"and the gate {reserve}"
+            )
         tgroups = {c.id: c.group for c in train}
         vgroups = {c.id: c.group for c in val}
         base = Candidate(dict(p.base_config), "base")
@@ -420,7 +452,15 @@ class Optimizer:
                 state.log(f"round {rnd}: no new candidates")
                 break
             round_best: Evaluated | None = None
+            out_of_budget = False
             for c in cands:
+                if not self._affordable(2 * est["per_candidate"], reserve):  # the run, plus completing a win
+                    state.log(
+                        f"budget: stopping the search after {self.evaluations} of {self.max_runs} agent runs; "
+                        f"{reserve} are kept for the gate"
+                    )
+                    out_of_budget = True
+                    break
                 res, pruned = self.race(c, train, state.best.result)
                 self._observe(res)
                 cmp = paired_compare(state.best.result.scores(), res.scores(), tgroups)
@@ -443,16 +483,22 @@ class Optimizer:
                 if better and (round_best is None or vcmp.delta > round_best.vs_parent_val["delta"]):
                     round_best = ev
             if round_best is None:
-                state.log(f"round {rnd}: nothing beat the current best on validation; stopping")
+                if not out_of_budget:
+                    state.log(f"round {rnd}: nothing beat the current best on validation; stopping")
                 break
             self.complete(round_best, val)
             state.best = round_best
             state.log(
                 f"round {rnd}: new best: val {round_best.val.mean:.1%} ({round_best.candidate.rationale[:80]})"
             )
+            if out_of_budget:
+                break
 
         if self.simplify and state.best.config != p.base_config:
-            self._simplify(state, train, val, tgroups, vgroups)
+            if self._affordable(est["simplify"], reserve):
+                self._simplify(state, train, val, tgroups, vgroups)
+            else:
+                state.log("budget: skipping simplification (reverting unneeded changes); the gate still runs")
 
         best_cfg = state.best.config
         base_test = best_test = gate_result = None

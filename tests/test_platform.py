@@ -435,3 +435,18 @@ def test_init_template_parses_with_the_privacy_section(tmp_path):
     (tmp_path / "fiden.toml").write_text(settings.TEMPLATE.format(by="x"))
     s = settings.load(tmp_path)
     assert s.pii == ("secret", "email", "card", "ssn", "phone", "ip") and s.review_by == "x"
+
+
+def test_drafting_stops_at_the_budget_and_resumes(repo, monkeypatch, capsys):
+    _trace_file(repo / "traces.jsonl", n=4)
+    (repo / "fiden.toml").write_text((repo / "fiden.toml").read_text() + "[budget]\nllm_calls = 1\n")
+    reply = json.dumps({"expected": {"facts": ["answer"]}, "confidence": 0.9})
+    monkeypatch.setattr(cli, "make_llm", lambda spec: ScriptedChat(lambda prompt: reply))
+    assert cli.main(["tests", "draft", "--workers", "1"]) == 0
+    cap = capsys.readouterr()
+    assert "drafted 1 expected" in cap.out
+    assert "stopped at the budget (1 model calls used (budget.llm_calls)): 3 not done" in cap.out
+    assert "could not draft" not in cap.out and "spent: 1 model calls" in cap.err
+    assert cli.main(["tests", "draft", "--workers", "1", "--max-llm-calls", "10"]) == 0
+    assert "drafted 3 expected" in capsys.readouterr().out
+    assert len(ExpectationStore(repo / "fiden/tests.jsonl").load()) == 4

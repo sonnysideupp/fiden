@@ -1,0 +1,86 @@
+"""Spending limits: model calls and dollars for fiden's own LLM work, agent runs for the optimizer.
+
+    [budget]                                   # in fiden.toml; command-line flags override
+    llm_calls = 2000                           # model calls per command
+    llm_usd = 20.0                             # dollars per command
+    price = { input = 3.0, output = 15.0 }     # USD per million tokens, for providers that report
+                                               # tokens but not cost (the Claude CLI reports cost)
+    agent_runs = 5000                          # runs of your agent per optimize, gate runs reserved
+
+A limit that is reached raises `Unavailable`: work in flight finishes, nothing more is started,
+cases that did not run are left unscored (never counted as failures), and what was spent is printed.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+
+from fiden.errors import Unavailable
+from fiden.llm import ChatModel
+
+
+@dataclass
+class Budget:
+    llm_calls: int | None = None
+    llm_usd: float | None = None
+    price_input: float | None = None  # USD per million input tokens
+    price_output: float | None = None
+    agent_runs: int | None = None
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    usd: float = 0.0
+    estimated: bool = False  # some tokens were estimated from text length (the adapter reported none)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def check(self) -> None:
+        if self.llm_calls is not None and self.calls >= self.llm_calls:
+            raise Unavailable(f"budget: {self.llm_calls} model calls used (budget.llm_calls)")
+        if self.llm_usd is not None and self.usd >= self.llm_usd:
+            raise Unavailable(f"budget: ${self.usd:.2f} of ${self.llm_usd:.2f} spent (budget.llm_usd)")
+
+    def add(self, input_tokens: int, output_tokens: int, cost_usd: float, estimated: bool) -> None:
+        with self._lock:
+            self.calls += 1
+            self.input_tokens += input_tokens
+            self.output_tokens += output_tokens
+            if cost_usd:
+                self.usd += cost_usd
+            elif self.price_input is not None or self.price_output is not None:
+                self.usd += (
+                    input_tokens * (self.price_input or 0) + output_tokens * (self.price_output or 0)
+                ) / 1e6
+            self.estimated |= estimated
+
+    def summary(self) -> str:
+        tokens = f"{self.input_tokens + self.output_tokens:,} tokens" + (
+            " (partly estimated)" if self.estimated else ""
+        )
+        priced = self.usd or self.price_input is not None or self.price_output is not None
+        cost = f", ${self.usd:.2f}" if priced else ""
+        return f"spent: {self.calls} model calls, {tokens}{cost}"
+
+
+class BudgetChat:
+    """Counts what a model adapter spends against a shared Budget and refuses calls past it."""
+
+    def __init__(self, inner: ChatModel, budget: Budget):
+        self.inner, self.budget = inner, budget
+
+    def complete(self, messages: list[dict]) -> str:
+        self.budget.check()
+        last_usage = getattr(self.inner, "last_usage", None)
+        if callable(last_usage):
+            last_usage()  # clear anything left over on this thread
+        reply = self.inner.complete(messages)
+        d_in, d_out, d_usd = (last_usage() if callable(last_usage) else None) or (0, 0, 0.0)
+        estimated = not (d_in or d_out)
+        if estimated:  # ~4 characters a token: good enough for a budget, marked as estimated
+            d_in = sum(len(str(m.get("content", ""))) for m in messages) // 4
+            d_out = len(reply) // 4
+        self.budget.add(d_in, d_out, d_usd, estimated)
+        return reply
+
+    def __getattr__(self, name: str):
+        return getattr(self.inner, name)

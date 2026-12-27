@@ -48,7 +48,34 @@ def _post(url: str, body: dict, headers: dict, timeout: float, retries: int = 3)
     raise RuntimeError("unreachable")
 
 
-class AnthropicChat:
+class _Usage:
+    """Calls, tokens and (when the provider reports it) cost, for budgets and the spend summary."""
+
+    def _count(self, input_tokens: int = 0, output_tokens: int = 0, cost_usd: float = 0.0) -> None:
+        import threading
+
+        lock = self.__dict__.setdefault("_usage_lock", threading.Lock())
+        with lock:
+            u = self.__dict__.setdefault(
+                "usage", {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}
+            )
+            u["calls"] += 1
+            u["input_tokens"] += int(input_tokens or 0)
+            u["output_tokens"] += int(output_tokens or 0)
+            u["cost_usd"] += float(cost_usd or 0)
+            local = self.__dict__.setdefault("_usage_local", threading.local())
+        local.last = (int(input_tokens or 0), int(output_tokens or 0), float(cost_usd or 0))
+
+    def last_usage(self) -> tuple[int, int, float] | None:
+        """(input tokens, output tokens, cost) of this thread's last call, once; None if not reported."""
+        local = self.__dict__.get("_usage_local")
+        last = getattr(local, "last", None)
+        if local is not None:
+            local.last = None
+        return last
+
+
+class AnthropicChat(_Usage):
     def __init__(self, model: str = "claude-sonnet-5-5", max_tokens: int = 4096, timeout: float = 300):
         self.model, self.max_tokens, self.timeout = model, max_tokens, timeout
         self.key = os.environ.get("ANTHROPIC_API_KEY")
@@ -65,10 +92,16 @@ class AnthropicChat:
         }
         headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01"}
         out = _post("https://api.anthropic.com/v1/messages", body, headers, self.timeout)
+        u = out.get("usage") or {}
+        self._count(
+            int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
+            + int(u.get("cache_creation_input_tokens") or 0),
+            u.get("output_tokens", 0),
+        )  # fmt: skip
         return "".join(b.get("text", "") for b in out.get("content", []) if b.get("type") == "text")
 
 
-class ClaudeCodeChat:
+class ClaudeCodeChat(_Usage):
     """Claude through the local `claude` CLI (Claude Code's non-interactive mode), billed to the
     signed-in claude.ai plan instead of an API key. For development runs only: each call starts a
     process (a few seconds), and calls count against the plan's usage limits, so `max_calls` caps a
@@ -141,6 +174,13 @@ class ClaudeCodeChat:
             if not out.get("is_error"):
                 with self._lock:
                     self.cost_usd += float(out.get("total_cost_usd") or 0)
+                u = out.get("usage") or {}
+                self._count(
+                    int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
+                    + int(u.get("cache_creation_input_tokens") or 0),
+                    u.get("output_tokens", 0),
+                    out.get("total_cost_usd") or 0,
+                )  # fmt: skip
                 return out.get("result") or ""
             msg = str(out.get("result", ""))
             if "limit" in msg.lower() and "reset" in msg.lower():
@@ -150,7 +190,7 @@ class ClaudeCodeChat:
         raise RuntimeError(f"claude -p failed: {msg[:500]}")
 
 
-class OpenAICompatChat:
+class OpenAICompatChat(_Usage):
     """Any OpenAI-compatible /chat/completions endpoint (OpenAI, vLLM, Ollama, LM Studio, mlx_lm.server)."""
 
     def __init__(
@@ -173,6 +213,8 @@ class OpenAICompatChat:
         body = {"model": self.model, "messages": messages, "max_tokens": self.max_tokens, "temperature": 0}
         headers = {"authorization": f"Bearer {self.key}"} if self.key else {}
         out = _post(f"{self.base_url}/chat/completions", body, headers, self.timeout)
+        u = out.get("usage") or {}
+        self._count(u.get("prompt_tokens", 0), u.get("completion_tokens", 0))
         return out["choices"][0]["message"]["content"] or ""
 
 

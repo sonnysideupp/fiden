@@ -406,6 +406,25 @@ Pattern matching is a floor, not a guarantee: names and street addresses are not
 that must not leave your infrastructure, use a model you host (`openai:<model>@http://...` works
 with vLLM, Ollama and other OpenAI-compatible servers). Traces themselves stay in your own files.
 
+## Cost
+
+Two things cost money: your agent's runs during `fiden optimize`, and the model calls fiden makes
+itself (drafting tests, clustering, proposing). Both have limits:
+
+```toml
+[budget]                                  # per command; flags --max-runs, --max-llm-calls, --max-llm-usd win
+agent_runs = 5000                         # optimize: the gate's runs are set aside first
+llm_calls = 2000
+llm_usd = 20.0
+price = { input = 3.0, output = 15.0 }    # USD per million tokens, for providers that report no cost
+```
+
+`fiden optimize --estimate` prints the most runs a search could take before anything runs. When a
+limit is reached, work in flight finishes, nothing more starts, and the command says what it
+stopped; the search keeps the runs it needs for the gate, so it still ends with a verdict. Drafting
+skips requests that already have a test, so running it again continues where the budget stopped
+it. Every command that used a model ends with a line of what it spent.
+
 ## One system for a team
 
 `fiden init` writes a `fiden.toml` naming the project, the traces, the test and label stores
