@@ -106,7 +106,7 @@ class Power:
             )
         line = f"the gate needs at least {self.needed} of {self.groups} test groups to improve"
         if self.headroom is not None:
-            line += f"; the base config fails {self.headroom}"
+            line += f"; the base config fails {self.headroom} of them"
             if self.possible is False:
                 line += f", so even a perfect change could not be accepted (best-case CI low {self.best_ci_low:+.3f})"
         elif self.fail_share is not None and self.chance is not None:
