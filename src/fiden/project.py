@@ -3,6 +3,7 @@ answers are scored, and what the optimizer may change. The CLI loads one by `mod
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib
 import subprocess
@@ -102,17 +103,27 @@ def git_head(cwd: str | None = None) -> str:
         return f"unversioned-{time.time_ns()}"  # never matches a cached result
 
 
-def load_project(spec: str) -> Project:
-    """`package.module:attr` or `path/to/file.py:attr`; attr may be a Project or a zero-arg factory."""
+def load_project(spec: str, fresh: bool = False) -> Project:
+    """`package.module:attr` or `path/to/file.py:attr`; attr may be a Project or a zero-arg factory.
+    `fresh` re-imports the module, so a long-running process (fiden loop) sees new cases."""
     target, _, attr = spec.partition(":")
     attr = attr or "project"
     if target.endswith(".py"):
         path = Path(target).resolve()
-        sys.path.insert(0, str(path.parent))
-        module = importlib.import_module(path.stem)
+        with contextlib.suppress(ValueError):
+            sys.path.remove(str(path.parent))
+        sys.path.insert(0, str(path.parent))  # first, so this file wins over same-named modules
+        name = path.stem
+        cached = sys.modules.get(name)
+        if cached is not None and Path(getattr(cached, "__file__", "") or "").resolve() != path:
+            del sys.modules[name]  # another file with the same name was loaded before: load this one
     else:
-        sys.path.insert(0, str(Path.cwd()))
-        module = importlib.import_module(target)
+        if str(Path.cwd()) not in sys.path:
+            sys.path.insert(0, str(Path.cwd()))
+        name = target
+    module = importlib.import_module(name)
+    if fresh:
+        module = importlib.reload(module)
     obj = getattr(module, attr)
     project = obj() if callable(obj) and not isinstance(obj, Project) else obj
     if not isinstance(project, Project):

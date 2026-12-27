@@ -60,6 +60,17 @@ by = "{by}"
 # pii = ["secret", "email", "card", "ssn", "phone", "ip"]
 # patterns = {{ account = "ACC-\\d{{8}}" }}   # your own formats
 
+[loop]
+# fiden loop / fiden worker: watch new traces, report new failure types, draft tests, and search for
+# a fix once enough tests are confirmed. Accepted changes go to a branch or a pull request.
+# every = 60                    # minutes between runs of `fiden loop --every`
+# min_cases = 5                 # failures of a type before it is reported
+# min_confirmed = 10            # confirmed tests since the last search before the next one
+# judge_sample = 0.2            # share of unscored traces the project's scorer grades
+# config_file = "agent_config.json"   # where the agent's config lives in the repo
+# github_repo = "acme/support-agent"  # open pull requests there (token from $GITHUB_TOKEN)
+# webhook = "https://hooks.slack.com/services/..."   # alerts for new failure types and changes
+
 [budget]
 # Limits per command; reaching one stops cleanly and leaves unrun cases unscored.
 # llm_calls = 2000
@@ -88,6 +99,7 @@ class Settings:
     review_url: str | None = None  # the address people open, when a proxy is in front
     review_allow: list[str] = field(default_factory=list)  # who may sign in with Google: emails, @domains
     review_supabase: dict = field(default_factory=dict)  # url, anon_key, provider
+    loop: dict = field(default_factory=dict)  # [loop]: policy, schedule, where changes go
     redact: tuple[str, ...] = ()  # output keys people and drafters must not see (e.g. a grader's answer key)
     pii: tuple[str, ...] = (
         "secret",
@@ -139,6 +151,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         "review",
         "privacy",
         "budget",
+        "loop",
     }
     unknown = set(data) - known
     if unknown:
@@ -174,6 +187,12 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     allow = review.get("allow", [])
     if not isinstance(allow, list) or not all(isinstance(e, str) for e in allow):
         raise ValueError(f"{file}: review.allow must be a list of emails or @domains")
+    loop = data.get("loop", {})
+    loop_keys = {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
+                 "max_runs", "every", "config_file", "github_repo", "base", "remote", "token_env", "webhook",
+                 "github_api"}  # fmt: skip
+    if not isinstance(loop, dict) or set(loop) - loop_keys:
+        raise ValueError(f"{file}: unknown [loop] keys {sorted(set(loop) - loop_keys)}")
     budget = data.get("budget", {})
     unknown_budget = set(budget) - {"llm_calls", "llm_usd", "price", "agent_runs"}
     if unknown_budget:
@@ -214,5 +233,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         budget_llm_usd=budget.get("llm_usd"),
         budget_price={k: float(v) for k, v in price.items()},
         budget_agent_runs=budget.get("agent_runs"),
+        loop=dict(loop),
         path=file,
     )

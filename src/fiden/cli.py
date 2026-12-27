@@ -711,6 +711,93 @@ def cmd_reviewers(a) -> int:
     return 0
 
 
+def _shipper(st):
+    from fiden.ship.shippers import BranchShipper, GitHubShipper
+
+    cfg = st.loop
+    if not cfg.get("config_file"):
+        return None
+    repo = st.root
+    if cfg.get("github_repo"):
+        token = os.environ.get(cfg.get("token_env", "GITHUB_TOKEN"))
+        if not token:
+            raise SystemExit(f"[loop] github_repo is set but ${cfg.get('token_env', 'GITHUB_TOKEN')} is not")
+        return GitHubShipper(repo, cfg["config_file"], cfg["github_repo"], token, base=cfg.get("base", "main"),
+                             remote=cfg.get("remote", "origin"), api=cfg.get("github_api", "https://api.github.com"))  # fmt: skip
+    return BranchShipper(repo, cfg["config_file"], cfg.get("base"))
+
+
+def _loop(a, params: dict | None = None, on_event=None):
+    """A Loop for this command: settings, project (re-imported each tick), model, policy, shipper."""
+    from fiden.loop import Loop, LoopPolicy
+    from fiden.project import load_project
+
+    st = _settings(a)
+    spec = getattr(a, "project", None) or st.project
+    policy_keys = {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
+                   "max_runs"}  # fmt: skip
+    policy = LoopPolicy().updated({k: v for k, v in st.loop.items() if k in policy_keys}).updated(params)
+    a._budget = None  # a fresh budget per tick
+    llm = _private(make_llm(getattr(a, "llm", None) or st.draft_llm), a)
+    if policy.max_runs is None and _budget(a).agent_runs:
+        policy.max_runs = _budget(a).agent_runs
+    return Loop(st, (lambda: load_project(spec, fresh=True)) if spec else None, llm, policy, _shipper(st),
+                on_event=on_event, webhook=st.loop.get("webhook"))  # fmt: skip
+
+
+def _print_tick(r: dict) -> None:
+    w = r.get("window") or {}
+    scored = w.get("passed", 0) + w.get("failed", 0)
+    rate = f"{w['passed'] / scored:.1%} passed" if scored else "nothing scored yet"
+    print(f"{r['traces_new']} new traces ({r['scored']} scored now); last {w.get('total', 0)}: {rate}")
+    for t in r["types"][:8]:
+        print(f"  {t['status']:<8} {t['count']:>4}  {t['label']}")
+    tests = r.get("tests")
+    if tests:
+        print(f"tests: {tests['confirmed']} confirmed, {tests['draft']} waiting for review")
+    if r.get("optimize"):
+        o = r["optimize"]
+        print(
+            f"search: {o['verdict']}"
+            + (f" ({o['base']:.1%} -> {o['candidate']:.1%})" if o.get("base") is not None else "")
+        )
+    if r.get("change"):
+        c = r["change"]
+        print(f"change: {c.get('url') or c.get('branch')} ({c.get('state')})")
+
+
+def cmd_loop(a) -> int:
+    if a.status:
+        from fiden.loop import Loop, LoopState
+
+        lp = Loop(_settings(a))
+        state = LoopState.load(lp.state_path)
+        when = (
+            time.strftime("%Y-%m-%d %H:%M", time.localtime(state.last_tick)) if state.last_tick else "never"
+        )
+        print(f"{state.ticks} runs, last {when}; {len(state.window)} traces in the window")
+        if state.change:
+            print(
+                f"waiting on: {state.change.get('url') or state.change.get('branch')} ({state.change.get('state')})"
+            )
+        for ev in lp.events(a.n):
+            print(time.strftime("%m-%d %H:%M", time.localtime(ev["at"])), ev["message"])
+        return 0
+    every = a.every if a.every is not None else _settings(a).loop.get("every") if not a.once else None
+    while True:
+        loop = _loop(a)
+        report = loop.tick(force_optimize=a.optimize_now)
+        _print_tick(report)
+        a.optimize_now = False
+        if not every:
+            return 0
+        print(f"next run in {every} min (Ctrl-C to stop)", flush=True)
+        try:
+            time.sleep(float(every) * 60)
+        except KeyboardInterrupt:
+            return 0
+
+
 def _gate_comment(project, candidate: dict, result) -> str:
     from fiden.ship.github import gate_comment
 
@@ -1005,6 +1092,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--url", help="the address people open, when a proxy is in front (for Google sign-in)")
     p.set_defaults(fn=cmd_review)
+
+    p = sub.add_parser("loop", help="watch new traces, report failure types, draft tests, ship gated fixes")
+    p.add_argument("project", nargs="?", help="the project (default: project in fiden.toml)")
+    p.add_argument("--llm")
+    p.add_argument("--once", action="store_true", help="one run, even if [loop] every is set")
+    p.add_argument("--every", type=float, metavar="MIN", help="run every MIN minutes")
+    p.add_argument("--optimize-now", action="store_true", help="search now, below the usual threshold")
+    p.add_argument("--status", action="store_true", help="what the loop has seen and done")
+    p.add_argument("-n", type=int, default=20, help="events shown by --status")
+    p.add_argument("--max-llm-calls", type=int)
+    p.add_argument("--max-llm-usd", type=float)
+    p.add_argument("--max-runs", type=int)
+    p.set_defaults(fn=cmd_loop)
 
     p = sub.add_parser("reviewers", help="who may sign in to a shared review server")
     rsub = p.add_subparsers(dest="reviewers_cmd", required=True)
