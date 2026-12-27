@@ -4,14 +4,19 @@ from fiden.optimize.engine import (
     Optimizer,
     OptState,
     ResultCache,
+    TrainAccess,
     optimize,
 )
+from fiden.optimize.fewshot import FewShotProposer
+from fiden.optimize.gepa import GEPAProposer
 from fiden.optimize.proposers import Candidate, Proposer, ReflectiveProposer, SweepProposer
 from fiden.optimize.space import Param, SearchSpace, config_key, diff
 
 __all__ = [
     "Candidate",
     "Evaluated",
+    "FewShotProposer",
+    "GEPAProposer",
     "OptState",
     "OptimizationReport",
     "Optimizer",
@@ -21,6 +26,7 @@ __all__ = [
     "ResultCache",
     "SearchSpace",
     "SweepProposer",
+    "TrainAccess",
     "config_key",
     "diff",
     "optimize",

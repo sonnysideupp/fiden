@@ -15,10 +15,19 @@
    The test set never influences a choice; it only accepts or rejects the final one.
 
 Every evaluation is cached on disk by (config, cases, scorer, code version), so a re-run, or the gate
-in CI, does not pay for the baseline again."""
+in CI, does not pay for the baseline again.
+
+What a proposer sees. `propose(state)` gets a training-only view of the search: the current best and
+the history with every validation result removed, and `state.train`, a `TrainAccess` that runs a config
+on training cases (and only those) charged to the run budget. A proposer that only reads (sweep,
+reflect) ignores it; one that searches on its own (GEPA's candidate pool, the few-shot search) runs
+minibatches through it and returns its finalists. A finalist it ran on every training case skips the
+race (its result is reused) and goes straight to the same validation selection and the same gate as
+any other candidate. Runs are attributed to whoever caused them (`cost["by_proposer"]`)."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import itertools
 import json
@@ -95,6 +104,7 @@ class OptState:
     messages: list[str] = field(default_factory=list)
     verbose: bool = True
     behavior: str | None = None  # the project's intended behavior, for proposers
+    train: TrainAccess | None = None  # running configs on training cases, for proposers that search
 
     def log(self, msg: str) -> None:
         self.messages.append(msg)
@@ -103,6 +113,89 @@ class OptState:
 
     def seen(self, key: str) -> bool:
         return any(e.key == key for e in self.history)
+
+    def for_proposers(self, train: TrainAccess | None = None) -> OptState:
+        """What proposers see: the same search with every validation result removed. Logging still
+        reaches this state's messages."""
+        return dataclasses.replace(
+            self,
+            best=_train_only(self.best),
+            history=[_train_only(e) for e in self.history],
+            train=train,
+        )
+
+
+def _train_only(e: Evaluated) -> Evaluated:
+    return dataclasses.replace(e, val=None, vs_parent_val=None)
+
+
+class TrainAccess:
+    """Runs configs on the training cases for a proposer that searches (GEPA, few-shot), and nothing
+    else: a case outside the training split is refused, every run counts against `max_runs`, and the
+    runs the gate and the validation of the proposer's finalists need are kept back.
+
+    Results are kept per (config, case), so a config run on a minibatch and later on every training
+    case pays for each case once. A config run on every training case is remembered by the optimizer:
+    returned as a candidate, it skips the race and reuses that result."""
+
+    def __init__(self, opt: Optimizer, train: list[Case], reserve: int, val_runs: int):
+        self._opt = opt
+        self.cases = list(train)
+        self.ids = frozenset(c.id for c in train)
+        self._by_id = {c.id: c for c in train}
+        self._reserve = reserve
+        self.val_runs = val_runs  # runs one candidate's validation takes (a count, nothing about val)
+        self.trials = opt.project.primary.trials or opt.project.trials
+        self._traces: dict[str, dict[str, list[Trace]]] = {}  # config key -> case id -> traces
+        self.used = 0  # agent runs made through this access (cache hits excluded)
+
+    @property
+    def space(self) -> SearchSpace:
+        return self._opt.project.space
+
+    def runs(self, n_cases: int) -> int:
+        return n_cases * self.trials
+
+    def affordable(self, runs: int, keep: int = 0) -> bool:
+        """`runs` more runs leave the gate's runs and `keep` more (e.g. validating finalists) in budget."""
+        return self._opt._affordable(runs, self._reserve + keep)
+
+    def remaining(self, keep: int = 0) -> int | None:
+        if self._opt.max_runs is None:
+            return None
+        return max(0, self._opt.max_runs - self._opt.evaluations - self._reserve - keep)
+
+    def run(self, config: dict, cases: list[Case] | list[str]) -> RunResult:
+        """`config` on these training cases (Case objects or ids)."""
+        ids = [c if isinstance(c, str) else c.id for c in cases]
+        outside = sorted(set(ids) - self.ids)
+        if outside:
+            raise ValueError(f"not training cases: {outside[:5]}")
+        self.space.validate(config, self._opt.project.base_config)
+        have = self._traces.setdefault(config_key(config), {})
+        missing = [self._by_id[i] for i in dict.fromkeys(ids) if i not in have]
+        if missing:
+            before = self._opt.evaluations
+            fresh = self._opt.run_suite(self._opt.project.primary, config, missing)
+            self.used += self._opt.evaluations - before
+            for t in fresh.traces:
+                have.setdefault(t.case_id, []).append(t)
+        traces = [t for i in dict.fromkeys(ids) for t in have.get(i, [])]
+        result = RunResult(config, traces)
+        if set(ids) == self.ids:
+            self._opt._full_train[config_key(config)] = result
+        return result
+
+    def full(self, config: dict) -> RunResult:
+        """`config` on every training case."""
+        return self.run(config, [c.id for c in self.cases])
+
+    def seed(self, result: RunResult) -> None:
+        """Results the optimizer already has for a config on training cases (the current best's)."""
+        have = self._traces.setdefault(config_key(result.config), {})
+        for t in result.traces:
+            if t.case_id in self.ids and t.case_id not in have:
+                have.setdefault(t.case_id, []).append(t)
 
 
 @dataclass
@@ -125,6 +218,7 @@ class OptimizationReport:
     cost: dict = field(default_factory=dict)  # runs and judge calls made vs. an exhaustive search
     power: Power | None = None  # before the search: could the gate accept anything on this test split?
     stopped: str | None = None  # why the search stopped without a verdict (no runs possible, no power)
+    proposers: dict = field(default_factory=dict)  # what each searching proposer did (its summary())
 
     @property
     def improved(self) -> bool:
@@ -174,6 +268,9 @@ class Optimizer:
         self.preflight = preflight
         self.progress = verbose if progress is None else progress
         self.usage_wait = usage_wait
+        self.by_proposer: dict[str, dict[str, int]] = {}  # origin -> phase -> agent runs
+        self._charge: tuple[str, str] = ("base", "base")
+        self._full_train: dict[str, RunResult] = {}  # config key -> result on every training case
 
     # -- evaluation -------------------------------------------------------------------------------
     def run_suite(self, suite: Suite, config: dict, cases: list[Case] | None = None) -> RunResult:
@@ -209,6 +306,8 @@ class Optimizer:
         p = self.project
         t = p.trials
         exhaustive = t * len(state.history) * (len(train) + len(val))
+        # runs a proposer made in its own search (GEPA's pool, the few-shot search) count on both sides
+        exhaustive += sum(v.get("search", 0) for v in self.by_proposer.values())
         if gated:
             exhaustive += 2 * t * len(test) + 2 * sum((g.trials or t) * len(g.cases) for g in p.guards)
         return {
@@ -217,6 +316,7 @@ class Optimizer:
             "judged": self.judged,
             "verdicts_reused": self.verdict_hits,
             "settled_skipped": self.skipped,
+            "by_proposer": {k: dict(v) for k, v in self.by_proposer.items()},
         }
 
     # -- spending less ---------------------------------------------------------------------------
@@ -259,6 +359,9 @@ class Optimizer:
         if progress is not None:
             progress.done()
         self.evaluations += len(part.traces)
+        who, phase = self._charge
+        spent = self.by_proposer.setdefault(who, {})
+        spent[phase] = spent.get(phase, 0) + len(part.traces)
         self.judged += sum(t.meta.get("verdict") == "judged" for t in part.traces)
         self.verdict_hits += sum(t.meta.get("verdict") == "cached" for t in part.traces)
         return part
@@ -328,6 +431,10 @@ class Optimizer:
         """Score `cand` on the training cases, skipping settled cases (except a random audit share),
         and abandon it once it is clearly worse than the incumbent."""
         suite = self.project.primary
+        known = self._full_train.get(cand.key)
+        if known is not None and {c.id for c in cases} <= {t.case_id for t in known.traces}:
+            # a proposer already ran it on every training case: reuse that, don't race it again
+            return known, False
         settled = {c.id: self.settled(c.id) for c in cases}
         run_cases = [c for c in cases if settled[c.id] is None or self._audit(cand, c.id)]
         imputed = {c.id: settled[c.id] for c in cases if c not in run_cases}
@@ -505,9 +612,18 @@ class Optimizer:
             else:
                 state.log(f"power: {power.summary()}")
 
+        trials = p.primary.trials or p.trials
+        access = TrainAccess(self, train, reserve, trials * len(val))
+        access.seed(state.best.result)
+        self._full_train.setdefault(base.key, state.best.result)
         for rnd in range(1, self.rounds + 1):
             # Interleave proposers before capping, so a prolific one (a sweep) can't starve the others.
-            queues = [list(prop.propose(state)) for prop in self.proposers]
+            access.seed(state.best.result)
+            view = state.for_proposers(access)
+            queues = []
+            for prop in self.proposers:
+                self._charge = (prop.name, "search")
+                queues.append(list(prop.propose(view)))
             cands: list[Candidate] = []
             for c in (c for group in itertools.zip_longest(*queues) for c in group if c is not None):
                 if (
@@ -522,13 +638,16 @@ class Optimizer:
             round_best: Evaluated | None = None
             out_of_budget = False
             for c in cands:
-                if not self._affordable(2 * est["per_candidate"], reserve):  # the run, plus completing a win
+                # the run, plus completing a win; a candidate a proposer ran on all of train needs only val
+                need = trials * len(val) if c.key in self._full_train else 2 * est["per_candidate"]
+                if not self._affordable(need, reserve):
                     state.log(
                         f"budget: stopping the search after {self.evaluations} of {self.max_runs} agent runs; "
                         f"{reserve} are kept for the gate"
                     )
                     out_of_budget = True
                     break
+                self._charge = (c.origin, "race")
                 res, pruned = self.race(c, train, state.best.result)
                 self._observe(res)
                 cmp = paired_compare(state.best.result.scores(), res.scores(), tgroups)
@@ -538,6 +657,7 @@ class Optimizer:
                 if pruned or cmp.delta <= 0:
                     state.log(head + ("pruned" if pruned else f"train {res.mean:.1%} (Δ {cmp.delta:+.3f})"))
                     continue
+                self._charge = (c.origin, "val")
                 ev.val, decision = self.validate(c, val, state.best.val)
                 vcmp = paired_compare(state.best.val.scores(), ev.val.scores(), vgroups)
                 ev.vs_parent_val = {**vcmp.to_dict(), "decision": decision}
@@ -554,6 +674,7 @@ class Optimizer:
                 if not out_of_budget:
                     state.log(f"round {rnd}: nothing beat the current best on validation; stopping")
                 break
+            self._charge = (round_best.candidate.origin, "val")
             self.complete(round_best, val)
             state.best = round_best
             state.log(
@@ -562,6 +683,7 @@ class Optimizer:
             if out_of_budget:
                 break
 
+        self._charge = ("simplify", "simplify")
         if self.simplify and state.best.config != p.base_config:
             if self._affordable(est["simplify"], reserve):
                 self._simplify(state, train, val, tgroups, vgroups)
@@ -571,6 +693,7 @@ class Optimizer:
         best_cfg = state.best.config
         base_test = best_test = gate_result = None
         guard_runs: dict[str, tuple[RunResult, RunResult]] = {}
+        self._charge = ("gate", "gate")
         if best_cfg != p.base_config:
             base_test = self.run_suite(p.primary, p.base_config, test)
             best_test = self.run_suite(p.primary, best_cfg, test)
@@ -610,7 +733,13 @@ class Optimizer:
             splits.summary(),
             self._cost(state, train, val, test, gated=gate_result is not None),
             power,
+            proposers=self._summaries(),
         )
+
+    def _summaries(self) -> dict:
+        return {
+            prop.name: prop.summary() for prop in self.proposers if callable(getattr(prop, "summary", None))
+        }
 
     def _known_power(self, fp: str, test: list[Case]) -> Power | None:
         """What the gate could certify, from the base config's own test results in an earlier gate on

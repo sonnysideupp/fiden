@@ -239,6 +239,14 @@ def render_report(r: OptimizationReport) -> str:
             f"stopping clear losers and winners early, skipping {c['settled_skipped']} settled training runs, "
             "and reusing cached results)",
         ]
+        spent = c.get("by_proposer") or {}
+        if spent:
+            parts = []
+            for who, phases in spent.items():
+                total = sum(phases.values())
+                detail = ", ".join(f"{k} {v}" for k, v in phases.items()) if len(phases) > 1 else ""
+                parts.append(f"{who} {total}" + (f" ({detail})" if detail else ""))
+            out.append("- runs by proposer: " + "; ".join(parts))
         if c["judged"] or c["verdicts_reused"]:
             out.append(
                 f"- judge calls: {c['judged']}; {c['verdicts_reused']} verdicts reused for outputs already judged"
@@ -267,10 +275,13 @@ def write_outputs(r: OptimizationReport, outdir: str | Path) -> dict[str, Path]:
                 "fingerprint": r.fingerprint,
                 "power": r.power.to_dict() if r.power is not None else None,
                 "stopped": r.stopped,
+                "cost": r.cost,  # cost["by_proposer"]: agent runs per proposer and phase
+                "proposers": r.proposers,
                 "history": [
                     {
-                        "origin": e.candidate.origin,
+                        "origin": e.candidate.origin,  # the proposer that produced it
                         "rationale": e.candidate.rationale,
+                        "meta": e.candidate.meta,
                         "config": e.config,
                         "train_score": e.result.mean,
                         "val_score": e.val.mean if e.val is not None else None,

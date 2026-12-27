@@ -3,7 +3,7 @@
   fiden eval      PROJECT [--config c.json] [--split all|train|val|test] [--traces out.jsonl]
                              [--repeat-failures K]   (re-run failures: which repeat, which were chance)
   fiden splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
-  fiden optimize  PROJECT [--rounds N] [--proposers sweep,reflect] [--llm SPEC] [--out DIR]
+  fiden optimize  PROJECT [--rounds N] [--proposers sweep,reflect,gepa,fewshot] [--llm SPEC] [--out DIR]
   fiden gate      PROJECT --candidate c.json [--out DIR]     (exit 1 rejected, 2 inconclusive,
                                                              3 insufficient evidence: no change could pass)
   fiden checks synth PROJECT --traces T.jsonl --llm SPEC [--checks F] [--brief TEXT]
@@ -48,6 +48,8 @@ from fiden.evals.stats import wilson
 from fiden.llm import ChatModel
 from fiden.llm import make_llm as _make_llm
 from fiden.optimize.engine import Optimizer
+from fiden.optimize.fewshot import FewShotProposer
+from fiden.optimize.gepa import GEPAProposer
 from fiden.optimize.proposers import ReflectiveProposer, SweepProposer
 from fiden.project import load_project
 from fiden.tracing.otel import to_otlp
@@ -248,19 +250,37 @@ def cmd_eval(a) -> int:
     return 0
 
 
+PROPOSERS = ("sweep", "reflect", "gepa", "fewshot")
+
+
+def make_proposers(names: str, llm, rules: bool = False, seed: int = 0) -> list:
+    """Proposers by name, in order: sweep, reflect, gepa (these two need a model) and fewshot (demos
+    alone without one; instruction variants too with one)."""
+    out = []
+    for name in [n.strip() for n in names.split(",") if n.strip()]:
+        if name in ("reflect", "gepa") and llm is None:
+            raise SystemExit(f"the {name} proposer needs --llm")
+        if name == "sweep":
+            out.append(SweepProposer())
+        elif name == "reflect":
+            out.append(ReflectiveProposer(llm, rules=rules))
+        elif name == "gepa":
+            out.append(GEPAProposer(llm, rules=rules, seed=seed))
+        elif name == "fewshot":
+            out.append(FewShotProposer(llm, seed=seed))
+        else:
+            raise SystemExit(f"unknown proposer {name!r} (choose from {', '.join(PROPOSERS)})")
+    if not out:
+        raise SystemExit("no proposer: pass --proposers, e.g. sweep,reflect")
+    if len({p.name for p in out}) != len(out):
+        raise SystemExit(f"a proposer is named twice in {names!r}")
+    return out
+
+
 def cmd_optimize(a) -> int:
     project = _project(a)
     llm = _private(make_llm(a.llm), a)
-    proposers = []
-    for name in a.proposers.split(","):
-        if name == "sweep":
-            proposers.append(SweepProposer())
-        elif name == "reflect":
-            if llm is None:
-                raise SystemExit("the reflect proposer needs --llm")
-            proposers.append(ReflectiveProposer(llm))
-        else:
-            raise SystemExit(f"unknown proposer {name!r}")
+    proposers = make_proposers(a.proposers, llm, rules=a.rules, seed=a.seed)
     opt = Optimizer(
         project,
         proposers,
@@ -278,6 +298,11 @@ def cmd_optimize(a) -> int:
         print(f"  candidates         {e['per_candidate']:>8,} each, up to {e['max_candidates']}")
         print(f"  simplification     {e['simplify']:>8,}")
         print(f"  gate (test+guards) {e['gate']:>8,}")
+        searching = [prop.name for prop in proposers if getattr(prop, "searches", False)]
+        if searching:
+            print(
+                f"  {', '.join(searching)} search on train: up to what --max-runs leaves (not in the total)"
+            )
         print("cached results, racing and settled cases usually cut this a lot; cap it with --max-runs")
         return 0
     report = opt.run()
@@ -1404,7 +1429,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-runs", type=int, help="agent runs for the whole optimization (gate runs reserved)")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--max-candidates", type=int, default=8)
-    p.add_argument("--proposers", default="sweep")
+    p.add_argument("--proposers", default="sweep",
+                   help="comma-separated, from: sweep, reflect, gepa, fewshot (reflect and gepa need --llm)")  # fmt: skip
+    p.add_argument("--rules", action="store_true",
+                   help="reflect and gepa: write failure types as numbered rules into an instruction")  # fmt: skip
+    p.add_argument("--seed", type=int, default=0, help="gepa and fewshot: random seed for sampling")
     p.add_argument("--llm")
     p.add_argument("--out", default=".fiden/latest")
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")

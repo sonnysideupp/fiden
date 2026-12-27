@@ -4,7 +4,10 @@
   retrieval settings, retry budgets and model choice per component.
 - ReflectiveProposer: show an LLM the failing training traces, grouped by failure type, plus the current
   config, and ask for a targeted edit (GEPA-style reflective mutation). It may rewrite text params and
-  change knobs; its rationale is kept for the report.
+  change knobs; its rationale is kept for the report. With `rules=True` it also turns the failure
+  types into numbered rules appended to one instruction (`fiden.optimize.rules`).
+- GEPAProposer (`fiden.optimize.gepa`): full GEPA, a Pareto pool evolved on training minibatches.
+- FewShotProposer (`fiden.optimize.fewshot`): MIPROv2-style demos plus instruction variants.
 
 Proposers only ever see training-split traces."""
 
@@ -96,6 +99,7 @@ class ReflectiveProposer:
         examples_per_cluster: int = 2,
         max_clusters: int = 6,
         params: list[str] | None = None,
+        rules: bool = False,
     ):
         self.llm, self.n, self.examples, self.max_clusters, self.params = (
             llm,
@@ -104,6 +108,7 @@ class ReflectiveProposer:
             max_clusters,
             params,
         )
+        self.rules = rules
 
     def _space(self, space: SearchSpace) -> SearchSpace:
         if self.params is None:
@@ -133,12 +138,12 @@ class ReflectiveProposer:
             clusters="\n\n".join(blocks),
             behavior=section(behavior),
         )
+        out = self._rules(state, space, clusters) if self.rules else []
         try:
             spec = extract_json(self.llm.complete([{"role": "user", "content": prompt}]))
         except (ValueError, RuntimeError) as exc:
             state.log(f"reflect: no usable proposal ({exc})")
-            return []
-        out = []
+            return out
         items = spec if isinstance(spec, list) else [spec]
         for item in items:
             changes = item.get("changes") if isinstance(item, dict) else None
@@ -164,3 +169,37 @@ class ReflectiveProposer:
             out.append(Candidate(cfg, self.name, rationale, state.best.key, {"prompt_chars": len(prompt)}))
         state.log(f"reflect: {len(out)} usable of {len(items)} proposed")
         return out
+
+    def _rules(self, state: OptState, space: SearchSpace, clusters) -> list[Candidate]:
+        """Rule induction: the failure types as numbered rules in the most implicated instruction."""
+        from fiden.optimize.rules import induce_rules
+        from fiden.optimize.text import implicated, text_params
+
+        params = text_params(space)
+        if not params:
+            return []
+        p = implicated(params, state.best.result.failures()) or params[0]
+        current = str(state.best.config.get(p.name) or "")
+        made = induce_rules(
+            self.llm,
+            clusters,
+            p.name,
+            current,
+            p.describe,
+            getattr(state, "behavior", None),
+            examples=self.examples,
+        )
+        if made is None:
+            state.log("reflect: no usable rules")
+            return []
+        text, why = made
+        cfg = {**state.best.config, p.name: text}
+        try:
+            state.space.validate(cfg, state.base_config)
+        except ValueError as exc:
+            state.log(f"reflect: rejected rules ({exc})")
+            return []
+        if cfg == state.best.config:
+            return []
+        return [Candidate(cfg, self.name, f"rules for {p.name}: {why}".strip(": "), state.best.key,
+                          {"op": "rules"})]  # fmt: skip
