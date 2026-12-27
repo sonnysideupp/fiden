@@ -625,6 +625,15 @@ people. `fiden.judge` keeps it honest with a small number of human labels:
   failures said support was missing on turns where its view lacked the evidence. `fd.llm_judge`
   now shows tool results whole while the run fits a 24,000-character budget, and cuts each result
   to an equal share past it.
+- Fewer labels, aimed where they tell the most. `fiden judge reference --grader file.py:fn` grades
+  every output with a reference judge (ideally a stronger model from another family than the agent's,
+  shown the whole run) twice, with a third vote on a split. `fiden judge plan -n 30 [--check
+  file.py:fn]` picks the outputs to label: mostly *disputed* ones (the reference votes split, or the
+  reference, the production judge and an optional code check disagree), a few *agreed* ones, each
+  with its stratum weight. `fiden review` serves that plan in its label queue. `fiden judge
+  agreement` then estimates each grader's agreement with people over all outputs from the weighted
+  labels, so oversampling the hard cases does not bias it. A reference judge that agrees with people
+  well (kappa >= 0.8) can grade from then on, with a small random spot-check.
 
 ## License
 
