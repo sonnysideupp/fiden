@@ -46,6 +46,12 @@ blind = false
 [review]
 port = 8765
 by = "{by}"
+
+[privacy]
+# Replaced with placeholders before anything is sent to a model; replies are restored locally.
+# Default: all of these. pii = [] turns it off.
+# pii = ["secret", "email", "card", "ssn", "phone", "ip"]
+# patterns = {{ account = "ACC-\\d{{8}}" }}   # your own formats
 """
 
 
@@ -64,6 +70,15 @@ class Settings:
     review_port: int = 8765
     review_by: str = "human"
     redact: tuple[str, ...] = ()  # output keys people and drafters must not see (e.g. a grader's answer key)
+    pii: tuple[str, ...] = (
+        "secret",
+        "email",
+        "card",
+        "ssn",
+        "phone",
+        "ip",
+    )  # kept from models (fiden.redact)
+    pii_patterns: dict[str, str] = field(default_factory=dict)
     path: Path | None = None  # the file these came from, if any
 
     @property
@@ -89,7 +104,18 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         return s
     data = tomllib.loads(file.read_text())
     root = file.parent.resolve()
-    known = {"project", "traces", "tests", "labels", "checks", "workdir", "redact", "draft", "review"}
+    known = {
+        "project",
+        "traces",
+        "tests",
+        "labels",
+        "checks",
+        "workdir",
+        "redact",
+        "draft",
+        "review",
+        "privacy",
+    }
     unknown = set(data) - known
     if unknown:
         raise ValueError(f"{file}: unknown keys {sorted(unknown)}")
@@ -102,6 +128,19 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     redact = data.get("redact", [])
     if not isinstance(redact, list) or not all(isinstance(k, str) for k in redact):
         raise ValueError(f"{file}: redact must be a list of output keys")
+    privacy = data.get("privacy", {})
+    pii = privacy.get("pii", list(Settings.pii))
+    patterns = privacy.get("patterns", {})
+    if not isinstance(pii, list) or not all(isinstance(k, str) for k in pii):
+        raise ValueError(f"{file}: privacy.pii must be a list of kinds")
+    if not isinstance(patterns, dict) or not all(isinstance(v, str) for v in patterns.values()):
+        raise ValueError(f"{file}: privacy.patterns must map names to regular expressions")
+    from fiden.redact import Redactor
+
+    try:
+        Redactor(pii, patterns)
+    except (ValueError, Exception) as exc:  # noqa: BLE001 - re.error included: a bad pattern
+        raise ValueError(f"{file}: [privacy] {exc}") from exc
     brief = draft.get("brief", "")
     if draft.get("brief_file"):
         brief = (root / draft["brief_file"]).read_text()
@@ -124,5 +163,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         review_port=int(review.get("port", 8765)),
         review_by=str(review.get("by", "human")),
         redact=tuple(redact),
+        pii=tuple(pii),
+        pii_patterns=dict(patterns),
         path=file,
     )

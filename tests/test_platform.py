@@ -15,6 +15,7 @@ from fiden.judge import LabelStore
 from fiden.llm import ScriptedChat
 from fiden.review import App, make_server
 from fiden.ship.github import MARKER, gate_comment, pr_from_env, upsert_comment
+from fiden.tracing.store import TraceStore
 
 PROJECT_PY = """
 import fiden as fd
@@ -406,3 +407,31 @@ def test_intent_drafts_show_their_source_and_clip_titles_at_words(tmp_path):
     d = app.test_detail("s1")
     assert d["source"] == "scenario" and d["trace"] is None
     assert _clip("alpha beta gamma", 12) == "alpha beta…"
+
+
+def test_pii_never_reaches_the_drafting_model_unless_turned_off(repo, monkeypatch):
+    with fd.trace("run", {"q": "refund for ava@example.com, card 4111 1111 1111 1111"}, case_id="p1") as t:
+        fd.tracing.set_output(t, "refunded ava@example.com")
+    t.outcome = {"passed": False, "score": 0.0}
+    TraceStore(repo / "traces.jsonl").save(t)
+    reply = json.dumps({"expected": {"facts": ["refund sent to <email_1>"]}, "confidence": 0.9})
+    chat = ScriptedChat(lambda prompt: reply)
+    monkeypatch.setattr(cli, "make_llm", lambda spec: chat)
+    assert cli.main(["tests", "draft", "-n", "1"]) == 0
+    sent = chat.calls[0][0]["content"]
+    assert "ava@example.com" not in sent and "4111" not in sent and "<email_1>" in sent
+    (e,) = ExpectationStore(repo / "fiden/tests.jsonl").load().values()
+    assert e.expected["facts"] == ["refund sent to ava@example.com"]  # restored locally
+
+    toml = (repo / "fiden.toml").read_text()
+    (repo / "fiden.toml").write_text(toml + "[privacy]\npii = []\n")
+    assert settings.load().pii == ()
+    (repo / "fiden.toml").write_text(toml + '[privacy]\npatterns = { acct = "ACC-(" }\n')
+    with pytest.raises(ValueError, match=r"\[privacy\]"):
+        settings.load()
+
+
+def test_init_template_parses_with_the_privacy_section(tmp_path):
+    (tmp_path / "fiden.toml").write_text(settings.TEMPLATE.format(by="x"))
+    s = settings.load(tmp_path)
+    assert s.pii == ("secret", "email", "card", "ssn", "phone", "ip") and s.review_by == "x"

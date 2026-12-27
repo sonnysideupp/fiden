@@ -387,6 +387,25 @@ true ones) and, for SQL, the agent's execution-accuracy rule. What the numbers d
   reads as a request for a different variant. Before aiming at a failure type, re-run its
   failures: aim only at those that repeat.
 
+## Privacy
+
+Traces hold customer data, and drafting, clustering, proposing and judging send parts of them to a
+model. By default every model call goes through a filter: emails, phone numbers, card numbers
+(Luhn-checked), US social security numbers, IP addresses and secrets (API keys, bearer tokens,
+JWTs, private keys) become placeholders such as `<email_1>` before the prompt leaves your machine.
+The same value keeps the same placeholder, so the model can still tell two mentions of one customer
+apart, and placeholders in the reply are put back locally, so a drafted test keeps the real values.
+
+```toml
+[privacy]
+pii = ["secret", "email", "card", "ssn", "phone", "ip"]   # the default; [] turns it off
+patterns = { account = "ACC-\\d{8}" }                     # your own formats
+```
+
+Pattern matching is a floor, not a guarantee: names and street addresses are not caught. For data
+that must not leave your infrastructure, use a model you host (`openai:<model>@http://...` works
+with vLLM, Ollama and other OpenAI-compatible servers). Traces themselves stay in your own files.
+
 ## One system for a team
 
 `fiden init` writes a `fiden.toml` naming the project, the traces, the test and label stores

@@ -54,6 +54,18 @@ def make_llm(spec: str | None) -> ChatModel | None:
         raise SystemExit(str(exc)) from exc
 
 
+def _private(llm: ChatModel | None, a) -> ChatModel | None:
+    """Every model fiden talks to goes through the privacy filter ([privacy] in fiden.toml)."""
+    if llm is None:
+        return None
+    st = _settings(a)
+    if not st.pii and not st.pii_patterns:
+        return llm
+    from fiden.redact import RedactingChat
+
+    return RedactingChat(llm, st.pii, st.pii_patterns)
+
+
 def _settings(a) -> settings_mod.Settings:
     return settings_mod.load(path=getattr(a, "settings", None))
 
@@ -149,7 +161,7 @@ def cmd_eval(a) -> int:
 
 def cmd_optimize(a) -> int:
     project = _project(a)
-    llm = make_llm(a.llm)
+    llm = _private(make_llm(a.llm), a)
     proposers = []
     for name in a.proposers.split(","):
         if name == "sweep":
@@ -261,7 +273,7 @@ def cmd_checks_synth(a) -> int:
         TraceStore(_path(a.traces, st.traces, "traces file")).load(), project.cases
     )
     brief = a.brief or f"The agent '{project.name}'."
-    llm = make_llm(a.llm)
+    llm = _private(make_llm(a.llm), a)
     if llm is None:
         raise SystemExit("checks synth needs --llm")
     out = synthesize_checks(llm, examples, brief, existing, n=a.n)
@@ -377,7 +389,7 @@ def _drafter(a, st):
     from fiden.groundtruth import GroundTruthSpec
 
     spec = a.llm or st.draft_llm
-    llm = make_llm(spec)
+    llm = _private(make_llm(spec), a)
     if llm is None:
         raise SystemExit("tests draft needs --llm (or [draft] llm in fiden.toml)")
     gt = None
@@ -416,7 +428,7 @@ def _architecture(a, st):
     if not isinstance(gt, GroundTruthSpec) or gt.architecture is None:
         raise SystemExit("this needs a project whose GroundTruthSpec sets `architecture`")
     spec = a.llm or st.draft_llm
-    llm = make_llm(spec)
+    llm = _private(make_llm(spec), a)
     if llm is None:
         raise SystemExit("this needs --llm (or [draft] llm in fiden.toml)")
     return gt, llm, spec
@@ -621,7 +633,7 @@ def cmd_comment(a) -> int:
 
 def cmd_clusters(a) -> int:
     traces = TraceStore(a.traces).load()
-    clusters = cluster_failures(traces, make_llm(a.llm), min_fail_rate=a.min_fail_rate)
+    clusters = cluster_failures(traces, _private(make_llm(a.llm), a), min_fail_rate=a.min_fail_rate)
     failed = sum(c.size for c in clusters)
     what = (
         f"cases failing at least {a.min_fail_rate:.0%} of their runs"
