@@ -83,18 +83,34 @@ def _text(value: Any, limit: int) -> str:
     return text
 
 
-def tool_steps(trace: Trace | None, limit: int = 2000) -> str:
-    """The tool calls of a run with their results (or errors), in order, one block each."""
+def fit(texts: list[str], budget: int) -> list[str]:
+    """Each text whole while they all fit `budget`; past it, an equal share each (a short one gives its unused
+    share to the rest), the cut marked. A judge shown a trimmed tool result calls the values it cannot see
+    unsupported, so results are cut only when the whole run cannot fit."""
+    if sum(len(t) for t in texts) <= budget:
+        return texts
+    out, left = list(texts), budget
+    pending = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+    while pending:
+        share = max(1, left // len(pending))
+        i = pending.pop(0)
+        if len(texts[i]) <= share:
+            left -= len(texts[i])
+        else:
+            out[i] = texts[i][:share] + f"\n… [{len(texts[i]) - share} more characters cut]"
+            left -= share
+    return out
+
+
+def tool_steps(trace: Trace | None, limit: int = 2000, budget: int = 24000) -> str:
+    """The tool calls of a run with their results (or errors), in order, one block each. Arguments are cut at
+    `limit`; results are shown whole while all of them fit `budget` (see `fit`)."""
     if trace is None:
         return ""
-    lines = []
-    for s in trace.spans:
-        if s.kind != "tool":
-            continue
-        name = s.name.removeprefix("tool.")
-        result = f"ERROR {s.error}" if s.error else _text(s.output, limit)
-        lines.append(f"- {name}({_text(s.inputs, limit)})\n  -> {result}")
-    return "\n".join(lines)
+    calls = [s for s in trace.spans if s.kind == "tool"]
+    results = fit([f"ERROR {s.error}" if s.error else _text(s.output, 10**9) for s in calls], budget)
+    return "\n".join(f"- {s.name.removeprefix('tool.')}({_text(s.inputs, limit)})\n  -> {r}"
+                     for s, r in zip(calls, results, strict=True))  # fmt: skip
 
 
 _VERDICT = re.compile(r'"verdict"\s*:\s*"(pass|fail)"', re.I)

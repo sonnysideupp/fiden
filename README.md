@@ -615,6 +615,16 @@ people. `fiden.judge` keeps it honest with a small number of human labels:
   form checks a candidate's gain, so a gain only the judge sees is caught.
 - `judge_project` turns the judge into a fiden project, scored on agreement with the labels,
   so the optimizer can find the cheapest judge model and rubric that still agrees with people.
+- `fiden judge audit` needs no labels. It checks whether the judge sees what the agent saw: for
+  each judged trace it compares the facts in the tool results and the output (numbers, ids) with
+  the text the judge was given, and counts the failed verdicts that say support was missing where
+  the judge's view lacked the evidence. The view defaults to `fd.llm_judge`'s own prompt; for an
+  outside judge, pass `--view file.py:fn`, a function that renders a trace the way that judge's code
+  does. On a production chat agent whose judge cut tool results to 900 characters, the audit found
+  that the judge saw on average 55% of the facts in the tool results, and that 172 of its 262
+  failures said support was missing on turns where its view lacked the evidence. `fd.llm_judge`
+  now shows tool results whole while the run fits a 24,000-character budget, and cuts each result
+  to an equal share past it.
 
 ## License
 

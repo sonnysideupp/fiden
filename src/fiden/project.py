@@ -103,11 +103,11 @@ def git_head(cwd: str | None = None) -> str:
         return f"unversioned-{time.time_ns()}"  # never matches a cached result
 
 
-def load_project(spec: str, fresh: bool = False) -> Project:
-    """`package.module:attr` or `path/to/file.py:attr`; attr may be a Project or a zero-arg factory.
-    `fresh` re-imports the module, so a long-running process (fiden loop) sees new cases."""
+def load_attr(spec: str, default: str, fresh: bool = False):
+    """The object at `package.module:attr` or `path/to/file.py:attr` (attr defaults to `default`).
+    `fresh` re-imports the module, so a long-running process (fiden loop) sees new code."""
     target, _, attr = spec.partition(":")
-    attr = attr or "project"
+    attr = attr or default
     if target.endswith(".py"):
         path = Path(target).resolve()
         with contextlib.suppress(ValueError):
@@ -124,7 +124,13 @@ def load_project(spec: str, fresh: bool = False) -> Project:
     module = importlib.import_module(name)
     if fresh:
         module = importlib.reload(module)
-    obj = getattr(module, attr)
+    return getattr(module, attr)
+
+
+def load_project(spec: str, fresh: bool = False) -> Project:
+    """`package.module:attr` or `path/to/file.py:attr`; attr may be a Project or a zero-arg factory.
+    `fresh` re-imports the module, so a long-running process (fiden loop) sees new cases."""
+    obj = load_attr(spec, "project", fresh)
     project = obj() if callable(obj) and not isinstance(obj, Project) else obj
     if not isinstance(project, Project):
         raise TypeError(f"{spec} is not a fiden Project")

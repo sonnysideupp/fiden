@@ -416,6 +416,36 @@ def cmd_judge_calibrate(a) -> int:
     return 0
 
 
+def cmd_judge_audit(a) -> int:
+    from fiden.judge.audit import audit, llm_judge_view
+    from fiden.judge.scorer import LLMJudge
+    from fiden.project import load_attr
+
+    st = _settings(a)
+    traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
+    if a.failed:
+        traces = [t for t in traces if t.outcome.get("passed") is False]
+    if a.limit:
+        traces = traces[-a.limit :]
+    if a.view:
+        view = load_attr(a.view, "view")
+    else:
+        spec = a.project or (st.project and str(st.project))
+        scorer = load_project(spec).scorer if spec else None
+        scorer = getattr(scorer, "fallback", None) if not isinstance(scorer, LLMJudge) else scorer
+        if not isinstance(scorer, LLMJudge):
+            print("no judge view: pass --view file.py:fn (a function trace -> the text your judge is given), "
+                  "or a --project whose scorer is an fd.llm_judge")  # fmt: skip
+            return 2
+        view = llm_judge_view(scorer)
+    report = audit(traces, view, a.threshold)
+    if not report.traces:
+        print("no judged traces (traces with a pass/fail outcome) to audit")
+        return 1
+    print(report.render(a.examples))
+    return 0
+
+
 NEXT_STEPS = """
 Next:
   1. Fill in the TODOs in fiden_project.py (or check what --auto wrote).
@@ -1113,7 +1143,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--accept", action="store_true", help="also record current failures as known")
     p.set_defaults(fn=cmd_checks_ci)
 
-    judge = sub.add_parser("judge", help="check the LLM judge against human labels")
+    judge = sub.add_parser("judge", help="check the LLM judge: against human labels, and what it is shown")
     jsub = judge.add_subparsers(dest="judge_cmd", required=True)
     p = jsub.add_parser("label", help="label a random sample of judged outputs, blind to the judge")
     p.add_argument("--traces")
@@ -1126,6 +1156,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--traces")
     p.add_argument("--labels")
     p.set_defaults(fn=cmd_judge_calibrate)
+    p = jsub.add_parser("audit", help="does the judge see what the agent saw? (no labels needed)")
+    p.add_argument("--traces")
+    p.add_argument("--view", help="file.py:fn, a function trace -> the text your judge is given")
+    p.add_argument("--project", help="a Project whose scorer is an fd.llm_judge (the default view)")
+    p.add_argument("--failed", action="store_true", help="only failed verdicts")
+    p.add_argument("--limit", type=int, help="the last N traces")
+    p.add_argument("--threshold", type=float, default=0.9, help="share of facts a view must carry")
+    p.add_argument("--examples", type=int, default=5)
+    p.set_defaults(fn=cmd_judge_audit)
 
     tests = sub.add_parser(
         "tests", help="ground truth: draft from traces or derive from the architecture, review stats"
