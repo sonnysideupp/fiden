@@ -477,7 +477,7 @@ def complete_tools(
         text = call(messages)
     reply = parse(text, names)
     reprompted = 0
-    while reply.unparsed_markup and reprompted < reprompts:
+    while _unreadable(reply) and reprompted < reprompts:
         reprompted += 1
         text = call(
             [*messages, {"role": "assistant", "content": text}, {"role": "user", "content": REPROMPT}]
@@ -486,6 +486,11 @@ def complete_tools(
     turn = Turn(reply, text, (used[0], used[1], used[2]), n, reprompted, retried)
     STATS.record(model or model_label(chat), turn)
     return turn
+
+
+def _unreadable(reply: Reply) -> bool:
+    """Tool-call markup, but no call the framework could run."""
+    return reply.unparsed_markup or (reply.malformed > 0 and not any(c.valid for c in reply.calls))
 
 
 def model_label(chat: Any) -> str:

@@ -17,7 +17,6 @@ tools, and those calls are both traced and replayable."""
 from __future__ import annotations
 
 import threading
-import time
 import uuid
 from typing import Any
 from uuid import UUID
@@ -35,8 +34,7 @@ except ImportError as exc:  # pragma: no cover - exercised only without the extr
     ) from exc
 
 from fiden import toolcall
-from fiden.tracing.codec import encode
-from fiden.tracing.recorder import _parent, current_trace, new_id
+from fiden.tracing.recorder import current_span_id, current_trace, end_span, start_span
 from fiden.tracing.span import Span, Trace
 
 
@@ -67,7 +65,7 @@ class FidenTracer(BaseCallbackHandler):
         self.trace = trace or current_trace()
         if self.trace is None:
             raise RuntimeError("FidenTracer needs a trace: create it inside `with fd.trace(...)`")
-        self._root_parent = _parent.get()  # the fiden span active when the tracer was made
+        self._root_parent = current_span_id()  # the fiden span active when the tracer was made
         self._spans: dict[UUID, Span] = {}
         self._attach: dict[UUID, str | None] = {}  # run id -> span id its children nest under
         self._lock = threading.Lock()
@@ -81,15 +79,10 @@ class FidenTracer(BaseCallbackHandler):
 
     def _open(self, run_id: UUID, parent_run_id: UUID | None, name: str, kind: str, inputs: Any, **attrs):
         with self._lock:
-            span = Span(
-                new_id(), self._parent_of(parent_run_id), name, kind, encode(inputs), start=time.time()
-            )
-            span.attrs = {
-                "replayable": False,
-                "source": "langchain",
-                **{k: encode(v) for k, v in attrs.items()},
-            }
-            self.trace.spans.append(span)
+            span = start_span(
+                kind, name, inputs, parent=self._parent_of(parent_run_id), trace=self.trace,
+                attrs={"source": "langchain", **attrs},
+            )  # fmt: skip
             self._spans[run_id] = span
             self._attach[run_id] = span.span_id
 
@@ -104,12 +97,10 @@ class FidenTracer(BaseCallbackHandler):
                 return
             if span.kind in ("tool", "retriever") and self._recorded_by_fiden(span):
                 return
-            span.end = time.time()
             if error is not None:
-                span.error = f"{type(error).__name__}: {error}"
+                end_span(span, error=error, **attrs)
             else:
-                span.output = encode(output)
-            span.attrs.update({k: encode(v) for k, v in attrs.items() if v is not None})
+                end_span(span, output, **attrs)
 
     def _recorded_by_fiden(self, span: Span) -> bool:
         """The function behind this tool is wrapped with fd.tool, which recorded the call itself (and

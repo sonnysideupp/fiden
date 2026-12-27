@@ -178,6 +178,54 @@ def current_trace() -> Trace | None:
     return s.trace if s else None
 
 
+def current_span_id() -> str | None:
+    """The id of the innermost active span (None at the root of a trace, or outside one)."""
+    return _parent.get()
+
+
+new_span_id = new_id
+_CURRENT = object()
+_NOTHING = object()
+
+
+def start_span(
+    kind: str,
+    name: str,
+    inputs: Any = None,
+    *,
+    parent: Any = _CURRENT,
+    trace: Trace | None = None,
+    attrs: dict | None = None,
+    start: float | None = None,
+) -> Span | None:
+    """Open a span that `end_span` closes later, for framework integrations whose callbacks see a
+    step start and end separately (often on other threads). It nests under `parent` (a span id;
+    default the active span, None for the trace's root) in `trace` (default the active one). The
+    span is observed, never replayed. Returns None when there is no trace to record into."""
+    t = trace if trace is not None else current_trace()
+    if t is None:
+        return None
+    pid = _parent.get() if parent is _CURRENT else parent
+    span = Span(new_id(), pid, name, kind, encode(inputs), start=start or time.time())
+    span.attrs = {"replayable": False, "observed": True, **{k: encode(v) for k, v in (attrs or {}).items()}}
+    t.spans.append(span)
+    return span
+
+
+def end_span(
+    span: Span | None, output: Any = _NOTHING, error: BaseException | str | None = None, **attrs: Any
+) -> None:
+    """Close a span opened with `start_span`: its output (or error) and any further attributes."""
+    if span is None:
+        return
+    span.end = time.time()
+    if error is not None:
+        span.error = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
+    if output is not _NOTHING:
+        span.output = encode(output)
+    span.attrs.update({k: encode(v) for k, v in attrs.items() if v is not None})
+
+
 def set_attrs(**attrs: Any) -> None:
     """Annotate the innermost active span (e.g. model name and temperature inside an LLM wrapper)."""
     s, parent = _session.get(), _parent.get()

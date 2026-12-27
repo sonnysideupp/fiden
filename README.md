@@ -200,6 +200,32 @@ becomes an invalid call or a re-prompt rather than the agent's answer, and text 
 flagged. Each llm span records the trouble as `tool_protocol`, and `fiden eval` prints it per model,
 so a harness problem can't decide a model comparison.
 
+### OpenAI Agents SDK, pydantic-ai, smolagents, and any OpenTelemetry instrumentation
+
+Each is a thin optional module (install the framework yourself) that runs the agent on any fiden
+`ChatModel` through `fiden.toolcall` and records its steps into the active `fd.trace`:
+
+```python
+from fiden.integrations.openai_agents import FidenModelProvider, use_fiden_tracing
+use_fiden_tracing()   # the SDK's spans go to fiden instead of OpenAI's exporter
+Runner.run_sync(agent, q, run_config=RunConfig(model_provider=FidenModelProvider(chat)))  # optional
+
+from fiden.integrations.pydantic_ai import instrument, prompted_model
+processor = instrument()                     # pydantic-ai's OTel spans -> fiden
+agent = Agent(prompted_model(chat, processor=processor), output_type=Flight)
+
+from fiden.integrations.smolagents import FidenModel, instrument
+instrument()                                 # OpenInference spans and code executions -> fiden
+CodeAgent(tools=[...], model=FidenModel(chat))
+```
+
+Handoffs are tool calls, pydantic-ai's structured output is output tools, and smolagents' stop
+sequences reach the model. `fiden.integrations.otel.FidenSpanProcessor` is the general piece: add it
+to any OpenTelemetry `TracerProvider` (OpenInference, OpenLLMetry, logfire, GenAI conventions) and
+the spans land in the active fiden trace with kinds, inputs, outputs and token counts, no collector
+needed. To write your own integration, `fd.tracing.start_span` / `end_span` open and close spans
+from callbacks, nested by span id.
+
 In production, `fd.configure("traces/prod.jsonl")` appends every `@fd.agent` call as one trace.
 `fiden otlp traces.jsonl out.json` exports traces as OTLP/JSON spans using GenAI semantic
 conventions.

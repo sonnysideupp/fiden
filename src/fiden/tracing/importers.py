@@ -155,7 +155,13 @@ def _otel_io(attrs: dict, events: list[dict]) -> tuple[Any, Any]:
     inputs = next(
         (
             _maybe_json(attrs[k])
-            for k in ("gen_ai.input.messages", "gen_ai.tool.call.arguments", "input.value", "gen_ai.prompt")
+            for k in (
+                "gen_ai.input.messages",
+                "gen_ai.tool.call.arguments",
+                "input.value",
+                "gen_ai.prompt",
+                "tool_arguments",  # logfire / pydantic-ai
+            )
             if k in attrs
         ),
         None,
@@ -168,6 +174,8 @@ def _otel_io(attrs: dict, events: list[dict]) -> tuple[Any, Any]:
                 "gen_ai.tool.call.result",
                 "output.value",
                 "gen_ai.completion",
+                "tool_response",  # logfire / pydantic-ai
+                "final_result",
             )
             if k in attrs
         ),
@@ -182,9 +190,11 @@ def _otel_io(attrs: dict, events: list[dict]) -> tuple[Any, Any]:
     return inputs, output
 
 
-def _otel_kind(attrs: dict) -> str:
+def _otel_kind(attrs: dict, name: str = "") -> str:
     if attrs.get("fiden.kind") in ("agent", "llm", "tool", "retriever", "component"):
         return attrs["fiden.kind"]
+    if attrs.get("logfire.span_type") == "log":
+        return "component"
     op = attrs.get("gen_ai.operation.name")
     if op in _OTEL_KIND:
         return _OTEL_KIND[op]
@@ -193,9 +203,47 @@ def _otel_kind(attrs: dict) -> str:
         return _OPENINFERENCE_KIND[oi]
     if "gen_ai.tool.name" in attrs or "tool.name" in attrs:
         return "tool"
-    if any(k in attrs for k in ("gen_ai.request.model", "llm.model_name", "gen_ai.system")):
+    if any(
+        k in attrs for k in ("gen_ai.request.model", "llm.model_name", "gen_ai.system")
+    ) or name.startswith("chat "):
         return "llm"
+    if "gen_ai.agent.name" in attrs or "agent_name" in attrs:
+        return "agent"
     return "component"
+
+
+def otel_usage(attrs: dict) -> dict | None:
+    """Token counts of a model-call span, in GenAI (`gen_ai.usage.*`), OpenInference
+    (`llm.token_count.*`) or OpenLLMetry (`llm.usage.*`) attributes."""
+    pairs = (
+        ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"),
+        ("gen_ai.usage.prompt_tokens", "gen_ai.usage.completion_tokens"),
+        ("llm.token_count.prompt", "llm.token_count.completion"),
+        ("llm.usage.prompt_tokens", "llm.usage.completion_tokens"),
+    )
+    for i, o in pairs:
+        if attrs.get(i) is not None or attrs.get(o) is not None:
+            return {"input_tokens": int(attrs.get(i) or 0), "output_tokens": int(attrs.get(o) or 0)}
+    return None
+
+
+def otel_model(attrs: dict) -> str | None:
+    return (
+        attrs.get("gen_ai.request.model") or attrs.get("gen_ai.response.model") or attrs.get("llm.model_name")
+    )
+
+
+def otel_name(attrs: dict, default: str) -> str:
+    """A span's name: the tool or agent it is, when the attributes say."""
+    return str(
+        attrs.get("gen_ai.tool.name") or attrs.get("tool.name") or attrs.get("gen_ai.agent.name")
+        or attrs.get("agent_name") or default
+    )  # fmt: skip
+
+
+# Public names for integrations (fiden.integrations.otel maps live spans with the same rules).
+otel_io = _otel_io
+otel_kind = _otel_kind
 
 
 def otlp_spans(doc: Any) -> list[dict]:
@@ -224,18 +272,15 @@ def from_otlp(
         for r in rows:
             attrs = _attrs(r.get("attributes"))
             inputs, output = _otel_io(attrs, r.get("events") or [])
-            kind = _otel_kind(attrs)
+            kind = _otel_kind(attrs, r.get("name", ""))
             name = attrs.get("gen_ai.tool.name") or attrs.get("tool.name") or r.get("name", "span")
             status = r.get("status") or {}
             error = (
                 (status.get("message") or "error") if status.get("code") in (2, "STATUS_CODE_ERROR") else None
             )
             parent = r.get("parentSpanId") or None
-            model = (
-                attrs.get("gen_ai.request.model")
-                or attrs.get("gen_ai.response.model")
-                or attrs.get("llm.model_name")
-            )
+            model = otel_model(attrs)
+            usage = otel_usage(attrs) if kind == "llm" else None
             for k, v in attrs.items():  # feedback recorded as span attributes, e.g. fiden.feedback.thumbs
                 if k.startswith(("fiden.feedback.", "feedback.")) and isinstance(v, (int, float)):
                     scores[k.rsplit(".", 1)[1]] = float(v)
@@ -250,7 +295,10 @@ def from_otlp(
                     error=error,
                     start=_nanos(r.get("startTimeUnixNano")),
                     end=_nanos(r.get("endTimeUnixNano")),
-                    attrs={"model": model} if model else {},
+                    attrs={
+                        **({"model": model} if model else {}),
+                        **({"usage": encode(usage)} if usage else {}),
+                    },
                     replay=attrs.get("fiden.replay"),
                 )
             )

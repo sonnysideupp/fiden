@@ -1,4 +1,14 @@
-from agents import Agent, Runner
+from agents import Agent, RunConfig, Runner
+
+from fiden.integrations.openai_agents import use_fiden_tracing
+
+use_fiden_tracing()  # the SDK's spans (agents, model calls, tools, handoffs) go to fiden, not to OpenAI
+# To run the agents on a model with no OpenAI endpoint (e.g. the Claude Code CLI during development),
+# uncomment RUN_CONFIG below: tool calls and handoffs then go through fiden's text protocol.
+# from fiden.integrations.openai_agents import FidenModelProvider
+# from fiden.llm import make_llm
+# RUN_CONFIG = RunConfig(model_provider=FidenModelProvider(make_llm("claude-code:haiku")))
+RUN_CONFIG = None
 
 # TODO: your tools. Wrap each function with fd.tool before function_tool, so calls are traced and
 # replayable:  from agents import function_tool
@@ -10,7 +20,8 @@ def build(config: dict):
     agent = Agent(name="$name", instructions=config["instructions"], model=config["model"], tools=TOOLS)
 
     def run(question: str):
-        return Runner.run_sync(agent, question, max_turns=config.get("max_turns", 10)).final_output
+        result = Runner.run_sync(agent, question, max_turns=config.get("max_turns", 10), run_config=RUN_CONFIG)
+        return result.final_output
 
     return run
 
