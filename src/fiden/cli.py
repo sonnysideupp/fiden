@@ -15,6 +15,8 @@
   fiden review   [--port P]        (local page: confirm tests, label outputs, dashboard)
   fiden init                       (write a fiden.toml)
   fiden comment  GATE.md           (post / update the gate's pull-request comment in CI)
+  fiden import    EXPORT.json [--feedback NAME]   (OTLP/JSON, LangSmith runs, Langfuse traces)
+  fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
   fiden clusters  TRACES.jsonl [--llm SPEC] [--min-fail-rate 0.5]
   fiden show      TRACES.jsonl [--failed] [--limit N]
   fiden otlp      TRACES.jsonl OUT.json
@@ -641,6 +643,61 @@ def cmd_otlp(a) -> int:
     return 0
 
 
+def _traces_out(a) -> Path:
+    if a.out:
+        return Path(a.out)
+    st = _settings(a)
+    return Path(_path(None, st.traces, "traces file (--out)"))
+
+
+def cmd_import(a) -> int:
+    from fiden.tracing.importers import import_file
+
+    out = _traces_out(a)
+    fmt, traces = import_file(a.file, a.format, a.feedback, a.threshold, a.observations)
+    store = TraceStore(out)
+    have = {t.trace_id for t in store} if out.exists() else set()
+    new = [t for t in traces if t.trace_id not in have]
+    store.save_all(new)
+    failed = sum(t.passed is False for t in new)
+    scored = sum(t.passed is not None for t in new)
+    print(
+        f"imported {len(new)} traces from {fmt} into {out}"
+        + (f" ({len(traces) - len(new)} already there)" if len(new) < len(traces) else "")
+    )
+    print(f"  {sum(len(t.spans) for t in new)} spans; {failed} failed of {scored} scored"
+          + ("" if a.feedback else "; pass --feedback NAME to score them from production feedback"))  # fmt: skip
+    if failed:
+        print("next: fiden clusters " + str(out))
+    return 0 if traces else 1
+
+
+def cmd_collect(a) -> int:
+    from fiden.tracing.collector import Collector, serve
+
+    out = _traces_out(a)
+    store = TraceStore(out)
+
+    def sink(t):
+        store.save(t)
+        print(
+            f"  trace {t.trace_id[:16]}  {t.name}  {len(t.spans)} spans" + ("  CRASHED" if t.error else ""),
+            flush=True,
+        )
+
+    c = Collector(sink, grace=a.grace, feedback=a.feedback, threshold=a.threshold)
+    serve(
+        c,
+        a.host,
+        a.port,
+        on_ready=lambda url: print(
+            f"collecting OTLP traces at {url} into {out}  (Ctrl-C to stop)", flush=True
+        ),
+    )
+    print(f"wrote {c.written} traces to {out}", flush=True)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="fiden", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -796,6 +853,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--failed", action="store_true")
     p.add_argument("--limit", type=int, default=20)
     p.set_defaults(fn=cmd_show)
+
+    p = sub.add_parser("import", help="import traces from OTLP/JSON, LangSmith or Langfuse")
+    p.add_argument("file", help="an export: JSON or JSON Lines")
+    p.add_argument("--format", choices=["otlp", "langsmith", "langfuse", "fiden"], help="default: detected")
+    p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
+    p.add_argument(
+        "--feedback", metavar="NAME", help="score name that marks a trace failed when below --threshold"
+    )
+    p.add_argument("--threshold", type=float, default=0.5)
+    p.add_argument("--observations", help="Langfuse observations exported separately from the traces")
+    p.set_defaults(fn=cmd_import)
+
+    p = sub.add_parser("collect", help="receive traces from any OpenTelemetry exporter (OTLP/HTTP)")
+    p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=4318)
+    p.add_argument("--grace", type=float, default=2.0, help="seconds to wait for late spans after the root")
+    p.add_argument(
+        "--feedback", metavar="NAME", help="span attribute fiden.feedback.NAME that scores a trace"
+    )
+    p.add_argument("--threshold", type=float, default=0.5)
+    p.set_defaults(fn=cmd_collect)
 
     p = sub.add_parser("otlp", help="export traces as OTLP/JSON")
     p.add_argument("traces")

@@ -15,15 +15,16 @@ trace ──► re-run failures ──► cluster what repeats ──► propose
 ## Quickstart
 
 ```bash
-uv pip install -e path/to/fiden   # from a checkout (not yet on PyPI)
-fiden init                 # writes fiden.toml: point `project` at your Project, `traces` at your traces
+uv pip install -e path/to/fiden                            # from a checkout (not yet on PyPI)
+fiden init                                                 # writes fiden.toml: set `project` and `traces` in it
+fiden import export.jsonl                                  # or bring traces from LangSmith, Langfuse or OpenTelemetry
 
-fiden eval --repeat-failures 2 --traces traces.jsonl   # score; which failures repeat, which were chance
-fiden clusters traces.jsonl --min-fail-rate 0.5         # the failure types that repeat
-fiden tests draft --failed                              # draft expected outcomes from failing traces
-fiden tests generate -n 20 --aim                        # or invent scenarios aimed at those failure types
-fiden review                                            # confirm tests, label outputs, see the dashboard
-fiden optimize --out out                                # search for a better config, gated on test cases
+fiden eval --repeat-failures 2 --traces traces.jsonl       # score; which failures repeat, which were chance
+fiden clusters traces.jsonl --min-fail-rate 0.5            # the failure types that repeat
+fiden tests draft --failed                                 # draft expected outcomes from failing traces
+fiden tests generate -n 20 --aim                           # or invent scenarios aimed at those failure types
+fiden review                                               # confirm tests, label outputs, see the dashboard
+fiden optimize --out out                                   # search for a better config, gated on test cases
 fiden gate --candidate out/config.json --comment gate.md   # the verdict, as a pull-request comment
 ```
 
@@ -113,6 +114,30 @@ To leave the agent's source untouched, instrument existing classes from outside 
 fd.instrument(ReadOnlyDB, "execute", kind="tool")
 fd.instrument(ExampleRetriever, "search", kind="retriever")
 ```
+
+### Traces you already have
+
+No re-instrumenting: import from where your traces already live, or point an OpenTelemetry
+exporter at fiden.
+
+```bash
+fiden import langsmith_runs.jsonl --feedback user_score   # LangSmith runs (Client.list_runs)
+fiden import langfuse_traces.json --observations obs.json # Langfuse traces (+ observations)
+fiden import otel_export.json                             # OTLP/JSON: OTel GenAI, OpenInference, OpenLLMetry
+fiden collect --port 4318                                 # live OTLP/HTTP endpoint, any language
+```
+
+The format is detected. `--feedback NAME` turns production feedback into verdicts: a trace whose
+score of that name is below `--threshold` (default 0.5; thumbs down is 0) fails, so failure types
+come from what users actually disliked. Crashed traces fail regardless; the rest stay unscored
+rather than counted as passes. Re-importing skips traces already in the file.
+
+`fiden collect` is how agents in other languages send traces: set
+`OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses
+OpenTelemetry. JSON works out of the box; protobuf exporters need `pip install 'fiden[otlp]'`.
+Record feedback as a span attribute `fiden.feedback.<name>`. Imported traces carry what the source
+recorded (inputs, outputs, model and tool calls, errors, timing), enough to cluster failures and
+draft tests; replaying a run still needs the agent wired up as a project (below).
 
 ### LangChain and LangGraph
 

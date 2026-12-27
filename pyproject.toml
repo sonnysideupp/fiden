@@ -10,6 +10,7 @@ dependencies = []  # the core is stdlib-only, so it installs into any agent proj
 [project.optional-dependencies]
 yaml = ["pyyaml>=6"]
 langchain = ["langchain-core>=0.3"]
+otlp = ["opentelemetry-proto>=1.20"]  # `fiden collect` with OTLP/protobuf exporters (JSON needs nothing)
 
 [project.scripts]
 fiden = "fiden.cli:main"
@@ -22,7 +23,7 @@ build-backend = "hatchling.build"
 packages = ["src/fiden"]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6", "langchain-core>=0.3", "langgraph>=1.0", "langchain>=1.0"]
+dev = ["pytest>=8", "ruff>=0.6", "langchain-core>=0.3", "langgraph>=1.0", "langchain>=1.0", "opentelemetry-proto>=1.20"]
 
 [tool.ruff]
 line-length = 110
