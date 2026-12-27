@@ -17,6 +17,7 @@
   fiden comment  GATE.md           (post / update the gate's pull-request comment in CI)
   fiden import    EXPORT.json [--feedback NAME]   (OTLP/JSON, LangSmith runs, Langfuse traces)
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
+  fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
   fiden clusters  TRACES.jsonl [--llm SPEC] [--min-fail-rate 0.5]
   fiden show      TRACES.jsonl [--failed] [--limit N]
   fiden otlp      TRACES.jsonl OUT.json
@@ -35,7 +36,7 @@ from pathlib import Path
 from fiden import history
 from fiden import settings as settings_mod
 from fiden.cluster import cluster_failures
-from fiden.evals.gate import GateLedger, fingerprint, gate
+from fiden.evals.gate import GateLedger, gate, project_fingerprint
 from fiden.evals.stats import wilson
 from fiden.llm import ChatModel
 from fiden.llm import make_llm as _make_llm
@@ -195,10 +196,27 @@ def cmd_gate(a) -> int:
         g.name: (opt.run_suite(g, project.base_config), opt.run_suite(g, candidate), g.cases)
         for g in project.guards
     }
-    uses = GateLedger(project.workdir).record(fingerprint(test, project.scorer), candidate)
-    result = gate(base_run, cand_run, test, guards=guards, test_uses=uses)
+    actual = project_fingerprint(project, test)
+    expected = a.expect_fingerprint
+    run_file = Path(a.candidate).with_name("run.json")
+    if expected is None and run_file.exists():  # a candidate from `fiden optimize --out`: its own record
+        expected = json.loads(run_file.read_text()).get("fingerprint")
+    uses = GateLedger(project.workdir).record(actual, candidate)
+    result = gate(
+        base_run,
+        cand_run,
+        test,
+        guards=guards,
+        test_uses=uses,
+        expected_fingerprint=expected,
+        actual_fingerprint=actual,
+    )
     for c in result.checks:
         print(f"{'PASS' if c.passed else 'FAIL'}  {c.name}: {c.detail}")
+    if expected is None:
+        print(
+            f"NOTE  tests untouched: not checked (fingerprint {actual}); pass --expect-fingerprint from the base branch"
+        )
     print(result.verdict)
     history.record(
         project.workdir,
@@ -627,6 +645,11 @@ def cmd_show(a) -> int:
     return 0
 
 
+def cmd_fingerprint(a) -> int:
+    print(project_fingerprint(_project(a)))
+    return 0
+
+
 def cmd_otlp(a) -> int:
     traces = TraceStore(a.traces).load()
     merged = {"resourceSpans": [rs for t in traces for rs in to_otlp(t)["resourceSpans"]]}
@@ -724,7 +747,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--candidate", required=True)
     p.add_argument("--out")
     p.add_argument("--comment", help="also write the verdict as a pull-request comment (markdown) here")
+    p.add_argument(
+        "--expect-fingerprint",
+        metavar="FP",
+        help="`fiden fingerprint` on the base branch: fail if the tests, scorer or guards changed "
+        "(default: the fingerprint in run.json next to the candidate, if any)",
+    )
     p.set_defaults(fn=cmd_gate)
+
+    p = sub.add_parser("fingerprint", help="print the fingerprint of the test cases, scorer and guards")
+    p.add_argument("project", nargs="?")
+    p.set_defaults(fn=cmd_fingerprint)
 
     p = sub.add_parser("splits", help="show how cases split into train / val / test")
     p.add_argument("project", nargs="?")

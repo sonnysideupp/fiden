@@ -82,8 +82,13 @@ evidence-backed change, and the evidence is built to be hard to fool:
 - **Paired statistics.** A cluster bootstrap CI and an exact sign test are computed on per-case
   differences. Variants count as one unit, not as independent evidence.
 - **Guard suites.** Other components, end-to-end tasks and safety cases must stay non-inferior.
-- **Tamper check.** The test cases and the scorer source are fingerprinted before optimizing and
-  checked at the gate. Candidates may only change declared parameters.
+- **Tamper check.** The test cases, the scorer (its source and the plain data and helpers it reads),
+  and every guard suite are fingerprinted before optimizing and checked again at the gate. In CI,
+  `fiden gate --expect-fingerprint` takes the fingerprint from the base branch, so a pull request
+  that also edits tests or the scorer fails "tests untouched" (protect the workflow file and the
+  base branch so the check itself cannot be edited away). Data behind a connection, such as a
+  database the scorer queries, is not covered: pin it with a version the scorer reads. Candidates
+  may only change declared parameters.
 - **Replay fidelity.** Tool calls replay from recordings. The gate rejects runs where too many calls
   had to fall back to live execution.
 

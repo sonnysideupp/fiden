@@ -85,6 +85,10 @@ class Architecture:
             if spec is None:
                 steps.append({"call": c, "error": f"unknown tool {name!r}"})
                 continue
+            if spec.writes and not self.sandboxed:  # enforced here, whatever built the architecture
+                not_run = f"{spec.name} changes state; it is not run without a sandboxed world"
+                steps.append({"call": c, "result": {"not_run": not_run}, "error": None})
+                continue
             try:
                 result = self.call(world, spec.name, args)
                 err = str(result) if self.is_error(result) else None
@@ -120,6 +124,11 @@ class Architecture:
         them, and the replay verifier has no state to check. Give `new_world` (and a `call` that acts
         on it) to have writes executed against a copy."""
         specs = tool_specs(tools, writes)
+        if call is None and new_world is not None:
+            raise ValueError(
+                "with new_world, give a call(world, name, args) that acts on that copy: calling the tool "
+                "functions directly would change the real system, not the sandbox"
+            )
         if call is None:
             fns = {spec.name: _callable(t) for spec, t in zip(specs, tools, strict=True)}
             missing = [n for n, f in fns.items() if f is None]
@@ -128,14 +137,6 @@ class Architecture:
 
             def call(_world, tool_name, args):
                 return fns[tool_name](**args)
-
-        if new_world is None:
-            inner, by_name = call, {t.name: t for t in specs}
-
-            def call(world, tool_name, args):
-                if by_name[tool_name].writes:
-                    return {"not_run": f"{tool_name} changes state; it is not run without a sandboxed world"}
-                return inner(world, tool_name, args)
 
         return cls(
             policy,
@@ -192,6 +193,7 @@ def callable_schema(fn: Callable[..., Any]) -> dict:
 
 def tool_specs(tools: list[Any], writes: Any = None) -> list[ToolSpec]:
     """ToolSpecs from OpenAI, Anthropic, MCP or LangChain tool definitions, or Python functions."""
+    writes = None if writes is None else set(writes)  # read once: it may be a one-shot iterator
     out = []
     for t in tools:
         hints: dict = {}
@@ -214,7 +216,7 @@ def tool_specs(tools: list[Any], writes: Any = None) -> list[ToolSpec]:
         if isinstance(t, ToolSpec) and writes is None:
             pass  # a ToolSpec says for itself
         elif writes is not None:
-            spec = dataclasses.replace(spec, writes=spec.name in set(writes))
+            spec = dataclasses.replace(spec, writes=spec.name in writes)
         elif hints.get("readOnlyHint") is True:
             spec = dataclasses.replace(spec, writes=False)
         elif hints.get("readOnlyHint") is False or hints.get("destructiveHint") is True:

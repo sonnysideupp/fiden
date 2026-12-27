@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fiden.evals.cases import Case, Splits
-from fiden.evals.gate import GateLedger, GatePolicy, GateResult, fingerprint, gate
+from fiden.evals.gate import GateLedger, GatePolicy, GateResult, fingerprint, gate, project_fingerprint
 from fiden.evals.runner import RunResult, evaluate
 from fiden.evals.stats import paired_compare, sequential_decision
 from fiden.optimize.proposers import Candidate, Proposer
@@ -389,7 +389,7 @@ class Optimizer:
                 f"need cases in every split (train={len(train)}, val={len(val)}, test={len(test)}); "
                 "add cases or change Project.fractions"
             )
-        fp = fingerprint(test, p.scorer)
+        fp = project_fingerprint(p, test)
         tgroups = {c.id: c.group for c in train}
         vgroups = {c.id: c.group for c in val}
         base = Candidate(dict(p.base_config), "base")
@@ -466,7 +466,10 @@ class Optimizer:
                 guards[g.name] = (gb, gc, g.cases)
                 guard_runs[g.name] = (gb, gc)
             uses = GateLedger(p.workdir).record(fp, best_cfg)
-            gate_result = gate(base_test, best_test, test, self.policy, guards, fp, p.scorer, uses)
+            gate_result = gate(
+                base_test, best_test, test, self.policy, guards, fp, p.scorer, uses,
+                actual_fingerprint=project_fingerprint(p, test),  # re-taken: did anything change since?
+            )  # fmt: skip
             verdict = gate_result.verdict
             pr = gate_result.primary  # the same per-group average the verdict and its report use
             state.log(

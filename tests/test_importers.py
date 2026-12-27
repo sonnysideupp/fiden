@@ -211,8 +211,11 @@ def test_collect_serves_otlp_json_over_http(tmp_path):
         target=serve, args=(c, "127.0.0.1", 0), kwargs={"on_ready": ready.append, "stop": stop}
     )
     th.start()
-    while not ready:
+    for _ in range(500):  # a server that died on startup fails the test instead of hanging it
+        if ready or not th.is_alive():
+            break
         stop.wait(0.01)
+    assert ready, "the collector did not start"
     url = ready[0]
 
     def post(path, body, headers):

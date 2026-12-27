@@ -23,17 +23,76 @@ from fiden.evals.runner import RunResult
 from fiden.evals.scoring import Scorer
 from fiden.evals.stats import PairedResult, paired_compare
 
+_DATA = (str, int, float, bool, type(None), tuple, list, dict, set, frozenset)
+
+
+def _data_text(value) -> str | None:
+    """A stable text for plain data a scorer reads (gold answers, thresholds), or None for anything else
+    (connections, modules, models): those are not part of what can be fingerprinted."""
+    if not isinstance(value, _DATA):
+        return None
+    if isinstance(value, (set, frozenset)):
+        value = sorted(value, key=repr)
+    try:
+        return json.dumps(value, sort_keys=True, default=repr)[:1_000_000]
+    except (TypeError, ValueError):
+        return repr(value)[:1_000_000]
+
+
+def _code_text(fn, depth: int = 0, seen: set | None = None) -> str:
+    """A function's source plus the plain data and helper functions it reads through globals and
+    closures, so changing a module-level GOLD table changes the fingerprint too."""
+    seen = set() if seen is None else seen
+    if id(fn) in seen or depth > 3:
+        return ""
+    seen.add(id(fn))
+    target = (
+        fn
+        if inspect.isfunction(fn) or inspect.ismethod(fn)
+        else inspect.getattr_static(type(fn), "__call__", fn)
+    )
+    try:
+        parts = [inspect.getsource(target)]
+    except (OSError, TypeError):
+        parts = [repr(fn)]
+    func = getattr(target, "__func__", target)
+    code, glb = getattr(func, "__code__", None), getattr(func, "__globals__", {})
+    if code is None:
+        return parts[0]
+    names, stack = set(), [code]
+    while stack:  # names used by the function and by any lambdas/comprehensions inside it
+        co = stack.pop()
+        names.update(co.co_names)
+        stack.extend(c for c in co.co_consts if inspect.iscode(c))
+    cells = dict(zip(code.co_freevars, func.__closure__ or (), strict=False))
+    values = [(n, glb[n]) for n in sorted(names) if n in glb]
+    values += [(n, c.cell_contents) for n, c in sorted(cells.items()) if _has_contents(c)]
+    for name, value in values:
+        if inspect.isfunction(value) and getattr(value, "__module__", None) == getattr(
+            func, "__module__", None
+        ):
+            parts.append(f"def {name}: " + _code_text(value, depth + 1, seen))
+        elif (text := _data_text(value)) is not None:
+            parts.append(f"{name} = {text}")
+    return "\n".join(parts)
+
+
+def _has_contents(cell) -> bool:
+    try:
+        cell.cell_contents  # noqa: B018 - an empty cell raises
+        return True
+    except ValueError:
+        return False
+
 
 def fingerprint(cases: list[Case], scorer: Scorer) -> str:
-    """Hash of the cases, the scorer's source code and any deterministic checks it applies."""
+    """Hash of the cases, the scorer's source code (with the data and helpers it reads) and any
+    deterministic checks it applies. Data behind a connection (a database the scorer queries) is not
+    covered: pin it with a case field or a version string the scorer reads."""
     h = hashlib.sha256()
     for c in sorted(cases, key=lambda c: c.id):
         h.update(json.dumps(c.to_dict(), sort_keys=True, default=str).encode())
-    try:
-        src = inspect.getsource(scorer)
-    except (OSError, TypeError):
-        src = repr(scorer)
-    h.update(src.encode())
+    h.update(_code_text(scorer).encode())
     checks = getattr(scorer, "checks", None)  # deterministic checks are part of the scorer
     if checks is not None:
         h.update(checks.version.encode())
@@ -118,6 +177,15 @@ def _miss_rate(run: RunResult) -> float:
     return misses / (hits + misses) if hits + misses else 0.0
 
 
+def project_fingerprint(project, test: list[Case] | None = None) -> str:
+    """What a verdict depends on besides the agent: the test cases, the scorer, and every guard suite
+    with its own cases and scorer. A change to any of them means the verdict is about different tests."""
+    test = project.splits().test if test is None else test
+    parts = [fingerprint(test, project.scorer)]
+    parts += [f"{g.name}:{fingerprint(g.cases, g.scorer)}" for g in project.guards]
+    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
+
+
 def gate(
     baseline: RunResult,
     candidate: RunResult,
@@ -127,7 +195,10 @@ def gate(
     expected_fingerprint: str | None = None,
     scorer: Scorer | None = None,
     test_uses: int | None = None,
+    actual_fingerprint: str | None = None,
 ) -> GateResult:
+    """`expected_fingerprint` is the fingerprint taken before optimizing (or on the base branch); it is
+    compared with `actual_fingerprint`, or with fingerprint(cases, scorer) when that is not given."""
     policy = policy or GatePolicy()
     ids = {c.id for c in cases}
     missing = {
@@ -163,15 +234,23 @@ def gate(
     for name, (g_base, g_cand, g_cases) in (guards or {}).items():
         r = paired_compare(g_base.scores(), g_cand.scores(), _groups(g_cases), confidence=policy.confidence)
         guard_results[name] = r
-        checks.append(
-            Check(
-                f"guard: {name}",
-                r.ci_low >= -policy.guard_margin,
-                f"Δ {r.delta:+.3f}, CI [{r.ci_low:+.3f}, {r.ci_high:+.3f}], n={r.n}",
+        g_ids = {c.id for c in g_cases}
+        g_missing = {
+            side: len(g_ids - set(run.scores()))
+            for side, run in (("baseline", g_base), ("candidate", g_cand))
+        }
+        detail = f"Δ {r.delta:+.3f}, CI [{r.ci_low:+.3f}, {r.ci_high:+.3f}], n={r.n}"
+        if any(g_missing.values()):  # a candidate that crashes on guard cases must not pass on the rest
+            detail = (
+                ", ".join(f"{side}: {n} of {len(g_ids)} unscored" for side, n in g_missing.items() if n)
+                + "; "
+                + detail
             )
+        checks.append(
+            Check(f"guard: {name}", r.ci_low >= -policy.guard_margin and not any(g_missing.values()), detail)
         )
-    if expected_fingerprint is not None and scorer is not None:
-        actual = fingerprint(cases, scorer)
+    if expected_fingerprint is not None and (actual_fingerprint is not None or scorer is not None):
+        actual = actual_fingerprint if actual_fingerprint is not None else fingerprint(cases, scorer)
         checks.append(
             Check(
                 "tests untouched",
