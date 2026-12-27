@@ -294,8 +294,12 @@ def cmd_gate(a) -> int:
     project = _project(a)
     if a.trials:
         project.trials = a.trials
-    candidate = json.loads(Path(a.candidate).read_text())
-    project.space.validate(candidate, project.base_config)
+    # a candidate file may hold only the changes: the rest is the base config
+    candidate = {**project.base_config, **json.loads(Path(a.candidate).read_text())}
+    try:
+        project.space.validate(candidate, project.base_config)
+    except ValueError as exc:
+        raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
     test = project.splits().test
     actual = project_fingerprint(project, test)
     expected = a.expect_fingerprint
