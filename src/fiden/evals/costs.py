@@ -72,11 +72,16 @@ def describe(metric: str, r: PairedResult, confidence: float = 0.95) -> str:
     """'latency 10.3s -> 7.7s (Δ -2.58s, 95% CI [-4.22, -1.18])'."""
     unit, fmt = {"latency_s": ("s", "{:.2f}"), "llm_calls": ("", "{:.2f}"), "tokens": ("", "{:,.0f}")}[metric]
     name = {"latency_s": "latency", "llm_calls": "model calls", "tokens": "tokens"}[metric]
+    scale = 1.0
+    if metric == "latency_s" and max(abs(r.baseline), abs(r.candidate)) < 1.0:
+        unit, fmt, scale = "ms", "{:.1f}", 1000.0  # sub-second runs: "0.00s -> 0.00s" says nothing
     f = fmt.format
     certain = (
         " (lower, CI excludes 0)" if r.ci_high < 0 else " (higher, CI excludes 0)" if r.ci_low > 0 else ""
     )
+    d = "{:+.1f}" if scale != 1.0 else "{:+.2f}"
     return (
-        f"{name} per run {f(r.baseline)}{unit} -> {f(r.candidate)}{unit} (Δ {r.delta:+.2f}{unit}, "
-        f"{confidence:.0%} CI [{r.ci_low:+.2f}, {r.ci_high:+.2f}]){certain}"
+        f"{name} per run {f(r.baseline * scale)}{unit} -> {f(r.candidate * scale)}{unit} "
+        f"(Δ {d.format(r.delta * scale)}{unit}, "
+        f"{confidence:.0%} CI [{d.format(r.ci_low * scale)}, {d.format(r.ci_high * scale)}]){certain}"
     )

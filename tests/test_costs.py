@@ -31,6 +31,9 @@ def test_cost_deltas_have_intervals_and_say_when_certain():
     assert set(r) == {"latency_s", "llm_calls", "tokens"}
     assert r["llm_calls"].delta == -2 and r["llm_calls"].ci_high < 0
     assert "(lower, CI excludes 0)" in describe("latency_s", r["latency_s"])
+    fast = cost_compare(_run(1, 0.004, 0), _run(1, 0.002, 0), groups)["latency_s"]
+    line = describe("latency_s", fast)
+    assert line.startswith("latency per run 59.0ms -> 57.0ms (Δ -2.0ms") and "-0.00" not in line
     no_tokens = cost_compare(_run(1, 1.0, 0), _run(1, 1.0, 0), groups)
     assert "tokens" not in no_tokens  # nothing recorded usage: left out, not shown as 0 -> 0
 
