@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fiden.cluster import cluster_failures
 from fiden.evals.stats import wilson
-from fiden.optimize.engine import Evaluated, OptimizationReport
+from fiden.optimize.engine import Evaluated, OptimizationReport, not_run
 from fiden.optimize.space import diff
 
 
@@ -96,6 +96,13 @@ def render_report(r: OptimizationReport) -> str:
             r.gate.verdict, "⚠️ **Inconclusive** (no verdict: some test cases were not scored)"
         )
         g = r.gate.primary
+        missing, total, reason = not_run(r.baseline_test, r.best_test)
+        if g.n == 0:
+            out += [
+                f"{verdict}: nothing to compare. {missing} of {total} test runs could not be run ({reason}).",
+                "",
+            ]
+            return "\n".join(out)
         out += [
             f"{verdict}: test score {g.baseline:.1%} → {g.candidate:.1%} averaged over {g.n} case groups "
             f"(Δ {g.delta:+.1%}, 95% CI [{g.ci_low:+.1%}, {g.ci_high:+.1%}], {g.wins} better / {g.losses} worse, "

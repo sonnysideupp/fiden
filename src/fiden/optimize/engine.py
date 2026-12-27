@@ -518,9 +518,7 @@ class Optimizer:
             )  # fmt: skip
             verdict = gate_result.verdict
             pr = gate_result.primary  # the same per-group average the verdict and its report use
-            state.log(
-                f"test gate: {verdict} ({pr.baseline:.1%} -> {pr.candidate:.1%}, averaged over {pr.n} case groups)"
-            )
+            state.log(f"test gate: {verdict} ({gate_line(pr, base_test, best_test)})")
         else:
             state.log("no candidate beat the base config on validation")
         return OptimizationReport(
@@ -556,3 +554,26 @@ __all__ = [
     "config_key",
     "optimize",
 ]
+
+
+def not_run(*runs) -> tuple[int, int, str]:
+    """(runs that could not be run, all runs, the latest reason) across RunResults."""
+    traces = [t for r in runs if r is not None for t in r.traces]
+    missing = [t for t in traces if t.outcome.get("unavailable")]
+    reason = str(missing[-1].outcome.get("detail", "")).removeprefix("not run: ") if missing else ""
+    return len(missing), len(traces), reason
+
+
+def gate_line(pr, *runs) -> str:
+    """The gate's numbers, or, when nothing could be compared, why: never "0.0% -> 0.0%" for runs that
+    did not happen."""
+    missing, total, reason = not_run(*runs)
+    if pr.n == 0:
+        why = (
+            f"{missing} of {total} test runs could not be run: {reason}"
+            if missing
+            else "no test case was scored"
+        )
+        return f"nothing to compare: {why}"
+    line = f"{pr.baseline:.1%} -> {pr.candidate:.1%}, averaged over {pr.n} case groups"
+    return line + (f"; {missing} of {total} test runs could not be run: {reason}" if missing else "")

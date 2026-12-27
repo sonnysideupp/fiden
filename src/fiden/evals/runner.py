@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from fiden.errors import unavailable_cause
+from fiden.errors import raised_since, unavailable_cause
 from fiden.evals.cases import Case
 from fiden.evals.scoring import Score, Scorer, as_score
 from fiden.tracing.codec import encode
@@ -77,6 +77,17 @@ class RunResult:
         }
 
 
+def _not_run(case: Case, detail: str) -> dict:
+    """Could not be run (budget, quota, outage): not the agent's failure."""
+    return {
+        "score": None,
+        "passed": None,
+        "detail": detail[:500],
+        "expected": case.expected,
+        "unavailable": True,
+    }
+
+
 def run_case(
     target: Callable[..., Any],
     case: Case,
@@ -90,6 +101,7 @@ def run_case(
 ) -> Trace:
     meta = {"config": encode(config or {}), "trial": trial, "case_tags": case.tags}
     output, crashed = None, None
+    t0 = time.monotonic()
     with trace(name, case.inputs, case_id=case.id, meta=meta, cassette=cassette, replay_names=replay) as t:
         try:
             output = target(**case.inputs)
@@ -98,14 +110,14 @@ def run_case(
             crashed = f"{type(exc).__name__}: {exc}"
             if (cause := unavailable_cause(exc)) is not None:
                 t.error = crashed
-                t.outcome = {  # could not be run (budget, quota, outage): not the agent's failure
-                    "score": None,
-                    "passed": None,
-                    "detail": f"not run: {cause}"[:500],
-                    "expected": case.expected,
-                    "unavailable": True,
-                }
+                t.outcome = _not_run(case, f"not run: {cause}")
                 return t
+    if (swallowed := raised_since(t0)) is not None:
+        # a model or budget ran out during the run and the agent carried on without it: whatever it
+        # returned says nothing about the agent, so the case is unscored, not failed
+        t.error = crashed
+        t.outcome = _not_run(case, f"not run: unavailable during the run ({swallowed})")
+        return t
     t.error = crashed
     if crashed:
         score = Score(0.0, False, f"crashed: {crashed}")
