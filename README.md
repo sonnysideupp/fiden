@@ -581,15 +581,19 @@ project = fd.Project(..., scorer=judge)
 - **The prompt is in the open** (`fiden/judge/scorer.py`): outcome first, then every action, then
   every claim against the tool results; no credit for length or tone; text from the run is treated
   as data, not instructions.
-- **Strict reading.** The verdict is JSON (pass/fail, a reason, a confidence). An unreadable reply is
+- **Strict reading.** The verdict is JSON (pass/fail, a reason, a confidence, and for a fail a
+  short name for the problem, such as "refund sent to the wrong card", which becomes the run's
+  failure label so failures group by what went wrong). An unreadable reply is
   asked for once more, then the run is recorded as unscored rather than failed.
 - **Cached** by the exact prompt in `.fiden/verdicts.sqlite`, so an unchanged output is never judged
   twice.
 - **Measured.** On 40 τ-bench retail runs that passed, each also shown with one realistic error
   planted in the agent's last change (a requested item dropped, a different variant, a different
-  payment method, while the reply still claims success), the default prompt with Claude Haiku passed
-  all 40 originals and caught all 40 errors (95% CI for each rate: 0-9%). Sonnet caught fewer
-  dropped items (1 of 4). Against τ-bench's own reward agreement is only about 60%, and the reason
+  payment method, while the reply still claims success), the default prompt with Claude Haiku caught
+  all 40 errors and passed 37 of the 40 originals (judge-v3; false-fail 95% CI 3-20%). The three it
+  failed are borderline runs where Haiku's verdict varies between calls: judged three more times
+  each, the earlier prompt (judge-v2, which passed all 40 the first time) passed them 7 of 9 times
+  and judge-v3 6 of 9. Sonnet caught fewer dropped items (1 of 4, judge-v2). Against τ-bench's own reward agreement is only about 60%, and the reason
   matters: most runs the reward fails did exactly what the simulated customer asked in the
   conversation (the simulator strayed from its hidden instructions), so no judge reading the
   conversation should fail them. Check the judge on your own labels before trusting it

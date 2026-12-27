@@ -11,7 +11,7 @@ from fiden.llm import ScriptedChat
 from fiden.tracing.span import Span, Trace
 
 PASS = '{"reasoning": "Refunded the right order.", "verdict": "pass", "confidence": 0.9}'
-FAIL = '```json\n{"reasoning": "Refunded order 8, not 7.", "verdict": "FAIL", "confidence": 1.4}\n```'
+FAIL = '```json\n{"reasoning": "Refunded order 8, not 7.", "verdict": "FAIL", "problem": "refunded the wrong order.", "confidence": 1.4}\n```'
 
 
 def _trace():
@@ -37,7 +37,7 @@ def test_the_judge_sees_criteria_reference_steps_and_reply_and_its_verdict_is_re
                  '"facts"', "get_order(", '"delivered"', "refund(", "ERROR PermissionError", "<reply>\nDone!"):  # fmt: skip
         assert part in prompt, part
     s = judge(case, "Done", _trace())  # fenced, upper-case verdict, confidence clipped to 1
-    assert not s.passed and s.labels == {"judge_confidence": 1.0}
+    assert not s.passed and s.labels == {"judge_confidence": 1.0, "failure": "Refunded the wrong order"}
 
 
 def test_a_case_rubric_wins_and_is_not_shown_as_a_reference():
@@ -118,3 +118,27 @@ def test_a_verdict_survives_broken_json_but_not_ambiguity():
         parse_verdict('{"reasoning": "first "verdict": "pass" then", "verdict": "fail"')
     with pytest.raises(JudgeError):
         parse_verdict("It looks fine to me.")
+
+
+def test_a_failure_is_labelled_by_the_judges_short_problem_so_failures_group_by_what_went_wrong():
+    from fiden.cluster import signature
+    from fiden.judge.scorer import parse_problem
+
+    assert parse_problem('{"reasoning": "x", "verdict": "pass", "problem": ""}') == ""
+    broken = '{"reasoning": "said "done" too early", "verdict": "fail", "problem": "claimed  success\nearly"}'
+    assert parse_problem(broken) == ""  # a line break inside: not read rather than read wrong
+    assert (
+        parse_problem('{"reasoning": "said "done"", "verdict": "fail", "problem": "wrong card"}')
+        == "Wrong card"
+    )
+    judge = fd.llm_judge(ScriptedChat([FAIL]), rubric="r")
+    s = judge(fd.Case("c1", {"q": "refund order 7"}), "Done", _trace())
+    from fiden.tracing.span import Trace
+
+    t = Trace(
+        trace_id="t",
+        name="run",
+        case_id="c1",
+        outcome={"passed": False, "detail": s.detail, "labels": s.labels},
+    )
+    assert signature(t) == "labelled: Refunded the wrong order"
