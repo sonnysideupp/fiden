@@ -751,7 +751,7 @@ def _print_tick(r: dict) -> None:
     rate = f"{w['passed'] / scored:.1%} passed" if scored else "nothing scored yet"
     print(f"{r['traces_new']} new traces ({r['scored']} scored now); last {w.get('total', 0)}: {rate}")
     for t in r["types"][:8]:
-        print(f"  {t['status']:<8} {t['count']:>4}  {t['label']}")
+        print(f"  {t['status']:<8} {t['count']:>4}  {t['label']}  ({t.get('recent', 0)} in this run)")
     tests = r.get("tests")
     if tests:
         print(f"tests: {tests['confirmed']} confirmed, {tests['draft']} waiting for review")

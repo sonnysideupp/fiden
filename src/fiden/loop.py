@@ -246,7 +246,11 @@ class Loop:
                 continue
             key = item.get("type")
             if not (isinstance(key, str) and key in state.types):
-                label = str(item.get("new") or "unnamed failure").strip()[:80]
+                # a new type, or a known-looking key the model made up: either way its name is a label
+                label = str(item.get("new") or (key if isinstance(key, str) else "") or "").strip()
+                label = label.removeprefix("type:").replace("-", " ").strip()[:80]
+                if not label:
+                    continue  # nothing to go on: the run keeps its mechanical signature below
                 key = f"type:{_slug(label)}"
                 state.types.setdefault(key, {"label": label, "description": str(item.get("description") or "")[:300],
                                              "first_seen": time.time(), "reported_rate": None, "examples": []})  # fmt: skip
@@ -283,24 +287,30 @@ class Loop:
             )
             info["named"] = True
 
-    def _type_stats(self, state: LoopState) -> list[dict]:
+    def _type_stats(self, state: LoopState, recent: list | None = None) -> list[dict]:
+        """Counts over the window; status from the latest traffic (`recent`, this run's traces), so a
+        type that stopped happening after a fix shows as fading at once, not when the window rolls."""
         scored = [w for w in state.window if w[1] != "unscored"]
         counts = Counter(w[2] for w in state.window if w[1] == "fail" and w[2])
+        recent_scored = [w for w in recent or [] if w[1] != "unscored"]
+        recent_counts = Counter(w[2] for w in recent_scored if w[1] == "fail" and w[2])
         out = []
         for key, info in state.types.items():
             n = counts.get(key, 0)
             rate = n / len(scored) if scored else 0.0
+            now = recent_counts.get(key, 0) / len(recent_scored) if recent_scored else rate
             reported = info.get("reported_rate")
             if reported is None:
                 status = "new" if n >= self.policy.min_cases else "steady"
-            elif rate >= reported * self.policy.growth and n >= self.policy.min_cases:
+            elif now >= reported * self.policy.growth and n >= self.policy.min_cases:
                 status = "growing"
-            elif rate < reported / self.policy.growth:
+            elif now < reported / self.policy.growth:
                 status = "fading"
             else:
                 status = "steady"
             out.append({"key": key, "label": info["label"], "description": info.get("description", ""),
-                        "count": n, "rate": round(rate, 4), "status": status})  # fmt: skip
+                        "count": n, "rate": round(rate, 4), "recent": recent_counts.get(key, 0),
+                        "recent_rate": round(now, 4), "status": status})  # fmt: skip
         return sorted(out, key=lambda x: -x["count"])
 
     # -- the tick ----------------------------------------------------------------------------------
@@ -336,13 +346,14 @@ class Loop:
 
         failed = [t for t in new if t.error or t.outcome.get("passed") is False]
         types = guard("sorting failures", lambda: self._classify(failed, state)) or {}
+        recent: list = []
         for t in new:
             status = "fail" if t.trace_id in types or t.error or t.outcome.get("passed") is False else (
                 "pass" if t.outcome.get("passed") else "unscored")  # fmt: skip
-            state.window.append([t.trace_id, status, types.get(t.trace_id)])
-        state.window = state.window[-self.policy.window :]
+            recent.append([t.trace_id, status, types.get(t.trace_id)])
+        state.window = (state.window + recent)[-self.policy.window :]
 
-        stats = self._type_stats(state)
+        stats = self._type_stats(state, recent)
         active = set()
         for ty in stats:
             if ty["status"] not in ("new", "growing"):
@@ -355,7 +366,7 @@ class Loop:
             self.emit(f"{ty['status']}_failure_type",
                       f"{verb}: {ty['label']} ({ty['count']} runs, {ty['rate']:.1%} of scored traffic)",
                       key=ty["key"], label=ty["label"], count=ty["count"], rate=ty["rate"])  # fmt: skip
-            info["reported_rate"], info["reported_at"] = ty["rate"], time.time()
+            info["reported_rate"], info["reported_at"] = ty["recent_rate"], time.time()
         report["types"] = [t for t in stats if t["count"] or t["status"] != "steady"]
 
         # 5. tests for the failures of new and growing types

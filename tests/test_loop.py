@@ -181,3 +181,25 @@ def test_github_shipper_pushes_the_branch_opens_a_pull_request_and_follows_it(ap
         assert "change_closed" in [e["kind"] for e in lp.events()]
     finally:
         gh.server.shutdown()
+
+
+def test_a_type_that_stops_happening_fades_at_once_and_made_up_keys_become_labels(app):
+    root, st = app
+
+    def chat(prompt):
+        if "Put each run in one failure type" in prompt:  # a key that does not exist yet, then nothing
+            return json.dumps([{"run": i, "type": "type:wrong-sort"} if i % 2 else {"run": i}
+                               for i in range(prompt.count("## Run "))])  # fmt: skip
+        return model(prompt)
+
+    production(st)
+    lp = loop_for(st, ScriptedChat(chat))
+    types = lp.tick()["types"]
+    labels, keys = {t["label"] for t in types}, {t["key"] for t in types}
+    assert "wrong sort" in labels and "unnamed failure" not in labels
+    assert any(k.startswith(("wrong: ", "tool:")) for k in keys)  # runs the model skipped: signatures
+    production(st, n=12)  # only the headcount questions now: the misspelled column stops happening
+    r = lp.tick()
+    for t in r["types"]:
+        assert (t["status"] == "fading") == (t["recent"] == 0)
+    assert any(t["status"] == "fading" and t["count"] > 0 for t in r["types"])
