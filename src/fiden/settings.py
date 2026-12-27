@@ -1,6 +1,7 @@
 """`fiden.toml`: one file that says where everything for a project lives, so commands need no paths.
 
     project = "app.py:project"         # the Project (module:attr or file.py:attr)
+    name = "support-agent"             # without a project: the name fiden worker announces
     traces = "traces/prod.jsonl"         # production traces to draft tests from and to label
     tests = "fiden/tests.jsonl"      # drafted and confirmed expected outcomes
     labels = "fiden/labels.jsonl"    # human pass/fail labels on judged outputs
@@ -15,6 +16,14 @@
     [review]
     port = 8765
     by = "your-name"
+
+    [judge]                            # what fiden cloud's Judge health page reports
+    model = "gpt-5"                    # the production judge's model (unknown when unset)
+    agent_model = "gpt-5"              # default: the model in the traces' meta
+    view = "judge_view.py:view"        # trace -> the text the judge is given, for the audit
+
+    [worker]
+    examples = false                   # send short redacted failure examples to fiden cloud
 
 Paths are relative to the file. Commands look for it in the current directory and its parents;
 explicit command-line arguments always win."""
@@ -71,6 +80,15 @@ by = "{by}"
 # github_repo = "acme/support-agent"  # open pull requests there (token from $GITHUB_TOKEN)
 # webhook = "https://hooks.slack.com/services/..."   # alerts for new failure types and changes
 
+[judge]
+# For fiden cloud's Judge health page and fiden worker's report.
+# model = "gpt-5"                      # the production judge's model: checked against the agent's family
+# agent_model = "gpt-5"                # default: the model recorded in the traces
+# view = "judge_view.py:view"          # trace -> the text your judge is given (for the input audit)
+
+[worker]
+# examples = false                     # send up to 2 short, redacted failure examples per type to fiden cloud
+
 [budget]
 # Limits per command; reaching one stops cleanly and leaves unrun cases unscored.
 # llm_calls = 2000
@@ -84,6 +102,7 @@ by = "{by}"
 class Settings:
     root: Path = field(default_factory=Path.cwd)
     project: str | None = None
+    name: str | None = None  # the project's name when there is no `project` (a monitoring-only worker)
     traces: Path | None = None
     tests: Path = Path("fiden/tests.jsonl")
     labels: Path = Path("fiden/labels.jsonl")
@@ -100,6 +119,8 @@ class Settings:
     review_allow: list[str] = field(default_factory=list)  # who may sign in with Google: emails, @domains
     review_supabase: dict = field(default_factory=dict)  # url, anon_key, provider
     loop: dict = field(default_factory=dict)  # [loop]: policy, schedule, where changes go
+    judge: dict = field(default_factory=dict)  # [judge]: model, agent_model, view
+    worker: dict = field(default_factory=dict)  # [worker]: examples
     redact: tuple[str, ...] = ()  # output keys people and drafters must not see (e.g. a grader's answer key)
     pii: tuple[str, ...] = (
         "secret",
@@ -141,6 +162,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     root = file.parent.resolve()
     known = {
         "project",
+        "name",
         "traces",
         "tests",
         "labels",
@@ -152,6 +174,8 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         "privacy",
         "budget",
         "loop",
+        "judge",
+        "worker",
     }
     unknown = set(data) - known
     if unknown:
@@ -200,6 +224,24 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     price = budget.get("price", {})
     if not isinstance(price, dict) or set(price) - {"input", "output"}:
         raise ValueError(f"{file}: budget.price is {{ input = <USD per Mtok>, output = <USD per Mtok> }}")
+    judge = data.get("judge", {})
+    if not isinstance(judge, dict) or set(judge) - {"model", "agent_model", "view"}:
+        raise ValueError(f"{file}: [judge] has model, agent_model and view")
+    if not all(isinstance(v, str) for v in judge.values()):
+        raise ValueError(f"{file}: [judge] values are strings")
+    judge = dict(judge)
+    if judge.get("view"):  # file.py:attr is relative to the settings file, like project
+        target, sep, attr = judge["view"].partition(":")
+        if target.endswith(".py"):
+            judge["view"] = str((root / target).resolve()) + sep + attr
+    worker = data.get("worker", {})
+    if not isinstance(worker, dict) or set(worker) - {"examples"}:
+        raise ValueError(f"{file}: [worker] has examples")
+    if not isinstance(worker.get("examples", False), bool):
+        raise ValueError(f"{file}: worker.examples is true or false")
+    name = data.get("name")
+    if name is not None and (not isinstance(name, str) or not name.strip()):
+        raise ValueError(f"{file}: name must be a non-empty string")
     brief = draft.get("brief", "")
     if draft.get("brief_file"):
         brief = (root / draft["brief_file"]).read_text()
@@ -211,6 +253,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     return Settings(
         root=root,
         project=project,
+        name=name.strip() if name else None,
         traces=rel("traces", None),
         tests=rel("tests", "fiden/tests.jsonl"),
         labels=rel("labels", "fiden/labels.jsonl"),
@@ -234,5 +277,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         budget_price={k: float(v) for k, v in price.items()},
         budget_agent_runs=budget.get("agent_runs"),
         loop=dict(loop),
+        judge=judge,
+        worker=dict(worker),
         path=file,
     )

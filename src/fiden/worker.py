@@ -7,9 +7,11 @@ The worker asks for jobs (a long poll), runs each with the same engine as `fiden
 job's lease alive with heartbeats, streams events, and sends a report when it is done. The protocol
 is in docs/worker-protocol.md.
 
-What leaves this machine is a summary: counts, rates, failure-type labels and descriptions, gate
-statistics, changed config values and the pull-request link, every text field passed through the
-privacy filter ([privacy] in fiden.toml) first. Traces, inputs, outputs, tests and keys stay here."""
+What leaves this machine is a summary: counts, rates, latency percentiles, token and cost totals,
+failure-type labels and descriptions, the judge's model and audit counts, the label queue's size,
+gate statistics, changed config values and the pull-request link, every text field passed through
+the privacy filter ([privacy] in fiden.toml) first. Traces, inputs, outputs, tests and keys stay
+here; short failure examples are sent only if the project opts in ([worker] examples = true)."""
 
 from __future__ import annotations
 
@@ -70,16 +72,23 @@ def _scrub(value: Any, redact: Callable[[str], str], limit: int = 500) -> Any:
     return value
 
 
-def summary(report: dict, redact: Callable[[str], str]) -> dict:
-    """The report as it may leave the machine (see the module doc)."""
+EXAMPLES_PER_TYPE = 2
+EXAMPLE_CHARS = 500
+
+
+def summary(report: dict, redact: Callable[[str], str], examples: bool = False) -> dict:
+    """The report as it may leave the machine (see the module doc). Failure examples are text from traces:
+    dropped unless `examples` (the project opted in), and then redacted and cut short like every string."""
     r = dict(report)
     if r.get("optimize"):
         r["optimize"] = {k: v for k, v in r["optimize"].items() if k != "report"}  # a local path
     if r.get("change"):
         r["change"] = {k: r["change"].get(k) for k in ("kind", "url", "branch", "number", "state")}
-    r["types"] = [{k: t.get(k) for k in ("key", "label", "description", "count", "rate", "status")}
+    keys = ("key", "label", "description", "count", "rate", "status", "recent", "recent_rate")
+    r["types"] = [{k: t.get(k) for k in keys if k in t} | (
+                   {"examples": [str(e) for e in (t.get("examples") or [])][:EXAMPLES_PER_TYPE]} if examples else {})
                   for t in r.get("types") or []]  # fmt: skip
-    return _scrub(r, redact)
+    return _scrub(r, redact, EXAMPLE_CHARS)
 
 
 class Worker:
@@ -93,11 +102,13 @@ class Worker:
         heartbeat_s: float = 60,
         wait_s: int = 25,
         log: Callable[[str], None] | None = None,
+        examples: bool = False,
     ):
         """`projects` maps each project name this worker runs to its spec; `make_loop(name, params,
         on_event)` builds the Loop for one job."""
         self.client, self.name, self.projects, self.make_loop = client, name, projects, make_loop
         self.redact, self.heartbeat_s, self.wait_s = redact, heartbeat_s, wait_s
+        self.examples = examples  # the project opted in to sending short redacted failure examples
         # flushed: a worker usually runs under Docker or systemd, where output is not a terminal
         self.log = log or (lambda m: print(time.strftime("%Y-%m-%d %H:%M:%S"), m, flush=True))
         self.worker_id: str | None = None
@@ -172,7 +183,7 @@ class Worker:
         flush()
         if lost.is_set():
             return False
-        body = {"ok": error is None, "report": summary(report, self.redact) if report else None,
+        body = {"ok": error is None, "report": summary(report, self.redact, self.examples) if report else None,
                 "error": self.redact(error) if error else None}  # fmt: skip
         self.client.call(f"{base}/finish", body)
         self.log(f"job {jid}: " + ("done" if error is None else f"failed: {error}"))

@@ -32,7 +32,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from fiden import history, jsonl
+from fiden import history, jsonl, monitor
 from fiden.cluster import signature
 from fiden.errors import Unavailable, unavailable_cause
 from fiden.evals.cases import Case
@@ -186,7 +186,8 @@ class Loop:
         return out
 
     # -- 2. scoring --------------------------------------------------------------------------------
-    def _score(self, traces: list[Trace], project) -> int:
+    def _score(self, traces: list[Trace], project, scored: list[str] | None = None) -> int:
+        """Score a random share of the unscored traces; their ids go in `scored` (a random sample)."""
         scorer = getattr(project, "scorer", None) if project is not None else None
         if scorer is None:
             return 0
@@ -207,6 +208,8 @@ class Loop:
             t.outcome = {"score": s.value, "passed": s.passed, "detail": s.detail,
                          **({"labels": s.labels} if s.labels else {})}  # fmt: skip
             n += 1
+            if scored is not None:
+                scored.append(t.trace_id)
         return n
 
     # -- 3. failure types --------------------------------------------------------------------------
@@ -354,11 +357,13 @@ class Loop:
                 return None
 
         project = guard("loading the project", self.project) if self._project is not None else None
-        report["project"] = getattr(project, "name", None) or getattr(self.s, "project", None)
+        report["project"] = (getattr(project, "name", None) or getattr(self.s, "name", None)
+                             or getattr(self.s, "project", None))  # fmt: skip
 
         new = guard("reading traces", lambda: self._read_new(state)) or []
         report["traces_new"] = len(new)
-        report["scored"] = guard("scoring", lambda: self._score(new, project)) or 0
+        scored_here: list[str] = []
+        report["scored"] = guard("scoring", lambda: self._score(new, project, scored_here)) or 0
 
         failed = [t for t in new if t.error or t.outcome.get("passed") is False]
         types = guard("sorting failures", lambda: self._classify(failed, state)) or {}
@@ -384,6 +389,8 @@ class Loop:
                       key=ty["key"], label=ty["label"], count=ty["count"], rate=ty["rate"])  # fmt: skip
             info["reported_rate"], info["reported_at"] = ty["recent_rate"], time.time()
         report["types"] = [t for t in stats if t["count"] or t["status"] != "steady"]
+        for ty in report["types"]:  # kept local unless the project opts in ([worker] examples)
+            ty["examples"] = list(state.types.get(ty["key"], {}).get("examples", []))[:2]
 
         # 5. tests for the failures of new and growing types
         to_draft = [t for t in failed if types.get(t.trace_id) in active]
@@ -428,6 +435,18 @@ class Loop:
             "failed": sum(w[1] == "fail" for w in recent),
             "unscored": sum(w[1] == "unscored" for w in recent),
         }
+        # beside quality: speed, outcomes, usage and how the verdicts were sampled (fiden.monitor)
+        report.update(monitor.run_stats(new, scored_here))
+
+        def measure(step: str, fn: Callable[[], Any]) -> Any:  # no model calls: runs even after a budget stop
+            try:
+                return fn()
+            except Exception as exc:
+                self.emit("error", f"{step} failed: {type(exc).__name__}: {exc}"[:500], step=step)
+                return None
+
+        report["judge"] = measure("checking the judge", lambda: monitor.judge_health(self.s, new, project))
+        report["labeling"] = measure("counting the label queue", lambda: monitor.labeling(self.s))
         report["duration_s"] = round(time.time() - started, 2)
         calls1, usd1 = _spend(self.llm)
         report["cost"] = {"llm_calls": calls1 - calls0, "usd": round(usd1 - usd0, 4),

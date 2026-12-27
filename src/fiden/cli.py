@@ -1028,19 +1028,21 @@ def cmd_worker(a) -> int:
 
     st = _settings(a)
     spec = a.project or st.project
-    if not spec:
-        raise SystemExit("fiden worker runs a project: set `project` in fiden.toml or pass --project")
+    if not spec and not st.name:
+        raise SystemExit("fiden worker runs a project: set `project` (or, to only monitor traces, `name`) in "
+                         "fiden.toml, or pass --project")  # fmt: skip
     token = os.environ.get(a.token_env)
     if not token:
         raise SystemExit(f"${a.token_env} is not set: make a worker token on the cloud's Workers page")
-    name = load_project(spec).name
+    name = load_project(spec).name if spec else st.name
     redact = lambda text: text  # noqa: E731
     if st.pii or st.pii_patterns:
         from fiden.redact import Redactor
 
         redact = Redactor(st.pii, st.pii_patterns).redact
-    worker = Worker(Client(a.server, token), a.name or socket.gethostname(), {name: spec},
-                    lambda project, params, on_event: _loop(a, params, on_event), redact=redact)  # fmt: skip
+    worker = Worker(Client(a.server, token), a.name or socket.gethostname(), {name: spec or ""},
+                    lambda project, params, on_event: _loop(a, params, on_event), redact=redact,
+                    examples=bool(st.worker.get("examples")))  # fmt: skip
     if a.once:  # one job if there is one: for cron, or to check the setup
         worker.hello()
         job = worker.claim()

@@ -438,7 +438,11 @@ budget (`[budget]`) caps each run; when it runs out the run stops cleanly and th
 
 **fiden cloud.** `fiden worker --server <url>` runs the same loop as jobs from a control plane
 (schedules, a team dashboard, alerts), inside your infrastructure: your code, traces and keys stay
-there, and only redacted summaries are sent. The protocol is in
+there, and only redacted summaries are sent: pass rates (from the random sample when traces say how
+they were picked), latency percentiles, cancellations, tokens and cost, failure types, the judge's
+audit and agreement with labels, and the label queue's size. `[judge]` in fiden.toml names the
+production judge's model and its view (for the audit); a project with no agent to run can set
+`name` instead of `project` and only monitor. The protocol is in
 [docs/worker-protocol.md](docs/worker-protocol.md).
 
 ## Privacy

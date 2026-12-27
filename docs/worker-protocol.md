@@ -99,7 +99,25 @@ or `{"ok": false, "report": Report | null, "error": "RuntimeError: ..."}`. → `
                "ci": [0.08, 0.30], "change": {"instructions": "..."}},
   "change": {"kind": "pull_request", "url": "https://github.com/acme/agent/pull/12", "state": "open"},
   "cost": {"llm_calls": 31, "usd": 0.42, "agent_runs": 380},
-  "duration_s": 71.2
+  "duration_s": 71.2,
+
+  "period": {"start": 1798262400.0, "end": 1798348799.9},
+  "outcomes": {"total": 412, "cancelled": 9, "errored": 2},
+  "latency": {"n": 401, "p50_s": 25.4, "p90_s": 79.2, "p99_s": 184.9, "buckets": [[51, 3], [52, 7], ...]},
+  "usage": {"runs": 412, "input_tokens": 9210334, "output_tokens": 161220, "tokens_p50": 13311,
+            "tokens_p90": 52003, "cost_runs": 0, "usd": null},
+  "sample": {"random": {"total": 80, "passed": 26, "failed": 54}, "targeted": 31, "unknown": 0},
+  "judge": {"model": "gpt-6-luna", "family": "openai", "agent_model": "gpt-6-luna", "agent_family": "openai",
+            "same_family": true,
+            "audit": {"judged": 111, "evidence_short": 74, "output_short": 4, "calls_dropped": 25,
+                      "evidence_shown_mean": 0.55, "failed": 85, "failed_blind": 1, "failed_missing": 61,
+                      "failed_missing_short": 55, "threshold": 0.9, "view": "views.py:v5"},
+            "calibration": {"labels": 100, "agreement": 0.81, "agreement_ci": [0.72, 0.87], "kappa": 0.58,
+                            "false_pass": 0.12, "false_pass_ci": [0.06, 0.22], "false_fail": 0.31,
+                            "false_fail_ci": [0.19, 0.46],
+                            "corrected": {"pass_rate": 0.41, "ci": [0.33, 0.49], "judge_says": 0.33, "judged": 2755}}},
+  "labeling": {"source": "random", "queue": 100, "labeled": 0, "target": 100, "strata": null,
+               "review_url": "http://127.0.0.1:8790/#labels"}
 }
 ```
 
@@ -108,13 +126,36 @@ read. Plot `recent` over time: after a fix, the window still holds the traffic f
 
 `status` is `new`, `growing`, `steady` or `fading`. `optimize` and `change` are `null` when there
 was none. Text fields from traces (labels, descriptions) pass through the worker's privacy redaction
-first.
+first. A type may also carry `recent` and `recent_rate` (its count and rate in this run's traffic) and,
+only if the project opts in, `examples` (see [What is sent](#what-is-sent)).
+
+The fields after `duration_s` describe this run's new traces (the same traffic as `recent`); each is
+`null` when the traces do not carry what it needs, never a guess:
+
+| field | what it holds |
+|---|---|
+| `period` | the earliest start and latest end among the traces (seconds since the epoch): when the traffic happened, as opposed to when the job ran. Plot over this. `null` when nothing new was read. |
+| `outcomes` | runs read, cancelled (the user stopped the run: `meta.cancelled`, or an error or failure label saying cancelled) and errored (crashed). |
+| `latency` | percentiles (nearest rank) of answered runs' durations, `end - start`, cancelled and errored runs left out; `n` is how many. `buckets` is a histogram on fixed edges, `[k, count]` pairs with bucket `k` holding durations in [0.1·2^((k-1)/4), 0.1·2^(k/4)) seconds (bucket 0: under 0.1 s), so a server can add runs together and take percentiles over any period. |
+| `usage` | token totals over the `runs` whose traces carry tokens (`meta.input_tokens` / `output_tokens`, or the spans' `usage`), per-run token percentiles, and cost: `usd` summed over the `cost_runs` whose traces carry `meta.cost_usd` (or spans' `cost_usd`); `usd` is `null` when none do. This is the agent's cost, apart from `cost` (fiden's own model spend). |
+| `sample` | judged runs by how they were picked for judging: `random` (with its pass/fail counts), `targeted` (picked because a check failed or a user complained: these inflate failure rates) and `unknown`. From `outcome.labels.sample_reason` (or `sampled`, or the same keys in `meta`); runs the loop scored itself count as random. `null` when no trace says, so no rate claims to be from a random sample. |
+| `judge` | `model` (from `[judge] model` in fiden.toml; `null` when not configured), `agent_model` (`[judge] agent_model`, else the model most traces record), their vendor families and `same_family` (`null` when either is unknown); `audit`, the `fiden judge audit` summary over this run's judged traces, from `[judge] view` (or the project's `llm_judge`), else `null`; `calibration`, agreement with people's random-sample labels (with 95% intervals) and the pass rate corrected for the judge's errors, else `null`. |
+| `labeling` | outputs waiting for a person: the unlabeled items of a triaged label plan (`<workdir>/label_plan.json`, `source: "plan"`, with counts per stratum) if there is one, else the random sample still short of 100 labels (`source: "random"`). `review_url` links to the worker's local review UI, where labels are given; the outputs never leave the worker. |
 
 ## What is sent
 
-Counts, rates, failure-type labels and descriptions (written by your model from your traces, after
-redaction), gate statistics, the changed config values, the pull-request link, and cost. Never raw
-traces, inputs, outputs, test cases or keys.
+Counts, rates, latency percentiles and histogram, token and cost totals, failure-type labels and
+descriptions (written by your model from your traces, after redaction), the judge's model name and
+audit and agreement figures, the label queue's size and the local review UI's address, gate
+statistics, the changed config values, the pull-request link, and cost. Never raw traces, inputs,
+outputs, test cases or keys.
+
+**Examples (opt-in, off by default).** With `[worker] examples = true` in fiden.toml, each failure
+type also carries up to 2 short examples (a trace summary: question, answer, verdict), passed through
+the privacy redaction and cut to 500 characters. Leave it off unless your data policy allows it.
+
+A project that only monitors traces (no agent to run or optimize) needs no `project` in fiden.toml:
+`name = "support-agent"` is what the worker announces.
 
 ## Params
 
