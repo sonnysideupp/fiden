@@ -30,7 +30,10 @@ fiden gate --candidate out/config.json --comment gate.md   # the verdict, as a p
 
 Every command reads `fiden.toml` from the nearest parent directory. The example in
 `examples/tiny_sql_agent` runs all of this without keys except drafting and generating, which need
-an LLM (`--llm anthropic:<model>`, `claude-code:<model>` or `openai:<model>[@url]`).
+an LLM. Every model is an adapter (anything with `complete(messages) -> str`; no LiteLLM, no
+provider SDKs): `anthropic:<model>`, `openai:<model>[@url]` for any OpenAI-compatible server,
+`claude-code:<model>`, or your own as `module:Class` / `file.py:factory`. Register a provider with
+`fiden.llm.register(name, factory)` or a `fiden.llm` entry point in an installable package.
 
 ## Trying it on your own agent
 

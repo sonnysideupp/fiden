@@ -1,6 +1,15 @@
-"""Chat model clients for fiden's own LLM work (labelling failures, proposing prompt edits,
-paraphrasing cases). Standard library only. Anything with `complete(messages) -> str` works, so a local
-model (MLX, llama.cpp, vLLM) can be plugged in directly.
+"""Chat model adapters for fiden's own LLM work (drafting tests, labelling failures, proposing prompt
+edits, judging). Every model is an adapter: anything with `complete(messages) -> str`. No LiteLLM and
+no provider SDKs: the built-in adapters use the standard library only.
+
+A model is named by a spec string, resolved by `make_llm`:
+
+- `anthropic:<model>`, `openai:<model>[@base_url]` (any OpenAI-compatible server: vLLM, Ollama,
+  OpenRouter, Together, Azure...), `claude-code:<model>` (the local Claude Code CLI);
+- a provider you registered: `register("bedrock", lambda model: BedrockChat(model))`, or one an
+  installed package registers through the `fiden.llm` entry point group;
+- your own adapter by reference: `mymodule:MyChat` or `path/to/adapters.py:make_chat`, an object
+  with `complete`, a class, or a zero-argument factory returning one.
 
 Use a different model family from the agent's for judging and proposing where possible: a model grading
 or editing its own family's output shares its blind spots."""
@@ -13,7 +22,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
-from typing import Protocol
+from typing import Any, Protocol
 
 from fiden.errors import Unavailable
 
@@ -208,3 +217,75 @@ def extract_json(text: str):
             except json.JSONDecodeError:
                 continue
     raise ValueError("no parseable JSON in reply")
+
+
+# -- resolving spec strings ----------------------------------------------------------------------------
+
+_PROVIDERS: dict[str, Callable[[str], ChatModel]] = {}
+
+
+def register(provider: str, factory: Callable[[str], ChatModel]) -> None:
+    """Make `provider:<rest>` resolve to `factory(rest)`."""
+    _PROVIDERS[provider] = factory
+
+
+def _openai(rest: str) -> ChatModel:
+    model, _, url = rest.partition("@")
+    return OpenAICompatChat(model, url or "https://api.openai.com/v1")
+
+
+register("anthropic", lambda rest: AnthropicChat(rest or "claude-sonnet-5-5"))
+register("claude-code", lambda rest: ClaudeCodeChat(rest or "haiku"))  # billed to the signed-in plan
+register("openai", _openai)
+_ENTRY_POINTS_LOADED = False
+
+
+def _load_entry_points() -> None:
+    global _ENTRY_POINTS_LOADED
+    if _ENTRY_POINTS_LOADED:
+        return
+    _ENTRY_POINTS_LOADED = True
+    from importlib.metadata import entry_points
+
+    for ep in entry_points(group="fiden.llm"):
+        if ep.name not in _PROVIDERS:
+            _PROVIDERS[ep.name] = ep.load()
+
+
+def _adapter(obj: Any, spec: str) -> ChatModel:
+    if isinstance(obj, type) or callable(obj) and not hasattr(obj, "complete"):
+        obj = obj()
+    if not callable(getattr(obj, "complete", None)):
+        raise TypeError(f"{spec} is not a chat model adapter: it needs a complete(messages) -> str method")
+    return obj
+
+
+def _load_reference(spec: str) -> ChatModel:
+    import importlib
+    import sys
+    from pathlib import Path
+
+    target, _, attr = spec.partition(":")
+    if target.endswith(".py"):
+        path = Path(target).resolve()
+        sys.path.insert(0, str(path.parent))
+        module = importlib.import_module(path.stem)
+    else:
+        sys.path.insert(0, str(Path.cwd()))
+        module = importlib.import_module(target)
+    return _adapter(getattr(module, attr), spec)
+
+
+def make_llm(spec: str | None) -> ChatModel | None:
+    """The adapter a spec string names (see the module docstring), or None for an empty spec."""
+    if not spec:
+        return None
+    provider, sep, rest = spec.partition(":")
+    if provider not in _PROVIDERS:
+        _load_entry_points()
+    if provider in _PROVIDERS:
+        return _adapter(_PROVIDERS[provider](rest), spec)
+    if sep and (provider.endswith(".py") or "." in provider or rest[:1].isupper()):
+        return _load_reference(spec)
+    known = ", ".join(f"{p}:<model>" for p in sorted(_PROVIDERS))
+    raise ValueError(f"unknown LLM {spec!r}: use {known}, or your adapter as module:Class or file.py:factory")

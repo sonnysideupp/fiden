@@ -37,7 +37,8 @@ from fiden import settings as settings_mod
 from fiden.cluster import cluster_failures
 from fiden.evals.gate import GateLedger, fingerprint, gate
 from fiden.evals.stats import wilson
-from fiden.llm import AnthropicChat, ChatModel, ClaudeCodeChat, OpenAICompatChat
+from fiden.llm import ChatModel
+from fiden.llm import make_llm as _make_llm
 from fiden.optimize.engine import Optimizer
 from fiden.optimize.proposers import ReflectiveProposer, SweepProposer
 from fiden.project import load_project
@@ -46,19 +47,10 @@ from fiden.tracing.store import TraceStore
 
 
 def make_llm(spec: str | None) -> ChatModel | None:
-    if not spec:
-        return None
-    provider, _, rest = spec.partition(":")
-    if provider == "anthropic":
-        return AnthropicChat(rest or "claude-sonnet-5-5")
-    if provider == "claude-code":  # the local Claude Code CLI, billed to the signed-in plan
-        return ClaudeCodeChat(rest or "haiku")
-    if provider == "openai":
-        model, _, url = rest.partition("@")
-        return OpenAICompatChat(model, url or "https://api.openai.com/v1")
-    raise SystemExit(
-        f"unknown LLM provider {provider!r} (use anthropic:<model>, claude-code:<model> or openai:<model>[@url])"
-    )
+    try:
+        return _make_llm(spec)
+    except (ValueError, TypeError, ImportError, AttributeError) as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def _settings(a) -> settings_mod.Settings:
