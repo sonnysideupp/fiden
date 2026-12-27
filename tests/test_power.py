@@ -8,7 +8,7 @@ import fiden as fd
 from fiden.errors import Unavailable
 from fiden.evals import exact_match
 from fiden.evals.cases import split
-from fiden.evals.gate import GatePolicy, gate
+from fiden.evals.gate import GateLedger, GatePolicy, gate
 from fiden.evals.power import best_case, estimate, needed_groups
 from fiden.evals.runner import Progress, RunResult, evaluate
 from fiden.evals.sanity import scorer_warnings
@@ -229,3 +229,100 @@ def test_cli_gate_decides_before_running_what_it_can(tmp_path, monkeypatch, caps
     out = capsys.readouterr().out
     assert "INSUFFICIENT_EVIDENCE" in out and "CASE  c0: 0.00 -> 1.00" in out
     assert "COST  latency per run" in out
+
+
+def _known_project(tmp_path, base=None, failing_test=1):
+    """Every train/val case fails under the base config (so the estimate expects plenty of room), but
+    only `failing_test` test cases do: only the base config's real test results show there is none."""
+    fail: set[str] = set()
+    cases = [fd.Case(f"c{i}", {"i": i, "q": f"case {i} " + "w" * i}, expected=i) for i in range(60)]
+
+    def build(cfg):
+        return lambda i, q: -1 if (f"c{i}" in fail and cfg["mode"] != "fix") else i
+
+    p = fd.Project("known", build, base or {"mode": "base"}, cases, exact_match,
+                   SearchSpace([Param("mode", ["base", "fix", "other"])]), code_version="t",
+                   workdir=str(tmp_path))  # fmt: skip
+    train, val, test = p.splits()
+    fail.update(c.id for c in train + val)
+    fail.update(c.id for c in test[:failing_test])
+    return p
+
+
+def test_optimize_reads_the_base_results_of_an_earlier_gate_on_the_same_test_set(tmp_path):
+    p = _known_project(tmp_path)
+    first = Optimizer(p, [SweepProposer()], verbose=False, preflight="stop").run()
+    assert not first.stopped and first.gate.verdict == "INSUFFICIENT_EVIDENCE"  # the estimate let it search
+    saved = GateLedger(tmp_path).base_results()
+    assert len(saved) == 1 and set(next(iter(saved.values()))["scores"]) == set(first.test_ids)
+
+    opt = Optimizer(p, [SweepProposer()], verbose=False, preflight="stop")
+    report = opt.run()
+    today = __import__("time").strftime("%Y-%m-%d")
+    assert report.stopped.startswith("stopped before searching: the gate can't accept any change")
+    assert f"based on the earlier gate run on {today}: the base config fails 1 of " in report.stopped
+    assert "--anyway" in report.stopped and report.power.possible is False
+    assert opt.evaluations == 0 and report.history == [] and report.gate is None  # not even the base ran
+    from fiden.ship import render_report
+
+    assert "Stopped without a verdict" in render_report(report)
+
+    anyway = Optimizer(p, [SweepProposer()], verbose=False, preflight="warn").run()
+    assert not anyway.stopped and any("WARNING: the gate can't accept" in m for m in anyway.messages)
+
+
+def test_earlier_gate_results_apply_only_to_the_same_base_config_and_test_set(tmp_path):
+    p = _known_project(tmp_path)
+    Optimizer(p, [SweepProposer()], verbose=False).run()  # gates, saving the base config's test results
+    other_base = _known_project(tmp_path, base={"mode": "other"})
+    report = Optimizer(other_base, [SweepProposer()], verbose=False, preflight="stop").run()
+    assert not report.stopped  # those results were the old base config's: estimated instead
+
+    roomy = _known_project(tmp_path / "roomy", failing_test=12)
+    Optimizer(roomy, [SweepProposer()], verbose=False).run()
+    again = Optimizer(roomy, [SweepProposer()], verbose=False, preflight="stop").run()
+    assert not again.stopped and again.gate.verdict == "ACCEPTED"
+    assert any(m.startswith("power, from the gate run on ") for m in again.messages)
+
+
+KNOWN_PY = """
+import fiden as fd
+
+FAIL = set()
+
+def build(cfg):
+    return lambda i: -1 if (f"c{i}" in FAIL and cfg["mode"] != "fix") else i
+
+def exact(case, out, trace):
+    return out == case.expected
+
+def project():
+    cases = [fd.Case(f"c{i}", {"i": i}, expected=i) for i in range(60)]
+    p = fd.Project("known", build, {"mode": "base"}, cases, exact,
+                   fd.SearchSpace([fd.Param("mode", ["base", "fix"])]), code_version="t")
+    train, val, test = p.splits()
+    FAIL.update(c.id for c in train + val)
+    FAIL.add(test[0].id)
+    return p
+"""
+
+
+def test_cli_optimize_stops_on_an_earlier_gate_of_the_same_test_set(tmp_path, monkeypatch, capsys):
+    from fiden import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "known_proj.py").write_text(KNOWN_PY)
+    (tmp_path / "cand.json").write_text('{"mode": "fix"}')
+    assert cli.main(["gate", "known_proj.py:project", "--candidate", "cand.json", "--quiet"]) == 3
+    capsys.readouterr()
+    assert (tmp_path / ".fiden" / "gate_base.json").exists()
+
+    assert cli.main(["optimize", "known_proj.py:project", "--quiet", "--out", "o"]) == 4
+    out = capsys.readouterr().out
+    assert (
+        "stopped before searching: the gate can't accept any change (based on the earlier gate run on" in out
+    )
+    assert "test groups" in out and "(CLI: --anyway)" in out
+    assert "Stopped without a verdict" in (tmp_path / "o" / "report.md").read_text()
+    assert cli.main(["optimize", "known_proj.py:project", "--quiet", "--out", "o", "--anyway"]) == 0

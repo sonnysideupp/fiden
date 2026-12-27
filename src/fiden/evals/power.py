@@ -81,6 +81,8 @@ class Power:
     headroom: int | None = None  # test groups the base config does not fully pass (once it has run)
     best_ci_low: float | None = None  # the gate's CI lower bound for a perfect candidate
     min_delta: float = 0.0
+    known_from: str | None = None  # the date of the earlier gate whose base results this reads, if any
+    known_note: str | None = None  # a caveat about those results (the agent's code changed since)
 
     @property
     def possible(self) -> bool | None:

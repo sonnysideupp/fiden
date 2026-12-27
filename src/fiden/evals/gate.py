@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -129,19 +130,58 @@ class GatePolicy:
     max_test_uses: int | None = 10  # distinct candidates one test set may judge before it must be refreshed
 
 
+def config_hash(config: dict) -> str:
+    return hashlib.sha256(json.dumps(config, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
 class GateLedger:
-    """Which candidate configs each test set (by fingerprint) has judged, kept in the project work dir."""
+    """Which candidate configs each test set (by fingerprint) has judged, kept in the project work dir;
+    and the base config's own test results from the latest gate on that test set (`gate_base.json`),
+    which `fiden optimize` reads to know, before searching, whether any change could pass."""
 
     def __init__(self, workdir: str | Path):
         self.path = Path(workdir) / "test_ledger.json"
+        self.base_path = Path(workdir) / "gate_base.json"
 
     def _load(self) -> dict[str, list[str]]:
         return json.loads(self.path.read_text()) if self.path.exists() else {}
 
+    def save_base(
+        self,
+        test_fingerprint: str,
+        base_config: dict,
+        scores: dict[str, float],
+        code_version: str | None = None,
+    ) -> None:
+        """Keep the base config's per-case test scores (mean over trials) from a gate, keyed on the
+        test set's fingerprint and the base config: a different base config makes them stale. Only
+        the base config's outcomes are kept, never a candidate's."""
+        data = self.base_results()
+        data[f"{test_fingerprint}:{config_hash(base_config)}"] = {
+            "at": time.time(),
+            "scores": dict(sorted(scores.items())),
+            "code_version": code_version,
+        }
+        self.base_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.base_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1))
+        tmp.replace(self.base_path)
+
+    def base_results(self, test_fingerprint: str | None = None, base_config: dict | None = None) -> dict:
+        """Everything saved, or (with both arguments) the record for this test set and base config,
+        {} when there is none: {"at": unix time, "scores": {case id: score}, "code_version": ...}."""
+        try:
+            data = json.loads(self.base_path.read_text()) if self.base_path.exists() else {}
+        except (json.JSONDecodeError, OSError):
+            data = {}
+        if test_fingerprint is None or base_config is None:
+            return data
+        return data.get(f"{test_fingerprint}:{config_hash(base_config)}") or {}
+
     def record(self, test_fingerprint: str, config: dict) -> int:
         """Record that `config` was judged on this test set; returns how many distinct configs have been."""
         data = self._load()
-        key = hashlib.sha256(json.dumps(config, sort_keys=True, default=str).encode()).hexdigest()[:16]
+        key = config_hash(config)
         seen = data.setdefault(test_fingerprint, [])
         if key not in seen:
             seen.append(key)

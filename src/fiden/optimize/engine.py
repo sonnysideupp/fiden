@@ -29,7 +29,7 @@ from pathlib import Path
 
 from fiden.evals.cases import Case, Splits
 from fiden.evals.gate import GateLedger, GatePolicy, GateResult, fingerprint, gate, project_fingerprint
-from fiden.evals.power import Power, estimate
+from fiden.evals.power import Power, best_case, estimate
 from fiden.evals.runner import Progress, RunResult, evaluate
 from fiden.evals.stats import paired_compare, sequential_decision
 from fiden.limits import UsageWait
@@ -460,6 +460,19 @@ class Optimizer:
         for line in splits.summary():
             state.log(line)
         state.log(f"test fingerprint {fp}")
+        power = self._known_power(fp, test) if self.preflight != "off" else None
+        if power is not None and power.possible is False:
+            why = f"the gate can't accept any change ({self._known_why(power)})"
+            if self.preflight == "stop":
+                return self._stopped(
+                    state, splits, fp, started,
+                    f"stopped before searching: {why}. Proceed anyway with preflight='warn' (CLI: --anyway)",
+                    power,
+                )  # fmt: skip
+            state.log(f"WARNING: {why}; searching anyway")
+        elif power is not None:
+            note = f" ({power.known_note})" if power.known_note else ""
+            state.log(f"power, from the gate run on {power.known_from}: {power.summary()}{note}")
         state.best = Evaluated(
             base,
             self.run_suite(p.primary, base.config, train),
@@ -474,8 +487,7 @@ class Optimizer:
                 "finished runs are cached"
             )  # fmt: skip
         state.log(f"base config: train {_pct(state.best.result)}, val {_pct(state.best.val)}")
-        power = None
-        if self.preflight != "off":
+        if self.preflight != "off" and power is None:  # no earlier gate to go by: estimate from train + val
             seen = {**state.best.result.scores(), **state.best.val.scores()}
             power = estimate(
                 len({c.group for c in test}), seen, {**tgroups, **vgroups}, self.policy
@@ -567,7 +579,10 @@ class Optimizer:
                 gb, gc = self.run_suite(g, p.base_config), self.run_suite(g, best_cfg)
                 guards[g.name] = (gb, gc, g.cases)
                 guard_runs[g.name] = (gb, gc)
-            uses = GateLedger(p.workdir).record(fp, best_cfg)
+            ledger = GateLedger(p.workdir)
+            if {c.id for c in test} <= set(base_test.scores()):  # complete: what the next preflight reads
+                ledger.save_base(fp, p.base_config, base_test.scores(), p.code_version)
+            uses = ledger.record(fp, best_cfg)
             gate_result = gate(
                 base_test, best_test, test, self.policy, guards, fp, p.scorer, uses,
                 actual_fingerprint=project_fingerprint(p, test),  # re-taken: did anything change since?
@@ -596,6 +611,38 @@ class Optimizer:
             self._cost(state, train, val, test, gated=gate_result is not None),
             power,
         )
+
+    def _known_power(self, fp: str, test: list[Case]) -> Power | None:
+        """What the gate could certify, from the base config's own test results in an earlier gate on
+        this same test set (same fingerprint) with this same base config, if one saved them. Only
+        the base config's outcomes are read; the gate runs them again anyway."""
+        known = GateLedger(self.project.workdir).base_results(fp, self.project.base_config)
+        scores = known.get("scores") or {}
+        if not test or not {c.id for c in test} <= set(scores):
+            return None
+        scores = {c.id: float(scores[c.id]) for c in test}
+        power = best_case(
+            scores, {c.id: c.group for c in test}, self.policy, top=max([1.0, *scores.values()])
+        )
+        power.known_from = time.strftime("%Y-%m-%d", time.localtime(known.get("at") or 0))
+        then = known.get("code_version")
+        if then and self.project.code_version and then != self.project.code_version:
+            power.known_note = f"the agent's code has changed since ({then} -> {self.project.code_version})"
+        return power
+
+    @staticmethod
+    def _known_why(power: Power) -> str:
+        if power.needed is None:
+            return power.summary()
+        why = (
+            f"based on the earlier gate run on {power.known_from}: the base config fails {power.headroom} of "
+            f"{power.groups} test groups, "
+        )
+        if power.headroom is not None and power.headroom < power.needed:
+            why += f"and the gate needs at least {power.needed} to improve"
+        else:  # partial credit: enough groups fall short, but not by enough
+            why += f"and even a perfect change would get a CI low of only {power.best_ci_low:+.3f}"
+        return why + (f"; {power.known_note}" if power.known_note else "")
 
     def _stopped(self, state: OptState, splits: Splits, fp: str, started: float, why: str, power=None):
         state.log(why)

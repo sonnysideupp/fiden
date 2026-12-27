@@ -119,7 +119,8 @@ def render_report(r: OptimizationReport) -> str:
     if r.stopped:
         out += [f"⚠️ **Stopped without a verdict**: {r.stopped}", ""]
     if r.power is not None and r.power.unlikely:
-        out += [f"⚠️ **Low power**: {r.power.summary()}. {r.power.advice()}.", ""]
+        advice = r.power.advice()
+        out += [f"⚠️ **Low power**: {r.power.summary()}. {advice[:1].upper() + advice[1:]}.", ""]
     if r.stopped:
         pass
     elif not r.improved or r.gate is None:
@@ -204,13 +205,14 @@ def render_report(r: OptimizationReport) -> str:
             ]
         for name, (gb, gc) in r.guards.items():
             out += ["", f"### Guard: {name}", "", f"- before: {_rate(gb)}", f"- after: {_rate(gc)}"]
-    out += [
-        "",
-        "## Search",
-        "",
-        "| # | origin | change | train | val | status |",
-        "|---|---|---|---|---|---|",
-    ]
+    if r.history:
+        out += [
+            "",
+            "## Search",
+            "",
+            "| # | origin | change | train | val | status |",
+            "|---|---|---|---|---|---|",
+        ]
     for i, e in enumerate(r.history):
         change = ", ".join(f"{k}" for k in diff(r.base_config, e.config)) or "(base)"
         status = "pruned" if e.pruned else ("**best**" if e.config == r.best_config else "")

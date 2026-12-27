@@ -351,6 +351,20 @@ spent:
   and the chance that this reaches the gate's bar (about 4 improved groups at the default policy).
   When that chance is under 5% it stops and says what to change (more test cases, other
   fractions); `--anyway` searches regardless.
+- **From an earlier gate on the same tests.** Every gate saves the base config's per-case test
+  scores in `.fiden/gate_base.json`, keyed on the project fingerprint (test cases, scorer, guards)
+  and a hash of the base config. When both match, `fiden optimize` uses those outcomes instead of
+  the estimate and computes what a perfect candidate would get. If that can't clear the margin, it
+  stops before even the base config runs, with exit code 4: "the gate can't accept any change (based
+  on the earlier gate run on 2026-12-20: the base config fails 2 of 13 test groups, and the gate
+  needs at least 4 to improve)". `--anyway` searches regardless. A changed base config or test set
+  makes the saved scores stale, so they are ignored. A change to the agent's code is not part of
+  the key, but the message says so when the code differs.
+
+  This doesn't leak the test set into the search. What is read is the base config's outcomes, which
+  the gate runs again anyway, and nothing about any candidate. They decide one thing before the
+  search starts: whether to search at all. The proposers, the race and validation still never see
+  a test case or a test score, and the gate still judges the one config the search picks.
 - **At the gate**, once the base config has run on the test cases, it computes the interval a
   perfect candidate would get. If even that cannot clear the margin, the verdict is
   **INSUFFICIENT_EVIDENCE** (exit 3), not REJECTED: the split could not show anything, which says

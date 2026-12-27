@@ -186,10 +186,18 @@ class Splits:
         line = "; ".join(out) + f" of {total}: "
         if total >= 3 * min_groups:
             share = max(min_groups / total, 0.2)
+            suggested = (1 - 2 * share, share, share)
+            same = want is not None and all(
+                abs(a - b) < 0.005 for a, b in zip(want.values(), suggested, strict=True)
+            )
             line += (
                 f"a {'test' if n['test'] < min_groups else 'small'} split can't tell a real gain from chance. "
-                f"Try fractions ({1 - 2 * share:.2f}, {share:.2f}, {share:.2f}) or another split_salt, "
-                "chosen now from sizes alone, before any run"
+                + (
+                    "Try another split_salt (these fractions are right; the hash fell unevenly)"
+                    if same
+                    else f"Try fractions ({suggested[0]:.2f}, {share:.2f}, {share:.2f}) or another split_salt"
+                )
+                + ", chosen now from sizes alone, before any run"
             )
         else:
             line += f"too few groups for {min_groups}+ per held-out split; add cases"

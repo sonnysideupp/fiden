@@ -351,6 +351,9 @@ def cmd_gate(a) -> int:
     base_run = opt.run_suite(project.primary, project.base_config, test)
     power = best_case(base_run.scores(), {c.id: c.group for c in test}, policy)
     complete = {c.id for c in test} <= set(base_run.scores())
+    if complete:  # the base config's own test results: what `fiden optimize` checks before searching
+        GateLedger(project.workdir).save_base(actual, project.base_config, base_run.scores(),
+                                              project.code_version)  # fmt: skip
     if power.possible is False and complete and not a.run_anyway:
         n = len(test) * project.trials + sum(
             len(g.cases) * (g.trials or project.trials) for g in project.guards
