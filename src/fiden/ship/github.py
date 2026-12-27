@@ -14,11 +14,13 @@ import urllib.request
 from typing import Any
 
 MARKER = "<!-- fiden-gate -->"
-_ICON = {"ACCEPTED": "✅", "REJECTED": "❌", "INCONCLUSIVE": "⚠️"}
+_ICON = {"ACCEPTED": "✅", "REJECTED": "❌", "INCONCLUSIVE": "⚠️", "INSUFFICIENT_EVIDENCE": "⚠️"}
 _WHY = {
     "ACCEPTED": "better on held-out test cases, with no guard regressions.",
     "REJECTED": "not shown to be better on held-out test cases, or a check failed. Don't merge on this evidence.",
     "INCONCLUSIVE": "some test cases could not be scored (model budget, outage). Re-run the gate.",
+    "INSUFFICIENT_EVIDENCE": "the test split could not have shown any change to be better (too few test "
+    "cases the base config fails). Add test cases; this is not evidence against the change.",
 }
 
 
@@ -45,6 +47,14 @@ def gate_comment(project: str, base: dict, candidate: dict, result, details_url:
         lines.append(
             f"| guard: {_val(name, 40)} | {g.baseline:.1%} | {g.candidate:.1%} | {g.delta:+.1%} ({g.ci_low:+.1%} to {g.ci_high:+.1%}) | {g.wins} / {g.losses} of {g.n} |"
         )
+    from fiden.evals.costs import LABELS
+
+    for metric, r in (getattr(result, "costs", None) or {}).items():
+        lines.append(f"| {LABELS[metric]} per run | {r.baseline:,.2f} | {r.candidate:,.2f} | "
+                     f"{r.delta:+,.2f} ({r.ci_low:+,.2f} to {r.ci_high:+,.2f}) | |")  # fmt: skip
+    if getattr(result, "power", None) is not None and result.power.possible is False:
+        lines += ["", f"⚠️ {result.power.summary()}"]
+    moved = [c for c in getattr(result, "cases", None) or [] if c.get("change")]
     changed = {
         k: (base.get(k), candidate.get(k))
         for k in sorted(set(base) | set(candidate))
@@ -56,6 +66,9 @@ def gate_comment(project: str, base: dict, candidate: dict, result, details_url:
         lines += [f"| `{k}` | {_val(a)} | {_val(b)} |" for k, (a, b) in changed.items()]
     else:
         lines.append("No setting differs from the base config.")
+    if moved:
+        lines += ["", "</details>", "", f"<details><summary>Cases that changed ({len(moved)})</summary>", ""]
+        lines += [f"- `{_val(c['case'], 60)}`: {c['base']:.2f} → {c['candidate']:.2f}" for c in moved[:20]]
     lines += ["", "</details>", "", "<details><summary>Checks</summary>", ""]
     lines += [f"- {'✅' if c.passed else '❌'} **{c.name}**: {_val(c.detail, 300)}" for c in result.checks]
     lines += ["", "</details>"]

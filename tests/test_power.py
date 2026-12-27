@@ -1,0 +1,231 @@
+"""Power before spending: a gate that could not accept anything is reported up front, and its
+verdict is INSUFFICIENT_EVIDENCE rather than REJECTED."""
+
+import io
+import json
+
+import fiden as fd
+from fiden.errors import Unavailable
+from fiden.evals import exact_match
+from fiden.evals.cases import split
+from fiden.evals.gate import GatePolicy, gate
+from fiden.evals.power import best_case, estimate, needed_groups
+from fiden.evals.runner import Progress, RunResult, evaluate
+from fiden.evals.sanity import scorer_warnings
+from fiden.evals.stats import paired_compare
+from fiden.optimize import Optimizer, Param, SearchSpace, SweepProposer
+from fiden.tracing.span import Trace
+
+
+def _run(scores: dict[str, float], config=None) -> RunResult:
+    traces = [
+        Trace(f"t-{cid}-{id(scores)}", "run", case_id=cid, outcome={"score": v, "passed": v >= 1.0})
+        for cid, v in scores.items()
+    ]
+    return RunResult(config or {}, traces)
+
+
+def _cases(n: int):
+    return [fd.Case(f"c{i}", {"i": i}) for i in range(n)]
+
+
+def test_the_number_of_groups_that_must_improve():
+    p = GatePolicy()
+    assert needed_groups(10, p) == 4  # 0.7**10 = 2.8% of resamples have no improved group: not enough
+    assert needed_groups(4, p) == 3
+    assert needed_groups(0, p) is None
+    for margin in (0.0, 0.3, 0.5):  # the closed form agrees with the gate's own bootstrap
+        policy, n = GatePolicy(min_delta=margin), 12
+        k = needed_groups(n, policy)
+        for better, clears in ((k, True), (k - 2, False)):
+            base = {f"c{i}": 0.0 if i < better else 1.0 for i in range(n)}
+            cmp = paired_compare(base, dict.fromkeys(base, 1.0))
+            assert (cmp.ci_low > margin) is clears
+    assert needed_groups(3, GatePolicy(min_delta=1.0)) is None  # a margin no gain can clear
+
+
+def test_eight_of_ten_passing_cannot_certify_even_a_perfect_fix():
+    cases = _cases(10)
+    base = {c.id: (0.0 if i < 2 else 1.0) for i, c in enumerate(cases)}
+    power = best_case(base, {}, GatePolicy())
+    assert power.possible is False and power.headroom == 2 and power.needed == 4
+    assert "even a perfect change could not be accepted" in power.summary()
+
+    perfect = dict.fromkeys(base, 1.0)
+    result = gate(_run(base), _run(perfect), cases)
+    assert not result.accepted and result.verdict == "INSUFFICIENT_EVIDENCE"
+    assert result.insufficient and result.to_dict()["power"]["possible"] is False
+    improvement = next(c for c in result.checks if c.name == "test improvement")
+    assert "even a perfect change" in improvement.detail
+
+
+def test_a_split_with_room_still_rejects_what_does_not_help():
+    cases = _cases(10)
+    base = {c.id: (0.0 if i < 6 else 1.0) for i, c in enumerate(cases)}
+    result = gate(_run(base), _run(base), cases)
+    assert result.power.possible is True and result.verdict == "REJECTED"
+    better = dict.fromkeys(base, 1.0)
+    assert gate(_run(base), _run(better), cases).verdict == "ACCEPTED"
+
+
+def test_a_failing_guard_or_tampering_is_a_rejection_not_missing_evidence():
+    cases = _cases(10)
+    base = {c.id: (0.0 if i < 2 else 1.0) for i, c in enumerate(cases)}
+    cand = dict.fromkeys(base, 1.0)
+    tampered = gate(_run(base), _run(cand), cases, expected_fingerprint="a", actual_fingerprint="b")
+    assert tampered.verdict == "REJECTED"
+    g_cases = _cases(5)
+    g_base = {c.id: 1.0 for c in g_cases}
+    g_cand = {c.id: 0.0 for c in g_cases}
+    guards = {"safety": (_run(g_base), _run(g_cand), g_cases)}
+    assert gate(_run(base), _run(cand), cases, guards=guards).verdict == "REJECTED"
+
+
+def test_gate_json_lists_each_case_with_its_traces_changed_first():
+    cases = _cases(10)
+    base = {c.id: (0.0 if i < 6 else 1.0) for i, c in enumerate(cases)}
+    cand = {**base, "c0": 1.0, "c9": 0.0}
+    rows = gate(_run(base), _run(cand), cases).to_dict()["cases"]
+    assert [r["case"] for r in rows[:2]] == ["c0", "c9"]
+    assert rows[0]["change"] == 1.0 and rows[1]["change"] == -1.0 and rows[0]["base_traces"]
+    assert all(r["change"] == 0 for r in rows[2:])
+
+
+def test_estimate_from_train_and_val_reads_no_test_outcome():
+    seen = {f"t{i}": (0.0 if i < 3 else 1.0) for i in range(30)}  # base fails 10% of groups
+    power = estimate(10, seen, {}, GatePolicy())
+    assert power.unlikely and power.chance < 0.05 and power.possible is None
+    assert "1.0 test groups are expected to fail" in power.summary()
+    assert "test groups would be needed" in power.advice(50)
+    seen = {f"t{i}": (0.0 if i < 15 else 1.0) for i in range(30)}
+    assert not estimate(10, seen, {}, GatePolicy()).unlikely
+
+
+def _project(tmp_path, fail_every=10, n=60, build=None):
+    cases = [fd.Case(f"c{i}", {"i": i, "q": f"case {i} " + "w" * i}, expected=i) for i in range(n)]
+
+    def default_build(cfg):
+        return lambda i, q: i if (i % fail_every or cfg["mode"] == "fix") else -1
+
+    return fd.Project(
+        "power",
+        build or default_build,
+        {"mode": "base"},
+        cases,
+        exact_match,
+        SearchSpace([Param("mode", ["base", "fix"])]),
+        code_version="t",
+        workdir=str(tmp_path),
+    )
+
+
+def test_optimize_stops_before_searching_when_the_gate_cannot_accept(tmp_path):
+    p = _project(tmp_path, fail_every=10)  # 10% of cases fail: a 12-group test split has ~1
+    opt = Optimizer(p, [SweepProposer()], verbose=False, preflight="stop")
+    report = opt.run()
+    assert report.stopped and "most likely can't accept" in report.stopped
+    assert report.gate is None and len(report.history) == 1  # only the base config ran
+    assert opt.evaluations == len(p.splits().train) + len(p.splits().val)
+    assert report.power.unlikely
+
+    warned = Optimizer(p, [SweepProposer()], verbose=False, preflight="warn").run()
+    assert not warned.stopped and any("WARNING: the gate" in m for m in warned.messages)
+
+
+def test_optimize_with_no_possible_runs_stops_instead_of_reporting_zero(tmp_path):
+    def build(cfg):
+        def run(i, q):
+            raise Unavailable("Claude plan usage limit reached (resets 8:50am)")
+
+        return run
+
+    report = Optimizer(_project(tmp_path, build=build), [SweepProposer()], verbose=False).run()
+    assert report.stopped and "resets 8:50am" in report.stopped
+    assert not any("0.0%" in m for m in report.messages)
+    from fiden.ship import render_report
+
+    assert "Stopped without a verdict" in render_report(report)
+
+
+def test_lopsided_and_tiny_splits_are_flagged_with_a_suggestion():
+    cases = [fd.Case(f"c{i}", {"q": f"question number {i}"}) for i in range(40)]
+    s = split(cases, (0.6, 0.2, 0.2), salt="fiden", text=None)
+    warnings = s.warnings()
+    assert (
+        warnings
+        and "val has 5 case groups" in warnings[0]
+        and "Try fractions (0.50, 0.25, 0.25)" in warnings[0]
+    )
+    assert any(line.startswith("warning:") for line in s.summary())
+    few = split(cases[:20], (0.6, 0.2, 0.2), text=None).warnings()
+    assert few and "add cases" in few[0]
+    many = [fd.Case(f"c{i}", {"q": f"q {i}"}) for i in range(200)]
+    assert split(many, (0.6, 0.2, 0.2), text=None).warnings() == []
+    small_test = split(many, (0.94, 0.03, 0.03), text=None).warnings()
+    assert small_test and "Try fractions" in small_test[0]
+    assert len(split(cases, text=None).listing()) == 40
+
+
+def test_scorer_that_disagrees_with_itself_is_flagged():
+    t = [
+        Trace("a", "run", case_id="x", outcome={"score": 1.0, "passed": False}),
+        Trace("b", "run", case_id="y", outcome={"score": 0.0, "passed": True}),
+        Trace("c", "run", case_id="z", outcome={"score": 0.5, "passed": False}),
+    ]
+    w = scorer_warnings(t)
+    assert len(w) == 2 and "scored 1.0 but failed" in w[0] and "x" in w[0]
+
+
+def test_progress_lines_on_long_evaluations():
+    out = io.StringIO()
+    prog = Progress("train", 4, every=0.0, stream=out)
+    cases = [fd.Case(f"c{i}", {"i": i}, expected=0) for i in range(4)]
+    evaluate(lambda cfg: lambda i: i, {}, cases, exact_match, on_trace=prog.tick)
+    lines = out.getvalue().splitlines()
+    assert lines and lines[0].startswith("[fiden] train 1/4 runs, 0 failed")
+    prog.done()
+    assert "3 failed in" in out.getvalue().splitlines()[-1]
+
+
+PROJECT_PY = """
+import fiden as fd
+
+def build(cfg):
+    return lambda q, i: "ok" if (i % 10 or cfg["good"]) else "wrong"
+
+def exact(case, out, trace):
+    return out == "ok"
+
+def project():
+    cases = [fd.Case(f"c{i}", {"q": f"question {i} of {i * 7}", "i": i}) for i in range(10)]
+    space = fd.SearchSpace([fd.Param("good", [False, True])])
+    return fd.Project("p", build, {"good": False}, cases, exact, space, fractions=(0.0, 0.0, 1.0))
+"""
+
+
+def test_cli_gate_decides_before_running_what_it_can(tmp_path, monkeypatch, capsys):
+    from fiden import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "power_proj.py").write_text(PROJECT_PY)
+    (tmp_path / "cand.json").write_text('{"good": true}')
+    args = ["gate", "power_proj.py:project", "--candidate", "cand.json", "--out", "g", "--quiet"]
+
+    # a fingerprint that does not match: rejected before a single run
+    assert cli.main([*args, "--expect-fingerprint", "0" * 16]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL  tests untouched" in out and "no test case was run" in out
+    assert not (tmp_path / ".fiden" / "cache").exists()
+
+    # one failing case of ten: no candidate could be accepted, so it is not run
+    assert cli.main(args) == 3
+    out = capsys.readouterr().out
+    assert "INSUFFICIENT_EVIDENCE" in out and "The candidate was not run" in out
+    assert json.loads((tmp_path / "g" / "gate.json").read_text())["verdict"] == "INSUFFICIENT_EVIDENCE"
+    assert len(list((tmp_path / ".fiden" / "cache").glob("*.jsonl"))) == 1  # the base runs only
+
+    assert cli.main([*args, "--run-anyway"]) == 3
+    out = capsys.readouterr().out
+    assert "INSUFFICIENT_EVIDENCE" in out and "CASE  c0: 0.00 -> 1.00" in out
+    assert "COST  latency per run" in out

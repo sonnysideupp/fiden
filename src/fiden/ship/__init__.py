@@ -4,12 +4,15 @@ left to the user or their CI."""
 
 from __future__ import annotations
 
+import difflib
 import json
 import subprocess
 from collections import Counter
 from pathlib import Path
 
 from fiden.cluster import cluster_failures
+from fiden.evals.costs import describe
+from fiden.evals.sanity import is_binary, scorer_warnings
 from fiden.evals.stats import wilson
 from fiden.optimize.engine import Evaluated, OptimizationReport, not_run
 from fiden.optimize.space import diff
@@ -81,20 +84,53 @@ def _split_table(r: OptimizationReport) -> list[str]:
             run = r.baseline_test if e is base else r.best_test
         return f"{run.mean:.1%}" if run is not None else "–"
 
-    rows = ["Pass rate per case:", "", "| | train | val | test |", "|---|---|---|---|"]
+    runs = [x for x in (base.result, base.val, best.result, best.val, r.baseline_test, r.best_test) if x]
+    title = "Pass rate" if all(is_binary(x.traces) for x in runs) else "Mean score (partial credit)"
+    rows = [f"{title} per split:", "", "| | train | val | test |", "|---|---|---|---|"]
     for label, e in (("before", base), ("after", best)):
         rows.append(f"| {label} | {cell(e, 'train')} | {cell(e, 'val')} | {cell(e, 'test')} |")
     return [*rows, ""]
 
 
+def _text_diff(a, b, name: str) -> list[str]:
+    """A unified diff of a changed text parameter: prompts often share a long prefix, so a table cell
+    showing the first 70 characters of each looks unchanged."""
+    if not (isinstance(a, str) and isinstance(b, str)) or ("\n" not in a + b and len(a) + len(b) < 140):
+        return []
+    lines = list(
+        difflib.unified_diff(
+            a.splitlines(), b.splitlines(), f"{name} (before)", f"{name} (after)", lineterm=""
+        )
+    )
+    return [
+        "",
+        f"<details><summary><code>{name}</code> diff</summary>",
+        "",
+        "```diff",
+        *lines,
+        "```",
+        "",
+        "</details>",
+    ]
+
+
 def render_report(r: OptimizationReport) -> str:
     out = [f"# fiden: {r.project}", ""]
-    if not r.improved or r.gate is None:
+    if r.stopped:
+        out += [f"⚠️ **Stopped without a verdict**: {r.stopped}", ""]
+    if r.power is not None and r.power.unlikely:
+        out += [f"⚠️ **Low power**: {r.power.summary()}. {r.power.advice()}.", ""]
+    if r.stopped:
+        pass
+    elif not r.improved or r.gate is None:
         out += ["No candidate beat the current config on the validation cases, so nothing is proposed.", ""]
     else:
-        verdict = {"ACCEPTED": "✅ **Accepted**", "REJECTED": "❌ **Rejected**"}.get(
-            r.gate.verdict, "⚠️ **Inconclusive** (no verdict: some test cases were not scored)"
-        )
+        verdict = {
+            "ACCEPTED": "✅ **Accepted**",
+            "REJECTED": "❌ **Rejected**",
+            "INSUFFICIENT_EVIDENCE": "⚠️ **Insufficient evidence** (no change could have been accepted on "
+            "this test split; not a rejection of this one)",
+        }.get(r.gate.verdict, "⚠️ **Inconclusive** (no verdict: some test cases were not scored)")
         g = r.gate.primary
         missing, total, reason = not_run(r.baseline_test, r.best_test)
         if g.n == 0:
@@ -103,8 +139,9 @@ def render_report(r: OptimizationReport) -> str:
                 "",
             ]
             return "\n".join(out)
+        measure = "pass rate" if is_binary(r.baseline_test.traces + r.best_test.traces) else "mean score"
         out += [
-            f"{verdict}: test score {g.baseline:.1%} → {g.candidate:.1%} averaged over {g.n} case groups "
+            f"{verdict}: test {measure} {g.baseline:.1%} → {g.candidate:.1%} averaged over {g.n} case groups "
             f"(Δ {g.delta:+.1%}, 95% CI [{g.ci_low:+.1%}, {g.ci_high:+.1%}], {g.wins} better / {g.losses} worse, "
             f"sign-test p = {g.p_value:.2g}).",
             "",
@@ -117,8 +154,11 @@ def render_report(r: OptimizationReport) -> str:
             "| parameter | before | after |",
             "|---|---|---|",
         ]
+        diffs = []
         for k, (a, b) in diff(r.base_config, r.best_config).items():
             out.append(f"| `{k}` | {_fmt(a)} | {_fmt(b)} |")
+            diffs += _text_diff(a, b, k)
+        out += diffs
         steps = lineage(r)
         if steps:
             out += ["", "How it was found:", ""]
@@ -133,11 +173,22 @@ def render_report(r: OptimizationReport) -> str:
             f"- before: {_rate(r.baseline_test)}",
             f"- after: {_rate(r.best_test)}",
         ]
-        bc, cc = r.baseline_test.cost, r.best_test.cost
-        out.append(
-            f"- cost per run: {bc['mean_latency_s']:.2f}s → {cc['mean_latency_s']:.2f}s, "
-            f"LLM calls {bc['llm_calls_per_run']:.2f} → {cc['llm_calls_per_run']:.2f}"
-        )
+        if r.gate.costs:
+            out += [f"- {describe(m, c)}" for m, c in r.gate.costs.items()]
+        else:
+            bc, cc = r.baseline_test.cost, r.best_test.cost
+            out.append(
+                f"- cost per run: {bc['mean_latency_s']:.2f}s → {cc['mean_latency_s']:.2f}s, "
+                f"LLM calls {bc['llm_calls_per_run']:.2f} → {cc['llm_calls_per_run']:.2f}"
+            )
+        moved = [c for c in r.gate.cases if c["change"]]
+        if moved:
+            out += ["", "| case | before | after |", "|---|---|---|"]
+            out += [f"| {c['case']} | {c['base']:.2f} | {c['candidate']:.2f} |" for c in moved[:15]]
+            if len(moved) > 15:
+                out.append(f"| … {len(moved) - 15} more in run.json | | |")
+        warn = scorer_warnings(r.baseline_test.traces + r.best_test.traces)
+        out += [f"- ⚠️ {w}" for w in warn]
         tags = _tag_rows(r.baseline_test, r.best_test)
         if tags:
             out += ["", "| tag | cases | before | after |", "|---|---|---|---|", *tags]
@@ -212,6 +263,8 @@ def write_outputs(r: OptimizationReport, outdir: str | Path) -> dict[str, Path]:
                 "test_ids": r.test_ids,
                 "splits": r.split_summary,
                 "fingerprint": r.fingerprint,
+                "power": r.power.to_dict() if r.power is not None else None,
+                "stopped": r.stopped,
                 "history": [
                     {
                         "origin": e.candidate.origin,

@@ -6,6 +6,8 @@ never edits source files, cases or scorers."""
 
 from __future__ import annotations
 
+import sys
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -75,6 +77,47 @@ class RunResult:
             "mean_latency_s": sum(lat) / len(lat) if lat else 0.0,
             "llm_calls_per_run": llm_calls / len(self.traces) if self.traces else 0.0,
         }
+
+
+class Progress:
+    """One line on stderr while a long evaluation runs: `[fiden] train 14/24 runs, 2 failed, ~3 min
+    left`. Printed at most every `every` seconds (and when done), so a 40-minute evaluation shows it
+    is moving and a quick one stays quiet."""
+
+    def __init__(self, label: str, total: int, every: float = 15.0, stream=None):
+        self.label, self.total, self.every = label, total, every
+        self.stream = stream if stream is not None else sys.stderr
+        self.n = self.failed = self.unscored = 0
+        self.started = self._last = time.monotonic()
+        self._lock = threading.Lock()
+
+    def tick(self, t: Trace) -> None:
+        with self._lock:
+            self.n += 1
+            if t.outcome.get("unavailable") or t.outcome.get("scorer_error"):
+                self.unscored += 1
+            elif t.error or t.passed is False:
+                self.failed += 1
+            now = time.monotonic()
+            if now - self._last >= self.every and self.n < self.total:
+                self._last = now
+                self._print(now)
+
+    def done(self) -> None:
+        with self._lock:
+            if time.monotonic() - self.started >= self.every:  # only after an evaluation long enough to show
+                self._print(time.monotonic(), final=True)
+
+    def _print(self, now: float, final: bool = False) -> None:
+        line = f"[fiden] {self.label} {self.n}/{self.total} runs, {self.failed} failed"
+        if self.unscored:
+            line += f", {self.unscored} unscored"
+        if not final and self.n:
+            left = (now - self.started) / self.n * (self.total - self.n)
+            line += f", ~{left / 60:.0f} min left" if left >= 90 else f", ~{left:.0f} s left"
+        elif final:
+            line += f" in {(now - self.started) / 60:.1f} min"
+        print(line, file=self.stream, flush=True)
 
 
 def _not_run(case: Case, detail: str) -> dict:

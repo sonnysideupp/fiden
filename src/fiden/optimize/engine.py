@@ -29,7 +29,8 @@ from pathlib import Path
 
 from fiden.evals.cases import Case, Splits
 from fiden.evals.gate import GateLedger, GatePolicy, GateResult, fingerprint, gate, project_fingerprint
-from fiden.evals.runner import RunResult, evaluate
+from fiden.evals.power import Power, estimate
+from fiden.evals.runner import Progress, RunResult, evaluate
 from fiden.evals.stats import paired_compare, sequential_decision
 from fiden.optimize.proposers import Candidate, Proposer
 from fiden.optimize.space import SearchSpace, config_key
@@ -120,6 +121,8 @@ class OptimizationReport:
     elapsed_s: float
     split_summary: list[str] = field(default_factory=list)
     cost: dict = field(default_factory=dict)  # runs and judge calls made vs. an exhaustive search
+    power: Power | None = None  # before the search: could the gate accept anything on this test split?
+    stopped: str | None = None  # why the search stopped without a verdict (no runs possible, no power)
 
     @property
     def improved(self) -> bool:
@@ -142,6 +145,8 @@ class Optimizer:
         audit_share: float = 0.1,
         simplify: bool = True,
         max_runs: int | None = None,  # agent runs for the whole optimization, the gate's runs reserved
+        preflight: str = "warn",  # "stop": don't search when the gate most likely can't accept anything
+        progress: bool | None = None,  # a progress line per suite evaluation on stderr (default: verbose)
     ):
         self.project = project
         self.proposers = proposers
@@ -161,6 +166,10 @@ class Optimizer:
         self.observed: dict[str, dict[str, float]] = {}  # case id -> config key -> score
         self.max_runs = max_runs
         self.simplify = simplify  # drop changed params that don't earn their place (see module doc)
+        if preflight not in ("warn", "stop", "off"):
+            raise ValueError(f"preflight must be 'warn', 'stop' or 'off', not {preflight!r}")
+        self.preflight = preflight
+        self.progress = verbose if progress is None else progress
 
     # -- evaluation -------------------------------------------------------------------------------
     def run_suite(self, suite: Suite, config: dict, cases: list[Case] | None = None) -> RunResult:
@@ -226,6 +235,8 @@ class Optimizer:
         return h[0] / 256 < self.audit_share
 
     def _evaluate(self, suite: Suite, config: dict, cases: list[Case], name: str) -> RunResult:
+        trials = suite.trials or self.project.trials
+        progress = Progress(name, len(cases) * trials) if self.progress and cases else None
         part = evaluate(
             suite.build or self.project.build,
             config,
@@ -235,13 +246,26 @@ class Optimizer:
             workers=self.project.workers,
             cassettes=suite.cassettes,
             name=f"{self.project.name}:{name}",
-            on_trace=self.on_trace,
+            on_trace=self._on_trace(progress),
             replay=suite.replay,
         )
+        if progress is not None:
+            progress.done()
         self.evaluations += len(part.traces)
         self.judged += sum(t.meta.get("verdict") == "judged" for t in part.traces)
         self.verdict_hits += sum(t.meta.get("verdict") == "cached" for t in part.traces)
         return part
+
+    def _on_trace(self, progress: Progress | None):
+        if progress is None:
+            return self.on_trace
+
+        def both(t: Trace) -> None:
+            progress.tick(t)
+            if self.on_trace is not None:
+                self.on_trace(t)
+
+        return both
 
     @staticmethod
     def _group_diffs(
@@ -435,7 +459,32 @@ class Optimizer:
             val=self.run_suite(p.primary, base.config, val),
         )
         state.history.append(state.best)
-        state.log(f"base config: train {state.best.result.mean:.1%}, val {state.best.val.mean:.1%}")
+        base_runs = state.best.result.traces + state.best.val.traces
+        if base_runs and not [t for t in base_runs if not t.outcome.get("unavailable")]:
+            reason = str(base_runs[-1].outcome.get("detail", "")).removeprefix("not run: ")
+            return self._stopped(
+                state, splits, fp, started, f"no base run could be made: {reason}. Re-run to resume; "
+                "finished runs are cached"
+            )  # fmt: skip
+        state.log(f"base config: train {_pct(state.best.result)}, val {_pct(state.best.val)}")
+        power = None
+        if self.preflight != "off":
+            seen = {**state.best.result.scores(), **state.best.val.scores()}
+            power = estimate(
+                len({c.group for c in test}), seen, {**tgroups, **vgroups}, self.policy
+            )  # fmt: skip
+            if power.unlikely:
+                state.log(f"WARNING: the gate most likely can't accept any change: {power.summary()}")
+                state.log(f"WARNING: {power.advice(len({c.group for c in train + val + test}))}")
+                if self.preflight == "stop":
+                    return self._stopped(
+                        state, splits, fp, started,
+                        "stopped before searching: the gate most likely can't accept any change "
+                        f"({power.summary()}). Proceed anyway with preflight='warn' (CLI: --anyway)",
+                        power,
+                    )  # fmt: skip
+            else:
+                state.log(f"power: {power.summary()}")
 
         for rnd in range(1, self.rounds + 1):
             # Interleave proposers before capping, so a prolific one (a sweep) can't starve the others.
@@ -538,7 +587,25 @@ class Optimizer:
             time.time() - started,
             splits.summary(),
             self._cost(state, train, val, test, gated=gate_result is not None),
+            power,
         )
+
+    def _stopped(self, state: OptState, splits: Splits, fp: str, started: float, why: str, power=None):
+        state.log(why)
+        train, val, test = splits
+        return OptimizationReport(
+            self.project.name, dict(self.project.base_config), dict(self.project.base_config),
+            [c.id for c in train], [c.id for c in val], [c.id for c in test], state.history,
+            None, None, None, {}, fp, state.messages, time.time() - started, splits.summary(),
+            self._cost(state, train, val, test, gated=False), power, why,
+        )  # fmt: skip
+
+
+def _pct(run: RunResult) -> str:
+    """A mean over scored runs; never "0.0%" for runs that did not happen."""
+    if not run.scores() and not run.imputed:
+        return f"n/a ({run.unavailable} of {len(run.traces)} runs could not be made)"
+    return f"{run.mean:.1%}"
 
 
 def optimize(project: Project, proposers: list[Proposer], **kw) -> OptimizationReport:

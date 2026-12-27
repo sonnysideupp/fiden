@@ -4,7 +4,8 @@
                              [--repeat-failures K]   (re-run failures: which repeat, which were chance)
   fiden splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
   fiden optimize  PROJECT [--rounds N] [--proposers sweep,reflect] [--llm SPEC] [--out DIR]
-  fiden gate      PROJECT --candidate c.json [--out DIR]     (exit 1 when rejected, 2 when inconclusive)
+  fiden gate      PROJECT --candidate c.json [--out DIR]     (exit 1 rejected, 2 inconclusive,
+                                                             3 insufficient evidence: no change could pass)
   fiden checks synth PROJECT --traces T.jsonl --llm SPEC [--checks F] [--brief TEXT]
   fiden checks ci    PROJECT [--checks F] [--split S] [--limit N] [--update | --accept]
                                     (agent runs + deterministic checks only; exit 1 on new failures)
@@ -137,9 +138,19 @@ def _cases(project, which: str):
 
 def cmd_eval(a) -> int:
     project = _project(a)
+    if a.trials:
+        project.trials = a.trials
     config = json.loads(Path(a.config).read_text()) if a.config else project.base_config
     project.space.validate(config, project.base_config)
-    opt = Optimizer(project, [], verbose=False, cache=not a.no_cache)
+    store = TraceStore(a.traces) if a.traces else None
+    saved: set[str] = set()
+
+    def keep(t) -> None:  # each trace as it finishes: a crash an hour in keeps what ran
+        if store is not None:
+            store.save(t)
+            saved.add(t.trace_id)
+
+    opt = Optimizer(project, [], verbose=False, cache=not a.no_cache, progress=not a.quiet, on_trace=keep)
     result = opt.run_suite(project.primary, config, _cases(project, a.split))
     traces = list(result.traces)
     rates: dict = {}
@@ -154,14 +165,23 @@ def cmd_eval(a) -> int:
             suite = dataclasses.replace(project.primary, trials=a.repeat_failures)
             traces += opt._evaluate(suite, config, cases, "repeat").traces
             rates = failure_rates(traces)
-    if a.traces:
-        TraceStore(a.traces).save_all(traces)
+    if store is not None:
+        store.save_all(t for t in traces if t.trace_id not in saved)  # cached runs
     passed, n = sum(bool(t.passed) for t in result.scored), len(result.scored)
     lo, hi = wilson(passed, n)
     print(
         f"{project.name} [{a.split}]: {passed}/{n} passed = {passed / max(n, 1):.1%} (95% CI {lo:.1%}–{hi:.1%})"
         + (f"; {result.unscored} unscored (scorer error)" if result.unscored else "")
+        + (f"; {result.unavailable} not run" if result.unavailable else "")
     )
+    from fiden.evals.sanity import is_binary
+
+    if n and not is_binary(result.scored):
+        print(f"  mean score {sum(result.scores().values()) / max(len(result.scores()), 1):.1%} "
+              "(scores are partial credit: the optimizer compares this, not the pass rate)")  # fmt: skip
+    print("  " + _cost_line(result.traces))
+    for w in _sanity(result.traces):
+        print(f"  WARNING: {w}")
     clusters = cluster_failures(traces, min_fail_rate=0.5 if rates else None)
     if rates:
         repeat = sorted(k for k, (f, r) in rates.items() if f / r >= 0.5)
@@ -210,7 +230,13 @@ def cmd_optimize(a) -> int:
         else:
             raise SystemExit(f"unknown proposer {name!r}")
     opt = Optimizer(
-        project, proposers, rounds=a.rounds, max_candidates=a.max_candidates, max_runs=_budget(a).agent_runs
+        project,
+        proposers,
+        rounds=a.rounds,
+        max_candidates=a.max_candidates,
+        max_runs=_budget(a).agent_runs,
+        preflight="warn" if a.anyway else "stop",
+        progress=not a.quiet,
     )
     if a.estimate:
         e = opt.estimate()
@@ -225,6 +251,10 @@ def cmd_optimize(a) -> int:
     from fiden.ship import write_outputs
 
     paths = write_outputs(report, a.out)
+    for w in _sanity(
+        [t for e in report.history[:1] for t in e.result.traces + (e.val.traces if e.val else [])]
+    ):
+        print(f"[fiden] WARNING: {w}")
     g = report.gate
     history.record(
         project.workdir,
@@ -240,33 +270,73 @@ def cmd_optimize(a) -> int:
         report=str(paths["report"]),
     )
     print(f"report: {paths['report']}\nconfig: {paths['config']}")
-    return 0
+    return 4 if report.stopped else 0
+
+
+def _write_gate(a, payload: dict, comment: str | None = None) -> None:
+    if a.out:
+        Path(a.out).mkdir(parents=True, exist_ok=True)
+        (Path(a.out) / "gate.json").write_text(json.dumps(payload, indent=2, default=str))
+    if getattr(a, "comment", None) and comment is not None:
+        Path(a.comment).write_text(comment)
 
 
 def cmd_gate(a) -> int:
+    from fiden.evals.costs import describe
+    from fiden.evals.gate import GatePolicy
+    from fiden.evals.power import best_case
+
     project = _project(a)
+    if a.trials:
+        project.trials = a.trials
     candidate = json.loads(Path(a.candidate).read_text())
     project.space.validate(candidate, project.base_config)
     test = project.splits().test
-    opt = Optimizer(project, [], verbose=False)
-    base_run, cand_run = (
-        opt.run_suite(project.primary, project.base_config, test),
-        opt.run_suite(project.primary, candidate, test),
-    )
-    guards = {
-        g.name: (opt.run_suite(g, project.base_config), opt.run_suite(g, candidate), g.cases)
-        for g in project.guards
-    }
     actual = project_fingerprint(project, test)
     expected = a.expect_fingerprint
     run_file = Path(a.candidate).with_name("run.json")
     if expected is None and run_file.exists():  # a candidate from `fiden optimize --out`: its own record
         expected = json.loads(run_file.read_text()).get("fingerprint")
+    change = {k: v for k, v in candidate.items() if project.base_config.get(k) != v}
+    if expected is not None and expected != actual and not a.run_anyway:
+        # decided before any run: a gate on different tests can only fail "tests untouched"
+        detail = f"fingerprint {actual} != {expected}"
+        print(f"FAIL  tests untouched: {detail}")
+        print("REJECTED: the test cases, scorer or a guard suite differ from the ones this candidate is "
+              "judged against; no test case was run (--run-anyway runs them)")  # fmt: skip
+        history.record(project.workdir, "gate", project=project.name, verdict="REJECTED", change=change,
+                       checks=[{"name": "tests untouched", "passed": False, "detail": detail}])  # fmt: skip
+        _write_gate(a, {"accepted": False, "verdict": "REJECTED", "checks": [
+            {"name": "tests untouched", "passed": False, "detail": detail}]})  # fmt: skip
+        return 1
+    policy = GatePolicy()
+    opt = Optimizer(project, [], verbose=False, progress=not a.quiet)
+    base_run = opt.run_suite(project.primary, project.base_config, test)
+    power = best_case(base_run.scores(), {c.id: c.group for c in test}, policy)
+    complete = {c.id for c in test} <= set(base_run.scores())
+    if power.possible is False and complete and not a.run_anyway:
+        n = len(test) * project.trials + sum(
+            len(g.cases) * (g.trials or project.trials) for g in project.guards
+        )
+        print(f"INSUFFICIENT_EVIDENCE: {power.summary()}")
+        print(f"The candidate was not run ({n} runs saved): on this test split no change could be "
+              "accepted, so a verdict would say nothing about it. Add test cases the base config fails "
+              "(--run-anyway runs it regardless).")  # fmt: skip
+        history.record(project.workdir, "gate", project=project.name, verdict="INSUFFICIENT_EVIDENCE",
+                       change=change, power=power.to_dict())  # fmt: skip
+        _write_gate(a, {"accepted": False, "verdict": "INSUFFICIENT_EVIDENCE", "power": power.to_dict()})
+        return 3
+    cand_run = opt.run_suite(project.primary, candidate, test)
+    guards = {
+        g.name: (opt.run_suite(g, project.base_config), opt.run_suite(g, candidate), g.cases)
+        for g in project.guards
+    }
     uses = GateLedger(project.workdir).record(actual, candidate)
     result = gate(
         base_run,
         cand_run,
         test,
+        policy,
         guards=guards,
         test_uses=uses,
         expected_fingerprint=expected,
@@ -278,6 +348,15 @@ def cmd_gate(a) -> int:
         print(
             f"NOTE  tests untouched: not checked (fingerprint {actual}); pass --expect-fingerprint from the base branch"
         )
+    for metric, r in result.costs.items():
+        print(f"COST  {describe(metric, r, policy.confidence)}")
+    moved = [row for row in result.cases if row["change"]]
+    for row in moved[:10]:
+        print(f"CASE  {row['case']}: {row['base']:.2f} -> {row['candidate']:.2f}")
+    if len(moved) > 10:
+        print(f"CASE  ... {len(moved) - 10} more changed cases in gate.json")
+    for w in _sanity(base_run.traces + cand_run.traces):
+        print(f"WARN  {w}")
     print(result.verdict)
     history.record(
         project.workdir,
@@ -289,15 +368,37 @@ def cmd_gate(a) -> int:
         delta=result.primary.delta,
         ci=[result.primary.ci_low, result.primary.ci_high],
         groups=result.primary.n,
-        change={k: v for k, v in candidate.items() if project.base_config.get(k) != v},
+        change=change,
         checks=[{"name": c.name, "passed": c.passed, "detail": c.detail} for c in result.checks],
     )
-    if a.out:
-        Path(a.out).mkdir(parents=True, exist_ok=True)
-        (Path(a.out) / "gate.json").write_text(json.dumps(result.to_dict(), indent=2))
-    if getattr(a, "comment", None):
-        Path(a.comment).write_text(_gate_comment(project, candidate, result))
-    return 0 if result.accepted else (2 if result.inconclusive else 1)  # 2: no verdict, re-run
+    _write_gate(a, result.to_dict(), _gate_comment(project, candidate, result))
+    if result.accepted:
+        return 0
+    return 2 if result.inconclusive else (3 if result.insufficient else 1)  # 2: no verdict, re-run
+
+
+def _cost_line(traces) -> str:
+    """Latency percentiles, model calls and tokens per run, from the traces' spans."""
+    from fiden.evals.costs import run_metrics
+
+    runs = [run_metrics(t) for t in traces if not t.outcome.get("unavailable")]
+    if not runs:
+        return "cost: no runs"
+    lat = sorted(r["latency_s"] for r in runs)
+
+    def q(p: float) -> float:
+        return lat[min(len(lat) - 1, int(p * len(lat)))]
+
+    calls = sum(r["llm_calls"] for r in runs) / len(runs)
+    tokens = sum(r["tokens"] for r in runs) / len(runs)
+    line = f"per run: latency p50 {q(0.5):.1f}s, p90 {q(0.9):.1f}s; {calls:.1f} model calls"
+    return line + (f", {tokens:,.0f} tokens" if tokens else "")
+
+
+def _sanity(traces) -> list[str]:
+    from fiden.evals.sanity import scorer_warnings
+
+    return scorer_warnings(traces)
 
 
 def cmd_splits(a) -> int:
@@ -307,6 +408,10 @@ def cmd_splits(a) -> int:
         print(line)
     for cid, why in s.excluded[:20]:
         print(f"  dropped {cid}: {why}")
+    if a.list:
+        print("split\tgroup\tcases")
+        for line in s.listing():
+            print(line)
     return 0
 
 
@@ -1201,6 +1306,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--traces")
     p.add_argument("--no-cache", action="store_true")
     p.add_argument("--repeat-failures", type=int, metavar="K", help="re-run each failing case K more times")
+    p.add_argument("--trials", type=int, help="runs per case (default: the project's trials)")
+    p.add_argument("--quiet", action="store_true", help="no progress lines")
     p.set_defaults(fn=cmd_eval)
 
     p = sub.add_parser("optimize", help="search for a better config and gate it on test cases")
@@ -1216,9 +1323,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", default=".fiden/latest")
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
+    p.add_argument("--anyway", action="store_true",
+                   help="search even when the test split most likely can't certify any change")  # fmt: skip
+    p.add_argument("--quiet", action="store_true", help="no progress lines")
     p.set_defaults(fn=cmd_optimize)
 
-    p = sub.add_parser("gate", help="accept or reject a candidate config (exit 1 when rejected)")
+    p = sub.add_parser(
+        "gate",
+        help="accept or reject a candidate config (exit 1 rejected, 2 inconclusive, 3 insufficient evidence)",
+    )
     p.add_argument("project", nargs="?")
     p.add_argument("--candidate", required=True)
     p.add_argument("--out")
@@ -1229,6 +1342,10 @@ def main(argv: list[str] | None = None) -> int:
         help="`fiden fingerprint` on the base branch: fail if the tests, scorer or guards changed "
         "(default: the fingerprint in run.json next to the candidate, if any)",
     )
+    p.add_argument("--trials", type=int, help="runs per test case (default: the project's trials)")
+    p.add_argument("--run-anyway", action="store_true",
+                   help="run every test case even when the verdict is decided before (changed tests, no power)")  # fmt: skip
+    p.add_argument("--quiet", action="store_true", help="no progress lines")
     p.set_defaults(fn=cmd_gate)
 
     p = sub.add_parser("fingerprint", help="print the fingerprint of the test cases, scorer and guards")
@@ -1237,6 +1354,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("splits", help="show how cases split into train / val / test")
     p.add_argument("project", nargs="?")
+    p.add_argument("--list", action="store_true", help="every group with its split and case ids")
     p.set_defaults(fn=cmd_splits)
 
     checks = sub.add_parser("checks", help="deterministic checks: synthesize from judged traces, gate in CI")

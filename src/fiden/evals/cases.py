@@ -159,6 +159,41 @@ class Splits:
     test: list[Case]
     excluded: list[tuple[str, str]] = field(default_factory=list)  # (case id, reason)
     merged: int = 0  # near-duplicate case groups merged into one
+    fractions: tuple[float, float, float] | None = None  # what the split aimed for
+
+    def warnings(self, min_groups: int = 10) -> list[str]:
+        """Splits too small to show anything, or far below their share: hash assignment of whole
+        groups is lumpy on small case sets (40 cases at 0.6/0.2/0.2 can give a 4-case test split)."""
+        n = {s: len({c.group for c in self[s]}) for s in SPLITS}
+        total = sum(n.values())
+        out = []
+        if not total:
+            return out
+        want = None
+        if self.fractions is not None:
+            f = [x / sum(self.fractions) for x in self.fractions]
+            want = dict(zip(SPLITS, f, strict=True))
+        for s in ("val", "test"):
+            expected = want[s] * total if want else None
+            lopsided = expected is not None and expected >= 4 and n[s] < 0.6 * expected
+            if n[s] < min_groups or lopsided:
+                why = f"{s} has {n[s]} case groups" + (
+                    f" (its share would be {expected:.0f})" if lopsided else ""
+                )
+                out.append(why)
+        if not out:
+            return out
+        line = "; ".join(out) + f" of {total}: "
+        if total >= 3 * min_groups:
+            share = max(min_groups / total, 0.2)
+            line += (
+                f"a {'test' if n['test'] < min_groups else 'small'} split can't tell a real gain from chance. "
+                f"Try fractions ({1 - 2 * share:.2f}, {share:.2f}, {share:.2f}) or another split_salt, "
+                "chosen now from sizes alone, before any run"
+            )
+        else:
+            line += f"too few groups for {min_groups}+ per held-out split; add cases"
+        return [line]
 
     def __iter__(self):
         return iter((self.train, self.val, self.test))
@@ -181,7 +216,18 @@ class Splits:
         missing = sorted(s for s, g in groups.items() if s and len(g) >= 5 and s not in held)
         if missing:
             lines.append(f"strata with 5+ groups but no val/test cases: {', '.join(missing[:10])}")
+        lines += [f"warning: {w}" for w in self.warnings()]
         return lines
+
+    def listing(self) -> list[str]:
+        """Every group with its split and case ids, for checking where cases landed."""
+        out = []
+        for s in SPLITS:
+            by: dict[str, list[str]] = {}
+            for c in self[s]:
+                by.setdefault(c.group, []).append(c.id)
+            out += [f"{s}\t{g}\t{', '.join(ids)}" for g, ids in sorted(by.items())]
+        return out
 
 
 def _stratum(c: Case) -> str:
@@ -299,7 +345,7 @@ def split(
             if len(groups) > 1:
                 m = replace(m, meta={**m.meta, "group": key})
             out[side].append(m)
-    return Splits(out["train"], out["val"], out["test"], excluded, merged)
+    return Splits(out["train"], out["val"], out["test"], excluded, merged, tuple(fractions))
 
 
 def save_cases(cases: list[Case], path: str | Path) -> None:

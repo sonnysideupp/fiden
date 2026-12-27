@@ -8,7 +8,11 @@ A candidate passes only if every check holds:
   (an optimizer that can rewrite its tests will "pass" them);
 - the runs replayed cleanly enough to trust (few calls fell back to live execution);
 - the test set has not judged so many candidates that passing it is luck (every look at a test set
-  leaks a little: pick the best of enough candidates on it and one will pass by chance)."""
+  leaks a little: pick the best of enough candidates on it and one will pass by chance).
+
+When even a perfect candidate could not have cleared the improvement check (too few test groups the
+base config fails), the verdict is INSUFFICIENT_EVIDENCE, not REJECTED: the change was not shown to
+be worse, the test split could not show anything (see `fiden.evals.power`)."""
 
 from __future__ import annotations
 
@@ -19,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fiden.evals.cases import Case
+from fiden.evals.power import Power, best_case
 from fiden.evals.runner import RunResult
 from fiden.evals.scoring import Scorer
 from fiden.evals.stats import PairedResult, paired_compare
@@ -46,6 +51,18 @@ def _code_text(fn, depth: int = 0, seen: set | None = None) -> str:
     if id(fn) in seen or depth > 3:
         return ""
     seen.add(id(fn))
+    inner = getattr(fn, "__wrapped__", None)
+    if inner is not None and inspect.isfunction(fn):
+        # A wrapper (cache_verdicts, with_checks): what it wraps, read whole, plus the wrapper's own
+        # settings. Its mutable state (hit counters, stores) is not part of what a verdict means and
+        # would make the fingerprint drift while a search runs.
+        cells = dict(zip(fn.__code__.co_freevars, fn.__closure__ or (), strict=False))
+        own = [
+            f"{n} = {c.cell_contents!r}"
+            for n, c in sorted(cells.items())
+            if _has_contents(c) and isinstance(c.cell_contents, (str, int, float, bool, tuple, type(None)))
+        ]
+        return "\n".join([f"wrapper {fn.__module__}.{fn.__qualname__}", *own, _code_text(inner, depth, seen)])
     target = (
         fn
         if inspect.isfunction(fn) or inspect.ismethod(fn)
@@ -147,10 +164,25 @@ class GateResult:
     guards: dict[str, PairedResult] = field(default_factory=dict)
     checks: list[Check] = field(default_factory=list)
     inconclusive: bool = False  # some test cases were not scored: no verdict either way
+    power: Power | None = None  # what the test split could certify at all, from the base config's runs
+    cases: list[dict] = field(default_factory=list)  # per test case: base and candidate score, trace ids
+    costs: dict[str, PairedResult] = field(default_factory=dict)  # latency, model calls, tokens per run
+
+    @property
+    def insufficient(self) -> bool:
+        """No candidate could have been accepted on this test split, and nothing else failed: the
+        evidence was missing, not the improvement."""
+        if self.accepted or self.inconclusive or self.power is None or self.power.possible is not False:
+            return False
+        return all(c.passed or c.name == "test improvement" for c in self.checks)
 
     @property
     def verdict(self) -> str:
-        return "ACCEPTED" if self.accepted else ("INCONCLUSIVE" if self.inconclusive else "REJECTED")
+        if self.accepted:
+            return "ACCEPTED"
+        if self.inconclusive:
+            return "INCONCLUSIVE"
+        return "INSUFFICIENT_EVIDENCE" if self.insufficient else "REJECTED"
 
     def to_dict(self) -> dict:
         return {
@@ -159,6 +191,9 @@ class GateResult:
             "primary": self.primary.to_dict(),
             "guards": {k: v.to_dict() for k, v in self.guards.items()},
             "checks": [c.__dict__ for c in self.checks],
+            **({"power": self.power.to_dict()} if self.power is not None else {}),
+            **({"costs": {k: v.to_dict() for k, v in self.costs.items()}} if self.costs else {}),
+            "cases": self.cases,
         }
 
 
@@ -172,6 +207,29 @@ def _unscored_reason(*runs: RunResult) -> str:
 
 def _groups(cases: list[Case]) -> dict[str, str]:
     return {c.id: c.group for c in cases}
+
+
+def per_case(baseline: RunResult, candidate: RunResult, cases: list[Case]) -> list[dict]:
+    """Each test case's score on both sides (mean over trials) and the traces behind it, changed
+    cases first: which case got better or worse, without digging through the result cache."""
+    b, c = baseline.scores(), candidate.scores()
+    ids: dict[str, dict[str, list[str]]] = {}
+    for side, run in (("base", baseline), ("candidate", candidate)):
+        for t in run.traces:
+            ids.setdefault(t.case_id or "", {}).setdefault(side, []).append(t.trace_id)
+    rows = []
+    for case in cases:
+        bs, cs = b.get(case.id), c.get(case.id)
+        rows.append({
+            "case": case.id,
+            "group": case.group,
+            "base": bs,
+            "candidate": cs,
+            "change": None if bs is None or cs is None else round(cs - bs, 6),
+            "base_traces": ids.get(case.id, {}).get("base", []),
+            "candidate_traces": ids.get(case.id, {}).get("candidate", []),
+        })  # fmt: skip
+    return sorted(rows, key=lambda r: (-(abs(r["change"]) if r["change"] is not None else 2), r["case"]))
 
 
 def _miss_rate(run: RunResult) -> float:
@@ -280,6 +338,29 @@ def gate(
             )
         )
     checks.insert(0, complete)
+    power = best_case(baseline.scores(), _groups(cases), policy, top=_top(baseline, candidate))
+    if power.possible is False and not primary_check_passed(checks):
+        for c in checks:
+            if c.name == "test improvement":
+                c.detail += f"; {power.summary()}"
+    from fiden.evals.costs import cost_compare
+
     return GateResult(
-        all(c.passed for c in checks), primary, guard_results, checks, inconclusive=not complete.passed
+        all(c.passed for c in checks),
+        primary,
+        guard_results,
+        checks,
+        inconclusive=not complete.passed,
+        power=power,
+        cases=per_case(baseline, candidate, cases),
+        costs=cost_compare(baseline, candidate, _groups(cases), policy.confidence),
     )
+
+
+def primary_check_passed(checks: list[Check]) -> bool:
+    return any(c.name == "test improvement" and c.passed for c in checks)
+
+
+def _top(*runs: RunResult) -> float:
+    """The best score a case can get: 1.0, unless the scorer uses a wider scale."""
+    return max([1.0, *(v for r in runs for v in r.scores().values())])

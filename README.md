@@ -260,8 +260,11 @@ These live in `fiden.evals`:
 fiden eval      app.py:project                 # score + failure types
 fiden clusters  traces.jsonl --llm anthropic:claude-sonnet-5-5
 fiden optimize  app.py:project --proposers sweep,reflect --llm anthropic:claude-sonnet-5-5
-fiden gate      app.py:project --candidate .fiden/latest/config.json   # exit 1 if rejected
+fiden gate      app.py:project --candidate .fiden/latest/config.json   # exit 1 rejected, 3 no power
 ```
+
+`gate --out DIR` writes `gate.json` with every check, each test case's score on both sides with its
+trace ids (changed cases first), and paired intervals for latency, model calls and tokens per run.
 
 Proposers:
 
@@ -279,10 +282,39 @@ Before the gate, the winner is simplified: each changed parameter is reverted to
 turn, and a revert that scores no lower on train and validation is kept. A proposal that changed four
 settings when two did the work ships as a two-setting change. Pass `simplify=False` to skip this.
 
+### Power before spending
+
+A gate can only accept a change if the test split has room to show it. With 10 test groups of which
+8 already pass, even a perfect fix gives per-group gains of `[1, 1, 0 x 8]`, and the 95% lower bound
+stays at 0: no change can pass, however long the search runs. fiden checks this before runs are
+spent:
+
+- **Before the search**, from the base config's failure rate on train and validation (the test
+  outcomes are not read), `fiden optimize` estimates how many test groups will have room to improve
+  and the chance that this reaches the gate's bar (about 4 improved groups at the default policy).
+  When that chance is under 5% it stops and says what to change (more test cases, other
+  fractions); `--anyway` searches regardless.
+- **At the gate**, once the base config has run on the test cases, it computes the interval a
+  perfect candidate would get. If even that cannot clear the margin, the verdict is
+  **INSUFFICIENT_EVIDENCE** (exit 3), not REJECTED: the split could not show anything, which says
+  nothing against the change. `fiden gate` then skips the candidate's runs (`--run-anyway` runs
+  them).
+- **Tampering is checked first.** `fiden gate` compares the fingerprint before any run; a gate on
+  changed tests can only fail, so it fails at once.
+- **Split sizes.** `fiden splits` (and the optimize log) warns when val or test has under 10 case
+  groups or far fewer than its share (hash assignment is lumpy on small sets) and suggests
+  fractions; `fiden splits --list` shows every group and its split. Choose fractions or a salt from
+  sizes alone, before any run.
+
+`fiden gate --trials N` and `fiden eval --trials N` set runs per case. Long evaluations print a
+progress line on stderr (`--quiet` turns it off).
+
 `optimize` writes three files:
 
-- `report.md`: the PR description, with the verdict, the change, how it was found, the checks,
-  per-tag and per-failure-type deltas, and the search log;
+- `report.md`: the PR description, with the verdict, the change (a diff for each changed prompt),
+  how it was found, the checks, per-case, per-tag and per-failure-type deltas, latency / model-call /
+  token deltas with confidence intervals, and the search log. "Pass rate" and "mean score" are
+  labeled apart: with partial-credit scores, the optimizer compares the mean;
 - `config.json`: the winning config;
 - `run.json`: everything, machine-readable.
 
