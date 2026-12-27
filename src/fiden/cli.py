@@ -413,21 +413,80 @@ def cmd_judge_calibrate(a) -> int:
     return 0
 
 
+NEXT_STEPS = """
+Next:
+  1. Fill in the TODOs in fiden_project.py (or check what --auto wrote).
+  2. Trace production: once at startup  fd.configure(store="traces/prod.jsonl"),  and @fd.agent on
+     the entry point (or point `traces` in fiden.toml at an import: fiden import --help).
+  3. fiden eval                score today's config on the tests
+     fiden loop --once         one run of the improvement loop on the traces
+     fiden review              confirm drafted tests, see the dashboard"""
+
+
+def _write_toml(path: Path, by: str) -> None:
+    text = settings_mod.TEMPLATE.format(by=by)
+    text = text.replace('project = "app.py:project"', 'project = "fiden_project.py:project"', 1)
+    text = text.replace('# config_file = "agent_config.json"', 'config_file = "agent_config.json"', 1)
+    path.write_text(text)
+
+
 def cmd_init(a) -> int:
     import getpass
 
+    from fiden.templates import TEMPLATES, config, render
+
     path = Path(settings_mod.FILENAME)
-    if path.exists() and not a.force:
-        print(f"{path} already exists (use --force to overwrite)")
+    if a.list:
+        for name, what in TEMPLATES.items():
+            print(f"  {name:<18} {what}")
+        return 0
+    if not a.template and not a.auto:
+        if path.exists() and not a.force:
+            print(f"{path} already exists (use --force to overwrite)")
+            return 1
+        path.write_text(settings_mod.TEMPLATE.format(by=getpass.getuser()))
+        print(f"wrote {path}. Set `project` and `traces` in it, or start from a template:\n"
+              "  fiden init --template function     (fiden init --list for all; --auto reads your repo)")  # fmt: skip
+        return 0
+    project_file = Path("fiden_project.py")
+    if project_file.exists() and not a.force:
+        print(f"{project_file} already exists (use --force to overwrite)")
         return 1
-    path.write_text(settings_mod.TEMPLATE.format(by=getpass.getuser()))
-    print(
-        f"wrote {path}. Set `project` and `traces` in it, then:\n"
-        "  fiden eval --repeat-failures 2     score the agent; which failures repeat\n"
-        "  fiden tests draft --failed         draft expected outcomes from traces\n"
-        "  fiden review                       confirm them, label outputs, see the dashboard\n"
-        "  fiden optimize                     search for a better config, gated on test cases"
-    )
+    name = a.name or Path.cwd().name
+    wrote = []
+    if a.auto:
+        from fiden import setup_agent
+
+        spec = a.llm or (_settings(a).draft_llm if path.exists() else None)
+        llm = _private(make_llm(spec), a) if spec else None
+        if llm is None:
+            raise SystemExit(
+                "--auto needs a model: --llm claude-code:sonnet (or anthropic:<model>, fiden:setup)"
+            )
+        print("reading the repository to set up fiden (nothing in it is changed)...")
+        try:
+            s = setup_agent.setup(Path.cwd(), llm, name=a.name, template=a.template)
+        except ValueError as exc:
+            raise SystemExit(f"{exc}\nStart from a template instead: fiden init --template <name>") from exc
+        wrote = setup_agent.write(Path.cwd(), s, force=a.force)
+        print(f"template: {s.template}; the project loads, with {len(s.checked.get('params', []))} things a fix may "
+              f"change: {', '.join(s.checked.get('params', []))}")  # fmt: skip
+        for n in s.notes:
+            print(f"  check: {n}")
+        if s.patch:
+            print("Your agent hardcodes its config. fiden/wire-config.patch makes it read agent_config.json, so "
+                  "fixes reach production. Review it, then: git apply fiden/wire-config.patch")  # fmt: skip
+    else:
+        project_file.write_text(render(a.template, name))
+        wrote.append(str(project_file))
+        cfg = Path("agent_config.json")
+        if not cfg.exists():
+            cfg.write_text(config(a.template))
+            wrote.append(str(cfg))
+    if not path.exists():
+        _write_toml(path, getpass.getuser())
+        wrote.append(str(path))
+    print("wrote " + ", ".join(wrote) + NEXT_STEPS)
     return 0
 
 
@@ -955,7 +1014,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--settings", help="fiden.toml to use (default: the nearest one)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("init", help="write a fiden.toml in this directory")
+    p = sub.add_parser(
+        "init", help="set up fiden here: fiden.toml, and a project from a template or your repo"
+    )
+    p.add_argument("--template", choices=["function", "http", "openai-agents", "langgraph", "claude-agent-sdk"],
+                   help="write fiden_project.py from this template (fiden init --list)")  # fmt: skip
+    p.add_argument("--auto", action="store_true", help="read this repository and write a working project")
+    p.add_argument("--list", action="store_true", help="the templates")
+    p.add_argument("--name", help="the project's name (default: this directory's)")
+    p.add_argument("--llm", help="the model --auto uses (e.g. claude-code:sonnet)")
+    p.add_argument("--max-llm-calls", type=int)
+    p.add_argument("--max-llm-usd", type=float)
     p.add_argument("--force", action="store_true")
     p.set_defaults(fn=cmd_init)
 

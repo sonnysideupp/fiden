@@ -1,0 +1,27 @@
+from langchain.agents import create_agent
+
+from fiden.integrations.langchain import FidenTracer
+
+# TODO: your tools. Wrap each function with fd.tool so calls are traced and replayable:
+#   TOOLS = [fd.tool(lookup_order), fd.tool(search_docs)]
+# Have your own graph? Build it from config in build() instead, and keep the callbacks line.
+TOOLS: list = []
+
+
+def build(config: dict):
+    graph = create_agent(config["model"], TOOLS, system_prompt=config["instructions"])
+
+    def run(question: str):
+        out = graph.invoke({"messages": [{"role": "user", "content": question}]},
+                           config={"callbacks": [FidenTracer()]})  # fmt: skip
+        return out["messages"][-1].content
+
+    return run
+
+
+SPACE = fd.SearchSpace(
+    [
+        fd.Param("instructions", text=True, describe="the agent's system prompt"),
+        fd.Param("model", [BASE["model"]], describe="provider:model the agent runs on (add ones you'd accept)", model=True),
+    ]
+)

@@ -139,3 +139,21 @@ def test_to_plain_merges_roles_and_writes_tool_traffic():
     assert "# Tools" in out[0]["content"] and '"name":"a"' in out[0]["content"]
     assert out[2]["content"] == '<tool_call>{"name": "a", "arguments": {"x": 1}}</tool_call>'
     assert out[3]["content"].startswith('<tool_result name="a">') and out[3]["content"].endswith("and?")
+
+
+def test_a_tool_wrapped_with_fd_tool_is_recorded_once_as_the_replayable_span():
+    def lookup(order_id: str) -> str:
+        """Look up an order by id."""
+        return f"order {order_id}: delivered"
+
+    chat = ScriptedChat(
+        ['<tool_call>{"name": "lookup", "arguments": {"order_id": "#W1"}}</tool_call>', "Delivered."]
+    )
+    graph = create_agent(PromptedToolChat(chat=chat), [tool(fd.tool(lookup))], system_prompt="You help.")
+    with fd.trace("run") as t:
+        graph.invoke({"messages": [HumanMessage("where is #W1?")]}, config={"callbacks": [FidenTracer()]})
+    (span,) = [s for s in t.spans if s.kind == "tool"]
+    assert span.attrs["replayable"] is True and "source" not in span.attrs
+    assert fd.tracing.decode(span.inputs) == {"order_id": "#W1"}
+    ids = {s.span_id for s in t.spans}
+    assert all(s.parent_id is None or s.parent_id in ids for s in t.spans)  # nothing points at a dropped span

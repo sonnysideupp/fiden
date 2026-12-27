@@ -1,0 +1,28 @@
+# TODO: import your agent's entry point.
+# from my_agent import answer
+
+
+def build(config: dict):
+    """A runnable agent for one config. run()'s parameters are the inputs your production entry point
+    is traced with (so traced runs become tests): keep their names the same."""
+
+    def run(question: str):
+        # TODO: call your agent with this config instead of the values hardcoded in it, e.g.
+        # return answer(question, instructions=config["instructions"], model=config["model"])
+        raise NotImplementedError("fiden_project.py: call your agent in build()")
+
+    return run
+
+
+# Wrap your tools with fd.tool so each call is traced (the judge sees them) and replayable:
+#   lookup_order = fd.tool(lookup_order)
+# In production, once at startup, plus @fd.agent on the entry point:
+#   fd.configure(store="traces/prod.jsonl")
+
+SPACE = fd.SearchSpace(
+    [
+        fd.Param("instructions", text=True, describe="the agent's system prompt"),
+        fd.Param("model", [BASE["model"]], describe="the model the agent runs on (add ones you'd accept)", model=True),
+        # fd.Param("top_k", [3, 5, 10], describe="documents retrieved per question", component="retriever"),
+    ]
+)

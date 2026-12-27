@@ -72,6 +72,7 @@ class FidenTracer(BaseCallbackHandler):
         self._spans: dict[UUID, Span] = {}
         self._attach: dict[UUID, str | None] = {}  # run id -> span id its children nest under
         self._lock = threading.Lock()
+        self._claimed: set[str] = set()  # fd.tool spans already matched to a callback's tool run
 
     # -- bookkeeping ----------------------------------------------------------------------------------
     def _parent_of(self, parent_run_id: UUID | None) -> str | None:
@@ -102,12 +103,28 @@ class FidenTracer(BaseCallbackHandler):
             span = self._spans.pop(run_id, None)
             if span is None:
                 return
+            if span.kind in ("tool", "retriever") and self._recorded_by_fiden(span):
+                return
             span.end = time.time()
             if error is not None:
                 span.error = f"{type(error).__name__}: {error}"
             else:
                 span.output = encode(output)
             span.attrs.update({k: encode(v) for k, v in attrs.items() if v is not None})
+
+    def _recorded_by_fiden(self, span: Span) -> bool:
+        """The function behind this tool is wrapped with fd.tool, which recorded the call itself (and
+        can replay it): drop the callback's copy, so the run shows each call once. Children move up."""
+        own = [s for s in self.trace.spans if s.kind == span.kind and s.name.rsplit(".", 1)[-1] == span.name and s.start >= span.start
+               and s.attrs.get("source") != "langchain" and s.span_id not in self._claimed]  # fmt: skip
+        if not own:
+            return False
+        self._claimed.add(own[0].span_id)
+        self.trace.spans.remove(span)
+        for s in self.trace.spans:
+            if s.parent_id == span.span_id:
+                s.parent_id = span.parent_id
+        return True
 
     # -- chains: the graph and its nodes ---------------------------------------------------------------
     def on_chain_start(self, serialized, inputs, *, run_id, parent_run_id=None, metadata=None, **kw):

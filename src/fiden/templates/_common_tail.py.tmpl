@@ -1,0 +1,25 @@
+
+
+# -- scoring --------------------------------------------------------------------------------------
+# Tests people confirmed in `fiden review` are checked against what they expect (facts the reply must
+# contain, the tool calls it must make). Everything else (live traffic, the seed cases below) is graded
+# by an LLM judge against this rubric. Write what a good run does, specifically.
+RUBRIC = "TODO: what a good run does, e.g. answers only from the help center, and never promises a refund."
+JUDGE = "claude-code:haiku"  # or anthropic:<model>, openai:<model>, or fiden:judge (hosted)
+scorer = expectation_scorer(fallback=fd.llm_judge(JUDGE, RUBRIC))
+
+
+# -- tests ----------------------------------------------------------------------------------------
+TESTS = ExpectationStore(HERE / "fiden" / "tests.jsonl")
+SEED: list[fd.Case] = [
+    # A few you write by hand, to start before any are confirmed. inputs are build()'s run() arguments.
+    # fd.Case("refund-late", {"question": "Can I return shoes I bought 40 days ago?"},
+    #         {"rubric": "Says no: returns close after 30 days. Offers store credit only if policy allows."}),
+]
+
+
+def cases() -> list[fd.Case]:
+    return cases_from(TESTS) + SEED
+
+
+project = fd.Project("$name", build, BASE, cases(), scorer, SPACE)

@@ -4,6 +4,7 @@ no provider SDKs: the built-in adapters use the standard library only.
 
 A model is named by a spec string, resolved by `make_llm`:
 
+- `fiden:<name>` (fiden's hosted, continuously tuned models, with $FIDEN_API_KEY);
 - `anthropic:<model>`, `openai:<model>[@base_url]` (any OpenAI-compatible server: vLLM, Ollama,
   OpenRouter, Together, Azure...), `claude-code:<model>` (the local Claude Code CLI);
 - a provider you registered: `register("bedrock", lambda model: BedrockChat(model))`, or one an
@@ -261,6 +262,67 @@ def extract_json(text: str):
     raise ValueError("no parseable JSON in reply")
 
 
+class FidenChat(_Usage):
+    """fiden's hosted models, `fiden:<name>` (`fiden:judge`, `fiden:proposer`, `fiden:setup`), with a key
+    from fiden cloud in $FIDEN_API_KEY. The prompts and models behind them are tuned on outcomes across
+    teams (which verdicts reviewers overturned, which fixes passed the gate and were merged) and keep
+    changing; `version` names the one serving now, so cached verdicts never outlive it. What is sent is
+    what any adapter is sent, after the privacy filter (RedactingChat) when one is configured."""
+
+    def __init__(self, model: str = "judge", timeout: float = 300):
+        self.model, self.timeout = model, timeout
+        self.url = os.environ.get("FIDEN_API_URL", "https://api.fiden.ai").rstrip("/")
+        self.key = os.environ.get("FIDEN_API_KEY")
+        if not self.key:
+            raise RuntimeError(f"fiden:{model} needs FIDEN_API_KEY (from fiden cloud: Settings > API keys)")
+        self._version: str | None = None
+
+    def _call(self, method: str, path: str, body: dict | None = None) -> dict:
+        from fiden import __version__
+
+        req = urllib.request.Request(
+            self.url + path, data=json.dumps(body).encode() if body is not None else None, method=method,
+            headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
+                     "User-Agent": f"fiden/{__version__}"},
+        )  # fmt: skip
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as r:  # noqa: S310
+                    return json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as exc:
+                try:
+                    msg = json.loads(exc.read() or b"{}").get("error") or exc.reason
+                except (json.JSONDecodeError, AttributeError):
+                    msg = exc.reason
+                if exc.code == 401:
+                    raise RuntimeError(f"fiden:{self.model}: FIDEN_API_KEY was refused ({msg})") from exc
+                if exc.code == 402:  # out of credit: stop cleanly, like a budget
+                    raise Unavailable(f"fiden:{self.model}: {msg}") from exc
+                if exc.code in (429, 500, 502, 503) and attempt < 3:
+                    time.sleep(2**attempt)
+                    continue
+                if exc.code == 429:
+                    raise Unavailable(f"fiden:{self.model}: rate limited ({msg})") from exc
+                raise RuntimeError(f"fiden:{self.model}: HTTP {exc.code}: {msg}") from exc
+        raise RuntimeError("unreachable")
+
+    @property
+    def version(self) -> str:
+        if self._version is None:
+            self._version = str(self._call("GET", f"/v1/models/{self.model}").get("version") or "")
+        return self._version
+
+    def complete(self, messages: list[dict]) -> str:
+        out = self._call("POST", "/v1/complete", {"model": self.model, "messages": messages})
+        u = out.get("usage") or {}
+        self._count(
+            int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0), float(u.get("cost_usd") or 0)
+        )
+        if out.get("version"):
+            self._version = str(out["version"])
+        return str(out.get("text") or "")
+
+
 # -- resolving spec strings ----------------------------------------------------------------------------
 
 _PROVIDERS: dict[str, Callable[[str], ChatModel]] = {}
@@ -279,6 +341,7 @@ def _openai(rest: str) -> ChatModel:
 register("anthropic", lambda rest: AnthropicChat(rest or "claude-sonnet-5-5"))
 register("claude-code", lambda rest: ClaudeCodeChat(rest or "haiku"))  # billed to the signed-in plan
 register("openai", _openai)
+register("fiden", lambda rest: FidenChat(rest or "judge"))  # hosted, with FIDEN_API_KEY
 _ENTRY_POINTS_LOADED = False
 
 

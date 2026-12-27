@@ -1,0 +1,31 @@
+import os
+import urllib.request
+
+# Your agent is a service. fiden calls it with a config override, so the endpoint must accept one, in
+# test environments only (check the header against a secret you set there):
+#   POST $AGENT_URL  {"input": {...}, "config": {...}}   header X-Fiden-Test: <FIDEN_TEST_SECRET>
+#   -> {"output": ..., "steps": [{"tool": "lookup_order", "input": {...}, "output": ..., "error": null}]}
+# "steps" is optional: what the agent called, so the judge can check its actions, not only its words.
+AGENT_URL = os.environ.get("AGENT_URL", "http://localhost:8000/agent")
+
+
+def build(config: dict):
+    def run(**inputs):
+        body = json.dumps({"input": inputs, "config": config}).encode()
+        req = urllib.request.Request(AGENT_URL, data=body, method="POST", headers={
+            "Content-Type": "application/json", "X-Fiden-Test": os.environ.get("FIDEN_TEST_SECRET", "")})  # fmt: skip
+        with urllib.request.urlopen(req, timeout=300) as r:  # noqa: S310 - your own service
+            out = json.loads(r.read())
+        for step in out.get("steps") or []:
+            fd.record("tool", step["tool"], step.get("input"), step.get("output"), error=step.get("error"))
+        return out.get("output")
+
+    return run
+
+
+SPACE = fd.SearchSpace(
+    [
+        fd.Param("instructions", text=True, describe="the agent's system prompt"),
+        fd.Param("model", [BASE["model"]], describe="the model the agent runs on (add ones you'd accept)", model=True),
+    ]
+)

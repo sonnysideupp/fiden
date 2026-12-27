@@ -1,0 +1,55 @@
+import asyncio
+import time
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ResultMessage,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+    query,
+)
+
+# TODO: the tools the agent may use (built-in ones like "Read", or your MCP tools "mcp__orders__lookup")
+# and anything else your agent sets (mcp_servers=..., cwd=...).
+ALLOWED_TOOLS: list[str] = []
+
+
+def build(config: dict):
+    options = ClaudeAgentOptions(system_prompt=config["instructions"], model=config["model"],
+                                 allowed_tools=ALLOWED_TOOLS, max_turns=config.get("max_turns", 10))  # fmt: skip
+
+    def run(prompt: str):
+        return asyncio.run(_ask(prompt, options))
+
+    return run
+
+
+async def _ask(prompt: str, options: ClaudeAgentOptions):
+    """Run the agent; every tool call it makes becomes a step in the fiden trace."""
+    calls: dict[str, tuple] = {}
+    result = None
+    async for msg in query(prompt=prompt, options=options):
+        if isinstance(msg, AssistantMessage):
+            for block in msg.content:
+                if isinstance(block, ToolUseBlock):
+                    calls[block.id] = (block.name, block.input, time.time())
+        elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
+            for block in msg.content:
+                if isinstance(block, ToolResultBlock) and block.tool_use_id in calls:
+                    name, args, started = calls.pop(block.tool_use_id)
+                    fd.record("tool", name, args, block.content, start=started,
+                              error="the tool reported an error" if block.is_error else None)  # fmt: skip
+        elif isinstance(msg, ResultMessage):
+            result = msg.result
+    return result
+
+
+SPACE = fd.SearchSpace(
+    [
+        fd.Param("instructions", text=True, describe="the agent's system prompt"),
+        fd.Param("model", ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"], describe="the model the agent runs on", model=True),
+        fd.Param("max_turns", [5, 10, 20], describe="turns before the run stops"),
+    ]
+)

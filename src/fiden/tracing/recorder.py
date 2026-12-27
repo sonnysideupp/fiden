@@ -189,6 +189,30 @@ def set_attrs(**attrs: Any) -> None:
             return
 
 
+def record(
+    kind: str,
+    name: str,
+    inputs: Any = None,
+    output: Any = None,
+    error: str | None = None,
+    start: float | None = None,
+    end: float | None = None,
+    attrs: dict | None = None,
+) -> Span | None:
+    """Add a step you observed rather than called, to the current trace: a tool call read from an agent
+    SDK's messages, a step an HTTP agent reports back. Observed steps are never replayed (nothing
+    here can answer them). Outside a trace it does nothing."""
+    s = _session.get()
+    if s is None:
+        return None
+    now = time.time()
+    span = Span(new_id(), _parent.get(), name, kind, encode(inputs), start=start or now)
+    span.output, span.error, span.end = encode(output), error, end or now
+    span.attrs = {"replayable": False, "observed": True, **{k: encode(v) for k, v in (attrs or {}).items()}}
+    s.trace.spans.append(span)
+    return span
+
+
 @contextmanager
 def trace(
     name: str = "run",

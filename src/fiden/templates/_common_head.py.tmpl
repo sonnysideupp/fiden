@@ -1,0 +1,25 @@
+"""The fiden project for $name ($template template).
+
+fiden needs five things from your agent, all in this file:
+  build(config)  a function that runs the agent once, with that config
+  BASE           the config it runs with today (agent_config.json: your agent should read it too)
+  SPACE          what a fix may change in that config
+  cases()        the tests: those confirmed in `fiden review`, plus any you write below
+  scorer         pass or fail for one run
+
+Fill in the TODOs, then:
+  fiden eval              score today's config on the tests
+  fiden loop --once       one run of the improvement loop on your production traces
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import fiden as fd
+from fiden.groundtruth import ExpectationStore, cases_from, expectation_scorer
+
+HERE = Path(__file__).parent
+CONFIG_FILE = HERE / "agent_config.json"  # fixes change this file, in a pull request
+BASE = json.loads(CONFIG_FILE.read_text())

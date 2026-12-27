@@ -37,6 +37,21 @@ provider SDKs): `anthropic:<model>`, `openai:<model>[@url]` for any OpenAI-compa
 
 ## Trying it on your own agent
 
+Start the project file one of two ways, in the agent's repository:
+
+```bash
+fiden init --auto --llm claude-code:sonnet   # reads the repo and writes a project that loads
+fiden init --template langgraph              # or: function, http, openai-agents, claude-agent-sdk
+```
+
+`--auto` works out the framework from the imports, reads the files where the agent, its prompt and
+tools are defined (`.env` files and keys are never read; secrets in code are masked), and writes
+`fiden_project.py`. It also writes `agent_config.json` with the prompt and settings the agent runs with
+today, copied exactly. It loads the project the way fiden will and repairs it until it does. If the agent hardcodes its
+prompt, it also writes `fiden/wire-config.patch`, which makes the agent read `agent_config.json` so an
+accepted fix can reach production. Nothing in your code is changed; review the patch and `git apply`
+it. A template does the same with TODOs for you to fill in.
+
 What you need:
 
 - **An agent callable from Python.** `build(config)` returns a function that runs one request.
@@ -51,6 +66,9 @@ What you need:
   [Environment state](#environment-state).
 - **An LLM for drafting, proposing and judging** (`--llm anthropic:<model>`,
   `claude-code:<model>` or `openai:<model>[@url]`). Scoring and the gate need none.
+  Or fiden's hosted models, `fiden:judge`, `fiden:proposer` and `fiden:setup`, with `FIDEN_API_KEY`
+  from fiden cloud. They are tuned on outcomes across teams (which verdicts reviewers overturned,
+  which fixes were merged) and keep improving; the open prompts in this package stay the default.
 
 Start with `fiden eval --repeat-failures 2`. If no failure repeats, there is nothing for an
 optimizer to fix yet, and the useful output is the test set and the gate. A worked project is in

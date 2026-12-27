@@ -1,0 +1,24 @@
+from agents import Agent, Runner
+
+# TODO: your tools. Wrap each function with fd.tool before function_tool, so calls are traced and
+# replayable:  from agents import function_tool
+#               TOOLS = [function_tool(fd.tool(lookup_order))]
+TOOLS: list = []
+
+
+def build(config: dict):
+    agent = Agent(name="$name", instructions=config["instructions"], model=config["model"], tools=TOOLS)
+
+    def run(question: str):
+        return Runner.run_sync(agent, question, max_turns=config.get("max_turns", 10)).final_output
+
+    return run
+
+
+SPACE = fd.SearchSpace(
+    [
+        fd.Param("instructions", text=True, describe="the agent's instructions"),
+        fd.Param("model", [BASE["model"]], describe="the model the agent runs on (add ones you'd accept)", model=True),
+        fd.Param("max_turns", [5, 10, 20], describe="turns before the run stops"),
+    ]
+)

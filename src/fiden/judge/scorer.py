@@ -130,6 +130,16 @@ def parse_verdict(reply: str) -> tuple[bool, str, float | None]:
     return verdict == "pass", str(data.get("reasoning") or "").strip(), conf
 
 
+def _served_version(llm) -> str:
+    """A hosted model's current version (fiden:judge changes server-side), looked through wrappers."""
+    seen = 0
+    while llm is not None and seen < 8:
+        if type(llm).__name__ == "FidenChat":
+            return "@" + llm.version
+        llm, seen = getattr(llm, "inner", None), seen + 1
+    return ""
+
+
 class LLMJudge:
     """A scorer that asks a model for a pass/fail verdict. Build one with `llm_judge`."""
 
@@ -203,7 +213,9 @@ class LLMJudge:
 
     def __call__(self, case: Case, output: Any, trace: Trace | None = None) -> Score:
         prompt = self.prompt(case, output, trace)
-        key = hashlib.sha256(f"{self.scorer_version}\n{prompt}".encode()).hexdigest()
+        key = hashlib.sha256(
+            f"{self.scorer_version}{_served_version(self.llm)}\n{prompt}".encode()
+        ).hexdigest()
         if self._store is not None and (hit := self._store.get(key)) is not None:
             with self._lock:
                 self.stats["cached"] += 1
