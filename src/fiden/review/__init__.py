@@ -379,8 +379,17 @@ class App:
         return e.to_dict()
 
     # -- labels --------------------------------------------------------------------------------------
+    def _plan(self):
+        from fiden.judge.triage import Plan
+
+        return Plan.load(Path(self.s.workdir) / "label_plan.json")
+
     def label_queue(self, n: int = 20, seed: int = 0) -> list[dict]:
-        todo = sample_for_labeling(self.traces.all(), n, seed, self.labels.load())
+        plan, done = self._plan(), self.labels.load()
+        if plan is not None:  # a triaged plan (fiden judge plan): its unlabeled items, in its order
+            todo = [t for i in plan.items if i.key not in done and (t := self.traces.get(i.trace_id))][:n]
+        else:
+            todo = sample_for_labeling(self.traces.all(), n, seed, done)
         # never the judge's verdict or reasoning: labels must be blind to it
         return [
             {
@@ -406,6 +415,10 @@ class App:
             by=str(body.get("by") or self.s.review_by),
             note=str(body.get("note") or ""),
         )
+        plan = self._plan()
+        item = next((i for i in plan.items if i.trace_id == t.trace_id), None) if plan else None
+        if item is not None:
+            lab.sampled = f"triage:{item.stratum}"  # weighted, so it never feeds the random-sample estimates
         self.labels.add(lab)
         return {"key": lab.key}
 

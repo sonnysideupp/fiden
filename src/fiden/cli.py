@@ -446,6 +446,122 @@ def cmd_judge_audit(a) -> int:
     return 0
 
 
+def _grader(a, st):
+    """--grader file.py:fn (trace -> (passed, reason)), else the project's fd.llm_judge."""
+    from fiden.judge.scorer import LLMJudge
+    from fiden.project import load_attr
+
+    if a.grader:
+        return load_attr(a.grader, "grade")
+    spec = a.project or (st.project and str(st.project))
+    scorer = load_project(spec).scorer if spec else None
+    scorer = scorer if isinstance(scorer, LLMJudge) else getattr(scorer, "fallback", None)
+    if not isinstance(scorer, LLMJudge):
+        raise SystemExit(
+            "fiden: pass --grader file.py:fn (trace -> (passed, reason)), or a --project with an fd.llm_judge"
+        )
+    from fiden.evals.cases import Case
+    from fiden.tracing.codec import plain
+
+    def grade(t):
+        inputs = plain(t.inputs)
+        case = Case(t.case_id or t.trace_id, inputs if isinstance(inputs, dict) else {"input": inputs})
+        sc = scorer(case, plain(t.output), t)
+        return sc.passed, sc.detail or ""
+
+    return grade
+
+
+def _judge_dir(st) -> Path:
+    return Path(st.workdir)
+
+
+def cmd_judge_reference(a) -> int:
+    from fiden.judge.triage import run_reference
+
+    st = _settings(a)
+    traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
+    if a.limit:
+        traces = traces[-a.limit :]
+    path = _judge_dir(st) / "reference.jsonl"
+    grade = _grader(a, st)
+
+    def progress(i, n):
+        if i == n or i % 10 == 0:
+            print(f"  {i}/{n} graded", flush=True)
+
+    votes = run_reference(traces, grade, path, a.samples, a.tiebreak, a.workers, progress)
+    split = sum(1 for v in votes.values() if v.split)
+    print(f"{len(votes)} outputs graded by the reference judge ({path}); {split} with a split vote")
+    return 0
+
+
+def cmd_judge_plan(a) -> int:
+    from fiden.judge import LabelStore
+    from fiden.judge.triage import load_votes, make_plan
+    from fiden.project import load_attr
+
+    st = _settings(a)
+    traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
+    votes = load_votes(_judge_dir(st) / "reference.jsonl")
+    if not votes:
+        print("no reference votes yet: run `fiden judge reference` first")
+        return 1
+    traces = [t for t in traces if t.trace_id in votes]
+    checks = {}
+    if a.check:
+        fn = load_attr(a.check, "check")
+        checks = {t.trace_id: fn(t) for t in traces}
+    labeled = LabelStore(_path(a.labels, st.labels, "labels file")).load()
+    plan = make_plan(traces, votes, a.n, a.disputed_share, checks, a.seed, labeled)
+    out = _judge_dir(st) / "label_plan.json"
+    plan.save(out)
+    d = sum(1 for i in plan.items if i.stratum == "disputed")
+    print(
+        f"label plan ({out}): {len(plan.items)} outputs, {d} of the {plan.strata['disputed']} disputed and "
+        f"{len(plan.items) - d} of the {plan.strata['agreed']} agreed; label them in `fiden review`"
+    )
+    if a.check:
+        decided = sum(1 for v in checks.values() if v is not None)
+        print(f"  the code check decided {decided} of {len(checks)} outputs")
+    return 0
+
+
+def cmd_judge_agreement(a) -> int:
+    from fiden.judge import LabelStore
+    from fiden.judge.triage import Plan, agreement, human_pass_rate, load_votes
+    from fiden.project import load_attr
+
+    st = _settings(a)
+    plan = Plan.load(_judge_dir(st) / "label_plan.json")
+    if plan is None:
+        print("no label plan: run `fiden judge plan` first")
+        return 1
+    traces = {t.trace_id: t for t in TraceStore(_path(a.traces, st.traces, "traces file")).load()}
+    labels = LabelStore(_path(a.labels, st.labels, "labels file")).load()
+    human = {i.trace_id: labels[i.key].passed for i in plan.items if i.key in labels}
+    print(f"{len(human)} of {len(plan.items)} planned outputs labeled")
+    if not human:
+        return 1
+    graders = {
+        "production judge": {
+            k: (None if t.outcome.get("passed") is None else bool(t.outcome["passed"]))
+            for k, t in traces.items()
+        },  # fmt: skip
+        "reference judge": {k: v.majority for k, v in load_votes(_judge_dir(st) / "reference.jsonl").items()},
+    }
+    if a.check:
+        fn = load_attr(a.check, "check")
+        graders["code check (where it decides)"] = {i.trace_id: fn(traces[i.trace_id]) for i in plan.items}
+    for name, verdicts in graders.items():
+        ag = agreement(plan, human, verdicts, name)
+        print(ag.render() if ag else f"{name}: no overlap with the labels")
+    pr = human_pass_rate(plan, human)
+    if pr:
+        print(f"people would pass {pr[0]:.0%} of all outputs (95% CI {pr[1][0]:.0%}-{pr[1][1]:.0%})")
+    return 0
+
+
 NEXT_STEPS = """
 Next:
   1. Fill in the TODOs in fiden_project.py (or check what --auto wrote).
@@ -1165,6 +1281,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--threshold", type=float, default=0.9, help="share of facts a view must carry")
     p.add_argument("--examples", type=int, default=5)
     p.set_defaults(fn=cmd_judge_audit)
+    p = jsub.add_parser("reference", help="grade every output with a reference judge, several times")
+    p.add_argument("--traces")
+    p.add_argument("--grader", help="file.py:fn, a function trace -> (passed, reason)")
+    p.add_argument("--project", help="a Project whose scorer is an fd.llm_judge (the default grader)")
+    p.add_argument("--samples", type=int, default=2)
+    p.add_argument("--tiebreak", type=int, default=1, help="extra votes on a split")
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--limit", type=int, help="the last N traces")
+    p.set_defaults(fn=cmd_judge_reference)
+    p = jsub.add_parser("plan", help="choose the few outputs worth labeling (stratified, weighted)")
+    p.add_argument("--traces")
+    p.add_argument("--labels")
+    p.add_argument("-n", type=int, default=30)
+    p.add_argument("--disputed-share", type=float, default=0.7)
+    p.add_argument("--check", help="file.py:fn, a code check trace -> True/False/None")
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(fn=cmd_judge_plan)
+    p = jsub.add_parser("agreement", help="each grader's agreement with people over all outputs")
+    p.add_argument("--traces")
+    p.add_argument("--labels")
+    p.add_argument("--check", help="file.py:fn, the same code check as the plan")
+    p.set_defaults(fn=cmd_judge_agreement)
 
     tests = sub.add_parser(
         "tests", help="ground truth: draft from traces or derive from the architecture, review stats"
