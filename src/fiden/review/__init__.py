@@ -35,7 +35,7 @@ from urllib.parse import parse_qs, urlparse
 
 from fiden import history
 from fiden.groundtruth import KEYS, ExpectationStore, ReviewConflict, redact, review_stats
-from fiden.judge import Label, LabelStore, calibrate, judge_vs_labels, sample_for_labeling
+from fiden.judge import Label, LabelStore, calibrate, judge_vs_labels, output_key
 from fiden.review.supabase import SignInError, SupabaseAuth
 from fiden.settings import Settings
 from fiden.tracing.codec import plain
@@ -187,6 +187,12 @@ class TraceIndex:
             with self.path.open("rb") as f:  # type: ignore[union-attr]
                 f.seek(pos)
                 return Trace.from_dict(json.loads(f.readline()))
+
+    def ids(self) -> list[str]:
+        """Every trace id, in file order, without loading the traces."""
+        with self._lock:
+            self._fresh()
+            return list(self._offsets)
 
     def all(self) -> list[Trace]:
         with self._lock:
@@ -392,7 +398,7 @@ class App:
                 t for i in plan.items if i.key not in done and (t := self.traces.get(i.trace_id))
             ]  # all of it: the plan sized itself
         else:
-            todo = sample_for_labeling(self.traces.all(), n, seed, done)
+            todo = self._random_unlabeled(n, seed, done)
         # never the judge's verdict or reasoning: labels must be blind to it
         return [
             {
@@ -404,6 +410,27 @@ class App:
             }
             for t in todo
         ]
+
+    def _random_unlabeled(self, n: int, seed: int, done) -> list[Trace]:
+        """A uniform random sample of judged, unlabeled traces (one per distinct output): shuffle the ids
+        and read traces one at a time until n are found, so a large store is never loaded whole."""
+        import random
+
+        ids = self.traces.ids()
+        random.Random(seed).shuffle(ids)
+        out, seen = [], set()
+        for tid in ids:
+            t = self.traces.get(tid)
+            if t is None or t.error or t.outcome.get("passed") is None:
+                continue
+            k = output_key(t.case_id or t.trace_id, t.output)
+            if k in done or k in seen:
+                continue
+            seen.add(k)
+            out.append(t)
+            if len(out) >= n:
+                break
+        return out
 
     def add_label(self, body: dict) -> dict:
         t = self.traces.get(str(body.get("trace_id")))

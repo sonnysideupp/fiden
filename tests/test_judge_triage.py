@@ -79,3 +79,15 @@ def test_review_serves_the_plan_and_tags_labels_with_their_stratum(tmp_path):
     r.add_label({"trace_id": "t3", "passed": False})
     assert next(iter(LabelStore(tmp_path / "labels.jsonl").load().values())).sampled == "triage:disputed"
     assert r.label_queue() == []
+
+
+def test_the_random_label_queue_never_loads_the_whole_trace_store(tmp_path, monkeypatch):
+    from fiden import settings
+    from fiden.review import App, TraceIndex
+    from fiden.tracing.store import TraceStore
+
+    TraceStore(tmp_path / "traces.jsonl").save_all([_t(i, i % 3 != 0 or None) for i in range(60)])
+    (tmp_path / "fiden.toml").write_text('traces = "traces.jsonl"\nlabels = "labels.jsonl"\n')
+    monkeypatch.setattr(TraceIndex, "all", lambda self: (_ for _ in ()).throw(AssertionError("loaded all")))
+    q = App(settings.load(tmp_path)).label_queue(10, seed=1)
+    assert len(q) == 10 and len({x["trace_id"] for x in q}) == 10
