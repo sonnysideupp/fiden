@@ -330,7 +330,8 @@ class App:
         self.labels = LabelStore(settings.labels)
         self.traces = TraceIndex(settings.traces)
         self.extra_keys = list(extra_keys or [])
-        self.project_name = project_name or (settings.project or settings.root.name)
+        # the top-level `name` (what fiden cloud calls the project) when set
+        self.project_name = project_name or settings.name or settings.project or settings.root.name
 
     # -- tests ---------------------------------------------------------------------------------------
     def test_queue(self, status: str = "draft") -> list[dict]:

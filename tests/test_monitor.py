@@ -225,3 +225,12 @@ def test_draft_per_tick_zero_drafts_nothing(tmp_path):
     assert [t["status"] for t in r["types"]] == ["new"]  # typed, so drafting was reached
     assert not any("Put each run" not in c and "share one failure signature" not in c for c in calls)
     assert not st.tests.exists() and "drafted_tests" not in [e["kind"] for e in lp.events()]
+
+
+def test_review_shows_the_top_level_name(tmp_path):
+    from fiden.review import App
+
+    (tmp_path / "traces.jsonl").write_text("")
+    base = {"root": tmp_path, "traces": tmp_path / "traces.jsonl", "tests": tmp_path / "tests.jsonl"}
+    assert App(settings.Settings(**base, name="hof-chat")).project_name == "hof-chat"
+    assert App(settings.Settings(**base)).project_name == tmp_path.name
