@@ -383,3 +383,42 @@ def test_cli_generate_aim_clusters_the_failing_traces(tmp_path, monkeypatch, cap
     assert "aiming at 1 failure types: skips the cancel (1)" in capsys.readouterr().out
     (e,) = ExpectationStore(tmp_path / "t.jsonl").load().values()
     assert "target:skips-the-cancel" in e.tags
+
+
+def test_an_untagged_json_reply_counts_as_the_final_answer():
+    """Models often fence the JSON instead of tagging it; a correct answer must not be lost to that."""
+    gen_final = json.dumps(
+        {
+            "intent": "Ava cancels o1.",
+            "category": "cancel",
+            "tool_calls": [{"name": "cancel_order", "args": {"order_id": "o1"}}],
+        }
+    )
+    seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
+    gen = ScenarioGenerator(
+        ScriptedChat(lambda p: f"```json\n{gen_final}\n```"),  # every turn, including the confirmation
+        arch(seed),
+        SpecDrafter(ScriptedChat(lambda p: FINAL), arch()),
+    )
+    sc = gen.generate(0)
+    assert sc.expectation is not None and sc.expectation.inputs["intent"] == "Ava cancels o1." and sc.agreed
+
+
+def test_cli_generate_counts_only_written_scenarios(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from proofloop import cli
+    from proofloop.groundtruth import GroundTruthSpec
+
+    seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        cli, "_project", lambda a: SimpleNamespace(groundtruth=GroundTruthSpec(architecture=arch(seed)))
+    )
+    monkeypatch.setattr(
+        cli, "make_llm", lambda spec: ScriptedChat(lambda p: '<final>{"category": "x"}</final>')
+    )
+    code = cli.main(["tests", "generate", "-n", "2", "--project", "x", "--tests", "t.jsonl", "--llm", "x"])
+    out = capsys.readouterr().out
+    assert code == 1 and "generated 0 of 2 scenarios" in out and "the generator wrote no intent" in out
+    assert "review them" not in out and not ExpectationStore(tmp_path / "t.jsonl").load()

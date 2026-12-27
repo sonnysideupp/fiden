@@ -245,6 +245,13 @@ class _ToolLoop:
                     {"role": "user", "content": "The <final> block was not one JSON object. Send it again."}
                 )
                 continue
+            if not found:  # no tags: a reply that is one JSON object (often fenced) is the final answer
+                try:
+                    obj = extract_json(reply)
+                except ValueError:
+                    obj = None
+                if isinstance(obj, dict) and obj:
+                    return obj, messages, lookups
             try:
                 calls = extract_json(found.group(1)) if found else None
             except ValueError:

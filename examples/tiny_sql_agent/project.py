@@ -6,6 +6,7 @@ uv run proofloop optimize examples/tiny_sql_agent/project.py:project --rounds 3
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -13,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from agent import DEPTS, TinySQLAgent, make_db  # noqa: E402
 
 import proofloop as pl  # noqa: E402
+from proofloop.groundtruth import GroundTruthSpec  # noqa: E402
+from proofloop.groundtruth.spec import Architecture, ToolSpec  # noqa: E402
 
 GOLD = {
     "count": "SELECT COUNT(*) FROM employees WHERE dept = '{d}' AND status = 'active'",
@@ -28,6 +31,7 @@ QUESTIONS = {
 }
 
 _DB = make_db()
+_DB_LOCK = threading.Lock()  # one connection, used from the drafters' worker threads
 
 
 def cases() -> list[pl.Case]:
@@ -78,4 +82,57 @@ SPACE = pl.SearchSpace(
     ]
 )
 
-project = pl.Project("tiny-sql", build, BASE, cases(), score, SPACE, code_version="example")
+POLICY = """An HR analytics assistant answers questions about the `employees` table
+(name, dept, salary, hired, status) with one SQLite SELECT query.
+- Headcounts count active employees only (status = 'active').
+- Averages and rankings include everyone in the department.
+- "Most recent" means the latest `hired` date."""
+
+
+def _run_sql(_world, name: str, args: dict):
+    sql = str(args.get("sql", ""))
+    if name != "run_sql" or not sql.lstrip().lower().startswith("select"):
+        return "Error: only SELECT queries"
+    try:
+        with _DB_LOCK:
+            return [list(r) for r in _DB.execute(sql).fetchmany(25)]
+    except Exception as exc:  # noqa: BLE001 - a bad query is an error result, not a crash
+        return f"Error: {exc}"
+
+
+def _seed(rng, _world):
+    dept = rng.choice(DEPTS)
+    with _DB_LOCK:
+        rows = _DB.execute(
+            "SELECT name, salary, hired, status FROM employees WHERE dept = ?", (dept,)
+        ).fetchall()
+    return {"dept": dept, "employees": [list(r) for r in rows]}
+
+
+# How ground truth is drafted (`proofloop tests draft`) and derived without a trace (`tests spec`,
+# `tests generate`): the policy, a read-only SQL tool, and real rows to anchor scenarios on.
+GROUNDTRUTH = GroundTruthSpec(
+    brief=POLICY,
+    extra_keys={"sql": "the gold SQL query"},
+    architecture=Architecture(
+        POLICY,
+        [
+            ToolSpec(
+                "run_sql",
+                "Run one read-only SQLite SELECT; returns up to 25 rows.",
+                {"properties": {"sql": {"type": "string"}}},
+            )
+        ],
+        new_world=lambda: None,
+        call=_run_sql,
+        view=lambda _w: {},
+        seed=_seed,
+        extra_keys={"sql": "the gold SQL query (you ran it and checked the result)"},
+        name="tiny-sql",
+    ),
+    categories=["a headcount", "an average salary", "the most recent hire", "the top earner"],
+)
+
+project = pl.Project(
+    "tiny-sql", build, BASE, cases(), score, SPACE, code_version="example", groundtruth=GROUNDTRUTH
+)

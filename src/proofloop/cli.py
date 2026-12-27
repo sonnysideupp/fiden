@@ -474,13 +474,16 @@ def cmd_tests_generate(a) -> int:
     scs = generate_many(
         gen, a.n, store, seed=a.seed, workers=a.workers, on_error=lambda s, e: errors.append(f"seed {s}: {e}")
     )
-    agreed = sum(sc.agreed for sc in scs)
-    print(f"generated {len(scs)} scenarios into {store.path}: {agreed} agreed by an independent solver, "
-          f"{len(scs) - agreed} flagged")  # fmt: skip
+    written = [sc for sc in scs if sc.expectation is not None]
+    errors += [f"({sc.category}): {sc.detail}" for sc in scs if sc.expectation is None]
+    agreed = sum(sc.agreed for sc in written)
+    print(f"generated {len(written)} of {a.n} scenarios into {store.path}: {agreed} agreed by an independent "
+          f"solver, {len(written) - agreed} flagged")  # fmt: skip
     for line in errors[:10]:
         print(f"  could not generate {line}")
-    print("review them: proofloop review")
-    return 0 if scs else 1
+    if written:
+        print("review them: proofloop review")
+    return 0 if written else 1
 
 
 def cmd_tests_list(a) -> int:
