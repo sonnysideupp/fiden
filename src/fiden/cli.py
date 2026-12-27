@@ -101,7 +101,10 @@ def _private(llm: ChatModel | None, a) -> ChatModel | None:
 
 
 def _settings(a) -> settings_mod.Settings:
-    return settings_mod.load(path=getattr(a, "settings", None))
+    try:
+        return settings_mod.load(path=getattr(a, "settings", None))
+    except ValueError as exc:  # a mistake in fiden.toml: say which, without a traceback
+        raise SystemExit(f"fiden: {exc}") from None
 
 
 def _project(a):
