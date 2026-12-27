@@ -180,6 +180,10 @@ def cmd_eval(a) -> int:
         print(f"  mean score {sum(result.scores().values()) / max(len(result.scores()), 1):.1%} "
               "(scores are partial credit: the optimizer compares this, not the pass rate)")  # fmt: skip
     print("  " + _cost_line(result.traces))
+    from fiden.toolcall import protocol_report
+
+    for line in protocol_report(result.traces):
+        print(f"  {line} (harness trouble, not the agent's)")
     for w in _sanity(result.traces):
         print(f"  WARNING: {w}")
     clusters = cluster_failures(traces, min_fail_rate=0.5 if rates else None)

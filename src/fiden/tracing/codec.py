@@ -68,6 +68,12 @@ def encode(value: Any, _depth: int = 0) -> Any:
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         fields = {f.name: encode(getattr(value, f.name), _depth + 1) for f in dataclasses.fields(value)}
         return {"__dataclass__": _type_path(value), "fields": fields}
+    dump = getattr(value, "model_dump", None)  # a pydantic model: its data, rebuilt with model_validate
+    if callable(dump) and not isinstance(value, type):
+        try:
+            return {"__pydantic__": _type_path(value), "fields": encode(dump(mode="json"), _depth + 1)}
+        except Exception:  # noqa: BLE001 - a model that can't dump is kept as its repr
+            pass
     return {OPAQUE: repr(value)[:2000], "type": _type_path(value)}
 
 
@@ -107,6 +113,11 @@ def decode(value: Any) -> Any:
             if k not in init:
                 object.__setattr__(obj, k, v)
         return obj
+    if "__pydantic__" in value:
+        try:
+            return _import(value["__pydantic__"]).model_validate(decode(value["fields"]))
+        except Exception as exc:  # the class moved or no longer validates the data
+            raise OpaqueValue(value["__pydantic__"]) from exc
     if OPAQUE in value:
         raise OpaqueValue(value[OPAQUE])
     return {k: decode(v) for k, v in value.items()}  # an untagged dict (hand-written trace files)
@@ -125,8 +136,12 @@ def plain(value: Any) -> Any:
         return {k: plain(v) for k, v in value["__dict__"].items()}
     if "__pairs__" in value:
         return {str(plain(k)): plain(v) for k, v in value["__pairs__"]}
-    if "__dataclass__" in value:
-        return {k: plain(v) for k, v in value["fields"].items()}
+    if "__dataclass__" in value or "__pydantic__" in value:
+        return (
+            plain(value["fields"])
+            if "__pydantic__" in value
+            else {k: plain(v) for k, v in value["fields"].items()}
+        )
     for tag in ("__datetime__", "__date__", "__decimal__", "__float__"):
         if tag in value:
             return value[tag]

@@ -186,7 +186,19 @@ Model calls (messages, tool calls, token usage), tool calls (arguments and resul
 the graph and its named nodes all become spans. Callbacks can only observe, so these tool spans are
 not replayable; to replay, wrap the tool functions with `fd.tool` before building the tools.
 `PromptedToolChat(chat=...)` runs a LangChain agent on any fiden `ChatModel` (tool calls in
-text), e.g. on the local Claude Code CLI during development.
+text, see below), e.g. on the local Claude Code CLI during development.
+
+### Text tool calling
+
+`fiden.toolcall` (standard library only) is the protocol every integration uses to run a tool-using
+agent on a model with no native tool calling here: tool schemas in the system prompt,
+`<tool_call>{json}</tool_call>` blocks back. The parser accepts what models actually write:
+Claude's native `<invoke name=...><parameter ...>` markup and its variants, a missing opening or
+closing tag, and JSON with a brace or quote left off (repaired). Calls written after a tool result
+the model invented are dropped (and the model is stopped before it writes one), unreadable markup
+becomes an invalid call or a re-prompt rather than the agent's answer, and text after the calls is
+flagged. Each llm span records the trouble as `tool_protocol`, and `fiden eval` prints it per model,
+so a harness problem can't decide a model comparison.
 
 In production, `fd.configure("traces/prod.jsonl")` appends every `@fd.agent` call as one trace.
 `fiden otlp traces.jsonl out.json` exports traces as OTLP/JSON spans using GenAI semantic

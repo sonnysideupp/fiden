@@ -61,3 +61,17 @@ def test_trace_summary_hides_numeric_bulk():
     )
     text = t.summary()
     assert "SELECT 1" in text and "<50 numbers>" in text and "0.1, 0.1" not in text
+
+
+def test_pydantic_models_are_recorded_as_data_and_rebuilt():
+    pydantic = __import__("pytest").importorskip("pydantic")
+
+    class Flight(pydantic.BaseModel):
+        number: str
+        price: float
+
+    globals()["Flight"] = Flight  # importable by path, as a real module-level model is
+    Flight.__qualname__ = "Flight"
+    enc = encode([Flight(number="AA1", price=320.0)])
+    assert plain(enc) == [{"number": "AA1", "price": 320.0}]
+    assert decode(enc) == [Flight(number="AA1", price=320.0)]

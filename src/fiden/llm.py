@@ -523,6 +523,24 @@ class FidenChat(_Usage):
         return cut_at_stop(str(out.get("text") or ""), stop)
 
 
+def label(chat: Any) -> str:
+    """A readable name for an adapter, such as `claude-code:haiku` (wrappers are looked through)."""
+    seen = 0
+    while getattr(chat, "inner", None) is not None and seen < 10:  # BudgetChat, RedactingChat
+        chat, seen = chat.inner, seen + 1
+    prefix = {
+        "AnthropicChat": "anthropic",
+        "ClaudeCodeChat": "claude-code",
+        "OpenAICompatChat": "openai",
+        "FidenChat": "fiden",
+    }.get(type(chat).__name__)
+    model = getattr(chat, "model", None)
+    model = model if isinstance(model, str) else None
+    if prefix and model:
+        return f"{prefix}:{model}"
+    return str(model or type(chat).__name__)
+
+
 # -- resolving spec strings ----------------------------------------------------------------------------
 
 _PROVIDERS: dict[str, Callable[[str], ChatModel]] = {}

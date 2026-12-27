@@ -17,6 +17,7 @@ from fiden.integrations.langchain import (
     to_plain,
 )
 from fiden.llm import ScriptedChat
+from fiden.tracing.codec import plain
 
 
 @tool
@@ -157,3 +158,35 @@ def test_a_tool_wrapped_with_fd_tool_is_recorded_once_as_the_replayable_span():
     assert fd.tracing.decode(span.inputs) == {"order_id": "#W1"}
     ids = {s.span_id for s in t.spans}
     assert all(s.parent_id is None or s.parent_id in ids for s in t.spans)  # nothing points at a dropped span
+
+
+class _CountingChat(ScriptedChat):
+    model = "haiku"
+
+    def last_usage(self):
+        return (100, 20, 0.0)
+
+
+def test_claude_markup_runs_the_tool_and_spans_carry_model_tokens_and_protocol():
+    chat = _CountingChat(
+        [
+            '<invoke name="get_order"><parameter name="order_id">#7</parameter></invoke>',
+            "Order #7 was delivered.",
+        ]
+    )
+    graph = create_agent(PromptedToolChat(chat=chat), [get_order], system_prompt="You help.")
+    with fd.trace("run", {"q": "where is #7"}) as t:
+        graph.invoke({"messages": [("user", "where is #7")]}, config={"callbacks": [FidenTracer()]})
+    tool_span = t.find(kind="tool")[0]
+    assert "delivered" in str(tool_span.output)  # Claude's native markup was a real call
+    llm = t.find(kind="llm")
+    assert llm[0].name == "haiku"
+    assert plain(llm[0].attrs["usage"])["input_tokens"] == 100
+    assert plain(llm[0].attrs["tool_protocol"])["calls"] == 1
+
+
+def test_unreadable_markup_becomes_an_invalid_call_not_the_answer():
+    chat = ScriptedChat(["<invoke><parameter>", "<invoke><parameter>"])
+    msg = PromptedToolChat(chat=chat).invoke([HumanMessage("hi")], tools=[])
+    assert msg.content == "" and msg.invalid_tool_calls and not msg.tool_calls
+    assert len(chat.calls) == 2  # asked once more to restate it

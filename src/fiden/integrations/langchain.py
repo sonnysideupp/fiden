@@ -16,8 +16,6 @@ tools, and those calls are both traced and replayable."""
 
 from __future__ import annotations
 
-import json
-import re
 import threading
 import time
 import uuid
@@ -36,6 +34,7 @@ except ImportError as exc:  # pragma: no cover - exercised only without the extr
         "fiden.integrations.langchain needs langchain-core: pip install 'fiden[langchain]'"
     ) from exc
 
+from fiden import toolcall
 from fiden.tracing.codec import encode
 from fiden.tracing.recorder import _parent, current_trace, new_id
 from fiden.tracing.span import Span, Trace
@@ -172,7 +171,8 @@ class FidenTracer(BaseCallbackHandler):
         msg = getattr(gen, "message", None)
         output = _message(msg) if msg is not None else getattr(gen, "text", None)
         usage = getattr(msg, "usage_metadata", None) or (response.llm_output or {}).get("token_usage")
-        self._close(run_id, output, usage=usage)
+        protocol = (getattr(msg, "response_metadata", None) or {}).get("tool_protocol")
+        self._close(run_id, output, usage=usage, tool_protocol=protocol)
 
     def on_llm_error(self, error, *, run_id, **kw):
         self._close(run_id, error=error)
@@ -207,40 +207,60 @@ def _chain_io(value: Any) -> Any:
 
 
 # -- any fiden ChatModel as a LangChain chat model ------------------------------------------------
-_CALL = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
-
-TOOLS_PROMPT = """# Tools
-You can call the tools below. To call tools, end your message with one block per call, and write
-nothing after the blocks:
-<tool_call>{{"name": "tool_name", "arguments": {{...}}}}</tool_call>
-Each result comes back in a <tool_result> message. To answer the user instead, write the answer with
-no blocks.
-
-{tools}"""
+TOOLS_PROMPT = toolcall.TOOLS_PROMPT  # kept here for code that imported it from this module
 
 
 class PromptedToolChat(BaseChatModel):
     """Wraps a fiden ChatModel (any `.complete(messages) -> str`) as a LangChain chat model.
-    Tool calling is done in text: the tool schemas go in the system prompt and the reply's
-    <tool_call> blocks become `AIMessage.tool_calls`. Use it to run a LangChain/LangGraph agent on a
-    model that has no native tool-calling endpoint here, such as `ClaudeCodeChat` (the local
-    Claude Code CLI on a signed-in plan), or on a `ScriptedChat` in tests."""
+    Tool calling is done in text with `fiden.toolcall`: the tool schemas go in the system prompt and
+    the reply's tool-call blocks (in the prompt's format or Claude's native markup, repaired when a
+    brace is missing) become `AIMessage.tool_calls`. Unreadable blocks become `invalid_tool_calls`,
+    so LangGraph answers them with an error instead of taking the markup as the final answer. The
+    message carries token usage, and the llm span is named by the wrapped model (`claude-code:haiku`)
+    with the reply's protocol trouble as `tool_protocol`.
+
+    Use it to run a LangChain/LangGraph agent on a model that has no native tool-calling endpoint
+    here, such as `ClaudeCodeChat` (the local Claude Code CLI on a signed-in plan), or on a
+    `ScriptedChat` in tests."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     chat: Any
+    reprompts: int = 1  # times to ask again when tool-call markup can't be read
+    max_tokens: int | None = None
 
     @property
     def _llm_type(self) -> str:
         return "fiden-prompted-tools"
 
+    def _get_ls_params(self, stop=None, **kwargs):
+        params = super()._get_ls_params(stop=stop, **kwargs)
+        params["ls_model_name"] = toolcall.model_label(self.chat)
+        return params
+
     def bind_tools(self, tools, *, tool_choice=None, **kwargs):
         return self.bind(tools=[convert_to_openai_tool(t) for t in tools], **kwargs)
 
     def _generate(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs) -> ChatResult:
-        reply = self.chat.complete(to_plain(messages, kwargs.get("tools")))
-        content, calls, invalid = parse_tool_calls(reply)
-        msg = AIMessage(content=content, tool_calls=calls, invalid_tool_calls=invalid)
+        tools = kwargs.get("tools") or []
+        names = [toolcall.tool_spec(t)["name"] for t in tools]
+        turn = toolcall.complete_tools(
+            self.chat,
+            to_plain(messages, tools),
+            names,
+            reprompts=self.reprompts,
+            max_tokens=self.max_tokens,
+            stop=[*toolcall.STOP, *(stop or [])],
+        )
+        content, calls, invalid = _langchain_calls(turn.reply)
+        i, o, _ = turn.usage
+        msg = AIMessage(
+            content=content,
+            tool_calls=calls,
+            invalid_tool_calls=invalid,
+            usage_metadata={"input_tokens": i, "output_tokens": o, "total_tokens": i + o},
+            response_metadata=turn.attrs(),
+        )
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 
@@ -256,10 +276,7 @@ def to_plain(messages: list[BaseMessage], tools: list[dict] | None = None) -> li
             out.append({"role": role, "content": text})
 
     system = [m for m in messages if m.type == "system"]
-    sys_text = "\n\n".join(str(m.content) for m in system)
-    if tools:
-        listing = "\n".join(json.dumps(t["function"], separators=(",", ":")) for t in tools)
-        sys_text = (sys_text + "\n\n" if sys_text else "") + TOOLS_PROMPT.format(tools=listing)
+    sys_text = toolcall.system_prompt("\n\n".join(str(m.content) for m in system), tools or [])
     if sys_text:
         out.append({"role": "system", "content": sys_text})
     for m in messages:
@@ -267,30 +284,30 @@ def to_plain(messages: list[BaseMessage], tools: list[dict] | None = None) -> li
             continue
         if m.type == "ai":
             blocks = "".join(
-                f"\n<tool_call>{json.dumps({'name': c['name'], 'arguments': c['args']})}</tool_call>"
-                for c in getattr(m, "tool_calls", None) or []
+                "\n" + toolcall.call_block(c["name"], c["args"]) for c in getattr(m, "tool_calls", None) or []
             )
             add("assistant", (str(m.content) + blocks).strip() or "(no text)")
         elif m.type == "tool":
-            add("user", f'<tool_result name="{m.name}">\n{m.content}\n</tool_result>')
+            add("user", toolcall.result_block(m.name, m.content))
         else:
             add("user", str(m.content))
     return out
 
 
-def parse_tool_calls(text: str) -> tuple[str, list[dict], list[dict]]:
-    """(text before the first block, valid tool calls, malformed ones)."""
+def _langchain_calls(reply: toolcall.Reply) -> tuple[str, list[dict], list[dict]]:
     calls, invalid = [], []
-    for raw in _CALL.findall(text):
-        call_id = f"call_{uuid.uuid4().hex[:12]}"
-        try:
-            obj = json.loads(raw)
-            calls.append(
-                {"name": obj["name"], "args": obj.get("arguments") or {}, "id": call_id, "type": "tool_call"}
-            )
-        except (json.JSONDecodeError, KeyError, TypeError) as exc:
-            invalid.append(
-                {"name": None, "args": raw, "id": call_id, "error": str(exc), "type": "invalid_tool_call"}
-            )
-    head = text.split("<tool_call>", 1)[0].strip()
-    return head, calls, invalid
+    for c in reply.calls:
+        if c.valid:
+            calls.append({"name": c.name, "args": c.arguments, "id": c.id, "type": "tool_call"})
+        else:  # names a tool, arguments unreadable: LangGraph tells the model they are invalid
+            invalid.append({"name": c.name, "args": c.arguments, "id": c.id, "error": "arguments are not valid JSON",
+                            "type": "invalid_tool_call"})  # fmt: skip
+    for bad in reply.invalid:
+        invalid.append({"name": bad["name"], "args": bad["raw"], "id": f"call_{uuid.uuid4().hex[:12]}",
+                        "error": bad["error"], "type": "invalid_tool_call"})  # fmt: skip
+    return reply.content, calls, invalid
+
+
+def parse_tool_calls(text: str, tool_names=()) -> tuple[str, list[dict], list[dict]]:
+    """(text before the first block, valid tool calls, malformed ones), in LangChain's shapes."""
+    return _langchain_calls(toolcall.parse(text, tool_names))
