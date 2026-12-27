@@ -46,6 +46,13 @@ blind = false
 [review]
 port = 8765
 by = "{by}"
+# A shared server (fiden review --host 0.0.0.0): sign in with access keys (fiden reviewers add),
+# with Google through a Supabase project, or both. allow is who may sign in with Google.
+# url = "https://review.example.com"
+# allow = ["ana@example.com", "@example.com"]
+# [review.supabase]
+# url = "https://<project-ref>.supabase.co"   # or $FIDEN_SUPABASE_URL
+# anon_key = "..."                             # public; or $FIDEN_SUPABASE_ANON_KEY
 
 [privacy]
 # Replaced with placeholders before anything is sent to a model; replies are restored locally.
@@ -78,6 +85,9 @@ class Settings:
     review_by: str = "human"
     review_host: str = "127.0.0.1"
     review_hosts: list[str] = field(default_factory=list)  # host names a shared server answers to
+    review_url: str | None = None  # the address people open, when a proxy is in front
+    review_allow: list[str] = field(default_factory=list)  # who may sign in with Google: emails, @domains
+    review_supabase: dict = field(default_factory=dict)  # url, anon_key, provider
     redact: tuple[str, ...] = ()  # output keys people and drafters must not see (e.g. a grader's answer key)
     pii: tuple[str, ...] = (
         "secret",
@@ -155,6 +165,15 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         Redactor(pii, patterns)
     except (ValueError, Exception) as exc:  # noqa: BLE001 - re.error included: a bad pattern
         raise ValueError(f"{file}: [privacy] {exc}") from exc
+    unknown_review = set(review) - {"port", "by", "host", "hosts", "url", "allow", "supabase"}
+    if unknown_review:
+        raise ValueError(f"{file}: unknown [review] keys {sorted(unknown_review)}")
+    supa = review.get("supabase", {})
+    if not isinstance(supa, dict) or set(supa) - {"url", "anon_key", "provider"}:
+        raise ValueError(f"{file}: [review.supabase] has url, anon_key and provider")
+    allow = review.get("allow", [])
+    if not isinstance(allow, list) or not all(isinstance(e, str) for e in allow):
+        raise ValueError(f"{file}: review.allow must be a list of emails or @domains")
     budget = data.get("budget", {})
     unknown_budget = set(budget) - {"llm_calls", "llm_usd", "price", "agent_runs"}
     if unknown_budget:
@@ -185,6 +204,9 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         review_by=str(review.get("by", "human")),
         review_host=str(review.get("host", "127.0.0.1")),
         review_hosts=[str(h) for h in review.get("hosts", [])],
+        review_url=review.get("url"),
+        review_allow=list(allow),
+        review_supabase={k: str(v) for k, v in supa.items()},
         redact=tuple(redact),
         pii=tuple(pii),
         pii_patterns=dict(patterns),

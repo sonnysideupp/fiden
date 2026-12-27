@@ -442,7 +442,23 @@ need no arguments.
   overruling them. `fiden reviewers remove` ends access on the next request. Several reviewers, a
   drafting run and the collector can write the same files at once (records are appended under a
   file lock). Behind HTTPS, pass `--secure-cookie`; `--allow-host` limits the host names it answers.
-  Sessions live in memory, so restarting the server signs everyone out.
+  Sessions are kept in `.fiden/review_sessions.json` (hashes only), so a restart keeps people
+  signed in.
+- **Google sign-in.** Instead of (or as well as) access keys, point the server at a Supabase project
+  with Google enabled, and list who may review:
+
+  ```toml
+  [review]
+  allow = ["ana@acme.com", "@acme.com"]      # emails, or everyone at a domain
+  [review.supabase]
+  url = "https://<project-ref>.supabase.co"  # or $FIDEN_SUPABASE_URL
+  anon_key = "..."                           # the public key; or $FIDEN_SUPABASE_ANON_KEY
+  ```
+
+  The server runs the OAuth flow itself (PKCE, no script, no extra dependency). Add
+  `<server address>/auth/callback` to the project's redirect URLs (Authentication -> URL
+  configuration); behind a proxy, pass `--url https://review.acme.com`. Unconfirmed emails and
+  addresses not on the list are refused; taking someone off the list ends their session.
 - **Docker.** `docker build -t fiden .`, then `docker run -v "$PWD:/work" fiden reviewers add NAME`
   and `docker run -d -p 8765:8765 -v "$PWD:/work" fiden` for the review server. The container runs as
   uid 1000; on Linux add `--user "$(id -u):$(id -g)"` so files it writes stay yours.

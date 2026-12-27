@@ -36,6 +36,7 @@ from urllib.parse import parse_qs, urlparse
 from fiden import history
 from fiden.groundtruth import KEYS, ExpectationStore, ReviewConflict, redact, review_stats
 from fiden.judge import Label, LabelStore, calibrate, judge_vs_labels, sample_for_labeling
+from fiden.review.supabase import SignInError, SupabaseAuth
 from fiden.settings import Settings
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
@@ -90,32 +91,54 @@ class Reviewers:
 
 
 class Sessions:
-    """Signed-in browsers: session id -> (name, write token, expiry)."""
+    """Signed-in browsers. Kept in a file (mode 0600) when given one, so restarting the server does not
+    sign everyone out; only a SHA-256 of each session id is stored, never the id the cookie holds."""
 
     TTL = 12 * 3600
 
-    def __init__(self):
-        self._s: dict[str, tuple[str, str, float]] = {}
+    def __init__(self, path: str | Path | None = None):
+        self.path = Path(path) if path else None
         self._lock = threading.Lock()
+        self._s: dict[str, dict] = {}
+        if self.path is not None and self.path.exists():
+            with contextlib.suppress(json.JSONDecodeError, OSError):
+                self._s = json.loads(self.path.read_text())
 
-    def new(self, name: str) -> str:
+    @staticmethod
+    def _key(sid: str) -> str:
+        return hashlib.sha256(sid.encode()).hexdigest()
+
+    def _save(self) -> None:
+        if self.path is None:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.touch(mode=0o600)
+        tmp.write_text(json.dumps(self._s))
+        tmp.replace(self.path)
+
+    def new(self, who: str, name: str | None = None, via: str = "key") -> str:
+        """A session for `who` (the name decisions are recorded under), shown to them as `name`."""
         sid = secrets.token_urlsafe(32)
         with self._lock:
             now = time.time()
-            self._s = {k: v for k, v in self._s.items() if v[2] > now}
-            self._s[sid] = (name, secrets.token_urlsafe(24), now + self.TTL)
+            self._s = {k: v for k, v in self._s.items() if v["exp"] > now}
+            self._s[self._key(sid)] = {"who": who, "name": name or who, "via": via,
+                                       "csrf": secrets.token_urlsafe(24), "exp": now + self.TTL}  # fmt: skip
+            self._save()
         return sid
 
-    def get(self, sid: str) -> tuple[str, str] | None:
+    def get(self, sid: str) -> dict | None:
         with self._lock:
-            v = self._s.get(sid)
-        if v is None or v[2] < time.time():
+            v = self._s.get(self._key(sid))
+        if v is None or v["exp"] < time.time():
             return None
-        return v[0], v[1]
+        return v
 
     def drop(self, sid: str) -> None:
         with self._lock:
-            self._s.pop(sid, None)
+            if self._s.pop(self._key(sid), None) is not None:
+                self._save()
 
 
 _ID = re.compile(r'^\{"trace_id": "([^"]+)"')
@@ -422,30 +445,35 @@ class App:
 
 
 # -- HTTP --------------------------------------------------------------------------------------------
+PKCE = "fiden_pkce"
+
+
 class _Handler(BaseHTTPRequestHandler):
     app: App
     token: str
     host_ok: Callable[[str], bool]
-    reviewers: Reviewers | None = None  # set: team mode, everyone signs in
-    sessions: Sessions | None = None
+    reviewers: Reviewers | None = None  # access keys (team mode)
+    auth: SupabaseAuth | None = None  # sign-in with Google through Supabase (team mode)
+    sessions: Sessions | None = None  # set: team mode, everyone signs in
     secure_cookie: bool = False
+    public_url: str | None = None
     server_version = "fiden-review"
-    user: tuple[str, str] | None = None  # (name, write token) of this request's signed-in reviewer
+    user: dict | None = None  # this request's signed-in reviewer: who, name, via, csrf
 
     def log_message(self, fmt, *args):  # quiet: the terminal is for the person reviewing
         pass
 
-    def _send(
-        self, status: int, body: Any, ctype: str = "application/json", headers: dict | None = None
-    ) -> None:
+    def _send(self, status: int, body: Any, ctype: str = "application/json",
+              headers: dict | list | None = None) -> None:  # fmt: skip
         data = body if isinstance(body, bytes) else json.dumps(body, default=str).encode()
         self.send_response(status)
-        for k, v in (headers or {}).items():
+        for k, v in headers.items() if isinstance(headers, dict) else headers or ():
             self.send_header(k, v)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
             "Content-Security-Policy",
             "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
@@ -460,35 +488,65 @@ class _Handler(BaseHTTPRequestHandler):
         return True
 
     # -- team mode ---------------------------------------------------------------------------------
-    def _sid(self) -> str:
+    def _cookie_value(self, name: str) -> str:
         # Not SimpleCookie: it drops the whole header when any cookie is malformed, and cookies are not
         # per port, so other apps on localhost (raw JSON in a cookie is common) would sign everyone out.
         for part in self.headers.get("Cookie", "").split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == COOKIE:
+            key, _, value = part.strip().partition("=")
+            if key == name:
                 return value.strip().strip('"')
         return ""
 
-    def _signed_in(self) -> tuple[str, str] | None:
-        if self.sessions is None or self.reviewers is None:
+    def _sid(self) -> str:
+        return self._cookie_value(COOKIE)
+
+    def _still_allowed(self, s: dict) -> bool:
+        if s["via"] == "key":
+            return self.reviewers is not None and s["who"] in self.reviewers.load()
+        return self.auth is not None and self.auth.allowed(s["who"])
+
+    def _signed_in(self) -> dict | None:
+        if self.sessions is None:
             return None
         sid = self._sid()
         got = self.sessions.get(sid) if sid else None
-        if got is not None and got[0] not in self.reviewers.load():  # removed: access ends now
+        if got is not None and not self._still_allowed(got):  # removed from the list: access ends now
             self.sessions.drop(sid)
             return None
         return got
 
-    def _cookie(self, value: str, max_age: int) -> str:
-        https = self.secure_cookie or self.headers.get("X-Forwarded-Proto", "") == "https"
-        return f"{COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}" + (
-            "; Secure" if https else ""
+    def _https(self) -> bool:
+        return self.secure_cookie or self.headers.get("X-Forwarded-Proto", "") == "https"
+
+    def _cookie(self, value: str, max_age: int, name: str = COOKIE, path: str = "/",
+                same_site: str = "Strict") -> str:  # fmt: skip
+        return f"{name}={value}; Path={path}; HttpOnly; SameSite={same_site}; Max-Age={max_age}" + (
+            "; Secure" if self._https() else ""
         )
 
     def _login_page(self, status: int = 200, error: str = "") -> None:
+        methods, help_ = [], []
+        if self.auth is not None:
+            methods.append(GOOGLE_BUTTON)
+            help_.append("Use the Google account your team added to this server's list.")
+        if self.reviewers is not None and self.reviewers.load():
+            if methods:
+                methods.append('<div class="or"><span>or use an access key</span></div>')
+            methods.append(KEY_FORM.replace("__AUTOFOCUS__", "" if self.auth else " autofocus"))
+            help_.append(
+                'No key yet? Whoever runs this server can make you one with <code>fiden reviewers add "Your Name"</code>.'
+            )
         page = LOGIN.read_text().replace("__PROJECT__", _html(self.app.project_name))
         page = page.replace("__ERROR__", f'<p class="err" role="alert">{_html(error)}</p>' if error else "")
+        page = page.replace("__METHODS__", "\n    ".join(methods)).replace("__HELP__", " ".join(help_))
         self._send(status, page.encode(), "text/html; charset=utf-8")
+
+    def _signed_in_now(self, sid: str, extra: list | None = None) -> None:
+        # A page, not a redirect: after a sign-in that came back from another site, a redirect would
+        # still count as cross-site and the browser would hold back the SameSite=Strict cookie.
+        page = b'<!doctype html><meta http-equiv="refresh" content="0;url=/"><title>Signed in</title>'
+        cookies = [("Set-Cookie", self._cookie(sid, Sessions.TTL)), *(extra or [])]
+        self._send(200, page, "text/html; charset=utf-8", cookies)
 
     def _login(self) -> None:
         n = min(int(self.headers.get("Content-Length") or 0), 4096)
@@ -500,26 +558,52 @@ class _Handler(BaseHTTPRequestHandler):
             return self._login_page(
                 401, "That access key is not valid. Ask whoever runs fiden review for yours."
             )
-        sid = self.sessions.new(name)  # type: ignore[union-attr]
+        sid = self.sessions.new(name, via="key")  # type: ignore[union-attr]
         self._send(303, b"", "text/plain", {"Location": "/", "Set-Cookie": self._cookie(sid, Sessions.TTL)})
+
+    def _callback_url(self) -> str:
+        base = self.public_url or f"{'https' if self._https() else 'http'}://{self.headers.get('Host', '')}"
+        return base.rstrip("/") + "/auth/callback"
+
+    def _auth_start(self) -> None:
+        url, verifier = self.auth.start(self._callback_url())  # type: ignore[union-attr]
+        # Lax, not Strict: the browser has to send it back when Supabase redirects to the callback.
+        pkce = self._cookie(verifier, 600, PKCE, "/auth", "Lax")
+        self._send(303, b"", "text/plain", {"Location": url, "Set-Cookie": pkce})
+
+    def _auth_callback(self, q: dict) -> None:
+        clear = ("Set-Cookie", self._cookie("", 0, PKCE, "/auth", "Lax"))
+        if q.get("error"):
+            reason = q.get("error_description") or q["error"]
+            return self._login_page(401, f"Sign-in did not finish: {reason}.")
+        try:
+            person = self.auth.finish(q.get("code", ""), self._cookie_value(PKCE))  # type: ignore[union-attr]
+        except SignInError as exc:
+            return self._login_page(401, str(exc))
+        sid = self.sessions.new(person.email, person.name, via="google")  # type: ignore[union-attr]
+        self._signed_in_now(sid, [clear])
 
     def do_GET(self):  # noqa: N802
         if not self._guard():
             return
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
-        team = self.reviewers is not None
+        team = self.sessions is not None
         if team:
             self.user = self._signed_in()
             if url.path == "/login":
                 return self._login_page()
+            if self.auth is not None and url.path == "/auth/google":
+                return self._auth_start()
+            if self.auth is not None and url.path == "/auth/callback":
+                return self._auth_callback(q)
             if self.user is None:
                 if url.path.startswith("/api/"):
                     return self._send(401, {"error": "signed out: reload the page to sign in"})
                 return self._send(303, b"", "text/plain", {"Location": "/login"})
         try:
             if url.path == "/":
-                token = self.user[1] if self.user else self.token
+                token = self.user["csrf"] if self.user else self.token
                 page = APP.read_text().replace("__FIDEN_TOKEN__", token)
                 return self._send(200, page.encode(), "text/html; charset=utf-8")
             if url.path == "/api/tests":
@@ -530,7 +614,7 @@ class _Handler(BaseHTTPRequestHandler):
             if url.path == "/api/labels":
                 return self._send(200, self.app.label_queue(int(q.get("n", 20)), int(q.get("seed", 0))))
             if url.path == "/api/dashboard":
-                return self._send(200, self.app.dashboard(self.user[0] if self.user else None, team))
+                return self._send(200, self.app.dashboard(self.user["name"] if self.user else None, team))
             return self._send(404, {"error": "not found"})
         except Exception as exc:
             return self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
@@ -540,13 +624,13 @@ class _Handler(BaseHTTPRequestHandler):
             return
         url = urlparse(self.path)
         token = self.token
-        if self.reviewers is not None:
+        if self.sessions is not None:
             if url.path == "/login":
                 return self._login()
             self.user = self._signed_in()
             if self.user is None:
                 return self._send(401, {"error": "signed out: reload the page to sign in"})
-            token = self.user[1]
+            token = self.user["csrf"]
         if not secrets.compare_digest(self.headers.get("X-Fiden-Token", ""), token):
             return self._send(HTTPStatus.FORBIDDEN, {"error": "missing or wrong token"})
         if url.path == "/logout" and self.user is not None:
@@ -560,7 +644,7 @@ class _Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("send a JSON object")
             if self.user is not None:
-                body["by"] = self.user[0]  # a decision is always the signed-in reviewer's
+                body["by"] = self.user["who"]  # a decision is always the signed-in reviewer's
             if url.path.startswith("/api/tests/"):
                 return self._send(200, self.app.review_test(url.path.rsplit("/", 1)[1], body))
             if url.path == "/api/labels":
@@ -572,6 +656,15 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": f"not found: {exc}"})
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
             return self._send(400, {"error": str(exc)})
+
+
+GOOGLE_BUTTON = """<a class="btn google" href="/auth/google"><svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>Continue with Google</a>"""
+
+KEY_FORM = """<form method="post" action="/login">
+      <label for="key">Access key</label>
+      <input id="key" name="key" type="password" autocomplete="current-password" spellcheck="false" required__AUTOFOCUS__>
+      <button type="submit">Sign in</button>
+    </form>"""
 
 
 def _html(text: str) -> str:
@@ -589,12 +682,18 @@ def make_server(
     reviewers: Reviewers | None = None,
     hosts: list[str] | None = None,
     secure_cookie: bool = False,
+    auth: SupabaseAuth | None = None,
+    sessions: Sessions | None = None,
+    public_url: str | None = None,
 ) -> ThreadingHTTPServer:
     """A server on `host` (port 0 picks a free one). Call `.serve_forever()`.
 
-    With `reviewers` (team mode) everyone signs in; `hosts` limits the host names it answers to (a
-    server reachable by other machines needs reviewers). Without, it is one person's local page."""
-    if host not in LOOPBACK and reviewers is None:
+    With `reviewers` (access keys) or `auth` (Google through Supabase) it is team mode: everyone signs
+    in, and `sessions` (a file, so a restart keeps people signed in) remembers them. `hosts` limits
+    the host names it answers to; `public_url` is the address people open, when a proxy is in front.
+    A server reachable by other machines needs a way to sign in. Without, it is one person's page."""
+    team = reviewers is not None or auth is not None
+    if host not in LOOPBACK and not team:
         raise ValueError(f"a review server on {host} is reachable by others: it needs reviewers to sign in")
     token = token or secrets.token_urlsafe(24)
     server = ThreadingHTTPServer((host, port), _Handler)
@@ -602,14 +701,15 @@ def make_server(
     if hosts:
         names = {h.lower() for h in hosts}
         host_ok = lambda h: h.rsplit(":", 1)[0].strip("[]").lower() in names  # noqa: E731
-    elif reviewers is None:
+    elif not team:
         allowed = {f"127.0.0.1:{real_port}", f"localhost:{real_port}"}
         host_ok = lambda h: h in allowed  # noqa: E731
     else:  # signed-in only, and the session cookie is bound to the host the browser used
         host_ok = lambda h: True  # noqa: E731
-    attrs = {"app": app, "token": token, "host_ok": staticmethod(host_ok), "secure_cookie": secure_cookie}
-    if reviewers is not None:
-        attrs |= {"reviewers": reviewers, "sessions": Sessions()}
+    attrs = {"app": app, "token": token, "host_ok": staticmethod(host_ok), "secure_cookie": secure_cookie,
+             "public_url": public_url}  # fmt: skip
+    if team:
+        attrs |= {"reviewers": reviewers, "auth": auth, "sessions": sessions or Sessions()}
     handler = type("Handler", (_Handler,), attrs)
     server.RequestHandlerClass = handler
     server.token = token  # type: ignore[attr-defined]
