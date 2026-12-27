@@ -32,6 +32,7 @@ from fiden.evals.gate import GateLedger, GatePolicy, GateResult, fingerprint, ga
 from fiden.evals.power import Power, estimate
 from fiden.evals.runner import Progress, RunResult, evaluate
 from fiden.evals.stats import paired_compare, sequential_decision
+from fiden.limits import UsageWait
 from fiden.optimize.proposers import Candidate, Proposer
 from fiden.optimize.space import SearchSpace, config_key
 from fiden.project import Project, Suite
@@ -148,6 +149,7 @@ class Optimizer:
         max_runs: int | None = None,  # agent runs for the whole optimization, the gate's runs reserved
         preflight: str = "warn",  # "stop": don't search when the gate most likely can't accept anything
         progress: bool | None = None,  # a progress line per suite evaluation on stderr (default: verbose)
+        usage_wait: UsageWait | None = None,  # wait out usage limits that say when they reset
     ):
         self.project = project
         self.proposers = proposers
@@ -171,6 +173,7 @@ class Optimizer:
             raise ValueError(f"preflight must be 'warn', 'stop' or 'off', not {preflight!r}")
         self.preflight = preflight
         self.progress = verbose if progress is None else progress
+        self.usage_wait = usage_wait
 
     # -- evaluation -------------------------------------------------------------------------------
     def run_suite(self, suite: Suite, config: dict, cases: list[Case] | None = None) -> RunResult:
@@ -237,7 +240,9 @@ class Optimizer:
 
     def _evaluate(self, suite: Suite, config: dict, cases: list[Case], name: str) -> RunResult:
         trials = suite.trials or self.project.trials
-        progress = Progress(name, len(cases) * trials) if self.progress and cases else None
+        progress = (
+            Progress(name, len(cases) * trials, wait=self.usage_wait) if self.progress and cases else None
+        )
         part = evaluate(
             suite.build or self.project.build,
             config,
@@ -249,6 +254,7 @@ class Optimizer:
             name=f"{self.project.name}:{name}",
             on_trace=self._on_trace(progress),
             replay=suite.replay,
+            wait=self.usage_wait,
         )
         if progress is not None:
             progress.done()

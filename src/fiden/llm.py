@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
 from fiden.errors import Unavailable
+from fiden.limits import retry_after
 
 
 class ChatModel(Protocol):
@@ -86,13 +87,24 @@ def _post(url: str, body: dict, headers: dict, timeout: float, retries: int = 3)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read())
         except urllib.error.HTTPError as exc:
+            resets = retry_after(exc.headers.get("retry-after")) if exc.headers else None
             if exc.code in (429, 500, 502, 503, 529) and attempt < retries:
-                time.sleep(2**attempt)
+                time.sleep(_backoff(attempt, resets))
                 continue
-            raise RuntimeError(
-                f"{url}: HTTP {exc.code}: {exc.read()[:500].decode(errors='replace')}"
-            ) from exc
+            body = exc.read()[:500].decode(errors="replace")
+            if exc.code == 429:  # still rate limited: the run could not be made, it did not fail
+                raise Unavailable(f"{url}: HTTP 429 rate limited: {body}", resets_at=resets) from exc
+            raise RuntimeError(f"{url}: HTTP {exc.code}: {body}") from exc
     raise RuntimeError("unreachable")
+
+
+def _backoff(attempt: int, resets: float | None) -> float:
+    """Seconds before retrying: exponential, or what Retry-After asks if that is longer (up to a
+    minute; a longer wait is the caller's to make, see fiden.limits)."""
+    wait = float(2**attempt)
+    if resets is not None:
+        wait = max(wait, min(60.0, resets - time.time()))
+    return wait
 
 
 class _Usage:
@@ -491,11 +503,12 @@ class FidenChat(_Usage):
                     raise RuntimeError(f"fiden:{self.model}: FIDEN_API_KEY was refused ({msg})") from exc
                 if exc.code == 402:  # out of credit: stop cleanly, like a budget
                     raise Unavailable(f"fiden:{self.model}: {msg}") from exc
+                resets = retry_after(exc.headers.get("retry-after")) if exc.headers else None
                 if exc.code in (429, 500, 502, 503) and attempt < 3:
-                    time.sleep(2**attempt)
+                    time.sleep(_backoff(attempt, resets))
                     continue
                 if exc.code == 429:
-                    raise Unavailable(f"fiden:{self.model}: rate limited ({msg})") from exc
+                    raise Unavailable(f"fiden:{self.model}: rate limited ({msg})", resets_at=resets) from exc
                 raise RuntimeError(f"fiden:{self.model}: HTTP {exc.code}: {msg}") from exc
         raise RuntimeError("unreachable")
 

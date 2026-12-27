@@ -296,6 +296,8 @@ class Cluster:
 
 
 def _failed(t: Trace) -> bool:
+    if t.outcome.get("unavailable"):  # never ran (usage limit, outage): not a failure of the agent
+        return False
     return bool(t.error) or t.passed is False
 
 
@@ -303,7 +305,7 @@ def failure_rates(traces: list[Trace]) -> dict[str, tuple[int, int]]:
     """For each case run more than once: (failed runs, scored runs). Unscored runs are left out."""
     out: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     for t in traces:
-        if t.case_id is None or (not t.error and t.passed is None):
+        if t.case_id is None or t.outcome.get("unavailable") or (not t.error and t.passed is None):
             continue
         out[t.case_id][1] += 1
         out[t.case_id][0] += _failed(t)

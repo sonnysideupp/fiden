@@ -6,7 +6,8 @@ import threading
 import time
 
 _lock = threading.Lock()
-_events: list[tuple[float, str]] = []  # (monotonic time, message) of every Unavailable raised in this process
+# (monotonic time, message, reset time or None) of every Unavailable raised in this process
+_events: list[tuple[float, str, float | None]] = []
 
 
 class Unavailable(RuntimeError):
@@ -17,12 +18,24 @@ class Unavailable(RuntimeError):
     Agent frameworks often catch a model's errors and carry on (a step error, a retry, a final answer
     of "I could not do this"), so the error may never reach fiden. Each Unavailable is therefore also
     recorded when it is raised, and a case during which one was raised is left unscored even if the
-    agent swallowed it (`raised_since`)."""
+    agent swallowed it (`raised_since`).
 
-    def __init__(self, *args: object):
+    `resets_at` is when the limit lifts (a Unix time), if known: given, or read from the message
+    ("... resets 8:50am (America/New_York)", see `fiden.limits.reset_time`). Long evaluations can
+    then wait for it and rerun what it left unscored. fiden's own budgets (messages starting
+    "budget:") never carry one: they don't come back by waiting."""
+
+    def __init__(self, *args: object, resets_at: float | None = None):
         super().__init__(*args)
+        if str(self).startswith("budget:"):
+            resets_at = None
+        elif resets_at is None:
+            from fiden.limits import reset_time
+
+            resets_at = reset_time(str(self))
+        self.resets_at = resets_at
         with _lock:
-            _events.append((time.monotonic(), str(self)[:300]))
+            _events.append((time.monotonic(), str(self)[:300], resets_at))
             del _events[:-1000]
 
 
@@ -30,11 +43,15 @@ def raised_since(t0: float) -> str | None:
     """The latest Unavailable raised in this process at or after monotonic time `t0`, if any. With
     concurrent cases this can't tell which case hit it, so every case running then is left unscored:
     an unscored case costs a rerun, a wrongly failed one corrupts the comparison."""
+    last = last_raised_since(t0)
+    return last[0] if last else None
+
+
+def last_raised_since(t0: float) -> tuple[str, float | None] | None:
+    """(message, reset time or None) of the latest Unavailable raised at or after `t0`, if any."""
     with _lock:
-        for at, msg in reversed(_events):
-            if at >= t0:
-                return msg
-            break
+        if _events and _events[-1][0] >= t0:
+            return _events[-1][1], _events[-1][2]
     return None
 
 

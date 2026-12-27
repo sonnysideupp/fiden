@@ -24,6 +24,9 @@
   fiden show      TRACES.jsonl [--failed] [--limit N]
   fiden otlp      TRACES.jsonl OUT.json
 
+eval, optimize and gate wait out a usage limit that says when it resets, then rerun what it left
+unscored (--no-wait leaves it unscored; --max-wait caps a wait, default 6h).
+
 PROJECT is `module:attr` or `file.py:attr` naming a fiden Project; it, and every path, defaults
 from the nearest fiden.toml (see `fiden init`). An LLM SPEC is `anthropic:<model>`,
 `claude-code:<model>` or `openai:<model>[@<base_url>]`."""
@@ -131,6 +134,25 @@ def _path(value, default, what: str) -> Path:
     return Path(path)
 
 
+def _usage_wait(a):
+    """Wait out a usage limit that says when it resets (--no-wait: leave its runs unscored)."""
+    from fiden.limits import UsageWait, parse_duration
+
+    if getattr(a, "no_wait", False):
+        return None
+    try:
+        return UsageWait(max_wait=parse_duration(a.max_wait))
+    except ValueError as exc:
+        raise SystemExit(f"fiden: --max-wait: {exc}") from None
+
+
+def _wait_flags(p) -> None:
+    p.add_argument("--no-wait", action="store_true",
+                   help="when a usage limit is reached, leave the rest unscored instead of waiting for its reset")  # fmt: skip
+    p.add_argument("--max-wait", default="6h", metavar="DURATION",
+                   help="longest wait for a usage limit to reset (default 6h; e.g. 90m, 1h30m)")  # fmt: skip
+
+
 def _cases(project, which: str):
     if which == "all":
         return project.cases
@@ -151,7 +173,8 @@ def cmd_eval(a) -> int:
             store.save(t)
             saved.add(t.trace_id)
 
-    opt = Optimizer(project, [], verbose=False, cache=not a.no_cache, progress=not a.quiet, on_trace=keep)
+    opt = Optimizer(project, [], verbose=False, cache=not a.no_cache, progress=not a.quiet, on_trace=keep,
+                    usage_wait=_usage_wait(a))  # fmt: skip
     result = opt.run_suite(project.primary, config, _cases(project, a.split))
     traces = list(result.traces)
     rates: dict = {}
@@ -172,7 +195,11 @@ def cmd_eval(a) -> int:
     lo, hi = wilson(passed, n)
     print(
         f"{project.name} [{a.split}]: {passed}/{n} passed = {passed / max(n, 1):.1%} (95% CI {lo:.1%}–{hi:.1%})"
-        + (f"; {result.unscored} unscored (scorer error)" if result.unscored else "")
+        + (
+            f"; {scorer_errors} unscored (scorer error)"
+            if (scorer_errors := result.unscored - result.unavailable)
+            else ""
+        )
         + (f"; {result.unavailable} not run" if result.unavailable else "")
     )
     from fiden.evals.sanity import is_binary
@@ -242,6 +269,7 @@ def cmd_optimize(a) -> int:
         max_runs=_budget(a).agent_runs,
         preflight="warn" if a.anyway else "stop",
         progress=not a.quiet,
+        usage_wait=_usage_wait(a),
     )
     if a.estimate:
         e = opt.estimate()
@@ -319,7 +347,7 @@ def cmd_gate(a) -> int:
             {"name": "tests untouched", "passed": False, "detail": detail}]})  # fmt: skip
         return 1
     policy = GatePolicy()
-    opt = Optimizer(project, [], verbose=False, progress=not a.quiet)
+    opt = Optimizer(project, [], verbose=False, progress=not a.quiet, usage_wait=_usage_wait(a))
     base_run = opt.run_suite(project.primary, project.base_config, test)
     power = best_case(base_run.scores(), {c.id: c.group for c in test}, policy)
     complete = {c.id for c in test} <= set(base_run.scores())
@@ -1362,6 +1390,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--repeat-failures", type=int, metavar="K", help="re-run each failing case K more times")
     p.add_argument("--trials", type=int, help="runs per case (default: the project's trials)")
     p.add_argument("--quiet", action="store_true", help="no progress lines")
+    _wait_flags(p)
     p.set_defaults(fn=cmd_eval)
 
     p = sub.add_parser("optimize", help="search for a better config and gate it on test cases")
@@ -1380,6 +1409,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--anyway", action="store_true",
                    help="search even when the test split most likely can't certify any change")  # fmt: skip
     p.add_argument("--quiet", action="store_true", help="no progress lines")
+    _wait_flags(p)
     p.set_defaults(fn=cmd_optimize)
 
     p = sub.add_parser(
@@ -1400,6 +1430,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--run-anyway", action="store_true",
                    help="run every test case even when the verdict is decided before (changed tests, no power)")  # fmt: skip
     p.add_argument("--quiet", action="store_true", help="no progress lines")
+    _wait_flags(p)
     p.set_defaults(fn=cmd_gate)
 
     p = sub.add_parser("fingerprint", help="print the fingerprint of the test cases, scorer and guards")

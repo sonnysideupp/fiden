@@ -14,11 +14,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from fiden.errors import raised_since, unavailable_cause
+from fiden.errors import last_raised_since, unavailable_cause
 from fiden.evals.cases import Case
 from fiden.evals.scoring import Score, Scorer, as_score
+from fiden.limits import UsageWait
 from fiden.tracing.codec import encode
-from fiden.tracing.recorder import Cassette, set_output, trace
+from fiden.tracing.recorder import Cassette, new_id, set_output, trace
 from fiden.tracing.span import Trace
 from fiden.tracing.store import TraceStore
 
@@ -84,12 +85,19 @@ class Progress:
     left`. Printed at most every `every` seconds (and when done), so a 40-minute evaluation shows it
     is moving and a quick one stays quiet."""
 
-    def __init__(self, label: str, total: int, every: float = 15.0, stream=None):
+    def __init__(
+        self, label: str, total: int, every: float = 15.0, stream=None, wait: UsageWait | None = None
+    ):
         self.label, self.total, self.every = label, total, every
         self.stream = stream if stream is not None else sys.stderr
         self.n = self.failed = self.unscored = 0
         self.started = self._last = time.monotonic()
         self._lock = threading.Lock()
+        self._wait = wait  # time spent waiting out a usage limit is left out of the time-left estimate
+        self._waited0 = self._waited()
+
+    def _waited(self) -> float:
+        return sum(self._wait.waited) if self._wait is not None else 0.0
 
     def tick(self, t: Trace) -> None:
         with self._lock:
@@ -112,22 +120,27 @@ class Progress:
         line = f"[fiden] {self.label} {self.n}/{self.total} runs, {self.failed} failed"
         if self.unscored:
             line += f", {self.unscored} unscored"
+        waited = self._waited() - self._waited0
         if not final and self.n:
-            left = (now - self.started) / self.n * (self.total - self.n)
+            left = max(0.0, now - self.started - waited) / self.n * (self.total - self.n)
             line += f", ~{left / 60:.0f} min left" if left >= 90 else f", ~{left:.0f} s left"
         elif final:
             line += f" in {(now - self.started) / 60:.1f} min"
+            if waited:
+                line += f" ({waited / 60:.0f} min of it waiting for a usage limit)"
         print(line, file=self.stream, flush=True)
 
 
-def _not_run(case: Case, detail: str) -> dict:
-    """Could not be run (budget, quota, outage): not the agent's failure."""
+def _not_run(case: Case, detail: str, resets_at: float | None = None) -> dict:
+    """Could not be run (budget, quota, outage): not the agent's failure. `resets_at`: when the
+    limit that stopped it lifts, if known."""
     return {
         "score": None,
         "passed": None,
         "detail": detail[:500],
         "expected": case.expected,
         "unavailable": True,
+        **({"resets_at": resets_at} if resets_at is not None else {}),
     }
 
 
@@ -153,13 +166,13 @@ def run_case(
             crashed = f"{type(exc).__name__}: {exc}"
             if (cause := unavailable_cause(exc)) is not None:
                 t.error = crashed
-                t.outcome = _not_run(case, f"not run: {cause}")
+                t.outcome = _not_run(case, f"not run: {cause}", getattr(cause, "resets_at", None))
                 return t
-    if (swallowed := raised_since(t0)) is not None:
+    if (swallowed := last_raised_since(t0)) is not None:
         # a model or budget ran out during the run and the agent carried on without it: whatever it
         # returned says nothing about the agent, so the case is unscored, not failed
         t.error = crashed
-        t.outcome = _not_run(case, f"not run: unavailable during the run ({swallowed})")
+        t.outcome = _not_run(case, f"not run: unavailable during the run ({swallowed[0]})", swallowed[1])
         return t
     t.error = crashed
     if crashed:
@@ -172,6 +185,10 @@ def run_case(
                 break
             except Exception as exc:
                 error = f"{type(exc).__name__}: {exc}"
+                if (cause := unavailable_cause(exc)) is not None and cause.resets_at is not None:
+                    # the judge hit a usage limit that lifts: rerun it then, like the agent's own
+                    t.outcome = _not_run(case, f"not run: the scorer stopped: {cause}", cause.resets_at)
+                    return t
         if score is None:
             # The measurement failed, not the target: record it as unscored so it is left out of the
             # statistics instead of being counted as a failure of the system under test.
@@ -204,6 +221,15 @@ def scorer_version(scorer: Scorer) -> str | None:
         return None
 
 
+def _deferred(case: Case, trial: int, config: dict | None, name: str, reason: tuple[float, str]) -> Trace:
+    """A run not started because a usage limit is known to be reached: it would only hit it."""
+    now = time.time()
+    meta = {"config": encode(config or {}), "trial": trial, "case_tags": case.tags}
+    t = Trace(new_id(), name, encode(case.inputs), case_id=case.id, meta=meta, start=now, end=now)
+    t.outcome = _not_run(case, reason[1], reason[0])
+    return t
+
+
 def evaluate(
     build: Callable[[dict], Callable[..., Any]],
     config: dict,
@@ -216,33 +242,82 @@ def evaluate(
     name: str = "run",
     on_trace: Callable[[Trace], None] | None = None,
     replay: set[str] | None = None,
+    wait: UsageWait | None = None,
 ) -> RunResult:
     """`cassettes` maps case id -> recording (or builds one per case) so runs replay recorded tool calls.
-    Use `workers` > 1 only if the target is thread-safe."""
+    Use `workers` > 1 only if the target is thread-safe.
+
+    With `wait`, a usage limit that says when it resets (within `wait.max_wait`) pauses the
+    evaluation: runs not yet started are held back, and after the reset every run the limit left
+    unscored is run again, same case and trial, replacing the unscored one. `store` and `on_trace`
+    see each run once, in its final form."""
     target = build(config)
     jobs = [(c, k) for c in cases for k in range(trials)]
     version = scorer_version(scorer)
+    lock = threading.Lock()
+    held: dict[int, Trace] = {}  # job -> unscored by a limit that will be waited out; emitted at the end
+    limit: list[tuple[float, str]] = []  # (reset time, detail) of the limit hit in this round, if any
+    too_far: dict[int, float] = {}  # job -> a reset too far off to wait for
 
-    def one(job):
-        case, k = job
-        cas = cassettes(case) if callable(cassettes) else (cassettes or {}).get(case.id)
-        if isinstance(cas, Cassette):
-            cas = cas.copy()  # each run consumes its own recordings
-        t = run_case(target, case, scorer, config, k, cas, name, replay)
-        if version and t.outcome.get("passed") is not None and not t.error:
-            t.outcome["scorer"] = version  # which scorer gave this score: stale scores show
+    def emit(t: Trace) -> None:
         if store is not None:
             store.save(t)
         if on_trace is not None:
             on_trace(t)
+
+    def one(i: int) -> Trace:
+        case, k = jobs[i]
+        if limit:  # a known usage limit is reached: starting more runs would only hit it
+            t = _deferred(case, k, config, name, limit[0])
+        else:
+            cas = cassettes(case) if callable(cassettes) else (cassettes or {}).get(case.id)
+            if isinstance(cas, Cassette):
+                cas = cas.copy()  # each run consumes its own recordings
+            t = run_case(target, case, scorer, config, k, cas, name, replay)
+            if version and t.outcome.get("passed") is not None and not t.error:
+                t.outcome["scorer"] = version  # which scorer gave this score: stale scores show
+        if wait is not None and t.outcome.get("resets_at") is not None:
+            with lock:
+                if wait.until(t.outcome) is None:  # resets past max_wait: unscored, as without waiting
+                    too_far[i] = float(t.outcome["resets_at"])
+                else:
+                    held[i] = t
+                    if not limit:
+                        limit.append((float(t.outcome["resets_at"]), str(t.outcome.get("detail", ""))))
+                    return t
+        emit(t)
         return t
 
+    def run(indices: list[int]) -> list[Trace]:
+        if workers > 1 and len(indices) > 1:
+            with ThreadPoolExecutor(workers) as pool:
+                return list(pool.map(one, indices))
+        return [one(i) for i in indices]
+
     start = time.time()
-    if workers > 1:
-        with ThreadPoolExecutor(workers) as pool:
-            traces = list(pool.map(one, jobs))
-    else:
-        traces = [one(j) for j in jobs]
+    traces = run(list(range(len(jobs))))
+    idle = 0
+    while held and wait is not None:
+        resets = max(float(t.outcome["resets_at"]) for t in held.values())
+        until = wait.until({"unavailable": True, "resets_at": resets})
+        if until is None:
+            too_far.update({i: float(t.outcome["resets_at"]) for i, t in held.items()})
+            break
+        if idle >= wait.max_idle:
+            wait.stuck(idle, len(held))
+            break
+        redo = sorted(held)
+        wait.pause(until, len(redo))
+        wait.resumed(len(redo))
+        held.clear()
+        limit.clear()
+        for i, t in zip(redo, run(redo), strict=True):
+            traces[i] = t
+        idle = idle + 1 if len(held) == len(redo) else 0
+    for i in sorted(held):  # not rerun after all: they stay unscored, emitted once
+        emit(traces[i])
+    if too_far and wait is not None:
+        wait.too_far(max(too_far.values()), len(too_far))
     result = RunResult(dict(config), traces)
     for t in traces:
         t.meta.setdefault("eval_started", start)
