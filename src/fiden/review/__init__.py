@@ -287,8 +287,8 @@ def _title(inputs: Any, trace: Trace | None = None, n: int = 120) -> str:
     """A line a person can recognise a case by: the request text if the inputs carry one, otherwise the
     first thing said in the run (for a simulated-user benchmark, the user's opening message)."""
     text = None
-    if isinstance(inputs, str):
-        text = inputs
+    if isinstance(inputs, str):  # its first line: the rest is often context (earlier turns, a document)
+        text = next((line for line in inputs.splitlines() if line.strip()), inputs)
     elif isinstance(inputs, dict):
         text = next(
             (inputs[k] for k in _TEXT_KEYS if isinstance(inputs.get(k), str) and inputs[k].strip()), None

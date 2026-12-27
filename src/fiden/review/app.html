@@ -232,6 +232,25 @@
   .progress > div { height: 100%; background: var(--accent); border-radius: 3px; transition: width .25s var(--ease); }
   .lgrid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px; align-items: start; }
   .lgrid pre { max-height: calc(100vh - 360px); min-height: 120px; }
+  .md { background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-md); padding: 12px 14px; max-height: 360px; overflow: auto; font-size: 13.5px; line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; }
+  .lgrid .md { max-height: calc(100vh - 360px); min-height: 120px; }
+  .md.md > * + * { margin-top: 10px; }  /* doubled class: outranks the margin resets below */
+  .md.md > h3:not(:first-child), .md.md > h4:not(:first-child) { margin-top: 16px; }
+  .md.md > h3 + *, .md.md > h4 + * { margin-top: 6px; }
+  .md p { margin: 0; white-space: pre-line; }
+  .md h3, .md h4 { margin: 0; font-size: 13.5px; font-weight: 650; color: var(--ink); }
+  .md ul, .md ol { margin: 0; padding-left: 20px; }
+  .md li + li { margin-top: 4px; }
+  .md code { background: var(--surface-3); border-radius: 4px; padding: 1px 4px; font-size: 12px; }
+  .md strong { font-weight: 650; color: var(--ink); }
+  .md .tbl { overflow-x: auto; }
+  .md table { border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .md th, .md td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; white-space: nowrap; }
+  .md th { background: var(--surface-3); font-weight: 600; color: var(--ink-2); }
+  .md hr { border: 0; border-top: 1px solid var(--line); }
+  .viewtoggle { font: inherit; font-size: 12px; color: var(--ink-3); background: none; border: 0; padding: 2px 6px; border-radius: var(--r-sm, 4px); cursor: pointer; }
+  .viewtoggle:hover { color: var(--ink); background: var(--surface-3); }
+  .viewtoggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
   /* ---- dashboard ---- */
   .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; margin-bottom: 14px; }
@@ -370,6 +389,58 @@ function icon(name, cls) {
 for (const n of document.querySelectorAll("[data-icon]")) n.replaceWith(icon(n.dataset.icon));
 $("logo").append(icon("logo"));
 const fmt = (v) => typeof v === "string" ? v : JSON.stringify(v, null, 2);
+// Markdown, for agents that answer in it: built as DOM nodes (never innerHTML), so text from a trace cannot
+// become markup. Only what agents commonly emit: paragraphs, headings, lists, tables, bold, italics, code.
+const looksMarkdown = (v) => typeof v === "string" && /\*\*[^*\n]+\*\*|^\s*\|.+\|\s*$|^#{1,4} \S|^\s*[-*•] \S|^\s*\d+\. \S/m.test(v);
+function mdInline(text) {
+  const out = []; const re = /\*\*([^*\n]+)\*\*|`([^`\n]+)`|(?<![\w*])\*([^*\n]+)\*(?!\w)|\[([^\]\n]+)\]\((?:[^)\s]+)\)/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push(m[1] !== undefined ? el("strong", {}, m[1]) : m[2] !== undefined ? el("code", {}, m[2]) : m[3] !== undefined ? el("em", {}, m[3]) : m[4]);
+    last = re.lastIndex;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+function mdBlocks(src) {
+  const lines = String(src).replace(/\r\n?/g, "\n").split("\n"); const out = []; let para = [];
+  const flush = () => { if (para.length) { out.push(el("p", {}, mdInline(para.join("\n")))); para = []; } };
+  const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1] || "")) {
+      flush(); const head = cells(l); const body = []; i += 2;
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) body.push(cells(lines[i++]));
+      i--;
+      out.push(el("div", { class: "tbl" }, el("table", {}, el("thead", {}, el("tr", {}, head.map((c) => el("th", {}, mdInline(c))))),
+        el("tbody", {}, body.map((r) => el("tr", {}, r.map((c) => el("td", {}, mdInline(c)))))))));
+    } else if (/^\s*([-*•]|\d+\.) \S/.test(l)) {
+      flush(); const ordered = /^\s*\d+\./.test(l); const items = [];
+      while (i < lines.length && /^\s*([-*•]|\d+\.) \S/.test(lines[i])) items.push(el("li", {}, mdInline(lines[i++].replace(/^\s*([-*•]|\d+\.) /, ""))));
+      i--; out.push(el(ordered ? "ol" : "ul", {}, items));
+    } else if (/^\s*\*\*[^*\n]+\*\*:?\s*$/.test(l)) { flush(); out.push(el("h4", {}, l.trim().replace(/^\*\*|\*\*:?$/g, ""))); }
+    else if (/^#{1,4} \S/.test(l)) { flush(); out.push(el(l.startsWith("# ") || l.startsWith("## ") ? "h3" : "h4", {}, mdInline(l.replace(/^#+ /, "")))); }
+    else if (/^\s*(-{3,}|─{3,}.*)$/.test(l)) { flush(); out.push(el("hr")); }
+    else if (!l.trim()) flush();
+    else para.push(l);
+  }
+  flush();
+  return out;
+}
+// A value as the reader should see it: markdown rendered (with a Raw toggle in `header`), anything else as before.
+function textView(v, header, preAttrs) {
+  if (typeof v === "string" && !looksMarkdown(v) && v.trim() && !/^\s*[{[<]/.test(v) && !v.includes("```"))
+    return el("div", { class: "md" }, el("p", {}, v));  // prose: read in the body font, as people wrote it
+  if (!looksMarkdown(v)) return el("pre", preAttrs || {}, fmt(v));
+  const box = el("div", {}); let raw = false;
+  const btn = el("button", { class: "viewtoggle", type: "button", "aria-pressed": "false", title: "Show the text as sent" }, "Raw");
+  const draw = () => { box.replaceChildren(raw ? el("pre", preAttrs || {}, v) : el("div", { class: "md" }, mdBlocks(v))); btn.textContent = raw ? "Rendered" : "Raw"; btn.setAttribute("aria-pressed", String(raw)); };
+  btn.addEventListener("click", () => { raw = !raw; draw(); });
+  if (header) header.append(btn);
+  draw();
+  return box;
+}
 function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 const pct = (x) => x === null || x === undefined ? "–" : (100 * x).toFixed(0) + "%";
 const secs = (s) => s === null || s === undefined ? "–" : s < 60 ? Math.round(s) + "s" : s < 3600 ? (s / 60).toFixed(1) + " min" : (s / 3600).toFixed(1) + " h";
@@ -530,7 +601,7 @@ function traceView(t) {
   return [head(el("label", { class: "switch" }, all, "agent and graph steps")),
     el("div", { class: "card-b" }, el("dl", { class: "kv" },
       el("dt", {}, "Request"), el("dd", {}, el("pre", {}, fmt(t.inputs))),
-      el("dt", {}, t.error ? "Crashed" : "Agent's output"), el("dd", {}, el("pre", { style: t.error ? "color:var(--bad-text)" : null }, t.error || fmt(t.output))))),
+      el("dt", {}, t.error ? "Crashed" : "Agent's output"), el("dd", {}, t.error ? el("pre", { style: "color:var(--bad-text)" }, t.error) : textView(t.output)))),
     list, state];
 }
 function renderTest() {
@@ -647,8 +718,8 @@ function renderLabel() {
     el("div", { class: "progress", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": total, "aria-valuenow": labels.i, "aria-label": "Labeling progress" }, el("div", { style: "width:" + (100 * labels.i / total) + "%" })),
     el("div", { class: "callout info" }, icon("eyeOff"), el("div", {}, el("strong", {}, "Would a careful expert accept this output for this input? "), "The judge's verdict is hidden so it can't sway you.")),
     el("div", { class: "lgrid" },
-      el("section", { class: "card" }, el("div", { class: "card-h" }, el("h2", {}, "Input"), el("div", { class: "right muted mono" }, x.case_id || "")), el("div", { class: "card-b" }, el("pre", {}, fmt(x.input)))),
-      el("section", { class: "card" }, el("div", { class: "card-h" }, el("h2", {}, "Output")), el("div", { class: "card-b" }, el("pre", {}, fmt(x.output))))));
+      (() => { const h = el("div", { class: "card-h" }, el("h2", {}, "Input"), el("div", { class: "right muted mono" }, x.case_id || "")); return el("section", { class: "card" }, h, el("div", { class: "card-b" }, textView(x.input, h))); })(),
+      (() => { const h = el("div", { class: "card-h" }, el("h2", {}, "Output"), el("span", { class: "right" })); return el("section", { class: "card" }, h, el("div", { class: "card-b" }, textView(x.output, h.lastChild))); })()));
   const note = el("input", { type: "text", class: "note", id: "lnote", placeholder: "Why (optional, helps later)", "aria-label": "Note" });
   $("label-wrap").append(el("div", { class: "actionbar" }, note, el("span", { class: "gap" }),
     el("button", { class: "btn", onclick: skipLabel }, icon("arrowRight"), "Skip ", el("kbd", {}, "S")),

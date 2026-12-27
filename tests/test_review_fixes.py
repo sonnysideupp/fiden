@@ -196,3 +196,22 @@ def test_cli_gate_tamper_check(tmp_path, monkeypatch, capsys):
     sys.modules.pop("tamper_proj", None)
     assert cli.main([*args, "--expect-fingerprint", fp]) == 1
     assert "FAIL  tests untouched" in capsys.readouterr().out
+
+
+def test_a_text_input_is_titled_by_its_first_line_not_the_context_after_it():
+    from fiden.review import _title
+
+    assert (
+        _title("Best NFL bets today\n\n---\n\n#### Earlier in this chat\n\n**User:** hi")
+        == "Best NFL bets today"
+    )
+    assert _title("\n  \nwhat changed?") == "what changed?"
+
+
+def test_the_page_renders_markdown_as_dom_nodes_never_as_html():
+    from importlib.resources import files
+
+    page = files("fiden.review").joinpath("app.html").read_text()
+    start = page.index("function mdInline")
+    md = page[start : page.index("function textView", start)]
+    assert "innerHTML" not in md and "insertAdjacentHTML" not in md  # trace text never becomes markup
