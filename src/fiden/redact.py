@@ -112,13 +112,17 @@ class RedactingChat:
         Redactor(self.kinds, extra)  # validate now, not on the first call
         self.redacted: dict[str, int] = {}
 
-    def complete(self, messages: list[dict]) -> str:
+    def complete(
+        self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
+    ) -> str:
+        from fiden.llm import complete
+
         r = Redactor(self.kinds, self.extra)
         safe = [
             {**m, "content": r.redact(m["content"])} if isinstance(m.get("content"), str) else m
             for m in messages
         ]
-        reply = self.inner.complete(safe)
+        reply = complete(self.inner, safe, stop=stop, max_tokens=max_tokens)
         for k, n in r.found.items():
             self.redacted[k] = self.redacted.get(k, 0) + n
         return r.restore(reply)

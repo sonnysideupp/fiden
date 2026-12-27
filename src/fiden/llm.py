@@ -13,12 +13,19 @@ A model is named by a spec string, resolved by `make_llm`:
   with `complete`, a class, or a zero-argument factory returning one.
 
 Use a different model family from the agent's for judging and proposing where possible: a model grading
-or editing its own family's output shares its blind spots."""
+or editing its own family's output shares its blind spots.
+
+Call controls. Every built-in adapter's `complete` also takes `stop=[...]` (the reply ends before the
+first stop sequence) and `max_tokens=N` (a cap on the reply). Adapters you write may ignore them:
+`fiden.llm.complete(chat, messages, stop=..., max_tokens=...)` passes them to adapters that accept
+them and cuts the reply at a stop sequence afterwards for those that don't."""
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -29,7 +36,46 @@ from fiden.errors import Unavailable
 
 
 class ChatModel(Protocol):
+    """`complete(messages) -> str`; built-in adapters also take keyword-only `stop` and `max_tokens`."""
+
     def complete(self, messages: list[dict]) -> str: ...
+
+
+def cut_at_stop(text: str, stop: list[str] | None) -> str:
+    """`text` up to (not including) the earliest stop sequence, as model APIs return it."""
+    if not stop or not text:
+        return text
+    cut = min((i for i in (text.find(s) for s in stop if s) if i >= 0), default=-1)
+    return text if cut < 0 else text[:cut]
+
+
+_ACCEPTS: dict[tuple[type, str], bool] = {}
+
+
+def accepts(chat: Any, keyword: str) -> bool:
+    """Whether `chat.complete` takes `keyword` (by name or through **kwargs)."""
+    key = (type(chat), keyword)
+    if key not in _ACCEPTS:
+        try:
+            params = inspect.signature(chat.complete).parameters.values()
+            _ACCEPTS[key] = any(p.name == keyword or p.kind is p.VAR_KEYWORD for p in params)
+        except (TypeError, ValueError):
+            _ACCEPTS[key] = False
+    return _ACCEPTS[key]
+
+
+def complete(
+    chat: Any, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
+) -> str:
+    """Call any adapter with stop sequences and a reply cap. Adapters that accept them get them (and
+    stop generating early); for others the reply is cut at the first stop sequence afterwards (the
+    model has then spent the tokens, but the caller sees the same text)."""
+    kw: dict[str, Any] = {}
+    if stop and accepts(chat, "stop"):
+        kw["stop"] = list(stop)
+    if max_tokens and accepts(chat, "max_tokens"):
+        kw["max_tokens"] = max_tokens
+    return cut_at_stop(chat.complete(messages, **kw), stop)
 
 
 def _post(url: str, body: dict, headers: dict, timeout: float, retries: int = 3) -> dict:
@@ -83,13 +129,16 @@ class AnthropicChat(_Usage):
         if not self.key:
             raise RuntimeError("ANTHROPIC_API_KEY is not set")
 
-    def complete(self, messages: list[dict]) -> str:
+    def complete(
+        self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
+    ) -> str:
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
         body = {
             "model": self.model,
-            "max_tokens": self.max_tokens,
+            "max_tokens": max_tokens or self.max_tokens,
             "messages": [m for m in messages if m["role"] != "system"],
             **({"system": system} if system else {}),
+            **({"stop_sequences": [x for x in stop if x.strip()]} if stop else {}),
         }
         headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01"}
         out = _post("https://api.anthropic.com/v1/messages", body, headers, self.timeout)
@@ -99,7 +148,23 @@ class AnthropicChat(_Usage):
             + int(u.get("cache_creation_input_tokens") or 0),
             u.get("output_tokens", 0),
         )  # fmt: skip
-        return "".join(b.get("text", "") for b in out.get("content", []) if b.get("type") == "text")
+        text = "".join(b.get("text", "") for b in out.get("content", []) if b.get("type") == "text")
+        return cut_at_stop(text, stop)  # the API rejects whitespace-only stops: cut those here
+
+
+_CLAUDE_CODE_SLOTS: dict[str, threading.BoundedSemaphore] = {}
+_SLOTS_LOCK = threading.Lock()
+
+
+def _shared_slots(binary: str) -> threading.BoundedSemaphore:
+    """One limit on concurrent `claude -p` processes for the whole process, shared by every
+    ClaudeCodeChat (the agent's models, the judge, the proposer): they all draw on one CLI and one
+    plan. Size: $FIDEN_CLAUDE_CODE_WORKERS (default 4)."""
+    with _SLOTS_LOCK:
+        if binary not in _CLAUDE_CODE_SLOTS:
+            n = int(os.environ.get("FIDEN_CLAUDE_CODE_WORKERS") or 4)
+            _CLAUDE_CODE_SLOTS[binary] = threading.BoundedSemaphore(max(1, n))
+        return _CLAUDE_CODE_SLOTS[binary]
 
 
 class ClaudeCodeChat(_Usage):
@@ -107,27 +172,36 @@ class ClaudeCodeChat(_Usage):
     signed-in claude.ai plan instead of an API key. For development runs only: each call starts a
     process (a few seconds), and calls count against the plan's usage limits, so `max_calls` caps a
     run. The default Claude Code system prompt, tools, MCP servers, settings and CLAUDE.md files are
-    all switched off, so the model sees only the messages given."""
+    all switched off, so the model sees only the messages given.
+
+    Concurrency: every instance shares one process-wide limit on running CLI processes
+    ($FIDEN_CLAUDE_CODE_WORKERS, default 4), unless `workers` gives this instance its own.
+
+    `stop` and `max_tokens` (per call, or `max_tokens` for every call) stream the reply and end the
+    process at the first stop sequence or at the cap, so a ReAct model that would write its own
+    "Observation:" and play out an imagined run is cut off at once rather than paid for in full.
+    Output tokens of a call cut short are estimated (characters / 4): the CLI reports none."""
 
     def __init__(
         self,
         model: str = "haiku",
         max_calls: int = 2000,
         timeout: float = 300,
-        workers: int = 4,
+        workers: int | None = None,
         binary: str = "claude",
+        max_tokens: int | None = None,
     ):
         import shutil
         import tempfile
-        import threading
 
         self.model, self.max_calls, self.timeout, self.binary = model, max_calls, timeout, binary
+        self.max_tokens = max_tokens
         if not shutil.which(binary):
             raise RuntimeError(f"{binary!r} not found: install Claude Code and sign in (`claude auth login`)")
         self.calls = 0
         self.cost_usd = 0.0  # list-price equivalent Claude Code reports; not billed on a plan
         self._lock = threading.Lock()
-        self._slots = threading.Semaphore(workers)
+        self._slots = threading.Semaphore(workers) if workers else _shared_slots(binary)
         self._cwd = tempfile.mkdtemp(prefix="fiden-cc-")  # no project CLAUDE.md in scope
 
     @staticmethod
@@ -142,7 +216,18 @@ class ClaudeCodeChat(_Usage):
             + convo
         )
 
-    def complete(self, messages: list[dict]) -> str:
+    def _cmd(self, system: str, fmt: str) -> list[str]:
+        cmd = [
+            self.binary, "-p", "--model", self.model,
+            "--system-prompt", system or "You are a helpful assistant.",
+            "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+            "--no-session-persistence", "--output-format", fmt,
+        ]  # fmt: skip
+        return cmd + (["--verbose", "--include-partial-messages"] if fmt == "stream-json" else [])
+
+    def complete(
+        self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
+    ) -> str:
         import subprocess
 
         with self._lock:
@@ -150,13 +235,12 @@ class ClaudeCodeChat(_Usage):
                 raise Unavailable(f"ClaudeCodeChat: max_calls={self.max_calls} reached")
             self.calls += 1
         system, prompt = self._prompt(messages)
-        cmd = [
-            self.binary, "-p", "--model", self.model,
-            "--system-prompt", system or "You are a helpful assistant.",
-            "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-            "--no-session-persistence", "--output-format", "json",
-        ]  # fmt: skip
         env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}  # use the plan, not a key
+        cap = max_tokens or self.max_tokens
+        stop = [x for x in stop or [] if x]
+        if stop or cap:
+            return self._complete_streamed(system, prompt, env, stop, cap)
+        cmd = self._cmd(system, "json")
         for attempt in range(4):
             with self._slots:
                 proc = subprocess.run(
@@ -190,6 +274,100 @@ class ClaudeCodeChat(_Usage):
                 time.sleep(2 ** (attempt + 1))
         raise RuntimeError(f"claude -p failed: {msg[:500]}")
 
+    def _complete_streamed(
+        self, system: str, prompt: str, env: dict, stop: list[str], cap: int | None
+    ) -> str:
+        if cap:
+            env = {**env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(cap)}
+        cmd = self._cmd(system, "stream-json")
+        error = ""
+        for attempt in range(4):
+            with self._slots:
+                text, usage, error = self._stream(cmd, prompt, env, stop)
+            if error is None:
+                self._count(usage[0], usage[1], usage[2])
+                with self._lock:
+                    self.cost_usd += usage[2]
+                return text
+            if "limit" in error.lower() and "reset" in error.lower():
+                raise Unavailable(f"Claude plan usage limit reached: {error[:300]}")
+            if attempt < 3:
+                time.sleep(2 ** (attempt + 1))
+        raise RuntimeError(f"claude -p failed: {error[:500]}")
+
+    def _stream(
+        self, cmd: list[str], prompt: str, env: dict, stop: list[str]
+    ) -> tuple[str, tuple[int, int, float], str | None]:
+        """(text up to the first stop sequence, (input tokens, output tokens, cost), error or None)."""
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryFile(mode="w+") as err:  # a file, not a pipe: stderr can't block the CLI
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=err,
+                text=True,
+                cwd=self._cwd,
+                env=env,
+            )
+            timer = threading.Timer(self.timeout, proc.kill)
+            timer.start()
+            text, in_tok, out_tok, cost, stopped, error = "", 0, None, 0.0, False, None
+            longest = max((len(x) for x in stop), default=0)
+            try:
+                proc.stdin.write(prompt)
+                proc.stdin.close()
+                for line in proc.stdout:
+                    try:
+                        ev = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if ev.get("type") == "stream_event":
+                        e = ev.get("event") or {}
+                        kind = e.get("type")
+                        if kind == "message_start":
+                            u = (e.get("message") or {}).get("usage") or {}
+                            in_tok = sum(int(u.get(k) or 0) for k in
+                                         ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))  # fmt: skip
+                        elif (
+                            kind == "content_block_delta"
+                            and (e.get("delta") or {}).get("type") == "text_delta"
+                        ):
+                            before = len(text)
+                            text += e["delta"].get("text", "")
+                            if stop:  # look only where a new stop sequence could have completed
+                                window = text[max(0, before - longest) :]
+                                cut = cut_at_stop(window, stop)
+                                if len(cut) < len(window):
+                                    text, stopped = text[: max(0, before - longest) + len(cut)], True
+                                    break
+                        elif kind == "message_delta":
+                            out_tok = int(((e.get("usage") or {}).get("output_tokens")) or 0)
+                    elif ev.get("type") == "result":
+                        cost = float(ev.get("total_cost_usd") or 0)
+                        if ev.get("is_error"):
+                            error = str(ev.get("result") or "error")
+                        elif not text:
+                            text = ev.get("result") or ""
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+                err.seek(0)
+                stderr = err.read()
+        if stop and not stopped:
+            text = cut_at_stop(text, stop)  # a reply that came whole (no partial messages)
+        if not stopped and error is None and proc.returncode not in (0, None) and not text:
+            error = (stderr or f"exit {proc.returncode}")[:500]
+        if error and "output token maximum" in error and text:
+            error = None  # the cap was reached: a cut reply, as with max_tokens on the API
+        if out_tok is None or stopped:
+            out_tok = max(out_tok or 0, len(text) // 4)
+        return text, (in_tok, out_tok, cost), error
+
 
 class OpenAICompatChat(_Usage):
     """Any OpenAI-compatible /chat/completions endpoint (OpenAI, vLLM, Ollama, LM Studio, mlx_lm.server)."""
@@ -210,13 +388,21 @@ class OpenAICompatChat(_Usage):
         )
         self.key = os.environ.get(api_key_env, "")
 
-    def complete(self, messages: list[dict]) -> str:
-        body = {"model": self.model, "messages": messages, "max_tokens": self.max_tokens, "temperature": 0}
+    def complete(
+        self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
+    ) -> str:
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": max_tokens or self.max_tokens,
+            "temperature": 0,
+            **({"stop": list(stop)[:4]} if stop else {}),  # OpenAI takes at most 4; the rest are cut here
+        }
         headers = {"authorization": f"Bearer {self.key}"} if self.key else {}
         out = _post(f"{self.base_url}/chat/completions", body, headers, self.timeout)
         u = out.get("usage") or {}
         self._count(u.get("prompt_tokens", 0), u.get("completion_tokens", 0))
-        return out["choices"][0]["message"]["content"] or ""
+        return cut_at_stop(out["choices"][0]["message"]["content"] or "", stop)
 
 
 class FunctionChat:
@@ -225,8 +411,10 @@ class FunctionChat:
     def __init__(self, fn: Callable[[list[dict]], str]):
         self.fn = fn
 
-    def complete(self, messages: list[dict]) -> str:
-        return self.fn(messages)
+    def complete(
+        self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
+    ) -> str:
+        return cut_at_stop(self.fn(messages), stop)
 
 
 class ScriptedChat:
@@ -236,14 +424,19 @@ class ScriptedChat:
         self._fn = replies if callable(replies) else None
         self._queue = None if callable(replies) else list(replies)
         self.calls: list[list[dict]] = []
+        self.options: list[dict] = []  # stop / max_tokens of each call
 
-    def complete(self, messages: list[dict]) -> str:
+    def complete(
+        self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
+    ) -> str:
+        """Replies are cut at a stop sequence, as a model API would."""
         self.calls.append(messages)
+        self.options.append({"stop": stop, "max_tokens": max_tokens})
         if self._fn is not None:
-            return self._fn(messages[-1]["content"])
+            return cut_at_stop(self._fn(messages[-1]["content"]), stop)
         if not self._queue:
             raise RuntimeError("ScriptedChat ran out of replies")
-        return self._queue.pop(0)
+        return cut_at_stop(self._queue.pop(0), stop)
 
 
 def extract_json(text: str):
@@ -312,15 +505,22 @@ class FidenChat(_Usage):
             self._version = str(self._call("GET", f"/v1/models/{self.model}").get("version") or "")
         return self._version
 
-    def complete(self, messages: list[dict]) -> str:
-        out = self._call("POST", "/v1/complete", {"model": self.model, "messages": messages})
+    def complete(
+        self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
+    ) -> str:
+        body: dict[str, Any] = {"model": self.model, "messages": messages}
+        if stop:
+            body["stop"] = list(stop)
+        if max_tokens:
+            body["max_tokens"] = max_tokens
+        out = self._call("POST", "/v1/complete", body)
         u = out.get("usage") or {}
         self._count(
             int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0), float(u.get("cost_usd") or 0)
         )
         if out.get("version"):
             self._version = str(out["version"])
-        return str(out.get("text") or "")
+        return cut_at_stop(str(out.get("text") or ""), stop)
 
 
 # -- resolving spec strings ----------------------------------------------------------------------------

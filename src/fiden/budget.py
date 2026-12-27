@@ -68,12 +68,16 @@ class BudgetChat:
     def __init__(self, inner: ChatModel, budget: Budget):
         self.inner, self.budget = inner, budget
 
-    def complete(self, messages: list[dict]) -> str:
+    def complete(
+        self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
+    ) -> str:
+        from fiden.llm import complete
+
         self.budget.check()
         last_usage = getattr(self.inner, "last_usage", None)
         if callable(last_usage):
             last_usage()  # clear anything left over on this thread
-        reply = self.inner.complete(messages)
+        reply = complete(self.inner, messages, stop=stop, max_tokens=max_tokens)
         d_in, d_out, d_usd = (last_usage() if callable(last_usage) else None) or (0, 0, 0.0)
         estimated = not (d_in or d_out)
         if estimated:  # ~4 characters a token: good enough for a budget, marked as estimated
