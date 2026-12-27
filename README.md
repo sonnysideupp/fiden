@@ -667,6 +667,17 @@ judge = fd.llm_judge(
 project = fd.Project(..., scorer=judge)
 ```
 
+With no `policy=`, the judge reads `BEHAVIOR.md` (see below); `policy=""` turns that off.
+
+### BEHAVIOR.md: the intended behavior, written once
+
+Put what the agent should and should not do in `BEHAVIOR.md` beside `fiden.toml` (or name another
+file with `behavior = "docs/agent.md"`). The judge uses it as its policy, `fiden clusters --llm`
+names failures against it, `fiden tests draft` and the loop add it to the drafting brief, and the
+reflective proposer is asked to move the agent toward it. It is part of the judge's version, so
+editing it changes the gate's fingerprint and invalidates cached verdicts. Without the file nothing
+changes.
+
 - **What it reads.** The rubric (a case's own `meta["rubric"]` or `expected["rubric"]` wins), extra
   `criteria=[...]`, the policy, a reference answer when the case has one, the request, every tool call
   with its result, and the reply. `render=(case, output, trace) -> str` replaces the run section for

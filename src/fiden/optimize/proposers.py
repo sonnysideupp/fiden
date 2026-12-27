@@ -14,6 +14,7 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
+from fiden.behavior import section
 from fiden.cluster import cluster_failures
 from fiden.llm import ChatModel, extract_json
 from fiden.optimize.space import SearchSpace, config_key
@@ -66,11 +67,11 @@ optimizable parameters, the current configuration, and failed runs from its trai
 by failure type.
 
 Propose {n} different edits most likely to fix the largest failure groups without breaking cases that \
-pass now. Fix general causes: never mention a specific test question, entity or expected answer in an \
+pass now, and that move it toward its intended behavior when one is given. Fix general causes: never mention a specific test question, entity or expected answer in an \
 edit (it would not generalize and will be rejected on validation cases). Keep text edits minimal: add or \
 reword the rules that address a failure; keep everything else verbatim.
 
-## Parameters
+{behavior}## Parameters
 {space}
 
 ## Current configuration
@@ -116,6 +117,7 @@ class ReflectiveProposer:
         space = self._space(state.space)
         # all runs, not only failures: patterns passing runs share are not offered as causes
         clusters = cluster_failures(state.best.result.traces)[: self.max_clusters]
+        behavior = getattr(state, "behavior", None)
         blocks = []
         for c in clusters:
             shown = "\n\n".join(t.summary(1500) for t in c.traces[: self.examples])
@@ -129,6 +131,7 @@ class ReflectiveProposer:
             score=state.best.result.mean,
             failed=len(failures),
             clusters="\n\n".join(blocks),
+            behavior=section(behavior),
         )
         try:
             spec = extract_json(self.llm.complete([{"role": "user", "content": prompt}]))

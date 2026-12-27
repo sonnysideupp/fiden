@@ -762,7 +762,10 @@ def _drafter(a, st):
     if getattr(a, "project", None) or st.project:  # a project may say how to draft and verify
         gt = _project(a).groundtruth
     gt = gt if isinstance(gt, GroundTruthSpec) else GroundTruthSpec()
-    d = gt.drafter(llm, name=spec, brief=a.brief or st.draft_brief or None, redact_keys=st.redact)
+    from fiden import behavior
+
+    brief = behavior.with_brief(a.brief or st.draft_brief or None, behavior.text(settings=st))
+    d = gt.drafter(llm, name=spec, brief=brief, redact_keys=st.redact)
     if st.draft_blind and d.hide is None:
         raise SystemExit("[draft] blind = true needs a `hide` rule in the project's GroundTruthSpec")
     return d
@@ -1190,7 +1193,11 @@ def cmd_comment(a) -> int:
 
 def cmd_clusters(a) -> int:
     traces = TraceStore(a.traces).load()
-    clusters = cluster_failures(traces, _private(make_llm(a.llm), a), min_fail_rate=a.min_fail_rate)
+    from fiden import behavior
+
+    llm = _private(make_llm(a.llm), a)
+    intended = behavior.text(settings=_settings(a)) if llm is not None else None
+    clusters = cluster_failures(traces, llm, min_fail_rate=a.min_fail_rate, behavior=intended)
     failed = sum(c.size for c in clusters)
     what = (
         f"cases failing at least {a.min_fail_rate:.0%} of their runs"

@@ -43,6 +43,8 @@ tests = "fiden/tests.jsonl"
 labels = "fiden/labels.jsonl"
 checks = "fiden_checks.json"
 workdir = ".fiden"
+# What the agent should and should not do, read by the judge, labeler, drafter and proposer.
+# behavior = "BEHAVIOR.md"
 # Output keys that carry the answer (a grader's reward, the expected actions): kept from reviewers
 # and drafters, who would otherwise just copy them.
 # redact = ["reward", "expected_actions"]
@@ -135,6 +137,7 @@ class Settings:
     budget_llm_usd: float | None = None
     budget_price: dict[str, float] = field(default_factory=dict)  # input / output, USD per million tokens
     budget_agent_runs: int | None = None
+    behavior: Path | None = None  # the intended-behavior file (default: BEHAVIOR.md beside this file)
     path: Path | None = None  # the file these came from, if any
 
     @property
@@ -176,6 +179,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         "loop",
         "judge",
         "worker",
+        "behavior",
     }
     unknown = set(data) - known
     if unknown:
@@ -276,6 +280,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         budget_llm_usd=budget.get("llm_usd"),
         budget_price={k: float(v) for k, v in price.items()},
         budget_agent_runs=budget.get("agent_runs"),
+        behavior=rel("behavior", None),
         loop=dict(loop),
         judge=judge,
         worker=dict(worker),

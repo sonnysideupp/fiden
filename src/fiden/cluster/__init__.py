@@ -311,7 +311,11 @@ def failure_rates(traces: list[Trace]) -> dict[str, tuple[int, int]]:
 
 
 def cluster_failures(
-    traces: list[Trace], llm: ChatModel | None = None, examples: int = 3, min_fail_rate: float | None = None
+    traces: list[Trace],
+    llm: ChatModel | None = None,
+    examples: int = 3,
+    min_fail_rate: float | None = None,
+    behavior: str | None = None,
 ) -> list[Cluster]:
     """Failure types. With `min_fail_rate`, only cases that failed in at least that share of their
     runs count, once each (cases run only once are kept: there is no evidence either way)."""
@@ -333,7 +337,7 @@ def cluster_failures(
     for c in clusters:
         c.evidence = contrasts.evidence(c.traces)
     if llm is not None and clusters:
-        clusters = _label(clusters, llm, examples, contrasts)
+        clusters = _label(clusters, llm, examples, contrasts, behavior)
     for c in clusters:
         c.rates = {cid: rates[cid] for cid in c.case_ids if cid in rates}
         if not c.evidence:
@@ -355,8 +359,14 @@ def _merge_similar(clusters: list[Cluster]) -> list[Cluster]:
 
 
 def _label(
-    clusters: list[Cluster], llm: ChatModel, examples: int, contrasts: Contrasts | None = None
+    clusters: list[Cluster],
+    llm: ChatModel,
+    examples: int,
+    contrasts: Contrasts | None = None,
+    behavior: str | None = None,
 ) -> list[Cluster]:
+    from fiden.behavior import section
+
     blocks = []
     for i, c in enumerate(clusters):
         shown = "\n\n".join(t.summary(1200) for t in c.traces[:examples])
@@ -376,7 +386,7 @@ def _label(
         "common in failing runs than in passing ones: use the counts given, and read tool inputs and "
         "outputs in the spans, not only the scorer's verdict.\n"
         'Reply with JSON only: [{"groups": [0, 3], "label": "...", "description": "..."}, ...] covering '
-        "every group exactly once.\n\n" + context + "\n\n".join(blocks)
+        "every group exactly once.\n\n" + section(behavior) + context + "\n\n".join(blocks)
     )
     try:
         spec = extract_json(llm.complete([{"role": "user", "content": prompt}]))

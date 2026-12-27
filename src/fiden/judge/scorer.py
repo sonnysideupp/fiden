@@ -295,4 +295,8 @@ def llm_judge(
 ) -> LLMJudge:
     """An LLM judge to use as a project's scorer. `llm` is a model spec (`anthropic:<model>`,
     `openai:<model>[@url]`, `claude-code:<model>`, `module:Class`) or a ChatModel. See the module doc."""
+    if policy is None:  # the owners' intended behavior, when written down (fiden.behavior)
+        from fiden import behavior
+
+        policy = behavior.text()
     return LLMJudge(llm, rubric, criteria, policy, render, cache)

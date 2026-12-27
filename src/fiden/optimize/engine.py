@@ -93,6 +93,7 @@ class OptState:
     history: list[Evaluated] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
     verbose: bool = True
+    behavior: str | None = None  # the project's intended behavior, for proposers
 
     def log(self, msg: str) -> None:
         self.messages.append(msg)
@@ -449,7 +450,7 @@ class Optimizer:
         tgroups = {c.id: c.group for c in train}
         vgroups = {c.id: c.group for c in val}
         base = Candidate(dict(p.base_config), "base")
-        state = OptState(p.space, dict(p.base_config), None, verbose=self.verbose)  # type: ignore[arg-type]
+        state = OptState(p.space, dict(p.base_config), None, verbose=self.verbose, behavior=p.behavior)  # type: ignore[arg-type]
         for line in splits.summary():
             state.log(line)
         state.log(f"test fingerprint {fp}")

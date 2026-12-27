@@ -56,11 +56,16 @@ class Project:
     code_version: str | None = None  # part of the result-cache key; defaults to the git HEAD of cwd
     workdir: str = ".fiden"
     groundtruth: Any = None  # a fiden.groundtruth.GroundTruthSpec: drafting brief, extra keys, verify
+    behavior: str | None = None  # intended behavior; default: BEHAVIOR.md (see fiden.behavior)
     _splits: tuple[str, Splits] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if self.code_version is None:
             self.code_version = git_head()
+        if self.behavior is None:
+            from fiden import behavior
+
+            self.behavior = behavior.text()
         for scorer in [self.scorer, *(g.scorer for g in self.guards)]:
             bind = getattr(scorer, "bind_workdir", None)  # cache_verdicts() stores verdicts here
             if bind is not None:

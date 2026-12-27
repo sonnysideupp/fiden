@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any
 
 from fiden import history, jsonl, monitor
+from fiden.behavior import text as behavior_text
+from fiden.behavior import with_brief
 from fiden.cluster import signature
 from fiden.errors import Unavailable, unavailable_cause
 from fiden.evals.cases import Case
@@ -474,7 +476,10 @@ class Loop:
         gt = getattr(project, "groundtruth", None)
         gt = gt if isinstance(gt, GroundTruthSpec) else GroundTruthSpec()
         drafter = gt.drafter(
-            self.llm, name="loop", brief=self.s.draft_brief or None, redact_keys=self.s.redact
+            self.llm,
+            name="loop",
+            brief=with_brief(self.s.draft_brief or None, behavior_text(settings=self.s)),
+            redact_keys=self.s.redact,
         )
         store = ExpectationStore(self.s.tests)
         errors: list[Exception] = []
