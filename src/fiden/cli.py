@@ -797,11 +797,23 @@ def _loop(a, params: dict | None = None, on_event=None):
     spec = getattr(a, "project", None) or st.project
     policy_keys = {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
                    "max_runs"}  # fmt: skip
+    params = dict(params or {})
+    caps = {k: params.pop(k) for k in ("max_llm_calls", "max_llm_usd", "max_runs") if k in params}
     policy = LoopPolicy().updated({k: v for k, v in st.loop.items() if k in policy_keys}).updated(params)
     a._budget = None  # a fresh budget per tick
+    budget = _budget(a)
+    # a job's limits (from fiden cloud) can only tighten the ones set here, never loosen them
+    tighter = lambda mine, job: job if mine is None else min(mine, job)  # noqa: E731
+    if "max_llm_calls" in caps:
+        budget.llm_calls = tighter(budget.llm_calls, int(caps["max_llm_calls"]))
+    if "max_llm_usd" in caps:
+        budget.llm_usd = tighter(budget.llm_usd, float(caps["max_llm_usd"]))
     llm = _private(make_llm(getattr(a, "llm", None) or st.draft_llm), a)
-    if policy.max_runs is None and _budget(a).agent_runs:
-        policy.max_runs = _budget(a).agent_runs
+    runs = budget.agent_runs
+    if "max_runs" in caps:
+        runs = tighter(runs, int(caps["max_runs"]))
+    if runs:
+        policy.max_runs = tighter(policy.max_runs, runs)
     return Loop(st, (lambda: load_project(spec, fresh=True)) if spec else None, llm, policy, _shipper(st),
                 on_event=on_event, webhook=st.loop.get("webhook"))  # fmt: skip
 

@@ -91,7 +91,7 @@ def test_a_job_runs_the_loop_and_only_a_redacted_summary_leaves(app, cloud):
     assert w.run_job(w.claim())
     done = cloud.finished["job_1"]
     assert done["ok"] and done["report"]["traces_new"] == 48
-    assert {t["label"] for t in done["report"]["types"]} >= {"wrong filter", "misspelled column"}
+    assert {t["label"] for t in done["report"]["types"]} >= {"Wrong filter", "Misspelled column"}
     assert "examples" not in json.dumps(done)  # trace summaries never leave
     kinds = [e["kind"] for e in cloud.events]
     assert "new_failure_type" in kinds and "drafted_tests" in kinds
@@ -143,6 +143,21 @@ def test_a_lost_lease_means_the_result_is_not_sent(app, cloud):
     assert w.run_job(w.claim()) is False and "job_1" not in cloud.finished
 
 
+def test_the_worker_confirms_a_claim_before_running_it_and_skips_one_it_lost(app, cloud):
+    root, st = app
+    w = worker_for(cloud, st, root, heartbeat_s=3600)
+    w.hello()
+    cloud.jobs.append({"id": "job_1", "kind": "tick", "project": "nope", "params": {}, "lease_s": 600})
+    w.run_job(w.claim())
+    paths = [c[0] for c in cloud.calls]
+    assert paths.index("/api/v1/worker/jobs/job_1/heartbeat") < paths.index(
+        "/api/v1/worker/jobs/job_1/finish"
+    )
+    cloud.lease_lost = True  # the claim's reply came too late: the job went back
+    cloud.jobs.append({"id": "job_2", "kind": "tick", "project": "tiny-sql", "params": {}, "lease_s": 600})
+    assert w.run_job(w.claim()) is False and "job_2" not in cloud.finished
+
+
 def test_an_unknown_project_fails_the_job_and_a_revoked_token_stops_the_worker(app, cloud):
     root, st = app
     w = worker_for(cloud, st, root)
@@ -167,3 +182,18 @@ def test_summary_scrubs_text_and_drops_local_details():
     assert "ana@acme.com" not in json.dumps(out) and "examples" not in out["types"][0]
     assert "report" not in out["optimize"] and len(out["optimize"]["change"]["p"]) <= 501
     assert "config" not in out["change"]
+
+
+def test_a_jobs_limits_only_tighten_the_workers_own(tmp_path, monkeypatch):
+    from fiden import cli
+
+    (tmp_path / "fiden.toml").write_text("[budget]\nllm_calls = 10\nagent_runs = 40\n")
+    monkeypatch.chdir(tmp_path)
+    got = {}
+    monkeypatch.setattr(cli, "cmd_worker", lambda a: got.setdefault("a", a) and 0)
+    cli.main(["worker", "--server", "http://127.0.0.1:1"])
+    a = got["a"]
+    lp = cli._loop(a, {"max_llm_calls": 3, "max_runs": 100, "min_cases": 2})
+    assert a._budget.llm_calls == 3 and lp.policy.max_runs == 40 and lp.policy.min_cases == 2
+    cli._loop(a, {"max_llm_calls": 50, "max_llm_usd": 1.5})
+    assert a._budget.llm_calls == 10 and a._budget.llm_usd == 1.5

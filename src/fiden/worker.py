@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -91,12 +92,14 @@ class Worker:
         redact: Callable[[str], str] = lambda s: s,
         heartbeat_s: float = 60,
         wait_s: int = 25,
-        log: Callable[[str], None] = print,
+        log: Callable[[str], None] | None = None,
     ):
         """`projects` maps each project name this worker runs to its spec; `make_loop(name, params,
         on_event)` builds the Loop for one job."""
         self.client, self.name, self.projects, self.make_loop = client, name, projects, make_loop
-        self.redact, self.heartbeat_s, self.wait_s, self.log = redact, heartbeat_s, wait_s, log
+        self.redact, self.heartbeat_s, self.wait_s = redact, heartbeat_s, wait_s
+        # flushed: a worker usually runs under Docker or systemd, where output is not a terminal
+        self.log = log or (lambda m: print(time.strftime("%Y-%m-%d %H:%M:%S"), m, flush=True))
         self.worker_id: str | None = None
 
     def hello(self) -> None:
@@ -147,6 +150,13 @@ class Worker:
             with lock:
                 pending.append(ev)
 
+        try:  # confirm the job at once: an unconfirmed claim goes back to the queue after ack_s
+            self.client.call(f"{base}/heartbeat", {})
+        except ServerError as exc:
+            if exc.status in (404, 409):
+                self.log(f"job {jid}: no longer ours ({exc}); skipped")
+                return False
+            raise
         threading.Thread(target=beat, daemon=True).start()
         self.log(f"job {jid}: {job['kind']} for {job['project']}")
         report, error = None, None

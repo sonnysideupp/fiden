@@ -97,6 +97,20 @@ def _sampled(trace_id: str, share: float) -> bool:
     return int(hashlib.sha256(trace_id.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF < share
 
 
+def _spend(llm) -> tuple[int, float]:
+    """Model calls and dollars so far, from the budget wrapper or the adapter's own usage counter."""
+    seen = 0
+    while llm is not None and seen < 8:
+        budget = getattr(llm, "budget", None)
+        if budget is not None and hasattr(budget, "calls"):
+            return budget.calls, budget.usd
+        usage = getattr(llm, "usage", None)
+        if isinstance(usage, dict) and "calls" in usage:
+            return int(usage["calls"]), float(usage.get("cost_usd") or 0)
+        llm, seen = getattr(llm, "inner", None), seen + 1
+    return 0, 0.0
+
+
 class Loop:
     def __init__(
         self,
@@ -249,6 +263,7 @@ class Loop:
                 # a new type, or a known-looking key the model made up: either way its name is a label
                 label = str(item.get("new") or (key if isinstance(key, str) else "") or "").strip()
                 label = label.removeprefix("type:").replace("-", " ").strip()[:80]
+                label = label[:1].upper() + label[1:]
                 if not label:
                     continue  # nothing to go on: the run keeps its mechanical signature below
                 key = f"type:{_slug(label)}"
@@ -282,7 +297,7 @@ class Loop:
             return
         if isinstance(got, dict) and got.get("label"):
             info["label"], info["description"] = (
-                str(got["label"])[:80],
+                str(got["label"])[:1].upper() + str(got["label"])[1:80],
                 str(got.get("description") or "")[:300],
             )
             info["named"] = True
@@ -316,6 +331,7 @@ class Loop:
     # -- the tick ----------------------------------------------------------------------------------
     def tick(self, force_optimize: bool = False) -> dict:
         started = time.time()
+        calls0, usd0 = _spend(self.llm)
         state = LoopState.load(self.state_path)
         report: dict[str, Any] = {"project": None, "traces_new": 0, "scored": 0, "types": [],
                                   "tests": None, "optimize": None, "change": state.change}  # fmt: skip
@@ -406,6 +422,9 @@ class Loop:
             "unscored": len(state.window) - len(scored),
         }
         report["duration_s"] = round(time.time() - started, 2)
+        calls1, usd1 = _spend(self.llm)
+        report["cost"] = {"llm_calls": calls1 - calls0, "usd": round(usd1 - usd0, 4),
+                          "agent_runs": (report["optimize"] or {}).get("runs", 0)}  # fmt: skip
         history.record(self.s.workdir, "loop", **{k: report[k] for k in ("traces_new", "scored", "window")},
                        types=[{k: t[k] for k in ("key", "label", "count", "rate", "status")} for t in report["types"]],
                        verdict=(report["optimize"] or {}).get("verdict"))  # fmt: skip
@@ -471,6 +490,7 @@ class Loop:
             "delta": g.primary.delta if g else None,
             "ci": [g.primary.ci_low, g.primary.ci_high] if g else None,
             "change": change,
+            "runs": (rep.cost or {}).get("runs", 0),
             "report": str(paths["report"]),
         }
         history.record(project.workdir, "optimize", project=project.name, verdict=result["verdict"],

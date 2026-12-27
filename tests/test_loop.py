@@ -22,12 +22,13 @@ def test_the_loop_finds_types_drafts_tests_and_ships_a_gated_fix_people_merge(ap
     seen = []
     shipper = BranchShipper(root, "agent_config.json")
     production(st)
-    lp = loop_for(st, ScriptedChat(model), shipper=shipper, on_event=seen.append)
+    lp = loop_for(st, BudgetChat(ScriptedChat(model), Budget()), shipper=shipper, on_event=seen.append)
 
     r = lp.tick()
     assert r["traces_new"] == 48 and r["window"]["failed"] == 36
+    assert r["cost"]["llm_calls"] > 0 and r["cost"]["agent_runs"] == 0  # what this run spent
     labels = {t["label"]: t for t in r["types"]}
-    assert labels["misspelled column"]["status"] == "new" and labels["wrong filter"]["status"] == "new"
+    assert labels["Misspelled column"]["status"] == "new" and labels["Wrong filter"]["status"] == "new"
     kinds = [e["kind"] for e in seen]
     assert kinds.count("new_failure_type") == 2 and "drafted_tests" in kinds and "needs_review" in kinds
     assert r["tests"]["draft"] == 20 and r["optimize"] is None  # nothing confirmed: no search
@@ -196,7 +197,7 @@ def test_a_type_that_stops_happening_fades_at_once_and_made_up_keys_become_label
     lp = loop_for(st, ScriptedChat(chat))
     types = lp.tick()["types"]
     labels, keys = {t["label"] for t in types}, {t["key"] for t in types}
-    assert "wrong sort" in labels and "unnamed failure" not in labels
+    assert "Wrong sort" in labels and "unnamed failure" not in labels
     assert any(k.startswith(("wrong: ", "tool:")) for k in keys)  # runs the model skipped: signatures
     production(st, n=12)  # only the headcount questions now: the misspelled column stops happening
     r = lp.tick()

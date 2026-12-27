@@ -31,18 +31,22 @@ Long poll: the server holds the request up to `wait_s` seconds for a job.
 {"worker_id": "wkr_...", "wait_s": 25}
 ```
 
-- `200 {"job": {"id": "job_...", "kind": "tick", "project": "support-agent", "params": {}, "lease_s": 600}}`
+- `200 {"job": {"id": "job_...", "kind": "tick", "project": "support-agent", "params": {}, "lease_s": 600, "ack_s": 30}}`
 - `204` (no body): nothing to do; claim again.
 
 `kind` is `tick` (one loop iteration) or `optimize` (search now even below the usual threshold).
 `params` may override [loop settings](#params) for this job only.
 
-A claimed job is leased to the worker for `lease_s`. Without a heartbeat before the lease ends,
-the server puts it back in the queue (at most 3 attempts, then it is failed).
+A claim holds the job for `ack_s` only. The worker confirms it got the job with a heartbeat right
+away, which extends the lease to `lease_s`. A claim whose reply reached no one (the worker restarted
+or crashed during the long poll; servers often cannot tell the caller is gone) is back in the queue
+after `ack_s`, not `lease_s`. Without a heartbeat before the lease ends, the server puts the job back
+in the queue (at most 3 attempts, then it is failed).
 
 ### `POST /api/v1/worker/jobs/{id}/heartbeat`
 
-`{}` → `{"lease_s": 600}`. Sent every 60 s while a job runs. `409` means the job is no longer this
+`{}` → `{"lease_s": 600}`. Sent once right after the claim (the acknowledgment), then every 60 s
+while the job runs. `409` means the job is no longer this
 worker's (it expired and was re-queued, or was cancelled): stop it.
 
 ### `POST /api/v1/worker/jobs/{id}/events`
