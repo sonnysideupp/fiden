@@ -29,6 +29,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fiden import jsonl
 from fiden.evals.cases import Case
 from fiden.evals.scoring import Score, as_score
 from fiden.evals.stats import wilson
@@ -66,17 +67,13 @@ class LabelStore:
         self.path = Path(path)
 
     def add(self, label: Label) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a") as f:
-            f.write(json.dumps(asdict(label), default=str) + "\n")
+        jsonl.append(self.path, asdict(label))
 
     def load(self) -> dict[str, Label]:
         out: dict[str, Label] = {}
-        if self.path.exists():
-            for line in self.path.read_text().splitlines():
-                if line.strip():
-                    lab = Label(**json.loads(line))
-                    out[lab.key] = lab
+        for line in jsonl.lines(self.path):
+            lab = Label(**json.loads(line))
+            out[lab.key] = lab
         return out
 
 

@@ -41,6 +41,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fiden import jsonl
 from fiden.evals.cases import Case
 from fiden.evals.scoring import Score, as_score
 from fiden.llm import ChatModel, extract_json
@@ -124,6 +125,10 @@ def validate_expected(expected: Any, extra_keys: Iterable[str] = ()) -> dict:
     return expected
 
 
+class ReviewConflict(Exception):
+    """Someone else reviewed this expectation after the reviewer opened it."""
+
+
 class ExpectationStore:
     """Append-only JSONL; the latest version of each expectation wins, and every version is kept, so
     who confirmed or changed what, and when, is never lost."""
@@ -134,19 +139,11 @@ class ExpectationStore:
     def add(self, e: Expectation) -> Expectation:
         if e.status not in STATUSES:
             raise ValueError(f"status must be one of {STATUSES}")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a") as f:
-            f.write(json.dumps(e.to_dict(), default=str) + "\n")
+        jsonl.append(self.path, e.to_dict())
         return e
 
     def versions(self) -> list[Expectation]:
-        if not self.path.exists():
-            return []
-        return [
-            Expectation.from_dict(json.loads(line))
-            for line in self.path.read_text().splitlines()
-            if line.strip()
-        ]
+        return [Expectation.from_dict(json.loads(line)) for line in jsonl.lines(self.path)]
 
     def load(self) -> dict[str, Expectation]:
         out: dict[str, Expectation] = {}
@@ -169,20 +166,30 @@ class ExpectationStore:
         review_s: float | None = None,
         note: str = "",
         extra_keys: Iterable[str] = (),
+        seen_at: float | None = None,
     ) -> Expectation:
         """Record a reviewer's decision: `confirm` (optionally with an edited `expected`), `reject`,
-        or `reopen` (back to draft)."""
-        cur = self.get(eid)
-        if cur is None:
-            raise KeyError(eid)
+        or `reopen` (back to draft). `seen_at` is the version the reviewer looked at (its `at`): if
+        someone else decided since, this raises ReviewConflict instead of overruling them unseen."""
         status = {"confirm": "confirmed", "reject": "rejected", "reopen": "draft"}.get(action)
         if status is None:
             raise ValueError("action must be confirm, reject or reopen")
-        new = Expectation.from_dict(cur.to_dict())
-        if expected is not None and expected != cur.expected:
-            new.expected, new.edited = validate_expected(expected, extra_keys), True
-        new.status, new.reviewed_by, new.review_s, new.note, new.at = status, by, review_s, note, time.time()
-        return self.add(new)
+        with jsonl.locked(self.path) as fd:  # read, check and append as one step
+            cur = self.get(eid)
+            if cur is None:
+                raise KeyError(eid)
+            if seen_at is not None and cur.at != seen_at:
+                verb = {"confirmed": "confirmed", "rejected": "rejected", "draft": "reopened"}[cur.status]
+                raise ReviewConflict(
+                    f"{cur.reviewed_by or 'someone else'} {verb} this while you were looking at it"
+                )
+            new = Expectation.from_dict(cur.to_dict())
+            if expected is not None and expected != cur.expected:
+                new.expected, new.edited = validate_expected(expected, extra_keys), True
+            new.status, new.reviewed_by, new.review_s, new.note = status, by, review_s, note
+            new.at = max(time.time(), (cur.at or 0) + 1e-6)  # strictly newer, even on a coarse clock
+            jsonl.write(fd, [new.to_dict()])
+        return new
 
 
 def review_stats(store: ExpectationStore) -> dict:

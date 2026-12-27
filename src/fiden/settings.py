@@ -76,6 +76,8 @@ class Settings:
     draft_blind: bool = False
     review_port: int = 8765
     review_by: str = "human"
+    review_host: str = "127.0.0.1"
+    review_hosts: list[str] = field(default_factory=list)  # host names a shared server answers to
     redact: tuple[str, ...] = ()  # output keys people and drafters must not see (e.g. a grader's answer key)
     pii: tuple[str, ...] = (
         "secret",
@@ -181,6 +183,8 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         draft_blind=bool(draft.get("blind", False)),
         review_port=int(review.get("port", 8765)),
         review_by=str(review.get("by", "human")),
+        review_host=str(review.get("host", "127.0.0.1")),
+        review_hosts=[str(h) for h in review.get("hosts", [])],
         redact=tuple(redact),
         pii=tuple(pii),
         pii_patterns=dict(patterns),

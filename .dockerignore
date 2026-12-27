@@ -1,0 +1,8 @@
+.git
+.venv
+.fiden
+.proofloop
+**/__pycache__
+dist
+*.jsonl
+.env

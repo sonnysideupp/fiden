@@ -435,6 +435,17 @@ need no arguments.
   token) with three sections: tests to confirm, outputs to label blind to the judge, and a dashboard
   of score over time, open failure types, gate verdicts, ground-truth cost and judge agreement.
   It is keyboard-driven (`?` lists the keys) and has light and dark themes.
+- **A shared review server.** `fiden reviewers add "Ana Li"` makes a personal access key (shown once;
+  only its hash is stored, in `.fiden/reviewers.json`). `fiden review --host 0.0.0.0` then requires
+  everyone to sign in; each decision is recorded under the signed-in name, whatever the page sends,
+  and a decision on a test someone else changed since it was opened is refused rather than
+  overruling them. `fiden reviewers remove` ends access on the next request. Several reviewers, a
+  drafting run and the collector can write the same files at once (records are appended under a
+  file lock). Behind HTTPS, pass `--secure-cookie`; `--allow-host` limits the host names it answers.
+  Sessions live in memory, so restarting the server signs everyone out.
+- **Docker.** `docker build -t fiden .`, then `docker run -v "$PWD:/work" fiden reviewers add NAME`
+  and `docker run -d -p 8765:8765 -v "$PWD:/work" fiden` for the review server. The container runs as
+  uid 1000; on Linux add `--user "$(id -u):$(id -g)"` so files it writes stay yours.
 - **Run history.** `eval`, `optimize`, `gate` and `checks ci` append a record (with the git commit)
   to `.fiden/history.jsonl`; the dashboard reads it.
 - **Pull-request comments.** `fiden gate --comment gate.md` writes the verdict as markdown, and

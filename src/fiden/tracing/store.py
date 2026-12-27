@@ -9,6 +9,7 @@ import threading
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+from fiden import jsonl
 from fiden.tracing.span import Trace
 
 
@@ -20,22 +21,16 @@ class TraceStore:
         self._lock = threading.Lock()
 
     def save(self, trace: Trace) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(trace.to_dict(), default=str)
-        with self._lock, self.path.open("a") as f:
-            f.write(line + "\n")
+        jsonl.append(self.path, trace.to_dict())
 
     def save_all(self, traces: Iterable[Trace]) -> None:
-        for t in traces:
-            self.save(t)
+        traces = [t.to_dict() for t in traces]
+        if traces:
+            jsonl.append(self.path, *traces)
 
     def __iter__(self) -> Iterator[Trace]:
-        if not self.path.exists():
-            return
-        with self.path.open() as f:
-            for line in f:
-                if line.strip():
-                    yield Trace.from_dict(json.loads(line))
+        for line in jsonl.lines(self.path):
+            yield Trace.from_dict(json.loads(line))
 
     def load(self) -> list[Trace]:
         return list(self)

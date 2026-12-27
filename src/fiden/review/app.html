@@ -84,6 +84,8 @@
   nav button[aria-selected="true"] .count { background: var(--accent-soft); color: var(--accent); }
   .spacer { flex: 1; }
   .who { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; white-space: nowrap; margin-right: 4px; }
+  .link-btn { border: 0; background: none; padding: 4px 6px; margin-left: 2px; border-radius: var(--r-sm); color: var(--accent); font-size: 13px; font-weight: 600; cursor: pointer; }
+  .link-btn:hover { background: var(--accent-soft); }
   .avatar { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-3); color: var(--ink-2); font-size: 10.5px; font-weight: 700; text-transform: uppercase; }
   .icon-btn { width: 34px; height: 34px; display: grid; place-items: center; border-radius: var(--r-md); border: 1px solid transparent; background: none; color: var(--muted); cursor: pointer; transition: background .15s, color .15s; }
   .icon-btn:hover { background: var(--surface-2); color: var(--ink); }
@@ -268,7 +270,7 @@
 
   @media (max-width: 1100px) { .lgrid, .grid2 { grid-template-columns: 1fr; } .span-body { grid-template-columns: 1fr; } }
   @media (max-width: 820px) {
-    header { gap: 8px; padding: 0 10px; } .who > span:last-child, .chip, nav .lbl-t { display: none; }
+    header { gap: 8px; padding: 0 10px; } .who .who-name, .chip, nav .lbl-t { display: none; }
     #view-tests.on { flex-direction: column; } .queue { width: 100%; max-height: 38vh; border-right: 0; border-bottom: 1px solid var(--line); }
     .inner { padding: 18px 16px 24px; } .kv { grid-template-columns: 1fr; gap: 4px; } .kv > dd { margin-bottom: 8px; }
     .actionbar { flex-wrap: wrap; padding: 10px 12px; } .actionbar .note { order: 9; max-width: none; flex-basis: 100%; }
@@ -379,12 +381,13 @@ async function api(path, body) {
   let r;
   try { r = await fetch(path, opt); } catch (e) { throw new Error("Can't reach the review server. Is fiden review still running?"); }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || r.statusText);
+  if (r.status === 401) { location.href = "/login"; }
+  if (!r.ok) { const err = new Error(data.error || r.statusText); err.status = r.status; throw err; }
   return data;
 }
-function toast(msg, kind) {
+function toast(msg, kind, ms) {
   const t = $("toast"); t.replaceChildren(kind ? icon(kind === "bad" ? "x" : "check", "sm") : "", msg); t.classList.add("on");
-  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), 2200);
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("on"), ms || 2200);
 }
 function empty(ic, title, text, action) {
   return el("div", { class: "empty" }, el("div", { class: "ic" }, icon(ic)), el("h3", {}, title), text ? el("p", {}, text) : null, action || null);
@@ -600,7 +603,7 @@ function actionbar(e) {
 }
 async function decide(action) {
   const d = tests.detail; if (!d || tests.busy) return;
-  const body = { action, note: ($("note") || {}).value || "", review_s: (performance.now() - tests.started) / 1000 };
+  const body = { action, note: ($("note") || {}).value || "", review_s: (performance.now() - tests.started) / 1000, seen_at: d.expectation.at };
   if (tests.editing && action === "confirm") {
     try { body.expected = JSON.parse($("editor").value); } catch (x) { $("editor-err").replaceChildren(icon("alert", "sm"), x.message); $("editor").focus(); return; }
   }
@@ -614,6 +617,7 @@ async function decide(action) {
     await loadTests(next);
   } catch (x) {
     buttons.forEach((b) => { b.disabled = false; });
+    if (x.status === 409) { toast("Not saved: " + x.message + ".", "bad", 5000); await loadTests(d.expectation.id); return; }
     if ($("editor-err")) $("editor-err").replaceChildren(icon("alert", "sm"), x.message); else toast(x.message, "bad");
   } finally { tests.busy = false; }
 }
@@ -784,7 +788,8 @@ window.addEventListener("hashchange", () => { const v = fromHash(); if (v && v !
   try {
     const d = await api("/api/dashboard");
     $("project").textContent = d.project;
-    $("who").replaceChildren(el("span", { class: "avatar", "aria-hidden": "true" }, initials(d.by)), el("span", {}, "reviewing as " + d.by));
+    $("who").replaceChildren(el("span", { class: "avatar", "aria-hidden": "true" }, initials(d.by)), el("span", { class: "who-name" }, "reviewing as " + d.by));
+    if (d.team) $("who").append(el("button", { class: "link-btn", type: "button", onclick: async () => { await api("/logout", {}).catch(() => {}); location.href = "/login"; } }, "Sign out"));
   } catch (e) { /* each section shows its own error */ }
   const start = fromHash() || "tests";
   if (start !== "tests") show(start, true);

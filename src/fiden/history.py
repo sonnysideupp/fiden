@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from fiden import jsonl
+
 _lock = threading.Lock()
 
 
@@ -21,10 +23,7 @@ def record(workdir: str | Path, kind: str, **data: Any) -> dict | None:
     code = git_head()
     rec = {"kind": kind, "at": time.time(), "code": None if code.startswith("unversioned-") else code, **data}
     try:
-        path = Path(workdir) / "history.jsonl"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with _lock, path.open("a") as f:
-            f.write(json.dumps(rec, default=str) + "\n")
+        jsonl.append(Path(workdir) / "history.jsonl", rec)
         return rec
     except OSError:
         return None
@@ -35,9 +34,7 @@ def load(workdir: str | Path, kind: str | None = None) -> list[dict]:
     if not path.exists():
         return []
     out = []
-    for line in path.read_text().splitlines():
-        if not line.strip():
-            continue
+    for line in jsonl.lines(path):
         try:
             rec = json.loads(line)
         except json.JSONDecodeError:

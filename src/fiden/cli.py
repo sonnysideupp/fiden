@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 
 from fiden import history
@@ -625,17 +626,30 @@ def cmd_review(a) -> int:
             print(f"(could not load the project, showing files only: {exc})")
     import errno
 
+    from fiden.review import LOOPBACK, Reviewers
+
+    host = a.host or st.review_host
+    team = a.team or host not in LOOPBACK
+    reviewers = Reviewers(st.workdir / "reviewers.json") if team else None
+    if reviewers is not None and not reviewers.load():
+        raise SystemExit(
+            "a shared review server needs people to sign in: add them first with fiden reviewers add NAME"
+        )
+    opts = {"host": host, "reviewers": reviewers, "hosts": a.allow_host or st.review_hosts or None,
+            "secure_cookie": a.secure_cookie}  # fmt: skip
     app, port = App(st, extra, name), a.port or st.review_port
     try:
-        server = make_server(app, port)
+        server = make_server(app, port, **opts)
     except OSError as exc:
         if exc.errno != errno.EADDRINUSE:
             raise
-        server = make_server(app, 0)  # busy: any free port, and say which
+        server = make_server(app, 0, **opts)  # busy: any free port, and say which
         print(f"port {port} is in use; using {server.server_address[1]} instead", flush=True)
-    url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"fiden review at {url}  (Ctrl-C to stop)", flush=True)
-    if not a.no_browser:
+    shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    url = f"http://{shown}:{server.server_address[1]}/"
+    who = f"{len(reviewers.load())} reviewers sign in with their keys" if reviewers else "just you"
+    print(f"fiden review at {url}  ({who}; Ctrl-C to stop)", flush=True)
+    if not a.no_browser and not team:
         webbrowser.open(url)
     try:
         server.serve_forever()
@@ -643,6 +657,33 @@ def cmd_review(a) -> int:
         pass
     finally:
         server.server_close()
+    return 0
+
+
+def cmd_reviewers(a) -> int:
+    from fiden.review import Reviewers
+
+    r = Reviewers(_settings(a).workdir / "reviewers.json")
+    if a.reviewers_cmd == "add":
+        try:
+            key = r.add(a.name)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        print(
+            f"access key for {a.name.strip()} (shown once; send it privately, it is not stored):\n\n  {key}\n"
+        )
+        print(f"stored as a hash in {r.path}; revoke with: fiden reviewers remove {a.name.strip()!r}")
+        return 0
+    if a.reviewers_cmd == "remove":
+        if not r.remove(a.name):
+            raise SystemExit(f"no reviewer named {a.name!r}")
+        print(f"{a.name} can no longer sign in (signed-in pages stop working on their next request)")
+        return 0
+    users = r.load()
+    for name, rec in sorted(users.items()):
+        print(f"{name}  (added {time.strftime('%Y-%m-%d', time.localtime(rec.get('added', 0)))})")
+    if not users:
+        print("no reviewers yet: fiden reviewers add NAME")
     return 0
 
 
@@ -929,7 +970,29 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--labels")
     p.add_argument("--port", type=int)
     p.add_argument("--no-browser", action="store_true")
+    p.add_argument(
+        "--host", help="address to listen on (default 127.0.0.1; 0.0.0.0 for a team: sign-in required)"
+    )
+    p.add_argument("--team", action="store_true", help="require sign-in even on 127.0.0.1 (behind a proxy)")
+    p.add_argument(
+        "--allow-host", action="append", metavar="NAME", help="only answer to this host name (repeatable)"
+    )
+    p.add_argument(
+        "--secure-cookie", action="store_true", help="mark the sign-in cookie Secure (served over HTTPS)"
+    )
     p.set_defaults(fn=cmd_review)
+
+    p = sub.add_parser("reviewers", help="who may sign in to a shared review server")
+    rsub = p.add_subparsers(dest="reviewers_cmd", required=True)
+    for name, help_ in (
+        ("add", "make (or replace) a person's access key; shown once"),
+        ("remove", "revoke access now"),
+    ):
+        q = rsub.add_parser(name, help=help_)
+        q.add_argument("name")
+        q.set_defaults(fn=cmd_reviewers)
+    q = rsub.add_parser("list", help="who has a key")
+    q.set_defaults(fn=cmd_reviewers)
 
     p = sub.add_parser("clusters", help="group failed traces into failure types")
     p.add_argument("traces")
