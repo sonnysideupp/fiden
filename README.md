@@ -15,7 +15,7 @@ trace ──► re-run failures ──► cluster what repeats ──► propose
 ## Quickstart
 
 ```bash
-uv pip install -e path/to/fiden                            # from a checkout (not yet on PyPI)
+pip install git+https://github.com/sonnysideupp/fiden     # not on PyPI yet
 fiden init                                                 # writes fiden.toml: set `project` and `traces` in it
 fiden import export.jsonl                                  # or bring traces from LangSmith, Langfuse or OpenTelemetry
 
@@ -142,7 +142,7 @@ rather than counted as passes. Re-importing skips traces already in the file.
 
 `fiden collect` is how agents in other languages send traces: set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses
-OpenTelemetry. JSON works out of the box; protobuf exporters need `pip install 'fiden[otlp]'`.
+OpenTelemetry. JSON works out of the box; protobuf exporters need `pip install 'fiden[otlp] @ git+https://github.com/sonnysideupp/fiden'`.
 Record feedback as a span attribute `fiden.feedback.<name>`. Imported traces carry what the source
 recorded (inputs, outputs, model and tool calls, errors, timing), enough to cluster failures and
 draft tests; replaying a run still needs the agent wired up as a project (below).
@@ -150,7 +150,7 @@ draft tests; replaying a run still needs the agent wired up as a project (below)
 ### LangChain and LangGraph
 
 A LangChain or LangGraph agent needs no decorators. Pass the tracer in the run's callbacks
-(`pip install 'fiden[langchain]'`):
+(`pip install 'fiden[langchain] @ git+https://github.com/sonnysideupp/fiden'`):
 
 ```python
 from fiden.integrations.langchain import FidenTracer
