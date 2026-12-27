@@ -9,7 +9,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 
-import proofloop as pl
+import fiden as fd
 
 DEPTS = ["Engineering", "Sales", "Support", "Finance", "Legal", "Marketing"]
 
@@ -87,22 +87,22 @@ class TinySQLAgent:
         self.db = db or make_db()
         self.model = model or RuleModel()
 
-    @pl.retriever
+    @fd.retriever
     def search(self, question: str, k: int) -> list[tuple[str, str]]:
         words = set(question.lower().split())
         ranked = sorted(EXAMPLES, key=lambda e: -len(words & set(e[0].lower().split())))
         return ranked[:k]
 
-    @pl.llm
+    @fd.llm
     def generate(self, prompt: str) -> str:
-        pl.set_attrs(model="rule-model")
+        fd.set_attrs(model="rule-model")
         return self.model.generate(prompt).text
 
-    @pl.tool
+    @fd.tool
     def execute(self, sql: str) -> list[tuple]:
         return self.db.execute(sql).fetchall()
 
-    @pl.agent
+    @fd.agent
     def ask(self, question: str) -> list[tuple] | None:
         shots = self.search(question, self.cfg["few_shot_k"]) if self.cfg["few_shot_k"] else []
         prompt = self.cfg["instructions"] + "\n" + SCHEMA

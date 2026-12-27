@@ -2,9 +2,9 @@
 optimized with the planner's recorded output held fixed (replayed), and the end-to-end pipeline is a
 guard, so a writer fix that only works on recorded plans cannot pass."""
 
-import proofloop as pl
-from proofloop.evals import Case
-from proofloop.optimize import Optimizer, Param, SearchSpace, SweepProposer
+import fiden as fd
+from fiden.evals import Case
+from fiden.optimize import Optimizer, Param, SearchSpace, SweepProposer
 
 
 class Pipeline:
@@ -12,18 +12,18 @@ class Pipeline:
         self.cfg = cfg
         self.planner_calls = 0
 
-    @pl.llm(name="planner")
+    @fd.llm(name="planner")
     def plan(self, task: str) -> list[str]:
         self.planner_calls += 1
         return task.split()  # the "plan" is the words of the task
 
-    @pl.component(name="writer")
+    @fd.component(name="writer")
     def write(self, steps: list[str]) -> str:
         sep = self.cfg["sep"]
         words = [s.upper() for s in steps] if self.cfg["upper"] else steps
         return sep.join(words)
 
-    @pl.agent
+    @fd.agent
     def run(self, task: str) -> str:
         return self.write(self.plan(task))
 
@@ -40,11 +40,11 @@ def test_component_optimization_with_replayed_upstream(tmp_path):
     base = {"sep": " ", "upper": False}
     recorded = {}
     for i, task in enumerate(TASKS):
-        with pl.trace(inputs={"task": task}) as t:
+        with fd.trace(inputs={"task": task}) as t:
             Pipeline(base).run(task)
         recorded[f"c{i}"] = t
     cases = [Case(f"c{i}", {"task": t}, expected(t)) for i, t in enumerate(TASKS)]
-    cassettes = {cid: pl.Cassette.from_trace(t, include={"planner"}) for cid, t in recorded.items()}
+    cassettes = {cid: fd.Cassette.from_trace(t, include={"planner"}) for cid, t in recorded.items()}
 
     planners = []
 
@@ -57,8 +57,8 @@ def test_component_optimization_with_replayed_upstream(tmp_path):
         assert trace.find(name="planner")[0].replay == "hit"  # upstream really was replayed
         return 0.5 * ("-" in output) + 0.5 * output.isupper()  # partial credit per property
 
-    e2e = pl.Suite("end-to-end (live planner)", cases[:20], lambda c, o, t: o == c.expected)
-    project = pl.Project(
+    e2e = fd.Suite("end-to-end (live planner)", cases[:20], lambda c, o, t: o == c.expected)
+    project = fd.Project(
         "pipeline",
         build,
         base,

@@ -1,0 +1,509 @@
+"""The optimization loop.
+
+1. Split cases (by group, near-duplicates kept together) into train, validation and test.
+   Fingerprint the test cases and the scorer.
+2. Score the base config on train and validation.
+3. Each round: proposers suggest candidates from the current best and its *training* failures; each
+   candidate is raced on train against the current best (abandoned early once clearly worse). The
+   ones that improve train are scored on validation, and the one that improves validation most
+   becomes the new best. A candidate that improves train but not validation is fitting the training
+   cases, not the task; it is logged and dropped.
+4. Simplify: try reverting each changed parameter of the final best to its base value. A revert that
+   scores no lower on train and on validation is kept, so the change that ships carries only the
+   parts that earn their place (a smaller diff to review, fewer prompt tokens, less to overfit).
+5. Gate the final best against the base config, once, on the test cases and on every guard suite.
+   The test set never influences a choice; it only accepts or rejects the final one.
+
+Every evaluation is cached on disk by (config, cases, scorer, code version), so a re-run, or the gate
+in CI, does not pay for the baseline again."""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from fiden.evals.cases import Case, Splits
+from fiden.evals.gate import GateLedger, GatePolicy, GateResult, fingerprint, gate
+from fiden.evals.runner import RunResult, evaluate
+from fiden.evals.stats import paired_compare, sequential_decision
+from fiden.optimize.proposers import Candidate, Proposer
+from fiden.optimize.space import SearchSpace, config_key
+from fiden.project import Project, Suite
+from fiden.tracing.span import Trace
+
+
+class ResultCache:
+    def __init__(self, root: str | Path):
+        self.root = Path(root) / "cache"
+
+    def key(self, project: Project, suite: Suite, config: dict, cases: list[Case]) -> str:
+        h = hashlib.sha256()
+        h.update(json.dumps(config, sort_keys=True, default=str).encode())
+        h.update(fingerprint(cases, suite.scorer).encode())
+        h.update(f"{project.code_version}|{suite.name}|{suite.trials or project.trials}".encode())
+        return h.hexdigest()[:20]
+
+    def get(self, key: str) -> RunResult | None:
+        path = self.root / f"{key}.jsonl"
+        if not path.exists():
+            return None
+        lines = path.read_text().splitlines()
+        config = json.loads(lines[0])
+        return RunResult(config, [Trace.from_dict(json.loads(x)) for x in lines[1:] if x])
+
+    def put(self, key: str, result: RunResult) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        body = [json.dumps(result.config, default=str)] + [
+            json.dumps(t.to_dict(), default=str) for t in result.traces
+        ]
+        tmp = self.root / f"{key}.tmp"
+        tmp.write_text("\n".join(body) + "\n")
+        tmp.replace(self.root / f"{key}.jsonl")
+
+
+@dataclass
+class Evaluated:
+    candidate: Candidate
+    result: RunResult  # on the training cases
+    pruned: bool = False
+    vs_parent: dict | None = None  # paired comparison with the best at the time, on train
+    val: RunResult | None = None  # on the validation cases, if it got that far
+    vs_parent_val: dict | None = None
+
+    @property
+    def config(self) -> dict:
+        return self.candidate.config
+
+    @property
+    def key(self) -> str:
+        return self.candidate.key
+
+
+@dataclass
+class OptState:
+    space: SearchSpace
+    base_config: dict
+    best: Evaluated
+    history: list[Evaluated] = field(default_factory=list)
+    messages: list[str] = field(default_factory=list)
+    verbose: bool = True
+
+    def log(self, msg: str) -> None:
+        self.messages.append(msg)
+        if self.verbose:
+            print(f"[fiden] {msg}", flush=True)
+
+    def seen(self, key: str) -> bool:
+        return any(e.key == key for e in self.history)
+
+
+@dataclass
+class OptimizationReport:
+    project: str
+    base_config: dict
+    best_config: dict
+    train_ids: list[str]
+    val_ids: list[str]
+    test_ids: list[str]
+    history: list[Evaluated]
+    baseline_test: RunResult | None
+    best_test: RunResult | None
+    gate: GateResult | None
+    guards: dict[str, tuple[RunResult, RunResult]]
+    fingerprint: str
+    messages: list[str]
+    elapsed_s: float
+    split_summary: list[str] = field(default_factory=list)
+    cost: dict = field(default_factory=dict)  # runs and judge calls made vs. an exhaustive search
+
+    @property
+    def improved(self) -> bool:
+        return self.best_config != self.base_config
+
+
+class Optimizer:
+    def __init__(
+        self,
+        project: Project,
+        proposers: list[Proposer],
+        rounds: int = 3,
+        max_candidates: int = 8,
+        race_chunk: int | None = None,  # case groups per look; default max(4, workers)
+        policy: GatePolicy | None = None,
+        cache: bool = True,
+        verbose: bool = True,
+        on_trace: Callable[[Trace], None] | None = None,
+        settle_after: int = 3,
+        audit_share: float = 0.1,
+        simplify: bool = True,
+    ):
+        self.project = project
+        self.proposers = proposers
+        self.rounds = rounds
+        self.max_candidates = max_candidates
+        self.race_chunk = race_chunk or max(4, project.workers)
+        self.policy = policy or GatePolicy()
+        self.cache = ResultCache(project.workdir) if cache else None
+        self.verbose = verbose
+        self.on_trace = on_trace
+        self.evaluations = 0  # target runs actually executed (cache hits excluded)
+        self.judged = 0  # scorer calls that ran (cache_verdicts scorers only)
+        self.verdict_hits = 0  # verdicts reused from the verdict cache
+        self.skipped = 0  # training runs skipped because the case was settled
+        self.settle_after = settle_after  # configs that must agree before a training case is skipped
+        self.audit_share = audit_share  # share of settled cases still run, to catch a candidate breaking them
+        self.observed: dict[str, dict[str, float]] = {}  # case id -> config key -> score
+        self.simplify = simplify  # drop changed params that don't earn their place (see module doc)
+
+    # -- evaluation -------------------------------------------------------------------------------
+    def run_suite(self, suite: Suite, config: dict, cases: list[Case] | None = None) -> RunResult:
+        cases = suite.cases if cases is None else cases
+        key = None
+        if self.cache is not None:
+            key = self.cache.key(self.project, suite, config, cases)
+            hit = self.cache.get(key)
+            if hit is not None:
+                # Runs that never happened (budget, outage) or were never scored are retried, not reused.
+                redo = {
+                    t.case_id
+                    for t in hit.traces
+                    if t.outcome.get("unavailable") or t.outcome.get("scorer_error")
+                }
+                if not redo:
+                    self._observe(hit)
+                    return hit
+                fresh = self._evaluate(suite, config, [c for c in cases if c.id in redo], suite.name)
+                result = RunResult(config, [t for t in hit.traces if t.case_id not in redo] + fresh.traces)
+                self._observe(result)
+                self.cache.put(key, result)
+                return result
+        result = self._evaluate(suite, config, cases, suite.name)
+        self._observe(result)
+        if key is not None:
+            self.cache.put(key, result)
+        return result
+
+    def _cost(self, state: OptState, train, val, test, gated: bool) -> dict:
+        """What this search ran, against an exhaustive search that runs every candidate on every
+        training and validation case and judges every output."""
+        p = self.project
+        t = p.trials
+        exhaustive = t * len(state.history) * (len(train) + len(val))
+        if gated:
+            exhaustive += 2 * t * len(test) + 2 * sum((g.trials or t) * len(g.cases) for g in p.guards)
+        return {
+            "runs": self.evaluations,
+            "exhaustive_runs": exhaustive,
+            "judged": self.judged,
+            "verdicts_reused": self.verdict_hits,
+            "settled_skipped": self.skipped,
+        }
+
+    # -- spending less ---------------------------------------------------------------------------
+    def _observe(self, result: RunResult) -> None:
+        key = config_key(result.config)
+        for cid, v in result.scores().items():
+            self.observed.setdefault(cid, {})[key] = v
+
+    def settled(self, case_id: str) -> float | None:
+        """1.0 if at least `settle_after` distinct configs all fully passed this training case: it says
+        little about which candidate is better, so racing skips it (except a random audit share).
+        Cases every config fails are never settled: they are what new candidates try to fix, and
+        skipping them would hide exactly the improvements being looked for. A candidate that breaks a
+        skipped case is still caught by the audit, by validation (never skipped) and by the test gate."""
+        seen = self.observed.get(case_id, {})
+        return 1.0 if len(seen) >= self.settle_after and all(v >= 1.0 for v in seen.values()) else None
+
+    def _audit(self, cand: Candidate, case_id: str) -> bool:
+        h = hashlib.sha256(f"{cand.key}:{case_id}".encode()).digest()
+        return h[0] / 256 < self.audit_share
+
+    def _evaluate(self, suite: Suite, config: dict, cases: list[Case], name: str) -> RunResult:
+        part = evaluate(
+            suite.build or self.project.build,
+            config,
+            cases,
+            suite.scorer,
+            trials=suite.trials or self.project.trials,
+            workers=self.project.workers,
+            cassettes=suite.cassettes,
+            name=f"{self.project.name}:{name}",
+            on_trace=self.on_trace,
+            replay=suite.replay,
+        )
+        self.evaluations += len(part.traces)
+        self.judged += sum(t.meta.get("verdict") == "judged" for t in part.traces)
+        self.verdict_hits += sum(t.meta.get("verdict") == "cached" for t in part.traces)
+        return part
+
+    @staticmethod
+    def _group_diffs(
+        inc: dict[str, float], cand: dict[str, float], groups: dict[str, str], done_groups
+    ) -> list:
+        """Per-group mean differences over the groups whose cases are all scored by both."""
+        diffs = []
+        for ids in done_groups.values():
+            shared = [i for i in ids if i in inc and i in cand]
+            if shared:
+                diffs.append(sum(cand[i] - inc[i] for i in shared) / len(shared))
+        return diffs
+
+    def sequential(
+        self,
+        cand: Candidate,
+        cases: list[Case],
+        incumbent: RunResult,
+        name: str,
+        stop_on_win: bool,
+    ) -> tuple[RunResult, str | None]:
+        """Run `cand` group by group (in a fixed random order) and stop as soon as an anytime-valid
+        sequential test on the paired differences reaches a decision: 'loss' once it is clearly worse,
+        'win' once clearly better (if `stop_on_win`). Returns the (possibly partial) result and the
+        decision, or None when the cases ran out first."""
+        suite = self.project.primary
+        inc = incumbent.scores()
+        by_group: dict[str, list[Case]] = {}
+        for c in cases:
+            by_group.setdefault(c.group, []).append(c)
+        order = sorted(by_group, key=lambda g: hashlib.sha256(f"{name}:{g}".encode()).hexdigest())
+        groups = {c.id: c.group for c in cases}
+        done: list[Trace] = []
+        done_groups: dict[str, list[str]] = {}
+        alpha = 1 - self.policy.confidence
+        for i in range(0, len(order), self.race_chunk):
+            chunk_groups = order[i : i + self.race_chunk]
+            chunk = [c for g in chunk_groups for c in by_group[g]]
+            done.extend(self._evaluate(suite, cand.config, chunk, name).traces)
+            for g in chunk_groups:
+                done_groups[g] = [c.id for c in by_group[g]]
+            if i + self.race_chunk >= len(order):
+                break
+            so_far = RunResult(cand.config, list(done))
+            decision = sequential_decision(
+                self._group_diffs(inc, so_far.scores(), groups, done_groups), alpha
+            )
+            if decision == "loss" or (decision == "win" and stop_on_win):
+                return RunResult(cand.config, done, partial=True), decision
+        return RunResult(cand.config, done), None
+
+    def race(self, cand: Candidate, cases: list[Case], incumbent: RunResult) -> tuple[RunResult, bool]:
+        """Score `cand` on the training cases, skipping settled cases (except a random audit share),
+        and abandon it once it is clearly worse than the incumbent."""
+        suite = self.project.primary
+        settled = {c.id: self.settled(c.id) for c in cases}
+        run_cases = [c for c in cases if settled[c.id] is None or self._audit(cand, c.id)]
+        imputed = {c.id: settled[c.id] for c in cases if c not in run_cases}
+        self.skipped += len(imputed) * (suite.trials or self.project.trials)
+        if self.cache is not None:
+            hit = self.cache.get(self.cache.key(self.project, suite, cand.config, run_cases))
+            if hit is not None:
+                hit.imputed = imputed
+                return hit, False
+        result, decision = self.sequential(cand, run_cases, incumbent, "race", stop_on_win=False)
+        result.imputed = imputed
+        if decision == "loss":
+            return result, True
+        if self.cache is not None:
+            self.cache.put(self.cache.key(self.project, suite, cand.config, run_cases), result)
+        return result, False
+
+    def validate(
+        self, cand: Candidate, val: list[Case], incumbent: RunResult
+    ) -> tuple[RunResult, str | None]:
+        """Score `cand` on validation, stopping early once the outcome is clear either way."""
+        suite = self.project.primary
+        if self.cache is not None:
+            hit = self.cache.get(self.cache.key(self.project, suite, cand.config, val))
+            if hit is not None:
+                return hit, None
+        result, decision = self.sequential(cand, val, incumbent, "val", stop_on_win=True)
+        if decision is None and self.cache is not None:
+            self.cache.put(self.cache.key(self.project, suite, cand.config, val), result)
+        return result, decision
+
+    def complete(self, cand: Evaluated, val: list[Case]) -> None:
+        """A partial validation run that won becomes the incumbent: finish it, so later candidates are
+        compared against every validation case."""
+        if cand.val is None or not cand.val.partial:
+            return
+        have = {t.case_id for t in cand.val.traces}
+        rest = [c for c in val if c.id not in have]
+        extra = (
+            self._evaluate(self.project.primary, cand.config, rest, "val") if rest else RunResult(cand.config)
+        )
+        cand.val = RunResult(cand.config, cand.val.traces + extra.traces)
+        if self.cache is not None:
+            self.cache.put(self.cache.key(self.project, self.project.primary, cand.config, val), cand.val)
+
+    def _simplify(self, state: OptState, train, val, tgroups, vgroups) -> None:
+        """Revert changed params one at a time (text first, then discrete, in declaration order) and
+        keep each revert that scores no lower than the current best on train and on validation."""
+        base = self.project.base_config
+        changed = [k for k in self.project.space.names if state.best.config.get(k) != base.get(k)]
+        order = sorted(changed, key=lambda k: not self.project.space[k].text)
+        for name in order:
+            best = state.best
+            if best.config.get(name) == base.get(name):
+                continue
+            cfg = {**best.config, name: base.get(name)}
+            if cfg == base:  # that would undo the whole change, which the search already measured
+                continue
+            cand = Candidate(cfg, "simplify", f"revert {name} to the base value", best.key)
+            res, pruned = self.race(cand, train, best.result)
+            self._observe(res)
+            cmp = paired_compare(best.result.scores(), res.scores(), tgroups)
+            ev = Evaluated(cand, res, pruned, cmp.to_dict())
+            state.history.append(ev)
+            head = f"simplify: revert {name} -> "
+            if pruned or cmp.delta < 0:
+                state.log(
+                    head
+                    + ("clearly worse on train" if pruned else f"train Δ {cmp.delta:+.3f}")
+                    + ": kept the change"
+                )
+                continue
+            ev.val, decision = self.validate(cand, val, best.val)
+            vcmp = paired_compare(best.val.scores(), ev.val.scores(), vgroups)
+            ev.vs_parent_val = {**vcmp.to_dict(), "decision": decision}
+            if decision == "loss" or (decision is None and vcmp.delta < 0):
+                state.log(head + f"train Δ {cmp.delta:+.3f}, val Δ {vcmp.delta:+.3f}: kept the change")
+                continue
+            self.complete(ev, val)
+            state.best = ev
+            state.log(head + f"train Δ {cmp.delta:+.3f}, val Δ {vcmp.delta:+.3f}: not needed, reverted")
+
+    # -- the loop ---------------------------------------------------------------------------------
+    def run(self) -> OptimizationReport:
+        started = time.time()
+        p = self.project
+        p.space.validate(p.base_config, p.base_config)
+        splits: Splits = p.splits()
+        train, val, test = splits
+        if not (train and val and test):
+            raise ValueError(
+                f"need cases in every split (train={len(train)}, val={len(val)}, test={len(test)}); "
+                "add cases or change Project.fractions"
+            )
+        fp = fingerprint(test, p.scorer)
+        tgroups = {c.id: c.group for c in train}
+        vgroups = {c.id: c.group for c in val}
+        base = Candidate(dict(p.base_config), "base")
+        state = OptState(p.space, dict(p.base_config), None, verbose=self.verbose)  # type: ignore[arg-type]
+        for line in splits.summary():
+            state.log(line)
+        state.log(f"test fingerprint {fp}")
+        state.best = Evaluated(
+            base,
+            self.run_suite(p.primary, base.config, train),
+            val=self.run_suite(p.primary, base.config, val),
+        )
+        state.history.append(state.best)
+        state.log(f"base config: train {state.best.result.mean:.1%}, val {state.best.val.mean:.1%}")
+
+        for rnd in range(1, self.rounds + 1):
+            # Interleave proposers before capping, so a prolific one (a sweep) can't starve the others.
+            queues = [list(prop.propose(state)) for prop in self.proposers]
+            cands: list[Candidate] = []
+            for c in (c for group in itertools.zip_longest(*queues) for c in group if c is not None):
+                if (
+                    len(cands) < self.max_candidates
+                    and not state.seen(c.key)
+                    and all(c.key != x.key for x in cands)
+                ):
+                    cands.append(c)
+            if not cands:
+                state.log(f"round {rnd}: no new candidates")
+                break
+            round_best: Evaluated | None = None
+            for c in cands:
+                res, pruned = self.race(c, train, state.best.result)
+                self._observe(res)
+                cmp = paired_compare(state.best.result.scores(), res.scores(), tgroups)
+                ev = Evaluated(c, res, pruned, cmp.to_dict())
+                state.history.append(ev)
+                head = f"round {rnd}: [{c.origin}] {c.rationale[:90]} -> "
+                if pruned or cmp.delta <= 0:
+                    state.log(head + ("pruned" if pruned else f"train {res.mean:.1%} (Δ {cmp.delta:+.3f})"))
+                    continue
+                ev.val, decision = self.validate(c, val, state.best.val)
+                vcmp = paired_compare(state.best.val.scores(), ev.val.scores(), vgroups)
+                ev.vs_parent_val = {**vcmp.to_dict(), "decision": decision}
+                better = decision == "win" or (decision is None and vcmp.delta > 0)
+                early = f", stopped early: clear {decision}" if decision else ""
+                note = "" if better else "  (train only: overfitting, dropped)"
+                state.log(
+                    head + f"train {res.mean:.1%} (Δ {cmp.delta:+.3f}), val Δ {vcmp.delta:+.3f} "
+                    f"on {vcmp.n} groups{early}{note}"
+                )
+                if better and (round_best is None or vcmp.delta > round_best.vs_parent_val["delta"]):
+                    round_best = ev
+            if round_best is None:
+                state.log(f"round {rnd}: nothing beat the current best on validation; stopping")
+                break
+            self.complete(round_best, val)
+            state.best = round_best
+            state.log(
+                f"round {rnd}: new best: val {round_best.val.mean:.1%} ({round_best.candidate.rationale[:80]})"
+            )
+
+        if self.simplify and state.best.config != p.base_config:
+            self._simplify(state, train, val, tgroups, vgroups)
+
+        best_cfg = state.best.config
+        base_test = best_test = gate_result = None
+        guard_runs: dict[str, tuple[RunResult, RunResult]] = {}
+        if best_cfg != p.base_config:
+            base_test = self.run_suite(p.primary, p.base_config, test)
+            best_test = self.run_suite(p.primary, best_cfg, test)
+            guards = {}
+            for g in p.guards:
+                gb, gc = self.run_suite(g, p.base_config), self.run_suite(g, best_cfg)
+                guards[g.name] = (gb, gc, g.cases)
+                guard_runs[g.name] = (gb, gc)
+            uses = GateLedger(p.workdir).record(fp, best_cfg)
+            gate_result = gate(base_test, best_test, test, self.policy, guards, fp, p.scorer, uses)
+            verdict = gate_result.verdict
+            pr = gate_result.primary  # the same per-group average the verdict and its report use
+            state.log(
+                f"test gate: {verdict} ({pr.baseline:.1%} -> {pr.candidate:.1%}, averaged over {pr.n} case groups)"
+            )
+        else:
+            state.log("no candidate beat the base config on validation")
+        return OptimizationReport(
+            p.name,
+            dict(p.base_config),
+            best_cfg,
+            [c.id for c in train],
+            [c.id for c in val],
+            [c.id for c in test],
+            state.history,
+            base_test,
+            best_test,
+            gate_result,
+            guard_runs,
+            fp,
+            state.messages,
+            time.time() - started,
+            splits.summary(),
+            self._cost(state, train, val, test, gated=gate_result is not None),
+        )
+
+
+def optimize(project: Project, proposers: list[Proposer], **kw) -> OptimizationReport:
+    return Optimizer(project, proposers, **kw).run()
+
+
+__all__ = [
+    "Evaluated",
+    "OptState",
+    "OptimizationReport",
+    "Optimizer",
+    "ResultCache",
+    "config_key",
+    "optimize",
+]

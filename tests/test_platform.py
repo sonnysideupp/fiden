@@ -1,4 +1,4 @@
-"""The pieces that make proofloop one system: project file, run history, review server, PR comment."""
+"""The pieces that make fiden one system: project file, run history, review server, PR comment."""
 
 import http.client
 import json
@@ -8,17 +8,17 @@ from pathlib import Path
 
 import pytest
 
-import proofloop as pl
-from proofloop import cli, history, settings
-from proofloop.groundtruth import Expectation, ExpectationStore, GroundTruthSpec
-from proofloop.judge import LabelStore
-from proofloop.llm import ScriptedChat
-from proofloop.review import App, make_server
-from proofloop.ship.github import MARKER, gate_comment, pr_from_env, upsert_comment
+import fiden as fd
+from fiden import cli, history, settings
+from fiden.groundtruth import Expectation, ExpectationStore, GroundTruthSpec
+from fiden.judge import LabelStore
+from fiden.llm import ScriptedChat
+from fiden.review import App, make_server
+from fiden.ship.github import MARKER, gate_comment, pr_from_env, upsert_comment
 
 PROJECT_PY = """
-import proofloop as pl
-from proofloop.groundtruth import GroundTruthSpec, cases_from, ExpectationStore
+import fiden as fd
+from fiden.groundtruth import GroundTruthSpec, cases_from, ExpectationStore
 
 def build(cfg):
     def run(q):
@@ -29,9 +29,9 @@ def exact(case, out, trace):
     return out["answer"] == case.expected
 
 def project():
-    cases = [pl.Case(f"c{i}", {"q": f"word{i} " + "x" * i}, (f"word{i} " + "x" * i).upper()) for i in range(40)]
-    return pl.Project("toy", build, {"shout": False}, cases, exact,
-                      pl.SearchSpace([pl.Param("shout", [False, True])]),
+    cases = [fd.Case(f"c{i}", {"q": f"word{i} " + "x" * i}, (f"word{i} " + "x" * i).upper()) for i in range(40)]
+    return fd.Project("toy", build, {"shout": False}, cases, exact,
+                      fd.SearchSpace([fd.Param("shout", [False, True])]),
                       groundtruth=GroundTruthSpec(brief="Shouts back.", extra_keys={"sql": "gold"}))
 """
 
@@ -39,7 +39,7 @@ def project():
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     (tmp_path / "app.py").write_text(PROJECT_PY)
-    (tmp_path / "proofloop.toml").write_text(
+    (tmp_path / "fiden.toml").write_text(
         'project = "app.py:project"\ntraces = "traces.jsonl"\n[draft]\nllm = "anthropic:x"\n[review]\nby = "sonny"\n'
     )
     (tmp_path / "sub").mkdir()
@@ -49,10 +49,10 @@ def repo(tmp_path, monkeypatch):
 
 def test_settings_resolve_paths_relative_to_the_file(repo):
     s = settings.load()
-    assert s.path == repo / "proofloop.toml" and s.root == repo
+    assert s.path == repo / "fiden.toml" and s.root == repo
     assert s.project == f"{repo / 'app.py'}:project"
-    assert s.traces == repo / "traces.jsonl" and s.tests == repo / "proofloop/tests.jsonl"
-    assert s.workdir == repo / ".proofloop" and s.review_by == "sonny" and s.draft_llm == "anthropic:x"
+    assert s.traces == repo / "traces.jsonl" and s.tests == repo / "fiden/tests.jsonl"
+    assert s.workdir == repo / ".fiden" and s.review_by == "sonny" and s.draft_llm == "anthropic:x"
     (repo / "bad.toml").write_text("bogus = 1\n")
     with pytest.raises(ValueError, match="unknown keys"):
         settings.load(path=repo / "bad.toml")
@@ -60,7 +60,7 @@ def test_settings_resolve_paths_relative_to_the_file(repo):
 
 def test_defaults_without_a_file(tmp_path):
     s = settings.load(tmp_path)
-    assert s.path is None and s.project is None and s.tests == tmp_path / "proofloop/tests.jsonl"
+    assert s.path is None and s.project is None and s.tests == tmp_path / "fiden/tests.jsonl"
 
 
 def test_init_writes_a_template_once(tmp_path, monkeypatch):
@@ -74,13 +74,13 @@ def test_eval_and_gate_from_the_project_file_record_history(repo, capsys):
     (repo / "cand.json").write_text(json.dumps({"shout": True}))
     assert cli.main(["eval"]) == 0
     assert cli.main(["gate", "--candidate", str(repo / "cand.json"), "--comment", str(repo / "c.md")]) == 0
-    runs = history.load(repo / ".proofloop")
+    runs = history.load(repo / ".fiden")
     assert [r["kind"] for r in runs] == ["eval", "gate"]
     ev, gate = runs
     assert ev["mean"] == 0.0 and ev["n"] == 40 and ev["failure_types"][0]["size"] == 40
     assert gate["verdict"] == "ACCEPTED" and gate["change"] == {"shout": True} and gate["cand_mean"] == 1.0
     body = (repo / "c.md").read_text()
-    assert body.startswith(MARKER) and "proofloop gate: accepted" in body and "`shout`" in body
+    assert body.startswith(MARKER) and "fiden gate: accepted" in body and "`shout`" in body
 
 
 def test_history_survives_a_torn_line(tmp_path):
@@ -91,11 +91,11 @@ def test_history_survives_a_torn_line(tmp_path):
 
 
 def _trace_file(path: Path, n=3):
-    store = pl.TraceStore(path)
+    store = fd.TraceStore(path)
     out = []
     for i in range(n):
-        with pl.trace("run", {"q": f"question {i}"}, case_id=f"c{i}") as t:
-            pl.tracing.set_output(t, f"answer {i}")
+        with fd.trace("run", {"q": f"question {i}"}, case_id=f"c{i}") as t:
+            fd.tracing.set_output(t, f"answer {i}")
         t.outcome = {"passed": i % 2 == 0, "score": float(i % 2 == 0), "detail": "judge: looks fine"}
         store.save(t)
         out.append(t)
@@ -110,7 +110,7 @@ def test_tests_draft_uses_the_projects_spec(repo, monkeypatch, capsys):
     assert cli.main(["tests", "draft", "-n", "2"]) == 0
     assert "Shouts back." in chat.calls[0][0]["content"] and '"sql": gold' in chat.calls[0][0]["content"]
     assert "2 low-confidence" in capsys.readouterr().out
-    assert len(ExpectationStore(repo / "proofloop/tests.jsonl").load()) == 2
+    assert len(ExpectationStore(repo / "fiden/tests.jsonl").load()) == 2
     assert cli.main(["tests", "stats"]) == 0
     assert "0 confirmed, 2 waiting" in capsys.readouterr().out
 
@@ -148,7 +148,7 @@ def served(tmp_path):
         )
     )
     s = settings.Settings(root=tmp_path, traces=tmp_path / "traces.jsonl", tests=tmp_path / "tests.jsonl",
-                          labels=tmp_path / "labels.jsonl", workdir=tmp_path / ".proofloop", review_by="sonny")  # fmt: skip
+                          labels=tmp_path / "labels.jsonl", workdir=tmp_path / ".fiden", review_by="sonny")  # fmt: skip
     history.record(s.workdir, "eval", mean=0.5, n=4, failure_types=[{"label": "wrong team", "size": 2}])
     server = make_server(App(s, ["sql"], "toy"), 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -162,7 +162,7 @@ def _call(server, method, path, body=None, token=True, host=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     headers = {"Host": host or f"127.0.0.1:{port}", "Content-Type": "application/json"}
     if token:
-        headers["X-Proofloop-Token"] = server.token
+        headers["X-Fiden-Token"] = server.token
     conn.request(method, path, json.dumps(body) if body is not None else None, headers)
     r = conn.getresponse()
     data = r.read()
@@ -174,7 +174,7 @@ def _call(server, method, path, body=None, token=True, host=None):
 def test_page_carries_the_token_and_security_headers(served):
     server, _, _ = served
     status, page = _call(server, "GET", "/")
-    assert status == 200 and server.token in page and "__PROOFLOOP_TOKEN__" not in page
+    assert status == 200 and server.token in page and "__FIDEN_TOKEN__" not in page
 
 
 def test_writes_need_the_token_and_the_right_host(served):
@@ -244,10 +244,10 @@ def test_labels_are_blind_and_feed_calibration(served):
 
 def test_trace_index_sees_appended_traces(served):
     server, s, _ = served
-    with pl.trace("run", {"q": "late"}, case_id="late") as t:
-        pl.tracing.set_output(t, "x")
+    with fd.trace("run", {"q": "late"}, case_id="late") as t:
+        fd.tracing.set_output(t, "x")
     t.outcome = {"passed": True}
-    pl.TraceStore(s.traces).save(t)
+    fd.TraceStore(s.traces).save(t)
     assert App(s).traces.get(t.trace_id).case_id == "late"
     assert any(x["case_id"] == "late" for x in _call(server, "GET", "/api/labels?n=10")[1])
 
@@ -320,13 +320,13 @@ def test_pr_from_env(tmp_path):
 
 
 def test_gate_comment_renders_every_verdict():
-    from proofloop.evals.gate import Check, GateResult
-    from proofloop.evals.stats import PairedResult
+    from fiden.evals.gate import Check, GateResult
+    from fiden.evals.stats import PairedResult
 
     p = PairedResult(24, 0.72, 0.67, -0.05, -0.26, 0.15, 4, 4, 1.0)
     rejected = GateResult(False, p, {"safety": p}, [Check("improves test score", False, "CI includes 0")])
     md = gate_comment("tau", {"notes": ""}, {"notes": "Always | confirm `first`"}, rejected)
-    assert "❌ proofloop gate: rejected" in md and "Don't merge" in md and "guard: safety" in md
+    assert "❌ fiden gate: rejected" in md and "Don't merge" in md and "guard: safety" in md
     assert "Always \\| confirm 'first'" in md and "-5.0% (-26.0% to +15.0%)" in md
     inconclusive = GateResult(False, p, {}, [], inconclusive=True)
     assert "Re-run the gate" in gate_comment("tau", {}, {}, inconclusive)
@@ -334,7 +334,7 @@ def test_gate_comment_renders_every_verdict():
 
 def test_groundtruth_spec_scorer_uses_project_checks():
     spec = GroundTruthSpec(checks={"sql": lambda want, out, trace: out == want})
-    case = pl.Case("gt", {}, {"sql": "SELECT 1"}, meta={"source": "groundtruth"})
+    case = fd.Case("gt", {}, {"sql": "SELECT 1"}, meta={"source": "groundtruth"})
     assert spec.scorer()(case, "SELECT 1", None).passed
 
 
@@ -361,15 +361,13 @@ def test_review_falls_back_to_a_free_port_when_busy(tmp_path, monkeypatch, capsy
 
 
 def test_redacted_output_keys_never_reach_reviewers_or_drafters(tmp_path):
-    from proofloop.groundtruth import Drafter
+    from fiden.groundtruth import Drafter
 
-    with pl.trace("run", {"q": "refund"}, case_id="r1") as t:
-        pl.tracing.set_output(t, {"reply": "done", "reward": 1.0, "expected_actions": ["refund(7)"]})
+    with fd.trace("run", {"q": "refund"}, case_id="r1") as t:
+        fd.tracing.set_output(t, {"reply": "done", "reward": 1.0, "expected_actions": ["refund(7)"]})
     t.outcome = {"passed": True}
-    pl.TraceStore(tmp_path / "traces.jsonl").save(t)
-    (tmp_path / "proofloop.toml").write_text(
-        'traces = "traces.jsonl"\nredact = ["reward", "expected_actions"]\n'
-    )
+    fd.TraceStore(tmp_path / "traces.jsonl").save(t)
+    (tmp_path / "fiden.toml").write_text('traces = "traces.jsonl"\nredact = ["reward", "expected_actions"]\n')
     s = settings.load(tmp_path)
     assert s.redact == ("reward", "expected_actions")
     ExpectationStore(s.tests).add(
@@ -380,7 +378,7 @@ def test_redacted_output_keys_never_reach_reviewers_or_drafters(tmp_path):
     assert "refund(7)" not in shown and "reward" not in shown and "done" in shown
     prompt = Drafter(ScriptedChat(lambda p: ""), redact_keys=s.redact).prompt(t)
     assert "refund(7)" not in prompt and '"reply": "done"' in prompt
-    (tmp_path / "proofloop.toml").write_text('redact = "reward"\n')
+    (tmp_path / "fiden.toml").write_text('redact = "reward"\n')
     with pytest.raises(ValueError, match="list of output keys"):
         settings.load(tmp_path)
 
@@ -392,7 +390,7 @@ def test_queue_titles_are_readable(served):
 
 
 def test_intent_drafts_show_their_source_and_clip_titles_at_words(tmp_path):
-    from proofloop.review import _clip
+    from fiden.review import _clip
 
     tests = ExpectationStore(tmp_path / "tests.jsonl")
     long = "You are Ava Li, zip 10001. " + "You want to return the bottle from your last order please. " * 4

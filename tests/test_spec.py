@@ -6,9 +6,9 @@ import random
 
 import pytest
 
-from proofloop.groundtruth import ExpectationStore
-from proofloop.groundtruth.spec import Architecture, ScenarioGenerator, SpecDrafter, ToolSpec, generate_many
-from proofloop.llm import ScriptedChat
+from fiden.groundtruth import ExpectationStore
+from fiden.groundtruth.spec import Architecture, ScenarioGenerator, SpecDrafter, ToolSpec, generate_many
+from fiden.llm import ScriptedChat
 
 SHOP = {
     "users": {"ava": {"zip": "10001", "orders": ["o1"]}},
@@ -144,8 +144,8 @@ def test_generator_requires_a_seed():
 
 
 def test_replay_verifier_checks_calls_and_expected_state():
-    from proofloop.groundtruth import Expectation
-    from proofloop.groundtruth.spec import replay_verifier
+    from fiden.groundtruth import Expectation
+    from fiden.groundtruth.spec import replay_verifier
 
     v = replay_verifier(arch())
     good = {
@@ -175,8 +175,8 @@ def test_a_final_sent_with_lookups_waits_for_the_results():
 
 
 def test_replay_verifier_accepts_a_parent_path_for_field_changes():
-    from proofloop.groundtruth import Expectation
-    from proofloop.groundtruth.spec import replay_verifier
+    from fiden.groundtruth import Expectation
+    from fiden.groundtruth.spec import replay_verifier
 
     whole = {
         "tool_calls": [{"name": "cancel_order", "args": {"order_id": "o1"}}],
@@ -196,8 +196,8 @@ def test_replay_verifier_accepts_a_parent_path_for_field_changes():
 def test_cli_spec_and_generate_use_the_projects_architecture(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
 
-    from proofloop import cli
-    from proofloop.groundtruth import GroundTruthSpec
+    from fiden import cli
+    from fiden.groundtruth import GroundTruthSpec
 
     seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
     gt = GroundTruthSpec(architecture=arch(seed), categories=["cancel"])
@@ -290,7 +290,7 @@ def test_scenario_facts_agree_by_the_numbers_they_state():
 
 
 def test_scenarios_aim_at_failure_types_in_turn():
-    from proofloop.groundtruth.spec import Target
+    from fiden.groundtruth.spec import Target
 
     seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
     gen_final = json.dumps(
@@ -312,9 +312,9 @@ def test_scenarios_aim_at_failure_types_in_turn():
 
 
 def test_targets_from_clusters_redact_the_answer_key():
-    from proofloop.cluster import Cluster
-    from proofloop.groundtruth.spec import targets_from_clusters
-    from proofloop.tracing.span import Trace
+    from fiden.cluster import Cluster
+    from fiden.groundtruth.spec import targets_from_clusters
+    from fiden.tracing.span import Trace
 
     t = Trace(
         trace_id="t1", name="run", inputs={"q": 1}, output={"answer": "a", "expected_actions": ["SECRET"]}
@@ -328,10 +328,10 @@ def test_targets_from_clusters_redact_the_answer_key():
 def test_cli_generate_aim_clusters_the_failing_traces(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
 
-    from proofloop import cli
-    from proofloop.groundtruth import GroundTruthSpec
-    from proofloop.tracing.span import Trace
-    from proofloop.tracing.store import TraceStore
+    from fiden import cli
+    from fiden.groundtruth import GroundTruthSpec
+    from fiden.tracing.span import Trace
+    from fiden.tracing.store import TraceStore
 
     seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
     monkeypatch.chdir(tmp_path)
@@ -407,8 +407,8 @@ def test_an_untagged_json_reply_counts_as_the_final_answer():
 def test_cli_generate_counts_only_written_scenarios(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
 
-    from proofloop import cli
-    from proofloop.groundtruth import GroundTruthSpec
+    from fiden import cli
+    from fiden.groundtruth import GroundTruthSpec
 
     seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
     monkeypatch.chdir(tmp_path)

@@ -2,10 +2,10 @@ import json
 
 import pytest
 
-import proofloop as pl
-from proofloop.llm import ScriptedChat
-from proofloop.optimize import Optimizer, Param, ReflectiveProposer, SearchSpace, SweepProposer
-from proofloop.ship import commit_branch, render_report, write_outputs
+import fiden as fd
+from fiden.llm import ScriptedChat
+from fiden.optimize import Optimizer, Param, ReflectiveProposer, SearchSpace, SweepProposer
+from fiden.ship import commit_branch, render_report, write_outputs
 
 
 def test_space_rejects_out_of_space_changes():
@@ -87,7 +87,7 @@ def test_no_improvement_means_no_proposal(tiny):
 
 def test_guards_are_checked(tiny):
     guard_cases = [c for c in tiny.cases if "top" in c.tags][:6]
-    tiny.guards = [pl.Suite("top earners", guard_cases, tiny.scorer)]
+    tiny.guards = [fd.Suite("top earners", guard_cases, tiny.scorer)]
     report = Optimizer(tiny, [SweepProposer()], rounds=3, verbose=False).run()
     assert any(c.name == "guard: top earners" for c in report.gate.checks)
 
@@ -114,13 +114,11 @@ def test_outputs_and_local_branch(tiny, tmp_path):
     (repo / "a.txt").write_text("a")
     git("add", ".")
     git("commit", "-qm", "init")
-    sha = commit_branch(
-        repo, "proofloop/fix", {"agent_config.json": paths["config"].read_text()}, "proofloop fix"
-    )
-    assert git("rev-parse", "proofloop/fix") == sha and git("rev-parse", "--abbrev-ref", "HEAD") == "main"
+    sha = commit_branch(repo, "fiden/fix", {"agent_config.json": paths["config"].read_text()}, "fiden fix")
+    assert git("rev-parse", "fiden/fix") == sha and git("rev-parse", "--abbrev-ref", "HEAD") == "main"
     (repo / "a.txt").write_text("dirty")
     with pytest.raises(RuntimeError, match="uncommitted"):
-        commit_branch(repo, "proofloop/fix2", {"x": "y"}, "m")
+        commit_branch(repo, "fiden/fix2", {"x": "y"}, "m")
 
 
 def test_proposers_are_interleaved_under_the_cap(tiny):
@@ -128,7 +126,7 @@ def test_proposers_are_interleaved_under_the_cap(tiny):
         name = "fixed"
 
         def propose(self, state):
-            from proofloop.optimize import Candidate
+            from fiden.optimize import Candidate
 
             return [Candidate({**state.best.config, "instructions": "x " + ACTIVE_RULE}, "fixed", "rule")]
 

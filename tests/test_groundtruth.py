@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-import proofloop as pl
-from proofloop.groundtruth import (
+import fiden as fd
+from fiden.groundtruth import (
     Drafter,
     Expectation,
     ExpectationStore,
@@ -18,29 +18,29 @@ from proofloop.groundtruth import (
     review_stats,
     validate_expected,
 )
-from proofloop.llm import ScriptedChat
+from fiden.llm import ScriptedChat
 
 
 class Shop:
     def __init__(self):
         self.data = {"orders": {"#W1": {"status": "pending", "total": 54.04}}}
 
-    @pl.tool(name="get_order")
+    @fd.tool(name="get_order")
     def get_order(self, order_id):
         return dict(self.data["orders"][order_id])
 
-    @pl.tool(name="cancel_order", replayable=False)
+    @fd.tool(name="cancel_order", replayable=False)
     def cancel_order(self, order_id, reason):
         self.data["orders"][order_id]["status"] = "cancelled"
         return "ok"
 
-    @pl.tool(name="transfer_to_human")
+    @fd.tool(name="transfer_to_human")
     def transfer(self, summary):
         return "transferred"
 
 
 def run(shop, question, cancel=True, transfer=False, reason="ordered by mistake"):
-    pl.track_state(pl.DictState(shop, "data", name="db"))
+    fd.track_state(fd.DictState(shop, "data", name="db"))
     order = shop.get_order("#W1")
     if cancel:
         shop.cancel_order("#W1", reason)
@@ -50,8 +50,8 @@ def run(shop, question, cancel=True, transfer=False, reason="ordered by mistake"
 
 
 def traced(question="Cancel order #W1 please, I ordered it by mistake.", **kw):
-    with pl.trace("run", {"question": question}, case_id="c1") as t:
-        pl.tracing.set_output(t, run(Shop(), question, **kw))
+    with fd.trace("run", {"question": question}, case_id="c1") as t:
+        fd.tracing.set_output(t, run(Shop(), question, **kw))
     t.outcome = {"passed": False, "detail": "judge said fail"}
     return t
 
@@ -65,8 +65,8 @@ EXPECTED = {
 
 
 def score(expected, trace):
-    case = pl.Case("gt-x", {}, expected, meta={"source": "groundtruth"})
-    return expectation_scorer()(case, pl.tracing.decode(trace.output), trace)
+    case = fd.Case("gt-x", {}, expected, meta={"source": "groundtruth"})
+    return expectation_scorer()(case, fd.tracing.decode(trace.output), trace)
 
 
 def test_a_correct_run_passes_every_check():
@@ -100,9 +100,9 @@ def test_state_checks():
 
 
 def test_new_rows_satisfy_paths_inside_them():
-    with pl.trace("run") as t:
+    with fd.trace("run") as t:
         data = {"orders": {}}
-        pl.track_state(pl.DictState(data, name="db"))
+        fd.track_state(fd.DictState(data, name="db"))
         data["orders"]["#W9"] = {"status": "pending", "items": ["mug"]}
     want = {"state": {"changes": [{"path": "/orders/#W9/status", "after": "pending"}], "exact": True}}
     assert score(want, t).passed
@@ -110,7 +110,7 @@ def test_new_rows_satisfy_paths_inside_them():
 
 def test_answers_and_facts():
     t = traced()
-    case = pl.Case(
+    case = fd.Case(
         "gt",
         {},
         {"answer": {"value": "54.04", "match": "number", "tol": 0.001}},
@@ -119,26 +119,26 @@ def test_answers_and_facts():
     sc = expectation_scorer()
     assert sc(case, {"answer": "$54.04"}, t).passed
     assert not sc(case, {"answer": "$54.40"}, t).passed
-    norm = pl.Case(
+    norm = fd.Case(
         "gt",
         {},
         {"answer": {"value": "Kansas City  Chiefs", "match": "normalized"}},
         meta={"source": "groundtruth"},
     )
     assert sc(norm, "kansas city chiefs", t).passed
-    facts = pl.Case("gt", {}, {"facts": ["REFUND of $54.04"]}, meta={"source": "groundtruth"})
+    facts = fd.Case("gt", {}, {"facts": ["REFUND of $54.04"]}, meta={"source": "groundtruth"})
     assert sc(facts, "A refund  of $54.04 is on its way", t).passed
 
 
 def test_extra_keys_and_fallback():
     sql_check = lambda want, out, trace: out == want  # noqa: E731
     sc = expectation_scorer(extra={"sql": sql_check}, fallback=lambda c, o, t: o == c.expected)
-    gt = pl.Case("gt", {}, {"sql": "SELECT 1"}, meta={"source": "groundtruth"})
-    other = pl.Case("old", {}, 7)
+    gt = fd.Case("gt", {}, {"sql": "SELECT 1"}, meta={"source": "groundtruth"})
+    other = fd.Case("old", {}, 7)
     assert sc(gt, "SELECT 1", None).passed and not sc(gt, "SELECT 2", None).passed
     assert sc(other, 7, None).passed
     with pytest.raises(ValueError, match="no check for expected keys"):
-        expectation_scorer()(pl.Case("gt", {}, {"sql": "x"}, meta={"source": "groundtruth"}), "x", None)
+        expectation_scorer()(fd.Case("gt", {}, {"sql": "x"}, meta={"source": "groundtruth"}), "x", None)
 
 
 def test_validate_expected():
@@ -234,14 +234,14 @@ def test_review_flow_versions_and_stats(tmp_path):
 
 
 def test_render_trace_keeps_tool_evidence_and_drops_prompts():
-    @pl.llm(name="writer")
+    @fd.llm(name="writer")
     def writer(prompt):
         return "draft reply"
 
-    with pl.trace("run", {"question": "q"}) as t:
+    with fd.trace("run", {"question": "q"}) as t:
         writer("SYSTEM PROMPT " * 500)
         Shop().get_order("#W1")
-        pl.tracing.set_output(t, "final")
+        fd.tracing.set_output(t, "final")
     text = render_trace(t)
     assert "SYSTEM PROMPT" not in text and "MODEL writer said: draft reply" in text
     assert 'TOOL get_order({"order_id": "#W1"})' in text and "54.04" in text and "FINAL OUTPUT: final" in text
@@ -262,8 +262,8 @@ def test_blind_drafting_hides_the_agents_decisions():
 def test_sentence_facts_get_one_rewrite():
     import json as _json
 
-    from proofloop.groundtruth import Drafter
-    from proofloop.llm import ScriptedChat
+    from fiden.groundtruth import Drafter
+    from fiden.llm import ScriptedChat
 
     replies = iter(
         [
@@ -277,8 +277,8 @@ def test_sentence_facts_get_one_rewrite():
         ]
     )
     chat = ScriptedChat(lambda prompt: next(replies))
-    with pl.trace("run", {"q": "cancel"}) as t:
-        pl.tracing.set_output(t, "done")
+    with fd.trace("run", {"q": "cancel"}) as t:
+        fd.tracing.set_output(t, "done")
     e = Drafter(chat).draft(t)
     assert e.expected["facts"] == ["#W1", "$3.10", "paypal"] and len(chat.calls) == 2
     assert "word for word" in chat.calls[1][-1]["content"]
@@ -287,20 +287,20 @@ def test_sentence_facts_get_one_rewrite():
 def test_malformed_reply_gets_one_retry():
     import json as _json
 
-    from proofloop.groundtruth import Drafter
-    from proofloop.llm import ScriptedChat
+    from fiden.groundtruth import Drafter
+    from fiden.llm import ScriptedChat
 
     replies = iter(
         ["Sure! Here is my analysis.", _json.dumps({"expected": {"facts": ["#W1"]}, "confidence": 0.7})]
     )
     chat = ScriptedChat(lambda prompt: next(replies))
-    with pl.trace("run", {"q": "x"}) as t:
-        pl.tracing.set_output(t, "done")
+    with fd.trace("run", {"q": "x"}) as t:
+        fd.tracing.set_output(t, "done")
     assert Drafter(chat).draft(t).expected == {"facts": ["#W1"]} and len(chat.calls) == 2
 
 
 def test_corrections_pair_each_draft_with_the_reviewers_decision(tmp_path):
-    from proofloop.groundtruth import Expectation, ExpectationStore, accuracy_by_source, corrections
+    from fiden.groundtruth import Expectation, ExpectationStore, accuracy_by_source, corrections
 
     store = ExpectationStore(tmp_path / "t.jsonl")
     store.add(Expectation("a", {"q": 1}, {"facts": ["x"]}, confidence=0.9, drafted_by="claude"))

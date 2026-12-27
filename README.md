@@ -1,8 +1,8 @@
-# proofloop
+# fiden
 
 Improve a production AI agent with changes that are **proven before they merge**.
 
-proofloop records what your agent does, finds the ways it fails, proposes config and prompt changes,
+fiden records what your agent does, finds the ways it fails, proposes config and prompt changes,
 and accepts one only if it wins on cases the optimizer never saw, without regressing anything you
 guard. Everything runs on your machine or in your CI. Traces stay in your own storage.
 
@@ -15,26 +15,54 @@ trace ──► re-run failures ──► cluster what repeats ──► propose
 ## Quickstart
 
 ```bash
-uv pip install -e path/to/proofloop   # from a checkout (not yet on PyPI)
-proofloop init                 # writes proofloop.toml: point `project` at your Project, `traces` at your traces
+uv pip install -e path/to/fiden   # from a checkout (not yet on PyPI)
+fiden init                 # writes fiden.toml: point `project` at your Project, `traces` at your traces
 
-proofloop eval --repeat-failures 2 --traces traces.jsonl   # score; which failures repeat, which were chance
-proofloop clusters traces.jsonl --min-fail-rate 0.5         # the failure types that repeat
-proofloop tests draft --failed                              # draft expected outcomes from failing traces
-proofloop tests generate -n 20 --aim                        # or invent scenarios aimed at those failure types
-proofloop review                                            # confirm tests, label outputs, see the dashboard
-proofloop optimize --out out                                # search for a better config, gated on test cases
-proofloop gate --candidate out/config.json --comment gate.md   # the verdict, as a pull-request comment
+fiden eval --repeat-failures 2 --traces traces.jsonl   # score; which failures repeat, which were chance
+fiden clusters traces.jsonl --min-fail-rate 0.5         # the failure types that repeat
+fiden tests draft --failed                              # draft expected outcomes from failing traces
+fiden tests generate -n 20 --aim                        # or invent scenarios aimed at those failure types
+fiden review                                            # confirm tests, label outputs, see the dashboard
+fiden optimize --out out                                # search for a better config, gated on test cases
+fiden gate --candidate out/config.json --comment gate.md   # the verdict, as a pull-request comment
 ```
 
-Every command reads `proofloop.toml` from the nearest parent directory. The example in
+Every command reads `fiden.toml` from the nearest parent directory. The example in
 `examples/tiny_sql_agent` runs all of this without keys except drafting and generating, which need
 an LLM (`--llm anthropic:<model>`, `claude-code:<model>` or `openai:<model>[@url]`).
+
+## Trying it on your own agent
+
+What you need:
+
+- **An agent callable from Python.** `build(config)` returns a function that runs one request.
+  The settings fiden may change (prompt text, few-shot count, retries, model per component) go in
+  `config`; everything else stays your code.
+- **Cases with a way to score them.** Existing eval cases work. With none, record traces from
+  production or staging (`with fd.trace(...)` per run and `@fd.tool` on tools, or `FidenTracer`
+  for LangChain/LangGraph) and
+  turn them into reviewed tests with `fiden tests draft` and `fiden review`.
+- **Recorded tool calls, or tools safe to run.** Replays use recorded tool results. Tools that
+  change real systems need a state adapter (`fd.track_state`) or a sandboxed copy; see
+  [Environment state](#environment-state).
+- **An LLM for drafting, proposing and judging** (`--llm anthropic:<model>`,
+  `claude-code:<model>` or `openai:<model>[@url]`). Scoring and the gate need none.
+
+Start with `fiden eval --repeat-failures 2`. If no failure repeats, there is nothing for an
+optimizer to fix yet, and the useful output is the test set and the gate. A worked project is in
+`examples/tiny_sql_agent/project.py`.
+
+## Status
+
+Early (0.1). What has been measured is in this README, including what did not work: on τ-bench
+retail, an agent's failures turned out to be chance or quirks of the answer key, and the gate
+rejected the only candidate change. Not yet on PyPI. Issues and reports of runs on real agents,
+good or bad, are the most useful contribution.
 
 ## Why another tool
 
 Prompt optimizers report a score on the cases they were tuned on. Tracing platforms show you the
-failures, and then a person decides. proofloop sits in the gap. Its unit of output is an
+failures, and then a person decides. fiden sits in the gap. Its unit of output is an
 evidence-backed change, and the evidence is built to be hard to fool:
 
 - **Train / validation / test, each with one job.** Proposers see only training failures. Validation
@@ -60,57 +88,57 @@ evidence-backed change, and the evidence is built to be hard to fool:
 Mark component boundaries with decorators:
 
 ```python
-import proofloop as pl
+import fiden as fd
 
 
 class Agent:
-    @pl.retriever
+    @fd.retriever
     def search(self, q: str, k: int): ...
 
-    @pl.llm
+    @fd.llm
     def generate(self, prompt: str) -> str:
-        pl.set_attrs(model="claude-sonnet-5-5", temperature=0)
+        fd.set_attrs(model="claude-sonnet-5-5", temperature=0)
         ...
 
-    @pl.tool
+    @fd.tool
     def run_sql(self, sql: str): ...
 
-    @pl.agent
+    @fd.agent
     def ask(self, question: str): ...
 ```
 
 To leave the agent's source untouched, instrument existing classes from outside instead:
 
 ```python
-pl.instrument(ReadOnlyDB, "execute", kind="tool")
-pl.instrument(ExampleRetriever, "search", kind="retriever")
+fd.instrument(ReadOnlyDB, "execute", kind="tool")
+fd.instrument(ExampleRetriever, "search", kind="retriever")
 ```
 
 ### LangChain and LangGraph
 
 A LangChain or LangGraph agent needs no decorators. Pass the tracer in the run's callbacks
-(`pip install 'proofloop[langchain]'`):
+(`pip install 'fiden[langchain]'`):
 
 ```python
-from proofloop.integrations.langchain import ProofloopTracer
+from fiden.integrations.langchain import FidenTracer
 
-with pl.trace("run", question, case_id=case.id):
-    graph.invoke({"messages": [("user", question)]}, config={"callbacks": [ProofloopTracer()]})
+with fd.trace("run", question, case_id=case.id):
+    graph.invoke({"messages": [("user", question)]}, config={"callbacks": [FidenTracer()]})
 ```
 
 Model calls (messages, tool calls, token usage), tool calls (arguments and results), retriever calls,
 the graph and its named nodes all become spans. Callbacks can only observe, so these tool spans are
-not replayable; to replay, wrap the tool functions with `pl.tool` before building the tools.
-`PromptedToolChat(chat=...)` runs a LangChain agent on any proofloop `ChatModel` (tool calls in
+not replayable; to replay, wrap the tool functions with `fd.tool` before building the tools.
+`PromptedToolChat(chat=...)` runs a LangChain agent on any fiden `ChatModel` (tool calls in
 text), e.g. on the local Claude Code CLI during development.
 
-In production, `pl.configure("traces/prod.jsonl")` appends every `@pl.agent` call as one trace.
-`proofloop otlp traces.jsonl out.json` exports traces as OTLP/JSON spans using GenAI semantic
+In production, `fd.configure("traces/prod.jsonl")` appends every `@fd.agent` call as one trace.
+`fiden otlp traces.jsonl out.json` exports traces as OTLP/JSON spans using GenAI semantic
 conventions.
 
 ### Replay
 
-Tools and retrievers are replayable by default. Inside `pl.trace(cassette=Cassette.from_trace(t))`
+Tools and retrievers are replayable by default. Inside `fd.trace(cassette=Cassette.from_trace(t))`
 they return what they returned in trace `t`, without running. Other settings:
 
 - **A call with new inputs** runs live and is marked as a replay miss. Under `policy="strict"` it
@@ -122,13 +150,13 @@ they return what they returned in trace `t`, without running. Other settings:
 ### Environment state
 
 Replaying an agent that writes (orders, tickets, database rows) needs the world it wrote to.
-`pl.track_state(adapter)` snapshots the state when a trace starts and records a JSON-Pointer diff of
+`fd.track_state(adapter)` snapshots the state when a trace starts and records a JSON-Pointer diff of
 what the run changed when it ends. Under a cassette, the snapshot is restored first, so model calls
 come from the recording while side-effecting tools run for real against the same starting state.
 
 ```python
-with pl.trace("run", inputs) as t:
-    pl.track_state(pl.SQLiteState(conn))  # or pl.DictState(env, "data")
+with fd.trace("run", inputs) as t:
+    fd.track_state(fd.SQLiteState(conn))  # or fd.DictState(env, "data")
     agent(inputs)
 t.meta["state"]["db"]["changes"]  # [{"op": "replace", "path": "/orders/7/status", ...}]
 ```
@@ -138,7 +166,7 @@ stored once. Adapters are a two-method protocol (`snapshot`, `restore`) for anyt
 
 ### Failures that repeat
 
-Agents sample, and simulated users vary, so one failed run is weak evidence. `proofloop eval
+Agents sample, and simulated users vary, so one failed run is weak evidence. `fiden eval
 --repeat-failures K` re-runs each failing case K more times and reports which failures repeat;
 failure types, the dashboard and `tests generate --aim` then use only those. On τ-bench retail, 3 of
 an agent's 5 train failures never recurred in 3 re-runs, and the 2 that did came from a quirk of the
@@ -147,20 +175,20 @@ benchmark's answer key. Set `Project(trials=3)` to score every case over several
 ## 2. Describe the project
 
 ```python
-project = pl.Project(
+project = fd.Project(
     name="support-agent",
     build=lambda config: Agent(config).ask,  # a config dict -> a callable target
     base_config={"instructions": "...", "few_shot_k": 0, "model": "small"},
-    cases=[pl.Case("c1", {"question": "..."}, expected=...)],
-    scorer=lambda case, output, trace: ...,  # bool, float or pl.Score
-    space=pl.SearchSpace(
+    cases=[fd.Case("c1", {"question": "..."}, expected=...)],
+    scorer=lambda case, output, trace: ...,  # bool, float or fd.Score
+    space=fd.SearchSpace(
         [
-            pl.Param("instructions", text=True, describe="system prompt"),
-            pl.Param("few_shot_k", [0, 2, 4, 8]),
-            pl.Param("model", ["small", "large"], model=True),
+            fd.Param("instructions", text=True, describe="system prompt"),
+            fd.Param("few_shot_k", [0, 2, 4, 8]),
+            fd.Param("model", ["small", "large"], model=True),
         ]
     ),
-    guards=[pl.Suite("end-to-end", e2e_cases, e2e_scorer)],
+    guards=[fd.Suite("end-to-end", e2e_cases, e2e_scorer)],
 )
 ```
 
@@ -168,7 +196,7 @@ Prefer checkable scorers, such as executing the SQL or running the tests, over L
 
 ### Generating more cases
 
-These live in `proofloop.evals`:
+These live in `fiden.evals`:
 
 - **Entity swaps:** `substitute({"team": [["CHI", "Chicago Bears"], ...]})` creates variants by
   swapping an entity consistently in both the input and the expected answer.
@@ -178,10 +206,10 @@ These live in `proofloop.evals`:
 ## 3. Optimize and gate
 
 ```bash
-proofloop eval      app.py:project                 # score + failure types
-proofloop clusters  traces.jsonl --llm anthropic:claude-sonnet-5-5
-proofloop optimize  app.py:project --proposers sweep,reflect --llm anthropic:claude-sonnet-5-5
-proofloop gate      app.py:project --candidate .proofloop/latest/config.json   # exit 1 if rejected
+fiden eval      app.py:project                 # score + failure types
+fiden clusters  traces.jsonl --llm anthropic:claude-sonnet-5-5
+fiden optimize  app.py:project --proposers sweep,reflect --llm anthropic:claude-sonnet-5-5
+fiden gate      app.py:project --candidate .fiden/latest/config.json   # exit 1 if rejected
 ```
 
 Proposers:
@@ -207,19 +235,19 @@ settings when two did the work ships as a two-setting change. Pass `simplify=Fal
 - `config.json`: the winning config;
 - `run.json`: everything, machine-readable.
 
-`proofloop.ship.commit_branch` commits the config on a new **local** branch. Pushing is left to you.
-`.github/workflows/proofloop-gate.yml` is a CI template that runs the gate on pull requests.
+`fiden.ship.commit_branch` commits the config on a new **local** branch. Pushing is left to you.
+`.github/workflows/fiden-gate.yml` is a CI template that runs the gate on pull requests.
 
 ## 4. Ground truth from traces
 
-Most agents have no labeled answers, and an LLM judge alone is a noisy scorer. proofloop drafts
+Most agents have no labeled answers, and an LLM judge alone is a noisy scorer. fiden drafts
 expected outcomes from real traces and has a person confirm them: what a correct run must say
 (`facts`, `answer`), the tool calls it must and must not make, and the state it must leave.
 
 ```bash
-proofloop tests draft --failed -n 50     # an LLM drafts an expectation per trace
-proofloop review                          # confirm, edit or reject them in the browser
-proofloop tests stats                     # what is confirmed and what it cost in review time
+fiden tests draft --failed -n 50     # an LLM drafts an expectation per trace
+fiden review                          # confirm, edit or reject them in the browser
+fiden tests stats                     # what is confirmed and what it cost in review time
 ```
 
 - **Drafts are derived, not copied.** The drafter is told the run may be wrong and must justify each
@@ -231,21 +259,21 @@ proofloop tests stats                     # what is confirmed and what it cost i
   83% of drafts could be confirmed unchanged: 92% from runs that passed, none from runs that
   failed, where the agent had steered the simulated customer and the trace no longer shows what
   they wanted. Confidence helps but is no guarantee: 21 of 24 drafts at 85% or above were exact.
-- **Answer keys stay hidden.** `redact = ["reward", "expected_actions"]` in `proofloop.toml` strips a
+- **Answer keys stay hidden.** `redact = ["reward", "expected_actions"]` in `fiden.toml` strips a
   grader's fields from what drafters and reviewers see.
-- **Confirmed tests become cases.** `cases_from(store)` yields `pl.Case`s scored by
+- **Confirmed tests become cases.** `cases_from(store)` yields `fd.Case`s scored by
   `expectation_scorer` (partial credit per key), split and gated like any other case.
 
 ## 5. Ground truth from the architecture
 
 A trace shows what an agent did, not what the user wanted. When the agent steers a customer, the
 trace no longer holds their real intent, and a drafter reading it copies the mistake: on τ-bench
-retail, trace drafting got 0 of 3 failing runs right. So proofloop can also start from a known
+retail, trace drafting got 0 of 3 failing runs right. So fiden can also start from a known
 intent and the system itself, with no trace at all:
 
 ```python
-from proofloop.groundtruth import GroundTruthSpec
-from proofloop.groundtruth.spec import Architecture, ToolSpec
+from fiden.groundtruth import GroundTruthSpec
+from fiden.groundtruth.spec import Architecture, ToolSpec
 
 arch = Architecture(
     policy=POLICY,  # what the agent must follow
@@ -258,9 +286,9 @@ groundtruth = GroundTruthSpec(architecture=arch, categories=[...], complications
 ```
 
 ```bash
-proofloop tests spec intents.txt     # expected outcomes for intents you know (one per line)
-proofloop tests generate -n 50       # invent scenarios from real data, each solved twice
-proofloop tests corrections --out pairs.jsonl   # reviewer decisions as drafter training data
+fiden tests spec intents.txt     # expected outcomes for intents you know (one per line)
+fiden tests generate -n 50       # invent scenarios from real data, each solved twice
+fiden tests corrections --out pairs.jsonl   # reviewer decisions as drafter training data
 ```
 
 - **The spec drafter** looks things up with the read-only tools, proposes the state-changing calls a
@@ -314,18 +342,18 @@ true ones) and, for SQL, the agent's execution-accuracy rule. What the numbers d
 
 ## One system for a team
 
-`proofloop init` writes a `proofloop.toml` naming the project, the traces, the test and label stores
+`fiden init` writes a `fiden.toml` naming the project, the traces, the test and label stores
 and the drafting model; every command reads it from the nearest parent directory, so most commands
 need no arguments.
 
-- **`proofloop review`** is a local page (bound to 127.0.0.1, host-checked, writes need a per-session
+- **`fiden review`** is a local page (bound to 127.0.0.1, host-checked, writes need a per-session
   token) with three sections: tests to confirm, outputs to label blind to the judge, and a dashboard
   of score over time, open failure types, gate verdicts, ground-truth cost and judge agreement.
   It is keyboard-driven (`?` lists the keys) and has light and dark themes.
 - **Run history.** `eval`, `optimize`, `gate` and `checks ci` append a record (with the git commit)
-  to `.proofloop/history.jsonl`; the dashboard reads it.
-- **Pull-request comments.** `proofloop gate --comment gate.md` writes the verdict as markdown, and
-  `proofloop comment gate.md` posts it to the pull request in GitHub Actions, editing its earlier
+  to `.fiden/history.jsonl`; the dashboard reads it.
+- **Pull-request comments.** `fiden gate --comment gate.md` writes the verdict as markdown, and
+  `fiden comment gate.md` posts it to the pull request in GitHub Actions, editing its earlier
   comment instead of adding one per push. The gate workflow template does both; it needs only
   `pull-requests: write` and the built-in `GITHUB_TOKEN`.
 
@@ -335,7 +363,7 @@ need no arguments.
 needs no keys and no GPU:
 
 ```bash
-uv run proofloop optimize examples/tiny_sql_agent/project.py:project --rounds 3
+uv run fiden optimize examples/tiny_sql_agent/project.py:project --rounds 3
 ```
 
 ## Development
@@ -354,30 +382,34 @@ and those belong in a free check that runs on every pull request.
   `tool_not_called`, `max_tool_calls`, `not_empty`) plus parameters, stored in a JSON file and
   reviewed like a test. Regexes are length-bounded and nested quantifiers are refused, so a
   generated check cannot hang CI. Projects register their own kinds with `@primitive`.
-- **Synthesized from judged traces.** `proofloop checks synth` shows a model the judge's failures
+- **Synthesized from judged traces.** `fiden checks synth` shows a model the judge's failures
   and reasons, and keeps a proposed check only if it fires on no output the judge passed, catches
   failures on held-out examples (split by case group), and catches something the existing checks
   miss. Each kept check records its evidence, including the 95% upper bound on its false-alarm
   rate. Edit a check by hand, then validate it again.
-- **Before the judge.** `with_checks(scorer, "proofloop_checks.json")` fails an output on a check
+- **Before the judge.** `with_checks(scorer, "fiden_checks.json")` fails an output on a check
   without calling the judge. The checks are part of the test fingerprint.
-- **A ratchet in CI.** `proofloop checks ci` runs the agent and applies only the checks. Each check
+- **A ratchet in CI.** `fiden checks ci` runs the agent and applies only the checks. Each check
   lists its known failures; only new ones fail the build, and only if they reproduce on re-runs.
   `--update` drops known failures that now pass, so the baseline only tightens. See
-  `.github/workflows/proofloop-checks.yml`.
+  `.github/workflows/fiden-checks.yml`.
 
 
 ## Checking the judge
 
 The LLM judge measures everything else, so an optimizer can learn to please the judge instead of
-people. `proofloop.judge` keeps it honest with a small number of human labels:
+people. `fiden.judge` keeps it honest with a small number of human labels:
 
-- `proofloop judge label --traces ...` shows a random sample of judged outputs without the judge's
+- `fiden judge label --traces ...` shows a random sample of judged outputs without the judge's
   verdict, so the verdict cannot anchor the labeler.
-- `proofloop judge calibrate` reports agreement, Cohen's kappa, and false-pass and false-fail
+- `fiden judge calibrate` reports agreement, Cohen's kappa, and false-pass and false-fail
   rates with confidence intervals, plus the pass rate corrected for the judge's errors.
 - `ppi_mean` and `ppi_paired` use prediction-powered inference: the judge scores every output,
   people label a random sample, and the estimate is unbiased for what people would say. The paired
   form checks a candidate's gain, so a gain only the judge sees is caught.
-- `judge_project` turns the judge into a proofloop project, scored on agreement with the labels,
+- `judge_project` turns the judge into a fiden project, scored on agreement with the labels,
   so the optimizer can find the cheapest judge model and rubric that still agrees with people.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).

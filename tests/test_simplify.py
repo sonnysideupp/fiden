@@ -1,8 +1,8 @@
 """After the search, changed params that don't earn their place are reverted before the gate."""
 
-import proofloop as pl
-from proofloop.evals import exact_match
-from proofloop.optimize import Candidate, Optimizer, Param, SearchSpace
+import fiden as fd
+from fiden.evals import exact_match
+from fiden.optimize import Candidate, Optimizer, Param, SearchSpace
 
 
 class Propose:
@@ -19,7 +19,7 @@ class Propose:
 
 def _project(tmp_path):
     """`a` fixes cases with i % 4 == 1, `b` those with i % 4 == 3; `notes` does nothing."""
-    cases = [pl.Case(f"c{i}", {"i": i, "q": f"case {i} " + "w" * i}, expected=i) for i in range(80)]
+    cases = [fd.Case(f"c{i}", {"i": i, "q": f"case {i} " + "w" * i}, expected=i) for i in range(80)]
 
     def build(cfg):
         def run(i, q):
@@ -28,7 +28,7 @@ def _project(tmp_path):
 
         return run
 
-    return pl.Project(
+    return fd.Project(
         "simplify",
         build,
         {"a": False, "b": False, "notes": ""},

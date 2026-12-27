@@ -1,0 +1,50 @@
+# Template: run an agent's deterministic checks on every pull request. Copy into the agent's
+# repository and point PROJECT and CHECKS at it.
+#
+# The job runs the agent on a fixed sample of cases and applies only the checks in CHECKS (no LLM
+# judge), so its cost is the agent's own calls. It fails only on a *new* failure that reproduces on
+# re-runs; known failures in the checks file are allowed, and a one-off bad sample is reported as
+# flaky instead of failing the build.
+#
+# On main, a second job tightens the baseline when known failures start passing and opens nothing:
+# it uploads the updated checks file for a person to commit.
+name: fiden checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  PROJECT: app/fiden_project.py:project
+  CHECKS: fiden_checks.json
+  LIMIT: "60" # cases per run: a fixed pseudo-random subset of the test split
+
+jobs:
+  checks:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync
+      - name: Deterministic checks
+        run: uv run fiden checks ci "$PROJECT" --checks "$CHECKS" --split test --limit "$LIMIT"
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }} # the agent's own model calls
+
+  ratchet:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync
+      - name: Drop known failures that now pass
+        run: uv run fiden checks ci "$PROJECT" --checks "$CHECKS" --split test --limit "$LIMIT" --update
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fiden-checks
+          path: ${{ env.CHECKS }}

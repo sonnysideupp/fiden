@@ -1,10 +1,10 @@
 import json
 
-from proofloop.cli import main
-from proofloop.cluster import cluster_failures, normalize, signature
-from proofloop.llm import ScriptedChat, extract_json
-from proofloop.tracing.span import Span, Trace
-from proofloop.tracing.store import TraceStore
+from fiden.cli import main
+from fiden.cluster import cluster_failures, normalize, signature
+from fiden.llm import ScriptedChat, extract_json
+from fiden.tracing.span import Span, Trace
+from fiden.tracing.store import TraceStore
 
 
 def _t(tid, spans=(), detail=None, error=None):

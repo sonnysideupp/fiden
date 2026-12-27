@@ -1,6 +1,6 @@
-"""The proofloop project for the tiny SQL agent.
+"""The fiden project for the tiny SQL agent.
 
-uv run proofloop optimize examples/tiny_sql_agent/project.py:project --rounds 3
+uv run fiden optimize examples/tiny_sql_agent/project.py:project --rounds 3
 """
 
 from __future__ import annotations
@@ -13,9 +13,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from agent import DEPTS, TinySQLAgent, make_db  # noqa: E402
 
-import proofloop as pl  # noqa: E402
-from proofloop.groundtruth import GroundTruthSpec  # noqa: E402
-from proofloop.groundtruth.spec import Architecture, ToolSpec  # noqa: E402
+import fiden as fd  # noqa: E402
+from fiden.groundtruth import GroundTruthSpec  # noqa: E402
+from fiden.groundtruth.spec import Architecture, ToolSpec  # noqa: E402
 
 GOLD = {
     "count": "SELECT COUNT(*) FROM employees WHERE dept = '{d}' AND status = 'active'",
@@ -34,25 +34,25 @@ _DB = make_db()
 _DB_LOCK = threading.Lock()  # one connection, used from the drafters' worker threads
 
 
-def cases() -> list[pl.Case]:
+def cases() -> list[fd.Case]:
     out = []
     for kind, templates in QUESTIONS.items():
         for t, template in enumerate(templates):
             for d in DEPTS:
                 out.append(
-                    pl.Case(
+                    fd.Case(
                         f"{kind}-{t}-{d}", {"question": template.format(d=d)}, GOLD[kind].format(d=d), [kind]
                     )
                 )
     return out
 
 
-def score(case: pl.Case, output, trace) -> pl.Score:
+def score(case: fd.Case, output, trace) -> fd.Score:
     gold = _DB.execute(case.expected).fetchall()
     if output is None:
-        return pl.Score(0.0, False, "no query ran")
+        return fd.Score(0.0, False, "no query ran")
     ok = sorted(map(tuple, output)) == sorted(gold)
-    return pl.Score(float(ok), ok, None if ok else f"result {output[:3]} != expected {gold[:3]}")
+    return fd.Score(float(ok), ok, None if ok else f"result {output[:3]} != expected {gold[:3]}")
 
 
 def build(config: dict):
@@ -62,18 +62,18 @@ def build(config: dict):
 
 BASE = {"instructions": "You write SQLite queries for an HR database.", "few_shot_k": 0, "max_attempts": 1}
 
-SPACE = pl.SearchSpace(
+SPACE = fd.SearchSpace(
     [
-        pl.Param(
+        fd.Param(
             "instructions", text=True, describe="system instructions for the SQL writer", component="writer"
         ),
-        pl.Param(
+        fd.Param(
             "few_shot_k",
             [0, 1, 2, 4],
             describe="retrieved example queries in the prompt",
             component="retriever",
         ),
-        pl.Param(
+        fd.Param(
             "max_attempts",
             [1, 2, 3],
             describe="generate/execute attempts with error feedback",
@@ -109,7 +109,7 @@ def _seed(rng, _world):
     return {"dept": dept, "employees": [list(r) for r in rows]}
 
 
-# How ground truth is drafted (`proofloop tests draft`) and derived without a trace (`tests spec`,
+# How ground truth is drafted (`fiden tests draft`) and derived without a trace (`tests spec`,
 # `tests generate`): the policy, a read-only SQL tool, and real rows to anchor scenarios on.
 GROUNDTRUTH = GroundTruthSpec(
     brief=POLICY,
@@ -133,6 +133,6 @@ GROUNDTRUTH = GroundTruthSpec(
     categories=["a headcount", "an average salary", "the most recent hire", "the top earner"],
 )
 
-project = pl.Project(
+project = fd.Project(
     "tiny-sql", build, BASE, cases(), score, SPACE, code_version="example", groundtruth=GROUNDTRUTH
 )

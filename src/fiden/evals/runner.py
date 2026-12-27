@@ -1,0 +1,180 @@
+"""Run a target (the agent, or one component of it) over cases, recording a scored trace per run.
+
+A target is any callable taking the case inputs as keyword arguments. Configs are applied by a
+`build(config) -> target` factory, so a candidate fix is just a different config dict: the optimizer
+never edits source files, cases or scorers."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+
+from fiden.errors import unavailable_cause
+from fiden.evals.cases import Case
+from fiden.evals.scoring import Score, Scorer, as_score
+from fiden.tracing.codec import encode
+from fiden.tracing.recorder import Cassette, set_output, trace
+from fiden.tracing.span import Trace
+from fiden.tracing.store import TraceStore
+
+
+@dataclass
+class RunResult:
+    config: dict
+    traces: list[Trace] = field(default_factory=list)
+    # Cases not run because every config so far scored them identically, with that settled score.
+    # They count toward `mean` (so means stay comparable) but never toward paired statistics.
+    imputed: dict[str, float] = field(default_factory=dict)
+    partial: bool = False  # stopped early: not every case was run
+
+    def scores(self) -> dict[str, float]:
+        """Mean score per case over scored trials (unscored runs, where the scorer itself failed, are left out)."""
+        acc: dict[str, list[float]] = {}
+        for t in self.scored:
+            acc.setdefault(t.case_id, []).append(float(t.outcome.get("score") or 0.0))
+        return {k: sum(v) / len(v) for k, v in acc.items()}
+
+    @property
+    def mean(self) -> float:
+        s = {**self.imputed, **self.scores()}
+        return sum(s.values()) / len(s) if s else 0.0
+
+    @property
+    def scored(self) -> list[Trace]:
+        return [t for t in self.traces if not (t.outcome.get("scorer_error") or t.outcome.get("unavailable"))]
+
+    @property
+    def unavailable(self) -> int:
+        """Runs that could not happen (model budget or quota exhausted, provider down)."""
+        return sum(bool(t.outcome.get("unavailable")) for t in self.traces)
+
+    @property
+    def unscored(self) -> int:
+        return len(self.traces) - len(self.scored)
+
+    @property
+    def pass_rate(self) -> float:
+        scored = self.scored
+        return sum(bool(t.passed) for t in scored) / len(scored) if scored else 0.0
+
+    def failures(self) -> list[Trace]:
+        return [t for t in self.scored if not t.passed]
+
+    @property
+    def replay_misses(self) -> int:
+        return sum(t.meta.get("replay", {}).get("misses", 0) for t in self.traces)
+
+    @property
+    def cost(self) -> dict:
+        lat = [t.duration_s for t in self.traces]
+        llm_calls = sum(len(t.find(kind="llm")) for t in self.traces)
+        return {
+            "mean_latency_s": sum(lat) / len(lat) if lat else 0.0,
+            "llm_calls_per_run": llm_calls / len(self.traces) if self.traces else 0.0,
+        }
+
+
+def run_case(
+    target: Callable[..., Any],
+    case: Case,
+    scorer: Scorer,
+    config: dict | None = None,
+    trial: int = 0,
+    cassette: Cassette | None = None,
+    name: str = "run",
+    replay: set[str] | None = None,
+    scorer_retries: int = 1,
+) -> Trace:
+    meta = {"config": encode(config or {}), "trial": trial, "case_tags": case.tags}
+    output, crashed = None, None
+    with trace(name, case.inputs, case_id=case.id, meta=meta, cassette=cassette, replay_names=replay) as t:
+        try:
+            output = target(**case.inputs)
+            set_output(t, output)
+        except Exception as exc:  # a crash is a failed case, not a failed evaluation
+            crashed = f"{type(exc).__name__}: {exc}"
+            if (cause := unavailable_cause(exc)) is not None:
+                t.error = crashed
+                t.outcome = {  # could not be run (budget, quota, outage): not the agent's failure
+                    "score": None,
+                    "passed": None,
+                    "detail": f"not run: {cause}"[:500],
+                    "expected": case.expected,
+                    "unavailable": True,
+                }
+                return t
+    t.error = crashed
+    if crashed:
+        score = Score(0.0, False, f"crashed: {crashed}")
+    else:
+        score, error = None, None
+        for _ in range(1 + scorer_retries):  # scorers that call a judge model fail transiently
+            try:
+                score = as_score(scorer(case, output, t))
+                break
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+        if score is None:
+            # The measurement failed, not the target: record it as unscored so it is left out of the
+            # statistics instead of being counted as a failure of the system under test.
+            t.outcome = {
+                "score": None,
+                "passed": None,
+                "detail": f"unscored: {error}"[:500],
+                "expected": case.expected,
+                "scorer_error": True,
+            }
+            return t
+    t.outcome = {
+        "score": score.value,
+        "passed": score.passed,
+        "detail": score.detail,
+        "expected": case.expected,
+        **({"labels": score.labels} if score.labels else {}),
+    }
+    return t
+
+
+def evaluate(
+    build: Callable[[dict], Callable[..., Any]],
+    config: dict,
+    cases: list[Case],
+    scorer: Scorer,
+    trials: int = 1,
+    workers: int = 1,
+    cassettes: dict[str, Cassette] | Callable[[Case], Cassette | None] | None = None,
+    store: TraceStore | None = None,
+    name: str = "run",
+    on_trace: Callable[[Trace], None] | None = None,
+    replay: set[str] | None = None,
+) -> RunResult:
+    """`cassettes` maps case id -> recording (or builds one per case) so runs replay recorded tool calls.
+    Use `workers` > 1 only if the target is thread-safe."""
+    target = build(config)
+    jobs = [(c, k) for c in cases for k in range(trials)]
+
+    def one(job):
+        case, k = job
+        cas = cassettes(case) if callable(cassettes) else (cassettes or {}).get(case.id)
+        if isinstance(cas, Cassette):
+            cas = cas.copy()  # each run consumes its own recordings
+        t = run_case(target, case, scorer, config, k, cas, name, replay)
+        if store is not None:
+            store.save(t)
+        if on_trace is not None:
+            on_trace(t)
+        return t
+
+    start = time.time()
+    if workers > 1:
+        with ThreadPoolExecutor(workers) as pool:
+            traces = list(pool.map(one, jobs))
+    else:
+        traces = [one(j) for j in jobs]
+    result = RunResult(dict(config), traces)
+    for t in traces:
+        t.meta.setdefault("eval_started", start)
+    return result

@@ -1,15 +1,15 @@
 """The optimizer must not reward fitting the training cases, and must not wear out its test set."""
 
-import proofloop as pl
-from proofloop.evals import GateLedger, GatePolicy, exact_match
-from proofloop.optimize import Optimizer, Param, SearchSpace, SweepProposer
+import fiden as fd
+from fiden.evals import GateLedger, GatePolicy, exact_match
+from fiden.optimize import Optimizer, Param, SearchSpace, SweepProposer
 
 QUESTIONS = [f"what is {i} plus {i}, asked in a way that is unique number {i * 7919}" for i in range(90)]
 
 
 def _project(tmp_path):
-    cases = [pl.Case(f"c{i}", {"q": q}, expected=2 * i) for i, q in enumerate(QUESTIONS)]
-    train_ids = {c.id for c in pl.split(cases).train}
+    cases = [fd.Case(f"c{i}", {"q": q}, expected=2 * i) for i, q in enumerate(QUESTIONS)]
+    train_ids = {c.id for c in fd.split(cases).train}
     memorized = {c.inputs["q"]: c.expected for c in cases if c.id in train_ids}
 
     def build(config):
@@ -22,7 +22,7 @@ def _project(tmp_path):
 
         return run
 
-    return pl.Project(
+    return fd.Project(
         "overfit",
         build,
         {"mode": "zero"},

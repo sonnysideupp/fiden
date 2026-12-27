@@ -1,7 +1,7 @@
 import pytest
 
-import proofloop as pl
-from proofloop.evals import (
+import fiden as fd
+from fiden.evals import (
     Case,
     GatePolicy,
     RunResult,
@@ -17,9 +17,9 @@ from proofloop.evals import (
     substitute,
     wilson,
 )
-from proofloop.evals.cases import cases_from_traces, load_cases, save_cases
-from proofloop.llm import ScriptedChat
-from proofloop.tracing.span import Trace
+from fiden.evals.cases import cases_from_traces, load_cases, save_cases
+from fiden.llm import ScriptedChat
+from fiden.tracing.span import Trace
 
 
 def test_sign_test_matches_exact_binomial():
@@ -101,7 +101,7 @@ def test_training_copy_of_an_eval_case_is_dropped():
 
 
 def test_near_duplicates_finds_every_close_pair():
-    from proofloop.evals.cases import similarity
+    from fiden.evals.cases import similarity
 
     rng_words = [f"w{i}" for i in range(400)]
     texts = {f"t{i}": " ".join(rng_words[i : i + 40]) for i in range(0, 360, 3)}
@@ -224,12 +224,12 @@ def test_evaluate_records_scored_traces_and_crashes():
 def test_evaluate_replays_cassettes_per_case():
     calls = []
 
-    @pl.tool
+    @fd.tool
     def fetch(x):
         calls.append(x)
         return x + 1
 
-    with pl.trace() as rec:
+    with fd.trace() as rec:
         fetch(1)
     res = evaluate(
         lambda cfg: fetch,
@@ -237,7 +237,7 @@ def test_evaluate_replays_cassettes_per_case():
         [Case("a", {"x": 1}, 2)],
         lambda c, o, t: o == c.expected,
         trials=3,
-        cassettes={"a": pl.Cassette.from_trace(rec)},
+        cassettes={"a": fd.Cassette.from_trace(rec)},
     )
     assert calls == [1] and res.mean == 1.0  # each trial gets a fresh copy of the recording
 
@@ -260,7 +260,7 @@ def test_a_failing_scorer_is_retried_then_left_unscored():
 
 
 def test_paraphrases_merge_with_an_embedder():
-    from proofloop.evals.cases import semantic_duplicates
+    from fiden.evals.cases import semantic_duplicates
 
     # A toy embedder: texts about the same topic get the same direction, whatever their words.
     topics = {"wins": [1.0, 0.0, 0.0], "draft": [0.0, 1.0, 0.0], "weather": [0.0, 0.0, 1.0]}

@@ -16,5 +16,5 @@ def tiny(tmp_path):
 
     p = tiny_project.project
     return dataclasses.replace(
-        p, base_config=dict(p.base_config), guards=[], workdir=str(tmp_path / ".proofloop")
+        p, base_config=dict(p.base_config), guards=[], workdir=str(tmp_path / ".fiden")
     )

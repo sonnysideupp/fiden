@@ -9,14 +9,14 @@ from langchain.agents.middleware import wrap_tool_call
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
-import proofloop as pl
-from proofloop.integrations.langchain import (
+import fiden as fd
+from fiden.integrations.langchain import (
+    FidenTracer,
     PromptedToolChat,
-    ProofloopTracer,
     parse_tool_calls,
     to_plain,
 )
-from proofloop.llm import ScriptedChat
+from fiden.llm import ScriptedChat
 
 
 @tool
@@ -57,12 +57,12 @@ def test_langgraph_run_becomes_nested_spans():
         ]
     )
 
-    @pl.agent(name="support")
+    @fd.agent(name="support")
     def support(question):
-        out = graph.invoke({"messages": [HumanMessage(question)]}, config={"callbacks": [ProofloopTracer()]})
+        out = graph.invoke({"messages": [HumanMessage(question)]}, config={"callbacks": [FidenTracer()]})
         return out["messages"][-1].content
 
-    with pl.trace("run", "where is #W1?", case_id="c1") as t:
+    with fd.trace("run", "where is #W1?", case_id="c1") as t:
         answer = support("where is #W1?")
 
     assert answer == "Your order #W1 was delivered."
@@ -78,12 +78,12 @@ def test_langgraph_run_becomes_nested_spans():
     assert nodes[llm[0].parent_id] == "model" and nodes[tools[0].parent_id] == "tools"
     assert all(nodes.get(s.parent_id) or s.parent_id == graph_span.span_id for s in llm + tools)
 
-    first = pl.tracing.decode(llm[0].inputs)
+    first = fd.tracing.decode(llm[0].inputs)
     assert first["messages"][0]["role"] == "system" and first["tools"] == ["get_order"]
-    assert pl.tracing.decode(llm[0].output)["tool_calls"][0]["args"] == {"order_id": "#W1"}
+    assert fd.tracing.decode(llm[0].output)["tool_calls"][0]["args"] == {"order_id": "#W1"}
     assert tools[0].name == "get_order"
-    assert pl.tracing.decode(tools[0].inputs) == {"order_id": "#W1"}
-    assert "delivered" in pl.tracing.decode(tools[0].output)
+    assert fd.tracing.decode(tools[0].inputs) == {"order_id": "#W1"}
+    assert "delivered" in fd.tracing.decode(tools[0].output)
     assert all(
         s.end >= s.start > 0 and s.attrs["replayable"] is False for s in t.spans if s.attrs.get("source")
     )
@@ -93,7 +93,7 @@ def test_langgraph_run_becomes_nested_spans():
     assert '<tool_result name="get_order">' in chat.calls[1][-1]["content"]
 
     # the trace survives storage round trip
-    back = pl.tracing.Trace.from_dict(t.to_dict())
+    back = fd.tracing.Trace.from_dict(t.to_dict())
     assert [s.name for s in back.spans] == [s.name for s in t.spans]
 
 
@@ -104,15 +104,15 @@ def test_tool_error_is_recorded_on_the_span():
             "I could not find that order.",
         ]
     )
-    with pl.trace("run") as t:
-        graph.invoke({"messages": [HumanMessage("find #missing")]}, config={"callbacks": [ProofloopTracer()]})
+    with fd.trace("run") as t:
+        graph.invoke({"messages": [HumanMessage("find #missing")]}, config={"callbacks": [FidenTracer()]})
     (span,) = [s for s in t.spans if s.kind == "tool"]
     assert span.error and "no such order" in span.error
 
 
 def test_tracer_needs_a_trace():
     with pytest.raises(RuntimeError, match="needs a trace"):
-        ProofloopTracer()
+        FidenTracer()
 
 
 def test_parse_tool_calls():

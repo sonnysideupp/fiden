@@ -4,11 +4,11 @@ import random
 
 import pytest
 
-import proofloop as pl
-from proofloop.evals import exact_match
-from proofloop.evals.stats import sequential_decision
-from proofloop.evals.verdicts import cache_verdicts
-from proofloop.optimize import Candidate, Optimizer, Param, SearchSpace, SweepProposer
+import fiden as fd
+from fiden.evals import exact_match
+from fiden.evals.stats import sequential_decision
+from fiden.evals.verdicts import cache_verdicts
+from fiden.optimize import Candidate, Optimizer, Param, SearchSpace, SweepProposer
 
 
 def _first_decision(diffs):
@@ -42,7 +42,7 @@ def test_cached_verdicts_skip_the_judge_and_invalidate_on_version(tmp_path):
             raise RuntimeError("judge down")
         return output == case.expected
 
-    case = pl.Case("c", {"q": "x"}, expected="yes")
+    case = fd.Case("c", {"q": "x"}, expected="yes")
     scorer = cache_verdicts(judge, path=tmp_path / "v.sqlite", version="v1")
     assert scorer(case, "yes").passed and scorer(case, "yes").passed and not scorer(case, "no").passed
     assert calls == ["yes", "no"]
@@ -62,7 +62,7 @@ def test_cached_verdicts_skip_the_judge_and_invalidate_on_version(tmp_path):
 
 def _project(tmp_path, scorer=exact_match, n=80):
     """`fix` solves the hard half of the cases; `noise` changes nothing; `break` fails everything."""
-    cases = [pl.Case(f"c{i}", {"i": i, "q": f"case {i} " + "w" * i}, expected=i) for i in range(n)]
+    cases = [fd.Case(f"c{i}", {"i": i, "q": f"case {i} " + "w" * i}, expected=i) for i in range(n)]
 
     def build(cfg):
         def run(i, q):
@@ -72,7 +72,7 @@ def _project(tmp_path, scorer=exact_match, n=80):
 
         return run
 
-    return pl.Project(
+    return fd.Project(
         "savings",
         build,
         {"mode": "base"},

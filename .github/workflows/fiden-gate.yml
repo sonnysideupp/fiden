@@ -1,0 +1,46 @@
+# Template: gate an agent config change in CI. Copy into the agent's repository and point PROJECT and
+# CANDIDATE at it. The job fails (exit 1) when fiden rejects the candidate. Either way the verdict
+# is posted on the pull request as one comment that later pushes update in place, and the full gate
+# output is uploaded as an artifact.
+name: fiden gate
+
+on:
+  pull_request:
+    paths: ["agent_config.json"]
+
+permissions:
+  contents: read
+  pull-requests: write # to post the verdict comment
+
+env:
+  PROJECT: app/fiden_project.py:project
+  CANDIDATE: agent_config.json
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Restore result cache
+        uses: actions/cache@v4
+        with:
+          path: .fiden/cache
+          key: fiden-${{ github.base_ref }}-${{ hashFiles('**/*.py') }}
+          restore-keys: fiden-${{ github.base_ref }}-
+      - run: uv sync
+      - name: Gate
+        id: gate
+        run: uv run fiden gate "$PROJECT" --candidate "$CANDIDATE" --out .fiden/gate --comment .fiden/gate/comment.md
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: Comment on the pull request
+        if: always() && hashFiles('.fiden/gate/comment.md') != ''
+        run: uv run fiden comment .fiden/gate/comment.md
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fiden-gate
+          path: .fiden/gate

@@ -1,12 +1,12 @@
 """Re-running failures: which repeat and which were chance."""
 
-from proofloop import cli
-from proofloop.cluster import cluster_failures, failure_rates
-from proofloop.tracing.span import Trace
-from proofloop.tracing.store import TraceStore
+from fiden import cli
+from fiden.cluster import cluster_failures, failure_rates
+from fiden.tracing.span import Trace
+from fiden.tracing.store import TraceStore
 
 PROJECT_PY = """
-import proofloop as pl
+import fiden as fd
 
 SEEN = {}
 
@@ -21,12 +21,12 @@ def build(cfg):
     return run
 
 def exact(case, out, trace):
-    return pl.Score(1.0 if out["answer"] == case.expected else 0.0, out["answer"] == case.expected,
+    return fd.Score(1.0 if out["answer"] == case.expected else 0.0, out["answer"] == case.expected,
                     "" if out["answer"] == case.expected else "said wrong")
 
 def project():
-    cases = [pl.Case(q, {"q": q}, q) for q in ["always", "once", "fine1", "fine2"]]
-    return pl.Project("flaky", build, {}, cases, exact, pl.SearchSpace([]), fractions=(1.0, 0.0, 0.0))
+    cases = [fd.Case(q, {"q": q}, q) for q in ["always", "once", "fine1", "fine2"]]
+    return fd.Project("flaky", build, {}, cases, exact, fd.SearchSpace([]), fractions=(1.0, 0.0, 0.0))
 """
 
 
@@ -70,12 +70,12 @@ def test_eval_repeat_failures_separates_repeating_failures_from_chance(tmp_path,
 
 
 def test_dashboard_shows_which_failures_repeat(tmp_path, monkeypatch, capsys):
-    from proofloop import settings
-    from proofloop.review import App
+    from fiden import settings
+    from fiden.review import App
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "proj_dash.py").write_text(PROJECT_PY)  # its own module: SEEN starts empty
-    (tmp_path / "proofloop.toml").write_text('project = "proj_dash.py:project"\ntraces = "t.jsonl"\n')
+    (tmp_path / "fiden.toml").write_text('project = "proj_dash.py:project"\ntraces = "t.jsonl"\n')
     assert cli.main(["eval", "--repeat-failures", "2", "--no-cache"]) == 0
     d = App(settings.load(tmp_path)).dashboard()
     assert d["repeated"] and d["flaky"] == ["once"]

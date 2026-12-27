@@ -1,9 +1,9 @@
 import json
 
-import proofloop as pl
-from proofloop.errors import Unavailable
-from proofloop.evals.gate import gate
-from proofloop.tracing.span import Span, Trace
+import fiden as fd
+from fiden.errors import Unavailable
+from fiden.evals.gate import gate
+from fiden.tracing.span import Span, Trace
 
 
 def _run(config, cases, fail_after=None):
@@ -21,11 +21,11 @@ def _run(config, cases, fail_after=None):
 
         return target
 
-    return pl.evaluate(build, config, cases, lambda c, out, t: bool(out))
+    return fd.evaluate(build, config, cases, lambda c, out, t: bool(out))
 
 
 def test_out_of_budget_runs_are_unscored_and_the_gate_is_inconclusive():
-    cases = [pl.Case(f"c{i}", {"q": i}) for i in range(20)]
+    cases = [fd.Case(f"c{i}", {"q": i}) for i in range(20)]
     base = _run({"good": False}, cases)
     cand = _run({"good": True}, cases, fail_after=8)
     assert cand.unavailable == 12 and len(cand.scores()) == 8 and cand.mean == 1.0
@@ -71,7 +71,7 @@ def test_a_large_record_changed_between_calls_shares_its_unchanged_parts():
 
 
 def test_cached_runs_that_never_happened_are_retried(tmp_path):
-    from proofloop.optimize.engine import Optimizer
+    from fiden.optimize.engine import Optimizer
 
     budget = {"left": 5}
     ran = []
@@ -86,8 +86,8 @@ def test_cached_runs_that_never_happened_are_retried(tmp_path):
 
         return target
 
-    cases = [pl.Case(f"c{i}", {"q": i}) for i in range(8)]
-    project = pl.Project(
+    cases = [fd.Case(f"c{i}", {"q": i}) for i in range(8)]
+    project = fd.Project(
         "p", build, {}, cases, lambda c, o, t: bool(o), workdir=str(tmp_path), code_version="v"
     )
     opt = Optimizer(project, [], verbose=False)

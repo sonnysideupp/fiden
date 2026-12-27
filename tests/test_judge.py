@@ -1,7 +1,7 @@
 import random
 
-import proofloop as pl
-from proofloop.judge import (
+import fiden as fd
+from fiden.judge import (
     Label,
     LabelStore,
     calibrate,
@@ -10,7 +10,7 @@ from proofloop.judge import (
     ppi_mean,
     ppi_paired,
 )
-from proofloop.optimize.space import Param, SearchSpace
+from fiden.optimize.space import Param, SearchSpace
 
 
 def _biased_world(rng, n, p_human=0.6, false_pass=0.4, false_fail=0.05):
@@ -75,7 +75,7 @@ def test_optimizer_picks_the_judge_that_agrees_with_people():
     for i in range(80):
         good = rng.random() < 0.5
         text = f"reply {i} " + ("calm question?" if good else "Right, exactly! " + "so " * (i % 5))
-        outputs.append((pl.Case(f"m{i}", {"q": str(i)}, tags=["coding"]), Label(f"m{i}", text, good)))
+        outputs.append((fd.Case(f"m{i}", {"q": str(i)}, tags=["coding"]), Label(f"m{i}", text, good)))
 
     def build_judge(config):
         if config["rubric"] == "strict":
@@ -91,15 +91,15 @@ def test_optimizer_picks_the_judge_that_agrees_with_people():
     )
     s = project.splits()
     assert s.train and s.val and s.test
-    run = pl.evaluate(project.build, {"rubric": "strict"}, s.test, project.scorer)
-    base = pl.evaluate(project.build, {"rubric": "lenient"}, s.test, project.scorer)
+    run = fd.evaluate(project.build, {"rubric": "strict"}, s.test, project.scorer)
+    base = fd.evaluate(project.build, {"rubric": "lenient"}, s.test, project.scorer)
     assert run.mean == 1.0 and base.mean < 0.8
 
 
 def test_label_then_calibrate_from_the_cli(tmp_path, capsys):
-    from proofloop.cli import cmd_judge_label, main
-    from proofloop.tracing.span import Trace
-    from proofloop.tracing.store import TraceStore
+    from fiden.cli import cmd_judge_label, main
+    from fiden.tracing.span import Trace
+    from fiden.tracing.store import TraceStore
 
     store = TraceStore(tmp_path / "traces.jsonl")
     for i in range(6):  # the judge passes everything; people pass the even ones
@@ -130,7 +130,7 @@ def test_claude_code_backend_drops_the_api_key_and_caps_calls(tmp_path, monkeypa
     import json as _json
     import stat
 
-    from proofloop.llm import ClaudeCodeChat
+    from fiden.llm import ClaudeCodeChat
 
     fake = tmp_path / "claude"
     fake.write_text(

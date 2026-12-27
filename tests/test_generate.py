@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from proofloop.evals import Axis, Case, CaseGenerator, covering_array, similarity, split
-from proofloop.llm import ScriptedChat
+from fiden.evals import Axis, Case, CaseGenerator, covering_array, similarity, split
+from fiden.llm import ScriptedChat
 
 AXES = [
     Axis("round", ["coding", "design", "behavioral"]),

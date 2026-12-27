@@ -3,12 +3,12 @@ import re
 
 import pytest
 
-import proofloop as pl
-from proofloop.checks import Check, CheckSet, checks_only, with_checks
-from proofloop.checks.ci import accept_failures, run_ci, update_baseline
-from proofloop.checks.synth import Example, synthesize_checks
-from proofloop.evals.gate import fingerprint
-from proofloop.llm import ScriptedChat
+import fiden as fd
+from fiden.checks import Check, CheckSet, checks_only, with_checks
+from fiden.checks.ci import accept_failures, run_ci, update_baseline
+from fiden.checks.synth import Example, synthesize_checks
+from fiden.evals.gate import fingerprint
+from fiden.llm import ScriptedChat
 
 
 def test_checks_are_validated_data_not_code():
@@ -37,7 +37,7 @@ def test_with_checks_skips_the_judge_on_a_failed_check(tmp_path):
         [Check("no-md", "regex_absent", {"pattern": r"\*\*"}), Check("short", "max_chars", {"limit": 40})]
     )
     scorer = with_checks(judge, checks)
-    case = pl.Case("c", {})
+    case = fd.Case("c", {})
     bad = scorer(case, "**Great**, that works")
     assert not bad.passed and "no-md" in bad.labels["check_failures"] and calls == []
     assert scorer(case, "Okay, walk me through it.").passed and calls == ["Okay, walk me through it."]
@@ -64,8 +64,8 @@ def _examples():
         "Exactly! Two pointers it is.",
         "You're exactly right there.",
     ]
-    ex = [Example(pl.Case(f"g{i}", {}), t, True) for i, t in enumerate(good)]
-    ex += [Example(pl.Case(f"b{i}", {}), t, False, "confirms the answer") for i, t in enumerate(bad)]
+    ex = [Example(fd.Case(f"g{i}", {}), t, True) for i, t in enumerate(good)]
+    ex += [Example(fd.Case(f"b{i}", {}), t, False, "confirms the answer") for i, t in enumerate(bad)]
     return ex
 
 
@@ -121,8 +121,8 @@ def _project(tmp_path, flaky_cases=()):
 
         return run
 
-    cases = [pl.Case(f"c{i}", {"i": i}) for i in range(6)]
-    return pl.Project(
+    cases = [fd.Case(f"c{i}", {"i": i}) for i in range(6)]
+    return fd.Project(
         "ci", build, {"mode": "base"}, cases, checks_only(CheckSet()), code_version="t", workdir=str(tmp_path)
     )
 
@@ -156,7 +156,7 @@ def test_ci_ratchet_tightens_when_a_known_failure_is_fixed(tmp_path):
 
 
 def test_a_hand_edited_check_is_revalidated():
-    from proofloop.checks.synth import validate_check
+    from fiden.checks.synth import validate_check
 
     good = Check("no-exactly", "regex_absent", {"pattern": r"\bexactly\b"}, origin="synthesized")
     assert validate_check(good, _examples()) is None and good.evidence["passes"] == 5
