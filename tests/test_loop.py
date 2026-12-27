@@ -27,6 +27,7 @@ def test_the_loop_finds_types_drafts_tests_and_ships_a_gated_fix_people_merge(ap
     r = lp.tick()
     assert r["traces_new"] == 48 and r["window"]["failed"] == 36
     assert r["cost"]["llm_calls"] > 0 and r["cost"]["agent_runs"] == 0  # what this run spent
+    assert r["recent"] == {"total": 48, "passed": 12, "failed": 36, "unscored": 0}
     labels = {t["label"]: t for t in r["types"]}
     assert labels["Misspelled column"]["status"] == "new" and labels["Wrong filter"]["status"] == "new"
     kinds = [e["kind"] for e in seen]

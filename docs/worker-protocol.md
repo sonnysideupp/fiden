@@ -91,6 +91,7 @@ or `{"ok": false, "report": Report | null, "error": "RuntimeError: ..."}`. → `
   "project": "support-agent",
   "traces_new": 412, "scored": 80,
   "window": {"total": 500, "passed": 441, "failed": 47, "unscored": 12},
+  "recent": {"total": 412, "passed": 380, "failed": 20, "unscored": 12},
   "types": [{"key": "...", "label": "refunds sent to the wrong card", "description": "...",
              "count": 7, "rate": 0.014, "status": "new"}],
   "tests": {"draft": 12, "confirmed": 30, "drafted_now": 7},
@@ -101,6 +102,9 @@ or `{"ok": false, "report": Report | null, "error": "RuntimeError: ..."}`. → `
   "duration_s": 71.2
 }
 ```
+
+`window` counts the last `window` traces (a rolling view); `recent` counts only the traces this run
+read. Plot `recent` over time: after a fix, the window still holds the traffic from before it.
 
 `status` is `new`, `growing`, `steady` or `fading`. `optimize` and `change` are `null` when there
 was none. Text fields from traces (labels, descriptions) pass through the worker's privacy redaction

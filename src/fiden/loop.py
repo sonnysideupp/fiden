@@ -421,6 +421,13 @@ class Loop:
             "failed": sum(w[1] == "fail" for w in state.window),
             "unscored": len(state.window) - len(scored),
         }
+        # this run's new traffic on its own: after a fix, the window still holds the traffic before it
+        report["recent"] = {
+            "total": len(recent),
+            "passed": sum(w[1] == "pass" for w in recent),
+            "failed": sum(w[1] == "fail" for w in recent),
+            "unscored": sum(w[1] == "unscored" for w in recent),
+        }
         report["duration_s"] = round(time.time() - started, 2)
         calls1, usd1 = _spend(self.llm)
         report["cost"] = {"llm_calls": calls1 - calls0, "usd": round(usd1 - usd0, 4),
