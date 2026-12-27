@@ -142,7 +142,11 @@ def cmd_eval(a) -> int:
         mean=result.mean,
         unscored=result.unscored,
         config=config,
-        failure_types=[{"label": c.label, "size": c.size, "cases": c.case_ids[:20]} for c in clusters[:30]],
+        failure_types=[
+            {"label": c.label, "size": c.size, "cases": c.case_ids[:20], "fail_rate": c.fail_rate}
+            for c in clusters[:30]
+        ],
+        repeat_failures=a.repeat_failures or 0,
         flaky=sorted(k for k, (f, r) in rates.items() if f / r < 0.5),
     )
     return 0
@@ -348,7 +352,11 @@ def cmd_init(a) -> int:
         return 1
     path.write_text(settings_mod.TEMPLATE.format(by=getpass.getuser()))
     print(
-        f"wrote {path}: set `project` and `traces`, then run `proofloop tests draft` and `proofloop review`"
+        f"wrote {path}. Set `project` and `traces` in it, then:\n"
+        "  proofloop eval --repeat-failures 2     score the agent; which failures repeat\n"
+        "  proofloop tests draft --failed         draft expected outcomes from traces\n"
+        "  proofloop review                       confirm them, label outputs, see the dashboard\n"
+        "  proofloop optimize                     search for a better config, gated on test cases"
     )
     return 0
 

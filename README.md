@@ -7,8 +7,29 @@ and accepts one only if it wins on cases the optimizer never saw, without regres
 guard. Everything runs on your machine or in your CI. Traces stay in your own storage.
 
 ```
-trace ──► cluster failures ──► propose (train) ──► select (validation) ──► gate once (test + guards) ──► report / branch
+trace ──► re-run failures ──► cluster what repeats ──► propose (train) ──► select (validation) ──► gate once (test + guards) ──► PR comment
+                                    │
+                    ground truth: draft from traces, derive from the architecture, generate scenarios ──► review ──► cases
 ```
+
+## Quickstart
+
+```bash
+uv pip install -e path/to/proofloop   # from a checkout (not yet on PyPI)
+proofloop init                 # writes proofloop.toml: point `project` at your Project, `traces` at your traces
+
+proofloop eval --repeat-failures 2 --traces traces.jsonl   # score; which failures repeat, which were chance
+proofloop clusters traces.jsonl --min-fail-rate 0.5         # the failure types that repeat
+proofloop tests draft --failed                              # draft expected outcomes from failing traces
+proofloop tests generate -n 20 --aim                        # or invent scenarios aimed at those failure types
+proofloop review                                            # confirm tests, label outputs, see the dashboard
+proofloop optimize --out out                                # search for a better config, gated on test cases
+proofloop gate --candidate out/config.json --comment gate.md   # the verdict, as a pull-request comment
+```
+
+Every command reads `proofloop.toml` from the nearest parent directory. The example in
+`examples/tiny_sql_agent` runs all of this without keys except drafting and generating, which need
+an LLM (`--llm anthropic:<model>`, `claude-code:<model>` or `openai:<model>[@url]`).
 
 ## Why another tool
 
@@ -114,6 +135,14 @@ t.meta["state"]["db"]["changes"]  # [{"op": "replace", "path": "/orders/7/status
 
 Snapshots are content-addressed (gzip JSON in a `SnapshotStore`), so identical starting states are
 stored once. Adapters are a two-method protocol (`snapshot`, `restore`) for anything else.
+
+### Failures that repeat
+
+Agents sample, and simulated users vary, so one failed run is weak evidence. `proofloop eval
+--repeat-failures K` re-runs each failing case K more times and reports which failures repeat;
+failure types, the dashboard and `tests generate --aim` then use only those. On τ-bench retail, 3 of
+an agent's 5 train failures never recurred in 3 re-runs, and the 2 that did came from a quirk of the
+benchmark's answer key. Set `Project(trials=3)` to score every case over several runs.
 
 ## 2. Describe the project
 

@@ -218,6 +218,7 @@
   .empty .ic svg.i { width: 22px; height: 22px; }
   .empty h3 { color: var(--ink); margin: 0 0 6px; font-size: 15px; font-weight: 650; }
   .empty p { margin: 0 0 14px; }
+  .empty code { white-space: nowrap; }
   .sk { background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 50%, var(--surface-2) 100%); background-size: 200% 100%; animation: sk 1.2s linear infinite; border-radius: var(--r-sm); height: 14px; margin-bottom: 12px; }
   @keyframes sk { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
@@ -250,7 +251,7 @@
   .bar { display: grid; grid-template-columns: minmax(0, 1fr) 36px; gap: 10px; align-items: center; padding: 4px 0; }
   .bar .track { position: relative; height: 28px; border-radius: var(--r-sm); background: var(--surface-2); overflow: hidden; }
   .bar .fill { position: absolute; inset: 0 auto 0 0; background: var(--accent-soft); box-shadow: inset -2px 0 0 var(--accent); }
-  .bar .txt { position: absolute; inset: 0; padding: 0 10px; display: flex; align-items: center; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+  .bar .txt { position: absolute; inset: 0; padding: 0 10px; line-height: 28px; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
   .bar .n { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: 13px; font-weight: 650; }
   .nodata { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 13px; }
 
@@ -367,6 +368,7 @@ function icon(name, cls) {
 for (const n of document.querySelectorAll("[data-icon]")) n.replaceWith(icon(n.dataset.icon));
 $("logo").append(icon("logo"));
 const fmt = (v) => typeof v === "string" ? v : JSON.stringify(v, null, 2);
+function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 const pct = (x) => x === null || x === undefined ? "–" : (100 * x).toFixed(0) + "%";
 const secs = (s) => s === null || s === undefined ? "–" : s < 60 ? Math.round(s) + "s" : s < 3600 ? (s / 60).toFixed(1) + " min" : (s / 3600).toFixed(1) + " h";
 const initials = (name) => { const w = String(name || "?").split(/[\s._@-]+/).filter(Boolean); return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || "?")[0]).toUpperCase(); };
@@ -456,7 +458,7 @@ function renderList() {
 function renderEmpty(status) {
   tests.sel = null; tests.detail = null; removeBar("test-pane"); clearInterval(tick);
   $("test-detail").replaceChildren(status === "draft"
-    ? empty("check", "All caught up", null, el("p", {}, "No drafts waiting. Draft more with ", el("code", {}, "proofloop tests draft"), "."))
+    ? empty("check", "All caught up", null, el("p", {}, "No drafts waiting. Draft more from traces with ", el("code", {}, "proofloop tests draft"), ", or generate scenarios with ", el("code", {}, "proofloop tests generate"), "."))
     : empty("inbox", "Nothing " + status + " yet", "Decisions you make on drafts show up here."));
 }
 async function openTest(id) {
@@ -722,13 +724,13 @@ async function loadDash() {
           : "kappa " + d.judge.kappa.toFixed(2) + " on " + d.judge.n + " · false pass " + pct(d.judge.false_pass_rate) + " · false fail " + pct(d.judge.false_fail_rate), !judgeReady),
       stat("activity", "Last eval", lastEval ? pct(lastEval.mean) : "–", lastEval ? lastEval.n + " cases · " + when(lastEval.at) : "run proofloop eval", !lastEval)),
     el("div", { class: "grid2" },
-      el("section", { class: "card" }, el("div", { class: "card-h" }, el("h2", {}, "Score over time"), el("div", { class: "right muted" }, evals.length ? evals.length + " runs" : "")),
+      el("section", { class: "card" }, el("div", { class: "card-h" }, el("h2", {}, "Score over time"), el("div", { class: "right muted" }, evals.length ? plural(evals.length, "run") : "")),
         el("div", { class: "card-b" }, lineChart(evals.map((r) => ({ at: r.at, v: r.mean, label: pct(r.mean) + " on " + r.n + " " + (r.split || "all") + " cases · " + when(r.at) }))))),
-      el("section", { class: "card" }, el("div", { class: "card-h" }, el("h2", {}, "Open failure types"), el("div", { class: "right muted" }, d.latest_eval_at ? "from the last eval" : "")),
+      el("section", { class: "card" }, el("div", { class: "card-h" }, el("h2", {}, "Open failure types"), el("div", { class: "right muted", title: d.repeated ? "Failing cases were re-run; only failures that repeat are listed" : "" }, !d.latest_eval_at ? "" : d.repeated ? "repeating, from the last eval" + (d.flaky.length ? " · " + plural(d.flaky.length, "case") + " looked like chance" : "") : "from the last eval")),
         el("div", { class: "card-b" }, d.failure_types.length ? d.failure_types.slice(0, 10).map((f) => el("div", { class: "bar" },
-          el("div", { class: "track" }, el("div", { class: "fill", style: "width:" + (100 * f.size / maxF) + "%" }), el("div", { class: "txt", title: f.label }, f.label)), el("div", { class: "n" }, f.size)))
+          el("div", { class: "track" }, el("div", { class: "fill", style: "width:" + (100 * f.size / maxF) + "%" }), el("div", { class: "txt", title: f.label + (f.fail_rate != null ? " · fails " + pct(f.fail_rate) + " of runs" : "") }, f.label)), el("div", { class: "n" }, f.size)))
           : el("div", { class: "nodata" }, d.latest_eval_at ? "No failures in the last eval." : "No eval yet.")))),
-    el("section", { class: "card" }, el("div", { class: "card-h" }, el("h2", {}, "Gate verdicts"), el("div", { class: "right muted" }, gates.length ? gates.length + " runs" : "")),
+    el("section", { class: "card" }, el("div", { class: "card-h" }, el("h2", {}, "Gate verdicts"), el("div", { class: "right muted" }, gates.length ? plural(gates.length, "run") : "")),
       gates.length ? el("table", {}, el("thead", {}, el("tr", {}, ["When", "Run", "Verdict", "Test score", "Change", "Code"].map((h) => el("th", { scope: "col" }, h)))),
         el("tbody", {}, gates.map((r) => el("tr", {}, el("td", { class: "num" }, when(r.at)), el("td", { class: "muted" }, r.kind),
           el("td", {}, verdictPill(r.verdict)), el("td", { class: "mono" }, r.base_mean !== undefined && r.base_mean !== null ? pct(r.base_mean) + " → " + pct(r.cand_mean) : "–"),

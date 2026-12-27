@@ -67,3 +67,17 @@ def test_eval_repeat_failures_separates_repeating_failures_from_chance(tmp_path,
     assert failure_rates(traces) == {"always": (3, 3), "once": (1, 3)}
     assert cli.main(["clusters", "t.jsonl", "--min-fail-rate", "0.5"]) == 0
     assert "1 cases failing at least 50% of their runs" in capsys.readouterr().out
+
+
+def test_dashboard_shows_which_failures_repeat(tmp_path, monkeypatch, capsys):
+    from proofloop import settings
+    from proofloop.review import App
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "proj_dash.py").write_text(PROJECT_PY)  # its own module: SEEN starts empty
+    (tmp_path / "proofloop.toml").write_text('project = "proj_dash.py:project"\ntraces = "t.jsonl"\n')
+    assert cli.main(["eval", "--repeat-failures", "2", "--no-cache"]) == 0
+    d = App(settings.load(tmp_path)).dashboard()
+    assert d["repeated"] and d["flaky"] == ["once"]
+    (ft,) = d["failure_types"]
+    assert ft["cases"] == ["always"] and ft["fail_rate"] == 1.0

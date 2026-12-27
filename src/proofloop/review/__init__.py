@@ -328,6 +328,8 @@ class App:
             "runs": runs[-200:],
             "failure_types": (latest_eval or {}).get("failure_types", []),
             "latest_eval_at": (latest_eval or {}).get("at"),
+            "repeated": bool((latest_eval or {}).get("repeat_failures")),
+            "flaky": (latest_eval or {}).get("flaky") or [],
         }
 
 

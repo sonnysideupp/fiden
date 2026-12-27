@@ -468,7 +468,10 @@ class Optimizer:
             uses = GateLedger(p.workdir).record(fp, best_cfg)
             gate_result = gate(base_test, best_test, test, self.policy, guards, fp, p.scorer, uses)
             verdict = gate_result.verdict
-            state.log(f"test gate: {verdict} ({base_test.mean:.1%} -> {best_test.mean:.1%})")
+            pr = gate_result.primary  # the same per-group average the verdict and its report use
+            state.log(
+                f"test gate: {verdict} ({pr.baseline:.1%} -> {pr.candidate:.1%}, averaged over {pr.n} case groups)"
+            )
         else:
             state.log("no candidate beat the base config on validation")
         return OptimizationReport(
