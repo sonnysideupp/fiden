@@ -940,7 +940,8 @@ def cmd_clusters(a) -> int:
     for c in clusters:
         rate = f"  (fails {c.fail_rate:.0%} of runs)" if c.fail_rate is not None else ""
         print(f"\n{c.size:4d}  {c.label}{rate}" + (f"\n      {c.description}" if c.description else ""))
-        print("      cases: " + ", ".join(c.case_ids[:8]) + (" …" if len(c.case_ids) > 8 else ""))
+        if c.case_ids:  # production traces have none
+            print("      cases: " + ", ".join(c.case_ids[:8]) + (" …" if len(c.case_ids) > 8 else ""))
     return 0
 
 
