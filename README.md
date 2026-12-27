@@ -21,6 +21,7 @@ fiden import export.jsonl                                  # or bring traces fro
 
 fiden eval --repeat-failures 2 --traces traces.jsonl       # score; which failures repeat, which were chance
 fiden clusters traces.jsonl --min-fail-rate 0.5            # the failure types that repeat
+fiden rescore traces.jsonl                                 # after fixing the scorer: re-judge recorded runs
 fiden tests draft --failed                                 # draft expected outcomes from failing traces
 fiden tests generate -n 20 --aim                           # or invent scenarios aimed at those failure types
 fiden review                                               # confirm tests, label outputs, see the dashboard
@@ -305,6 +306,12 @@ fiden clusters  traces.jsonl --llm anthropic:claude-sonnet-5-5
 fiden optimize  app.py:project --proposers sweep,reflect --llm anthropic:claude-sonnet-5-5
 fiden gate      app.py:project --candidate .fiden/latest/config.json   # exit 1 rejected, 3 no power
 ```
+
+Each outcome records the version of the scorer that gave it (`outcome["scorer"]`, a hash of its code
+and data). After a scorer fix, `fiden rescore traces.jsonl` scores the recorded outputs again,
+without running the agent, writes `traces.rescored.jsonl` (or `--in-place`), and lists the verdicts
+that changed and how many scores were stale. `TraceStore` skips lines that aren't traces, so the
+result cache's files in `.fiden/cache/` load directly.
 
 `fiden clusters` reads failures against the passing runs. A span error that passing runs show
 about as often (a step re-prompted after a parse error) is not a cause and does not name a type; a

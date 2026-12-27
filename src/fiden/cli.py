@@ -20,6 +20,7 @@
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
   fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
   fiden clusters  TRACES.jsonl [--llm SPEC] [--min-fail-rate 0.5]
+  fiden rescore   [PROJECT] TRACES.jsonl [--out F | --in-place]   (current scorer, recorded outputs)
   fiden show      TRACES.jsonl [--failed] [--limit N]
   fiden otlp      TRACES.jsonl OUT.json
 
@@ -1209,6 +1210,40 @@ def cmd_clusters(a) -> int:
     return 0
 
 
+def cmd_rescore(a) -> int:
+    from fiden.evals.rescore import rescore
+
+    project = _project(a)
+    src = Path(a.traces)
+    if not src.is_file():
+        raise SystemExit(f"no traces file at {src}")
+    out = src if a.in_place else Path(a.out or src.with_name(src.stem + ".rescored.jsonl"))
+    if out.exists() and not a.in_place:
+        raise SystemExit(f"{out} exists: pass another --out, or --in-place to rewrite {src}")
+    r = rescore(TraceStore(src).load(), list(project.cases), project.scorer)
+    tmp = out.with_name(out.name + ".part.jsonl")
+    tmp.unlink(missing_ok=True)
+    TraceStore(tmp).save_all(r.traces)
+    tmp.replace(out)
+    print(f"rescored {len(r.traces) - sum(r.skipped.values())} of {len(r.traces)} runs -> {out}")
+    if r.stale:
+        print(f"  {r.stale} outcomes had been scored by another scorer version")
+    for reason, n in sorted(r.skipped.items()):
+        print(f"  kept as they were: {n} {reason}")
+    pct = lambda v: "n/a" if v is None else f"{v:.1%}"  # noqa: E731
+    print(
+        f"pass rate {pct(r.pass_rate(before=True))} -> {pct(r.pass_rate())}, {len(r.changed)} verdicts changed"
+    )
+    verdict = {True: "pass", False: "fail", None: "unscored"}
+    for t, before, after in r.changed[: a.limit]:
+        print(
+            f"  {t.case_id or t.trace_id}: {verdict[before]} -> {verdict[after]}  {str(t.outcome.get('detail') or '')[:100]}"
+        )
+    if len(r.changed) > a.limit:
+        print(f"  … {len(r.changed) - a.limit} more")
+    return 0
+
+
 def cmd_show(a) -> int:
     traces = TraceStore(a.traces).load()
     if a.failed:
@@ -1561,6 +1596,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_clusters)
+
+    p = sub.add_parser("rescore", help="apply the current scorer to recorded runs (no agent runs)")
+    p.add_argument("project", nargs="?")
+    p.add_argument("traces")
+    p.add_argument("--out", help="default: TRACES.rescored.jsonl")
+    p.add_argument("--in-place", action="store_true", help="rewrite TRACES")
+    p.add_argument("--limit", type=int, default=20, help="changed verdicts to list")
+    p.set_defaults(fn=cmd_rescore)
 
     p = sub.add_parser("show", help="print readable trace summaries")
     p.add_argument("traces")

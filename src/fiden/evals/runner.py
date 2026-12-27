@@ -193,6 +193,17 @@ def run_case(
     return t
 
 
+def scorer_version(scorer: Scorer) -> str | None:
+    """A short hash of the scorer's code and data (as the gate's fingerprint reads them), stamped on
+    each outcome as `outcome["scorer"]`."""
+    from fiden.evals.gate import fingerprint
+
+    try:
+        return fingerprint([], scorer)[:12]
+    except Exception:  # noqa: BLE001 - a tag, never a reason to fail an evaluation
+        return None
+
+
 def evaluate(
     build: Callable[[dict], Callable[..., Any]],
     config: dict,
@@ -210,6 +221,7 @@ def evaluate(
     Use `workers` > 1 only if the target is thread-safe."""
     target = build(config)
     jobs = [(c, k) for c in cases for k in range(trials)]
+    version = scorer_version(scorer)
 
     def one(job):
         case, k = job
@@ -217,6 +229,8 @@ def evaluate(
         if isinstance(cas, Cassette):
             cas = cas.copy()  # each run consumes its own recordings
         t = run_case(target, case, scorer, config, k, cas, name, replay)
+        if version and t.outcome.get("passed") is not None and not t.error:
+            t.outcome["scorer"] = version  # which scorer gave this score: stale scores show
         if store is not None:
             store.save(t)
         if on_trace is not None:

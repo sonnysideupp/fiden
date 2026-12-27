@@ -16,7 +16,9 @@ from fiden.tracing.span import Trace
 class TraceStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        if self.path.suffix != ".jsonl":
+        # a directory (existing, or a name with no extension) holds traces.jsonl; any other name is
+        # the file itself ("runs.jsonl", "runs.jsonl.tmp")
+        if self.path.is_dir() or (not self.path.suffix and not self.path.is_file()):
             self.path = self.path / "traces.jsonl"
         self._lock = threading.Lock()
 
@@ -29,8 +31,11 @@ class TraceStore:
             jsonl.append(self.path, *traces)
 
     def __iter__(self) -> Iterator[Trace]:
+        """Traces in order. Lines that are not traces (a result cache's config header) are skipped."""
         for line in jsonl.lines(self.path):
-            yield Trace.from_dict(json.loads(line))
+            record = json.loads(line)
+            if isinstance(record, dict) and "trace_id" in record:
+                yield Trace.from_dict(record)
 
     def load(self) -> list[Trace]:
         return list(self)
