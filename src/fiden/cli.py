@@ -1202,6 +1202,10 @@ def cmd_clusters(a) -> int:
         print(f"\n{c.size:4d}  {c.label}{rate}" + (f"\n      {c.description}" if c.description else ""))
         if c.case_ids:  # production traces have none
             print("      cases: " + ", ".join(c.case_ids[:8]) + (" …" if len(c.case_ids) > 8 else ""))
+        if c.example and c.example not in c.label:
+            print(f"      e.g. {c.example[:160]}")
+        for e in c.evidence:
+            print(f"      seen: {e}")
     return 0
 
 

@@ -80,3 +80,83 @@ def test_cli_end_to_end(tmp_path, monkeypatch, capsys):
     base = tmp_path / "base.json"
     base.write_text(json.dumps(tiny_project.BASE))
     assert main(["gate", SPEC, "--candidate", str(base)]) == 1
+
+
+def _run(tid, passed, spans, detail=None, label=None):
+    outcome = {"passed": passed, "detail": detail}
+    if label:
+        outcome["labels"] = {"failure": label}
+    return Trace(tid, "run", case_id=tid, spans=list(spans), outcome=outcome)
+
+
+def _steps(first_error=True):
+    """A smolagents-like run: Step 1 fails to parse and is re-prompted, Step 2 goes on."""
+    agent = Span("a", None, "agent", "agent")
+    s1 = Span("s1", "a", "Step 1", "component", error="AgentParsingError: bad blob" if first_error else None)
+    s2 = Span("s2", "a", "Step 2", "component")
+    return [agent, s1, s2]
+
+
+def test_a_recovered_step_error_is_not_the_cause():
+    t = _run("f", False, _steps(), detail="said unknown")
+    assert signature(t) == "wrong: said unknown"  # Step 2 under the same agent: recovered
+
+
+def test_errors_passing_runs_share_are_not_causes():
+    from fiden.cluster import Contrasts
+
+    def final_parse_error(tid, passed, detail=None):
+        return _run(
+            tid, passed, [Span("x", None, "Step 4", "component", error="AgentParsingError: z")], detail
+        )
+
+    traces = [final_parse_error(f"p{i}", True) for i in range(6)]
+    traces += [final_parse_error("f1", False, "said unknown"), final_parse_error("f2", False, "said unknown")]
+    c = Contrasts(traces)
+    assert c.routine("error component:Step <n> AgentParsingError")
+    assert signature(traces[-1], c) == "wrong: said unknown"
+    assert signature(traces[-1]).startswith("component:Step <n> AgentParsingError")  # no contrast: as before
+
+
+def test_a_distinctive_tool_output_groups_failures_with_different_details():
+    def faq(tid, passed, answer, detail=None):
+        return _run(tid, passed, [Span("t", None, "faq_lookup", "tool", output=answer)], detail)
+
+    traces = [faq(f"p{i}", True, f"Answer {i}: bags are free") for i in range(8)]
+    traces += [faq("p9", True, "I don't know the answer.")]
+    traces += [faq(f"f{i}", False, "I don't know the answer.", detail=f"missing fact /{w}/")
+               for i, w in enumerate(["free", "4", "legroom", "rows"])]  # fmt: skip
+    (c,) = cluster_failures(traces)
+    assert c.size == 4 and c.key.startswith("after: tool faq_lookup returned")
+    assert c.evidence == [
+        'tool faq_lookup returned "I don\'t know the answer.": in 4/4 failing runs, 1/9 passing'
+    ]
+    assert c.to_dict()["example"].startswith("missing fact /")
+
+
+def test_near_identical_labels_merge_without_a_model():
+    labels = [
+        "Reply includes internal QA notes, not sendable as-is",
+        "Includes internal QA notes; not sendable as-is",
+        "Reply includes internal QA review note, not sendable",
+        "Omits the default model",
+    ]
+    traces = [_run(f"f{i}", False, [], label=lab) for i, lab in enumerate(labels)]
+    clusters = cluster_failures(traces)
+    assert [c.size for c in clusters] == [3, 1]
+
+
+def test_labeler_sees_contrast_and_routine_patterns():
+    traces = [_run(f"p{i}", True, _steps(first_error=False)) for i in range(3)]
+    for i in range(3):
+        traces[i].spans[1].error = "AgentParsingError: x"
+        traces[i].spans[2].error = None
+    traces += [_run("f1", False, [Span("e", None, "Step 1", "component", error="AgentParsingError: x")],
+                    detail="said unknown")]  # fmt: skip
+    traces += [_run("f2", False, [Span("e", None, "Step 1", "component", error="AgentParsingError: x")],
+                    detail="said unknown")]  # fmt: skip
+    llm = ScriptedChat(['[{"groups": [0], "label": "Gives up", "description": "d"}]'])
+    (c,) = cluster_failures(traces, llm)
+    prompt = llm.calls[0][0]["content"]
+    assert "about as often in PASSING runs" in prompt and "2/2 failing runs, 3/3 passing" in prompt
+    assert c.label == "Gives up"

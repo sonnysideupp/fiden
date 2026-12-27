@@ -306,6 +306,13 @@ fiden optimize  app.py:project --proposers sweep,reflect --llm anthropic:claude-
 fiden gate      app.py:project --candidate .fiden/latest/config.json   # exit 1 rejected, 3 no power
 ```
 
+`fiden clusters` reads failures against the passing runs. A span error that passing runs show
+about as often (a step re-prompted after a parse error) is not a cause and does not name a type; a
+tool output much more common in failures (a lookup answering "I don't know") groups the failures
+after it, whatever the scorer said. Each type lists that evidence ("in 14/14 failing runs, 18/106
+passing") and one unmasked example; near-identical labels merge without a model, and `--llm` gets
+the same counts.
+
 `gate --out DIR` writes `gate.json` with every check, each test case's score on both sides with its
 trace ids (changed cases first), and paired intervals for latency, model calls and tokens per run.
 

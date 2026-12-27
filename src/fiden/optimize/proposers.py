@@ -114,11 +114,13 @@ class ReflectiveProposer:
         if not failures:
             return []
         space = self._space(state.space)
-        clusters = cluster_failures(failures)[: self.max_clusters]
+        # all runs, not only failures: patterns passing runs share are not offered as causes
+        clusters = cluster_failures(state.best.result.traces)[: self.max_clusters]
         blocks = []
         for c in clusters:
             shown = "\n\n".join(t.summary(1500) for t in c.traces[: self.examples])
-            blocks.append(f"### {c.label} ({c.size} failures)\n{shown}")
+            seen = "".join(f"\nseen: {e}" for e in c.evidence)
+            blocks.append(f"### {c.label} ({c.size} failures){seen}\n{shown}")
         visible = {k: v for k, v in state.best.config.items() if k in space.names}
         prompt = REFLECT_PROMPT.format(
             n=self.n,

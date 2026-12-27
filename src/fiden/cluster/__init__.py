@@ -5,6 +5,13 @@ error class, same scorer verdict) with numbers, quoted literals and ids masked. 
 names each group and merges groups that are the same underlying problem, working only from a few
 examples per group (cheap, and bounded no matter how many traces there are).
 
+Failures are read against the passing runs (a contrast): a span error or tool output that passing
+runs show about as often is routine, not a cause, so it neither names a group nor is offered to the
+labeler as one. A tool output that is much more common in failures (a lookup answering "I don't
+know") groups the failures it precedes, however their scorer details differ. Each group carries
+that evidence ("in 13/18 failing runs, 2/102 passing"), and near-identical labels and details
+("Includes internal QA notes" / "Reply includes internal QA notes") are merged without a model.
+
 A single failure may be chance: models sample, simulated users vary. When a traces file holds
 several runs of a case (`fiden eval --repeat-failures K`), `failure_rates` says how often each
 case failed, and `cluster_failures(min_fail_rate=...)` keeps only the failures that repeat."""
@@ -16,7 +23,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from fiden.llm import ChatModel, extract_json
-from fiden.tracing.span import Trace
+from fiden.tracing.codec import plain
+from fiden.tracing.span import Span, Trace
 
 _MASKS = [
     (re.compile(r"'[^']*'|\"[^\"]*\""), "<lit>"),
@@ -32,29 +40,217 @@ def normalize(text: str) -> str:
     return text.strip()[:160]
 
 
-def signature(t: Trace) -> str:
-    """Where and how a trace failed. The *last* errored span is used: earlier errors may have been
-    recovered from (an agent retrying after a tool error), the last one is what the run ended on."""
+def span_name(name: str) -> str:
+    """A span name with step and turn numbers masked ("Step 3" -> "Step <n>")."""
+    return re.sub(r"\b\d+\b", "<n>", name)
+
+
+def _error_key(s: Span) -> str:
+    return f"error {s.kind}:{span_name(s.name)} {s.error.split(':', 1)[0][:60]}"
+
+
+def _text(value) -> str:
+    value = plain(value)
+    return value if isinstance(value, str) else ("" if value is None else str(value))
+
+
+def _features(t: Trace) -> dict[str, str]:
+    """What a run's spans show, as comparable keys -> a raw example: each span error (by component
+    and error class) and each tool or retriever output (masked, cut to its start)."""
+    out: dict[str, str] = {}
+    for s in t.spans:
+        if s.error:
+            out.setdefault(_error_key(s), f"{s.kind} {s.name} failed: {s.error[:160]}")
+        elif s.kind in ("tool", "retriever"):
+            text = " ".join(_text(s.output).split())
+            if text:
+                out.setdefault(f"output {s.kind}:{span_name(s.name)} {normalize(text)[:70]}",
+                               f"{s.kind} {s.name} returned {text[:160]!r}")  # fmt: skip
+    return out
+
+
+@dataclass
+class Contrast:
+    """How often one span pattern shows in failing and in passing runs."""
+
+    feature: str
+    example: str
+    failed: int
+    failed_total: int
+    passed: int
+    passed_total: int
+
+    @property
+    def fail_share(self) -> float:
+        return self.failed / self.failed_total if self.failed_total else 0.0
+
+    @property
+    def pass_share(self) -> float:
+        return self.passed / self.passed_total if self.passed_total else 0.0
+
+    @property
+    def routine(self) -> bool:
+        """About as common in passing runs: not a cause."""
+        return self.passed_total > 0 and self.pass_share >= 0.5 * self.fail_share
+
+    @property
+    def distinctive(self) -> bool:
+        """Much more common in failures, and in more than a stray one."""
+        return (
+            self.failed >= max(2, 0.15 * self.failed_total)
+            and self.passed_total > 0
+            and self.fail_share >= 3 * self.pass_share + 0.1
+        )
+
+    def line(self, failed: int | None = None, of: int | None = None) -> str:
+        f, n = (self.failed, self.failed_total) if failed is None else (failed, of)
+        return f"{self.example}: in {f}/{n} failing runs, {self.passed}/{self.passed_total} passing"
+
+
+class Contrasts:
+    """Span patterns of failing runs, counted against passing runs."""
+
+    def __init__(self, traces: list[Trace]):
+        failing = [t for t in traces if _failed(t)]
+        passing = [t for t in traces if not _failed(t) and t.passed is True]
+        self.features = {t.trace_id: _features(t) for t in failing}
+        counts: dict[str, list] = {}
+        for t in failing:
+            for k, ex in self.features[t.trace_id].items():
+                counts.setdefault(k, [ex, 0, 0])[1] += 1
+        for t in passing:
+            for k in _features(t):
+                if k in counts:
+                    counts[k][2] += 1
+        self.by_feature = {
+            k: Contrast(k, ex, f, len(failing), p, len(passing)) for k, (ex, f, p) in counts.items()
+        }
+
+    def routine(self, key: str) -> bool:
+        c = self.by_feature.get(key)
+        return c is not None and c.routine
+
+    def cause(self, t: Trace) -> Contrast | None:
+        """The distinctive tool output shared by the most failures, among this run's."""
+        found = [self.by_feature[k] for k in self.features.get(t.trace_id, {}) if k.startswith("output ")]
+        found = [c for c in found if c.distinctive]
+        return max(found, key=lambda c: (c.failed, c.fail_share - c.pass_share), default=None)
+
+    def evidence(self, traces: list[Trace], top: int = 3) -> list[str]:
+        """The distinctive patterns most common in these failures, with their counts."""
+        n = len(traces)
+        counts: dict[str, int] = defaultdict(int)
+        for t in traces:
+            for k in self.features.get(t.trace_id, {}):
+                counts[k] += 1
+        ranked = sorted(
+            (c for k in counts if (c := self.by_feature[k]).distinctive and counts[k] * 2 >= n),
+            key=lambda c: (-counts[c.feature], c.pass_share),
+        )
+        return [c.line(counts[c.feature], n) for c in ranked[:top]]
+
+    def routine_lines(self, top: int = 4) -> list[str]:
+        shared = sorted((c for c in self.by_feature.values() if c.routine and c.fail_share >= 0.3),
+                        key=lambda c: -c.failed)  # fmt: skip
+        return [c.line() for c in shared[:top]]
+
+
+def _recovered(t: Trace, s: Span) -> bool:
+    """The run went on past this error: a later span of the same kind, under the same parent or with
+    the same (number-masked) name, ended without one."""
+    later = t.spans[t.spans.index(s) + 1 :]
+    return any(
+        not x.error
+        and x.kind == s.kind
+        and (x.parent_id == s.parent_id or span_name(x.name) == span_name(s.name))
+        for x in later
+    )
+
+
+def signature(t: Trace, contrasts: Contrasts | None = None) -> str:
+    """Where and how a trace failed. Span errors the run recovered from (a retry after a tool error,
+    a step re-prompted after a parsing error) don't count: the last unrecovered one does. Given the
+    contrast with passing runs, span errors that passing runs share are skipped too, and failures a
+    distinctive tool output precedes are grouped by it."""
     if t.error:
         return f"crash: {normalize(t.error)}"
-    errored = t.errored_spans()
     label = t.outcome.get("labels", {}).get("failure")
     if label:
         return f"labelled: {label}"
-    if errored:
+    errored = [s for s in t.errored_spans() if not (contrasts and contrasts.routine(_error_key(s)))]
+    if errored and not _recovered(t, errored[-1]):
         s = errored[-1]
         err_class = s.error.split(":", 1)[0]
-        last_status = (
-            "recovered"
-            if any(
-                x.kind == s.kind and x.name == s.name and not x.error for x in t.spans[t.spans.index(s) + 1 :]
-            )
-            else "final"
-        )
-        if last_status == "final":
-            return f"{s.kind}:{s.name} {err_class}: {normalize(s.error.split(':', 1)[-1])[:80]}"
+        return f"{s.kind}:{span_name(s.name)} {err_class}: {normalize(s.error.split(':', 1)[-1])[:80]}"
+    cause = contrasts.cause(t) if contrasts else None
+    if cause is not None:
+        return f"after: {cause.example[:120]}"
     detail = t.outcome.get("detail") or "wrong output"
     return f"wrong: {normalize(detail)[:80]}"
+
+
+def example(t: Trace) -> str:
+    """One failure as it was, unmasked: the crash, the scorer's label or detail."""
+    if t.error:
+        return t.error[:300]
+    o = t.outcome
+    return str(o.get("labels", {}).get("failure") or o.get("detail") or "wrong output")[:300]
+
+
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+_STOP = frozenset(
+    [
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "has",
+        "have",
+        "in",
+        "is",
+        "it",
+        "its",
+        "not",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "with",
+        "lit",
+        "n",
+        "id",
+    ]
+)
+
+
+def _words(key: str) -> set[str]:
+    """Content words, lowercased, with a plural or verb "s" dropped ("notes" -> "note")."""
+    text = key.partition(": ")[2].lower()
+    return {w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
+            for w in _WORD.findall(text) if w not in _STOP}  # fmt: skip
+
+
+def _similar(a: str, b: str) -> bool:
+    """Two labels or details that say the same thing in slightly different words."""
+    if a.partition(": ")[0] != b.partition(": ")[0] or not a.startswith(("labelled: ", "wrong: ")):
+        return False
+    wa, wb = _words(a), _words(b)
+    if not wa or not wb:
+        return False
+    shared = len(wa & wb)
+    return shared >= 2 and (shared / len(wa | wb) >= 0.5 or shared == min(len(wa), len(wb)))
 
 
 @dataclass
@@ -65,6 +261,7 @@ class Cluster:
     description: str = ""
     keys: list[str] = field(default_factory=list)  # signatures merged into this cluster
     rates: dict[str, tuple[int, int]] = field(default_factory=dict)  # case -> (failed runs, runs)
+    evidence: list[str] = field(default_factory=list)  # span patterns these failures share, vs passing runs
 
     @property
     def size(self) -> int:
@@ -82,8 +279,14 @@ class Cluster:
             "size": self.size,
             "cases": self.case_ids,
             "signatures": self.keys or [self.key],
+            "example": self.example,
+            **({"evidence": self.evidence} if self.evidence else {}),
             **({"fail_rates": {k: list(v) for k, v in sorted(self.rates.items())}} if self.rates else {}),
         }
+
+    @property
+    def example(self) -> str:
+        return example(self.traces[0]) if self.traces else ""
 
     @property
     def fail_rate(self) -> float | None:
@@ -122,28 +325,58 @@ def cluster_failures(
             if f / n >= min_fail_rate:
                 last[cid] = t
         failed = list(last.values())
+    contrasts = Contrasts(traces)
     groups: dict[str, list[Trace]] = defaultdict(list)
     for t in failed:
-        groups[signature(t)].append(t)
-    clusters = [Cluster(k, k, v, keys=[k]) for k, v in groups.items()]
+        groups[signature(t, contrasts)].append(t)
+    clusters = _merge_similar([Cluster(k, k, v, keys=[k]) for k, v in groups.items()])
+    for c in clusters:
+        c.evidence = contrasts.evidence(c.traces)
     if llm is not None and clusters:
-        clusters = _label(clusters, llm, examples)
+        clusters = _label(clusters, llm, examples, contrasts)
     for c in clusters:
         c.rates = {cid: rates[cid] for cid in c.case_ids if cid in rates}
+        if not c.evidence:
+            c.evidence = contrasts.evidence(c.traces)
     return sorted(clusters, key=lambda c: -c.size)
 
 
-def _label(clusters: list[Cluster], llm: ChatModel, examples: int) -> list[Cluster]:
+def _merge_similar(clusters: list[Cluster]) -> list[Cluster]:
+    """Fold near-identical labels and details into the largest group that says the same thing."""
+    out: list[Cluster] = []
+    for c in sorted(clusters, key=lambda c: -c.size):
+        home = next((o for o in out if _similar(o.key, c.key)), None)
+        if home is None:
+            out.append(c)
+        else:
+            home.traces.extend(c.traces)
+            home.keys.extend(c.keys)
+    return out
+
+
+def _label(
+    clusters: list[Cluster], llm: ChatModel, examples: int, contrasts: Contrasts | None = None
+) -> list[Cluster]:
     blocks = []
     for i, c in enumerate(clusters):
         shown = "\n\n".join(t.summary(1200) for t in c.traces[:examples])
-        blocks.append(f"## Group {i} ({c.size} failures, signature: {c.key})\n{shown}")
+        seen = "".join(f"\n- {e}" for e in c.evidence)
+        evidence = f"\nSpan patterns these failures share, against passing runs:{seen}" if seen else ""
+        blocks.append(f"## Group {i} ({c.size} failures, signature: {c.key}){evidence}\n{shown}")
+    routine = contrasts.routine_lines() if contrasts else []
+    context = (
+        "Seen about as often in PASSING runs, so not a cause (don't name a group after these):\n"
+        + "\n".join(f"- {r}" for r in routine) + "\n\n"
+        if routine else ""
+    )  # fmt: skip
     prompt = (
         "These are groups of failed runs of an AI agent, grouped by a mechanical signature. Name the "
         "underlying failure type of each group in a few words (what the agent got wrong, not the symptom), "
-        "describe it in one sentence, and merge groups that are the same problem.\n"
+        "describe it in one sentence, and merge groups that are the same problem. A cause must be more "
+        "common in failing runs than in passing ones: use the counts given, and read tool inputs and "
+        "outputs in the spans, not only the scorer's verdict.\n"
         'Reply with JSON only: [{"groups": [0, 3], "label": "...", "description": "..."}, ...] covering '
-        "every group exactly once.\n\n" + "\n\n".join(blocks)
+        "every group exactly once.\n\n" + context + "\n\n".join(blocks)
     )
     try:
         spec = extract_json(llm.complete([{"role": "user", "content": prompt}]))
