@@ -48,7 +48,7 @@ FRAMEWORKS = [  # (template, import patterns), checked in order
 AGENT_HINTS = re.compile(
     r"(system_prompt|instructions\s*=|SYSTEM|prompt|@tool|function_tool|tools\s*=|messages\.create|"
     r"chat\.completions|ChatAnthropic|ChatOpenAI|create_agent|create_react_agent|Runner\.run|query\(|"
-    r"temperature|top_k|max_tokens|model\s*=)"
+    r"temperature|top_k|max_tokens|model\s*=|[\"'](instructions|system|prompt|model)[\"']\s*:|__main__)"
 )
 
 
@@ -94,7 +94,9 @@ def context(root: Path, files: list[Path], budget: int = 80_000) -> str:
         text = p.read_text(errors="replace")
         hits = len(AGENT_HINTS.findall(text))
         test = "test" in p.name or "tests" in p.parts
-        return hits / (1 + len(text) / 4000) * (0.3 if test else 1.0)
+        # every Python file counts (an entry point may hold the config in a plain dict); the hints
+        # decide the order, so the agent's own files come first when not everything fits
+        return (0.1 + hits) / (1 + len(text) / 4000) * (0.3 if test else 1.0)
 
     ranked = sorted(files, key=weight, reverse=True)
     parts, used = [], 0
@@ -121,7 +123,7 @@ Fill it in for this repository and reply with one JSON object:
 {{
   "project_py": "the complete fiden_project.py",
   "agent_config": {{...}},
-  "patch": "a unified diff (git apply format, paths relative to the repository root) or null",
+  "edits": [{{"path": "file relative to the repository root", "old": "exact text in it", "new": "its replacement"}}],
   "notes": ["what a person should check or finish, one line each"]
 }}
 
@@ -137,9 +139,11 @@ Rules:
 - SPACE: the system prompt as a text Param; model and numeric settings the agent actually has as choice
   Params, with today's value among the choices. Nothing the agent does not read from config.
 - RUBRIC: what a good run of THIS agent does, from its prompt and docs, specific and checkable.
-- If the agent hardcodes values that are in agent_config, "patch" changes the agent to read them from
-  agent_config.json (path relative to the agent's file or an env var), keeping behavior identical.
-  Keep it minimal. If it already reads its config from a file, point CONFIG_FILE there and patch null.
+- If the agent hardcodes values that are in agent_config, "edits" change the agent to read them from
+  agent_config.json (path relative to the agent's file, or from an env var), keeping behavior identical.
+  Each "old" is copied exactly from the file (whitespace included) and occurs in it exactly once;
+  keep edits minimal. If the agent already reads its config from a file, point CONFIG_FILE there and
+  leave "edits" empty.
 - Never put secrets in any output. Never edit tests or the repository's own evaluation code.
 - Keep the template's comments that still apply; remove the TODOs you completed.
 
@@ -163,9 +167,47 @@ class Setup:
     template: str
     project_py: str
     agent_config: dict
-    patch: str | None
+    edits: list[dict] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    patch: str | None = None  # the edits as a unified diff, made by fiden (models write bad diffs)
+    warnings: list[str] = field(default_factory=list)
     checked: dict = field(default_factory=dict)
+
+
+def diff(root: Path, edits: list[dict]) -> str | None:
+    """The edits as one git-style unified diff. Raises ValueError naming an edit that does not fit."""
+    import difflib
+
+    if not edits:
+        return None
+    if not isinstance(edits, list):
+        raise ValueError("edits must be a list")
+    changed: dict[str, tuple[str, str]] = {}
+    for i, e in enumerate(edits):
+        if not isinstance(e, dict) or not all(isinstance(e.get(k), str) for k in ("path", "old", "new")):
+            raise ValueError(f"edit {i}: needs path, old and new as strings")
+        path = (root / e["path"]).resolve()
+        if root not in path.parents or not path.is_file():
+            raise ValueError(f"edit {i}: {e['path']} is not a file in the repository")
+        rel = str(path.relative_to(root))
+        before, now = changed.get(rel, (path.read_text(), path.read_text()))
+        n = now.count(e["old"])
+        if n != 1:
+            raise ValueError(f"edit {i}: its old text occurs {n} times in {rel} (it must be exactly once, "
+                             "copied exactly, whitespace included)")  # fmt: skip
+        changed[rel] = (before, now.replace(e["old"], e["new"], 1))
+    out = []
+    for rel, (before, after) in changed.items():
+        out += difflib.unified_diff(before.splitlines(True), after.splitlines(True), f"a/{rel}", f"b/{rel}")
+    return "".join(out) or None
+
+
+def copied(root: Path, files: list[Path], config: dict) -> list[str]:
+    """Long text values in agent_config that appear nowhere in the code: invented, not copied."""
+    corpus = "\n".join(p.read_text(errors="replace") for p in files if p.suffix == ".py")
+    flat = re.sub(r"\s+", " ", corpus)
+    return [k for k, v in config.items()
+            if isinstance(v, str) and len(v) > 24 and v not in corpus and re.sub(r"\s+", " ", v) not in flat]  # fmt: skip
 
 
 def check(root: Path, setup: Setup, python: str = sys.executable) -> dict:
@@ -177,15 +219,12 @@ def check(root: Path, setup: Setup, python: str = sys.executable) -> dict:
         raise ValueError(f"fiden_project.py does not parse: {exc}") from exc
     if not isinstance(setup.agent_config, dict) or not setup.agent_config:
         raise ValueError("agent_config must be a non-empty JSON object")
-    if setup.patch:
-        if not (root / ".git").exists():
-            raise ValueError(
-                "a patch needs a git repository; set patch to null and say what to change in notes"
-            )
+    setup.patch = diff(root, setup.edits)
+    if setup.patch and (root / ".git").exists():
         r = subprocess.run(["git", "apply", "--check", "-"], cwd=root, input=setup.patch, capture_output=True,
                            text=True)  # fmt: skip
-        if r.returncode:
-            raise ValueError(f"the patch does not apply: {r.stderr.strip()[:1500]}")
+        if r.returncode:  # pragma: no cover - diff() builds it from the files themselves
+            raise ValueError(f"the edits do not apply: {r.stderr.strip()[:1500]}")
     import tempfile
 
     with tempfile.TemporaryDirectory(prefix="fiden-setup-", dir=root) as tmp:
@@ -227,11 +266,26 @@ def setup(
             data = extract_json(reply)
             if not isinstance(data, dict) or not isinstance(data.get("project_py"), str):
                 raise ValueError("the reply needs a JSON object with project_py")
-            s = Setup(template, data["project_py"], data.get("agent_config") or {}, data.get("patch") or None,
+            s = Setup(template, data["project_py"], data.get("agent_config") or {}, data.get("edits") or [],
                       [str(n) for n in data.get("notes") or []])  # fmt: skip
-            if SECRET_VALUE.search(s.project_py + json.dumps(s.agent_config) + (s.patch or "")):
+            if SECRET_VALUE.search(s.project_py + json.dumps(s.agent_config) + json.dumps(s.edits)):
                 raise ValueError("the output contains something that looks like a secret: remove it")
             s.checked = check(root, s, python)
+            invented = copied(root, files, s.agent_config) if isinstance(s.agent_config, dict) else []
+            if invented and attempt + 1 < tries:
+                raise ValueError(f"agent_config {invented} do not appear in the code: copy the values the agent "
+                                 "runs with today exactly (or, if the code builds them, say so in notes)")  # fmt: skip
+            s.warnings += [
+                f"agent_config[{k!r}] is not in the code word for word: check it" for k in invented
+            ]
+            cfg = root / "agent_config.json"
+            if cfg.exists():
+                try:
+                    if json.loads(cfg.read_text()) != s.agent_config:
+                        s.warnings.append("agent_config.json exists and was kept; it differs from what the code "
+                                          "runs with today (see the notes)")  # fmt: skip
+                except json.JSONDecodeError:
+                    s.warnings.append("agent_config.json exists but is not JSON: fix it")
             return s
         except ValueError as exc:
             last = exc

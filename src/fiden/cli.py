@@ -471,6 +471,8 @@ def cmd_init(a) -> int:
         wrote = setup_agent.write(Path.cwd(), s, force=a.force)
         print(f"template: {s.template}; the project loads, with {len(s.checked.get('params', []))} things a fix may "
               f"change: {', '.join(s.checked.get('params', []))}")  # fmt: skip
+        for w in s.warnings:
+            print(f"  WARNING: {w}")
         for n in s.notes:
             print(f"  check: {n}")
         if s.patch:

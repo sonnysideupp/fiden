@@ -113,7 +113,7 @@ GOOD = {
               '        return billing_agent.answer(question, system=config["instructions"], model=config["model"])'),
     "agent_config": {"instructions": "You answer billing questions for Acme. Never promise refunds.",
                      "model": "claude-haiku-5-5"},
-    "patch": None,
+    "edits": [],
     "notes": ["RUBRIC still needs your words"],
 }  # fmt: skip
 
@@ -144,14 +144,27 @@ def test_auto_reads_the_repo_without_secrets_and_repairs_a_project_that_does_not
     assert "BBBBBBBB" not in first and "AAAAAAAA" not in first and "billing_agent.py" in first
 
 
-def test_auto_rejects_a_reply_with_a_secret_and_a_patch_that_does_not_apply(tmp_path):
+def test_auto_rejects_secrets_edits_that_do_not_fit_and_invented_config_then_makes_the_patch(tmp_path):
     root = repo(tmp_path)
     leaky = {**GOOD, "agent_config": {**GOOD["agent_config"], "key": "sk-ant-api03-CCCCCCCCCCCCCCCCCCCCCC"}}
-    bad_patch = {**GOOD, "patch": "--- a/nope.py\n+++ b/nope.py\n@@ -1 +1 @@\n-x\n+y\n"}
-    llm = ScriptedChat([json.dumps(leaky), json.dumps(bad_patch), json.dumps(GOOD)])
+    misfit = {**GOOD, "edits": [{"path": "billing_agent.py", "old": "SYSTEM = 'nope'", "new": "x"}]}
+    invented = {
+        **GOOD,
+        "agent_config": {**GOOD["agent_config"], "instructions": "You are a helpful billing bot."},
+    }
+    wired = {**GOOD, "edits": [{"path": "billing_agent.py", "old": 'MODEL = "claude-haiku-5-5"\n',
+             "new": 'import json\nMODEL = json.load(open("agent_config.json"))["model"]\n'}]}  # fmt: skip
+    llm = ScriptedChat([json.dumps(leaky), json.dumps(misfit), json.dumps(invented), json.dumps(wired)])
     msgs = []
-    s = setup_agent.setup(root, llm, log=msgs.append)
-    assert "secret" in msgs[1] and "patch does not apply" in msgs[2] and s.patch is None
+    s = setup_agent.setup(root, llm, log=msgs.append, tries=4)
+    assert "secret" in msgs[1] and "occurs 0 times" in msgs[2] and "do not appear in the code" in msgs[3]
+    assert (
+        s.patch.startswith("--- a/billing_agent.py\n+++ b/billing_agent.py")
+        and "+MODEL = json.load" in s.patch
+    )
+    assert setup_agent.write(root, s) == ["fiden_project.py", "agent_config.json", "fiden/wire-config.patch"]
+    subprocess.run(["git", "apply", "--check", "fiden/wire-config.patch"], cwd=root, check=True)
+    assert 'MODEL = "claude-haiku-5-5"' in (root / "billing_agent.py").read_text()  # not applied
 
 
 def test_detects_the_framework_from_imports(tmp_path):
@@ -221,3 +234,10 @@ def test_fiden_models_call_the_hosted_api_with_the_key_and_out_of_credit_stops_c
     with pytest.raises(RuntimeError, match="was refused"):
         make_llm("fiden:judge").complete([{"role": "user", "content": "x"}])
     api.server.shutdown()
+
+
+def test_context_includes_an_entry_point_with_no_agent_keywords(tmp_path):
+    (tmp_path / "main.py").write_text('CONFIG = {"instructions": "Be kind.", "k": 2}\nprint(CONFIG)\n')
+    (tmp_path / "util.py").write_text("def add(a, b):\n    return a + b\n")
+    seen = setup_agent.context(tmp_path, setup_agent.repo_files(tmp_path))
+    assert '<file path="main.py">' in seen and '<file path="util.py">' in seen
