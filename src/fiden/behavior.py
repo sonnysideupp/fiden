@@ -8,7 +8,7 @@ never do. It reaches:
   version and of the gate's fingerprint: editing it invalidates cached verdicts);
 - the failure labeler (`fiden clusters --llm`), to name failures against what was intended;
 - the test drafter (`fiden tests draft`, the loop), after the draft brief;
-- the reflective proposer, so edits move the agent toward the stated behavior.
+- the reflective, GEPA and few-shot proposers, so edits move the agent toward the stated behavior.
 
 Without the file nothing changes. `policy=""` keeps a judge from reading it."""
 

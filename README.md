@@ -328,8 +328,97 @@ Proposers:
 - **`sweep`** is coordinate search over discrete parameters: retrieval depth, retry budgets, and which
   model each component uses.
 - **`reflect`** shows an LLM the failing *training* traces, grouped by failure type, and asks for
-  targeted edits to text and knobs. This is GEPA-style reflective mutation. Proposals outside the
-  search space are dropped.
+  targeted edits to text and knobs: one reflective mutation of the current best per round.
+  Proposals outside the search space are dropped.
+- **`gepa`** is full GEPA (below): a pool of prompts evolved on training minibatches.
+- **`fewshot`** is MIPROv2's demos plus instruction proposal (below), searched together.
+
+Proposers only see training data. Each gets a view of the search with every validation result
+removed, and the searching ones (`gepa`, `fewshot`) run candidates through `state.train`, which
+refuses any case outside the training split and charges every run to `--max-runs`, keeping back the
+gate's runs and the runs needed to validate what they return. Their finalists then go through the
+same validation selection and the same gate as any other candidate; a finalist already run on every
+training case is not raced again. `report.md` and `run.json` record which proposer produced each
+candidate (`origin`, with its `meta`) and the runs each proposer used, by phase
+(`cost.by_proposer`: `search`, `race`, `val`).
+
+#### GEPA
+
+`--proposers gepa --llm ...` (Agrawal et al., 2025). The proposer keeps a pool of configs with each
+one's score on every training case. Each iteration it picks a parent from the Pareto front (the
+candidates that are best on at least one case; dominated ones are pruned, the rest sampled in
+proportion to how many cases they win), picks one text parameter (round-robin, or the one the
+failing spans point at), and shows an LLM the parent's runs on a minibatch of three training cases:
+inputs, steps, output, the scorer's feedback (`outcome.detail`, an LLM judge's rationale, its failure
+label) and BEHAVIOR.md. The rewritten parameter joins the pool only if it beats the parent on that
+minibatch, and is then scored on all of train. After each accepted mutation a merge is tried: two
+Pareto candidates from different lineages that changed different parameters are combined
+parameter by parameter, and kept if they score at least as well as the better parent on a few
+cases where the parents differ. When the budget runs out, the best pool members by training mean are
+the finalists.
+
+Use it when the agent's behavior lives in prompts, and failures are varied enough that one round of
+reflection does not cover them: the Pareto pool keeps a prompt that fixes a minority of hard cases
+alive instead of averaging it away. It spends rollouts freely, up to whatever `--max-runs` allows
+(without a budget it stops after 30 iterations; `GEPAProposer(max_iterations=, max_rollouts=)` in
+Python). Where it differs from the paper: the Pareto set is the training split (validation stays
+the engine's), the parent's minibatch scores come from its earlier runs instead of a re-run, only
+text parameters are mutated (knobs are the sweep's), and the final pick is made on validation by
+the engine. The module docstring (`fiden/optimize/gepa.py`) has the details.
+
+#### Few-shot demos and instructions (MIPROv2)
+
+`--proposers fewshot [--llm ...]` (Opsahl-Ong et al., 2024). Demos are bootstrapped from the
+current best's **passing** training runs: the input, the agent's final output and a compact
+excerpt of its steps. Training case groups are split in two: demos come from one half, the search
+is scored on the other, so a demo is never graded on its own case. Validation and test cases never
+become demos. With `--llm`, one call per text parameter proposes instruction variants grounded in a
+sample of training inputs, outputs and feedback, a summary of the agent (its parameters, the shape
+of a run) and BEHAVIOR.md, each under a different tip (concise, descriptive, persona, ...); without
+one, only demos are searched. The search runs successive halving over (instruction variant × demo
+set) per text parameter on growing training minibatches, adding after each rung the combination
+of each dimension's best value so far (a factored model like the univariate TPE MIPROv2 uses). The
+finalists must beat the current best on the search half, and are then scored on all of train.
+
+Where demos go: if the space declares a text parameter `<param>__examples`, demos are written there
+and the instruction is left alone (your agent decides where they go in its prompt). Otherwise they
+are appended to the instruction between `[fiden:examples]` and `[/fiden:examples]` lines. A later
+search replaces that block, and `fiden.optimize.text.strip_block(text, "examples")` removes it.
+
+Use it when a model does better from seeing correct runs than from rules, for example for output
+formats, tool-call shapes or house style, and when passing training runs exist to copy from.
+
+#### Rules from failure types (InferRules)
+
+`--rules` makes `reflect` add one candidate per round, and makes every `gepa` mutation write
+numbered rules (from the failure types it sees) into a `[fiden:rules]` block at the end of an
+instruction instead of rewriting it. The rest of the prompt stays verbatim, a later induction
+replaces the block, and the simplify step can revert it exactly. Use it when you want edits a
+reviewer can read rule by rule.
+
+#### Head to head
+
+Run each optimizer alone with the same budget and compare the reports:
+
+```bash
+for p in sweep reflect gepa fewshot; do
+  fiden optimize app.py:project --proposers $p --llm anthropic:claude-sonnet-5-5 \
+    --max-runs 2000 --rounds 10 --out .fiden/h2h-$p
+done
+```
+
+`--max-runs` caps all agent runs, the gate's included (they are set aside first), so every run
+ends with a verdict. `gepa` and `fewshot` spend most of it in their own search in the first round;
+`sweep` and `reflect` spend it over rounds, so give enough `--rounds` that the budget, not the round
+count, is what stops them. The "runs by proposer" line in each report says what was actually used.
+
+**Stronger search overfits more.** GEPA and the few-shot search try many more candidates than one
+reflective edit, and the more you try, the likelier one of them looks better on a small validation
+set by chance. That is why the choice is made on validation and then checked, once, on test cases
+nothing in the search saw: a lucky winner is rejected by the gate, not shipped. When the test split
+is too small to certify anything, the power check says so before the search starts, and the gate
+says INSUFFICIENT_EVIDENCE instead of a verdict; more test case groups, not a stronger optimizer,
+is the fix then.
 
 Candidates are raced on the training cases and abandoned early once their paired CI against the
 incumbent is entirely below zero. Every evaluation is cached by config, cases, scorer and code
@@ -716,7 +805,7 @@ With no `policy=`, the judge reads `BEHAVIOR.md` (see below); `policy=""` turns 
 Put what the agent should and should not do in `BEHAVIOR.md` beside `fiden.toml` (or name another
 file with `behavior = "docs/agent.md"`). The judge uses it as its policy, `fiden clusters --llm`
 names failures against it, `fiden tests draft` and the loop add it to the drafting brief, and the
-reflective proposer is asked to move the agent toward it. It is part of the judge's version, so
+reflective, GEPA and few-shot proposers are asked to move the agent toward it. It is part of the judge's version, so
 editing it changes the gate's fingerprint and invalidates cached verdicts. Without the file nothing
 changes.
 
