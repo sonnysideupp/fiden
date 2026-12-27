@@ -42,10 +42,10 @@ What you need:
 - **An agent callable from Python.** `build(config)` returns a function that runs one request.
   The settings fiden may change (prompt text, few-shot count, retries, model per component) go in
   `config`; everything else stays your code.
-- **Cases with a way to score them.** Existing eval cases work. With none, record traces from
-  production or staging (`with fd.trace(...)` per run and `@fd.tool` on tools, or `FidenTracer`
-  for LangChain/LangGraph) and
-  turn them into reviewed tests with `fiden tests draft` and `fiden review`.
+- **Cases with a way to score them.** Existing eval cases work; with no checkable answer, use
+  [`fd.llm_judge`](#an-llm-judge). With no cases at all, record traces from production or staging
+  (`with fd.trace(...)` per run and `@fd.tool` on tools, or `FidenTracer` for LangChain/LangGraph)
+  and turn them into reviewed tests with `fiden tests draft` and `fiden review`.
 - **Recorded tool calls, or tools safe to run.** Replays use recorded tool results. Tools that
   change real systems need a state adapter (`fd.track_state`) or a sandboxed copy; see
   [Environment state](#environment-state).
@@ -506,6 +506,42 @@ and those belong in a free check that runs on every pull request.
   `--update` drops known failures that now pass, so the baseline only tightens. See
   `templates/github/fiden-checks.yml`.
 
+
+## An LLM judge
+
+When there is no checkable answer, `fd.llm_judge` is a ready scorer:
+
+```python
+judge = fd.llm_judge(
+    "anthropic:claude-sonnet-5-5",
+    rubric="Resolves the customer's request with exactly the right changes, within policy.",
+    policy=open("docs/agent_policy.md").read(),   # optional: the rules the agent works under
+)
+project = fd.Project(..., scorer=judge)
+```
+
+- **What it reads.** The rubric (a case's own `meta["rubric"]` or `expected["rubric"]` wins), extra
+  `criteria=[...]`, the policy, a reference answer when the case has one, the request, every tool call
+  with its result, and the reply. `render=(case, output, trace) -> str` replaces the run section for
+  conversations or outputs the default does not show well.
+- **The prompt is in the open** (`fiden/judge/scorer.py`): outcome first, then every action, then
+  every claim against the tool results; no credit for length or tone; text from the run is treated
+  as data, not instructions.
+- **Strict reading.** The verdict is JSON (pass/fail, a reason, a confidence). An unreadable reply is
+  asked for once more, then the run is recorded as unscored rather than failed.
+- **Cached** by the exact prompt in `.fiden/verdicts.sqlite`, so an unchanged output is never judged
+  twice.
+- **Measured.** On 40 τ-bench retail runs that passed, each also shown with one realistic error
+  planted in the agent's last change (a requested item dropped, a different variant, a different
+  payment method, while the reply still claims success), the default prompt with Claude Haiku passed
+  all 40 originals and caught all 40 errors (95% CI for each rate: 0-9%). Sonnet caught fewer
+  dropped items (1 of 4). Against τ-bench's own reward agreement is only about 60%, and the reason
+  matters: most runs the reward fails did exactly what the simulated customer asked in the
+  conversation (the simulator strayed from its hidden instructions), so no judge reading the
+  conversation should fail them. Check the judge on your own labels before trusting it
+  (`fiden judge calibrate`). Scripts: `judge_mutants.py`, `judge_eval.py` in the τ-bench harness.
+- **Part of the tamper check.** The judge model, rubric, criteria and prompt are in the fingerprint:
+  a pull request that loosens the judge fails the gate.
 
 ## Checking the judge
 

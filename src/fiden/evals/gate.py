@@ -96,6 +96,9 @@ def fingerprint(cases: list[Case], scorer: Scorer) -> str:
     checks = getattr(scorer, "checks", None)  # deterministic checks are part of the scorer
     if checks is not None:
         h.update(checks.version.encode())
+    version = getattr(scorer, "scorer_version", None)  # what source cannot show: a judge's model, rubric
+    if version is not None:
+        h.update(str(version).encode())
     return h.hexdigest()[:16]
 
 
