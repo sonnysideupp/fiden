@@ -273,8 +273,15 @@ true ones) and, for SQL, the agent's execution-accuracy rule. What the numbers d
   state but were marked as disagreements by a fact-matching bug, now fixed (regenerated from the
   same seeds, they were agreed and audited). τ-bench's own agent (Claude Haiku) passed every agreed
   scenario, against 73% on τ-bench's test tasks; its single failure was a fact phrased too
-  literally to check. The generator writes correct tests; aiming them at what an agent gets wrong
-  (generating from its failure clusters) is the next step.
+  literally to check.
+- **Aiming at failure types found nothing to aim at, because the failures did not repeat.**
+  `generate --aim` clusters failing traces and aims scenarios at each type. On 40 τ-bench train
+  tasks the agent failed 5 (three types); 20 scenarios aimed at those types were all agreed and
+  audited, and the agent passed all 20. Re-running the 5 failed tasks 3 times each explains it:
+  three never failed again, and the two that did both expect an item to be "exchanged" for the
+  identical item, a τ-bench convention (47 of its 500 train tasks) that its simulated customer
+  reads as a request for a different variant. Before aiming at a failure type, re-run its
+  failures: aim only at those that repeat.
 
 ## One system for a team
 
