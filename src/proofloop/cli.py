@@ -1,6 +1,7 @@
 """proofloop command line.
 
   proofloop eval      PROJECT [--config c.json] [--split all|train|val|test] [--traces out.jsonl]
+                             [--repeat-failures K]   (re-run failures: which repeat, which were chance)
   proofloop splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
   proofloop optimize  PROJECT [--rounds N] [--proposers sweep,reflect] [--llm SPEC] [--out DIR]
   proofloop gate      PROJECT --candidate c.json [--out DIR]     (exit 1 when rejected, 2 when inconclusive)
@@ -14,7 +15,7 @@
   proofloop review   [--port P]        (local page: confirm tests, label outputs, dashboard)
   proofloop init                       (write a proofloop.toml)
   proofloop comment  GATE.md           (post / update the gate's pull-request comment in CI)
-  proofloop clusters  TRACES.jsonl [--llm SPEC]
+  proofloop clusters  TRACES.jsonl [--llm SPEC] [--min-fail-rate 0.5]
   proofloop show      TRACES.jsonl [--failed] [--limit N]
   proofloop otlp      TRACES.jsonl OUT.json
 
@@ -96,17 +97,41 @@ def cmd_eval(a) -> int:
     project.space.validate(config, project.base_config)
     opt = Optimizer(project, [], verbose=False, cache=not a.no_cache)
     result = opt.run_suite(project.primary, config, _cases(project, a.split))
+    traces = list(result.traces)
+    rates: dict = {}
+    if a.repeat_failures:
+        import dataclasses
+
+        from proofloop.cluster import failure_rates
+
+        failing = {t.case_id for t in result.traces if t.error or t.passed is False}
+        cases = [c for c in _cases(project, a.split) if c.id in failing]
+        if cases:  # never from the cache: the point is a fresh run
+            suite = dataclasses.replace(project.primary, trials=a.repeat_failures)
+            traces += opt._evaluate(suite, config, cases, "repeat").traces
+            rates = failure_rates(traces)
     if a.traces:
-        TraceStore(a.traces).save_all(result.traces)
+        TraceStore(a.traces).save_all(traces)
     passed, n = sum(bool(t.passed) for t in result.scored), len(result.scored)
     lo, hi = wilson(passed, n)
     print(
         f"{project.name} [{a.split}]: {passed}/{n} passed = {passed / max(n, 1):.1%} (95% CI {lo:.1%}–{hi:.1%})"
         + (f"; {result.unscored} unscored (scorer error)" if result.unscored else "")
     )
-    clusters = cluster_failures(result.traces)
+    clusters = cluster_failures(traces, min_fail_rate=0.5 if rates else None)
+    if rates:
+        repeat = sorted(k for k, (f, r) in rates.items() if f / r >= 0.5)
+        flaky = sorted(k for k, (f, r) in rates.items() if f / r < 0.5)
+        print(f"  re-ran {len(rates)} failing cases {a.repeat_failures}x more: {len(repeat)} fail again "
+              f"(at least half their runs), {len(flaky)} look like chance")  # fmt: skip
+        for k in flaky[:10]:
+            print(f"    chance: {k} failed {rates[k][0]} of {rates[k][1]} runs")
+        print("  failure types that repeat:" if clusters else "  no failure repeats")
     for c in clusters[:10]:
-        print(f"  {c.size:4d}  {c.label}")
+        print(
+            f"  {c.size:4d}  {c.label}"
+            + (f"  (fails {c.fail_rate:.0%} of runs)" if c.fail_rate is not None else "")
+        )
     history.record(
         project.workdir,
         "eval",
@@ -118,6 +143,7 @@ def cmd_eval(a) -> int:
         unscored=result.unscored,
         config=config,
         failure_types=[{"label": c.label, "size": c.size, "cases": c.case_ids[:20]} for c in clusters[:30]],
+        flaky=sorted(k for k, (f, r) in rates.items() if f / r < 0.5),
     )
     return 0
 
@@ -418,10 +444,11 @@ def cmd_tests_generate(a) -> int:
     errors: list[str] = []
     targets = None
     if a.aim:
-        from proofloop.cluster import cluster_failures
+        from proofloop.cluster import cluster_failures, failure_rates
 
         traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
-        clusters = cluster_failures(traces, llm)
+        floor = a.min_fail_rate if a.min_fail_rate is not None else (0.5 if failure_rates(traces) else None)
+        clusters = cluster_failures(traces, llm, min_fail_rate=floor)
         if not clusters:
             raise SystemExit("--aim found no failing traces to aim at")
         targets = targets_from_clusters(clusters, redact_keys=st.redact)
@@ -571,11 +598,17 @@ def cmd_comment(a) -> int:
 
 def cmd_clusters(a) -> int:
     traces = TraceStore(a.traces).load()
-    clusters = cluster_failures(traces, make_llm(a.llm))
+    clusters = cluster_failures(traces, make_llm(a.llm), min_fail_rate=a.min_fail_rate)
     failed = sum(c.size for c in clusters)
-    print(f"{failed} failed of {len(traces)} traces, {len(clusters)} failure types")
+    what = (
+        f"cases failing at least {a.min_fail_rate:.0%} of their runs"
+        if a.min_fail_rate is not None
+        else "failed"
+    )
+    print(f"{failed} {what} of {len(traces)} traces, {len(clusters)} failure types")
     for c in clusters:
-        print(f"\n{c.size:4d}  {c.label}" + (f"\n      {c.description}" if c.description else ""))
+        rate = f"  (fails {c.fail_rate:.0%} of runs)" if c.fail_rate is not None else ""
+        print(f"\n{c.size:4d}  {c.label}{rate}" + (f"\n      {c.description}" if c.description else ""))
         print("      cases: " + ", ".join(c.case_ids[:8]) + (" …" if len(c.case_ids) > 8 else ""))
     return 0
 
@@ -614,6 +647,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--split", choices=["all", "train", "val", "test"], default="all")
     p.add_argument("--traces")
     p.add_argument("--no-cache", action="store_true")
+    p.add_argument("--repeat-failures", type=int, metavar="K", help="re-run each failing case K more times")
     p.set_defaults(fn=cmd_eval)
 
     p = sub.add_parser("optimize", help="search for a better config and gate it on test cases")
@@ -672,7 +706,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--labels")
     p.set_defaults(fn=cmd_judge_calibrate)
 
-    tests = sub.add_parser("tests", help="ground truth: draft expected outcomes from traces, list, stats")
+    tests = sub.add_parser(
+        "tests", help="ground truth: draft from traces or derive from the architecture, review stats"
+    )
     tsub = tests.add_subparsers(dest="tests_cmd", required=True)
     p = tsub.add_parser("draft", help="draft an expected outcome for each new request in the traces")
     p.add_argument("--project", help="a Project whose `groundtruth` dict gives brief / extra_keys / verify")
@@ -695,6 +731,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", type=int, default=10)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--aim", action="store_true", help="aim scenarios at the failure types in the traces")
+    p.add_argument(
+        "--min-fail-rate",
+        type=float,
+        help="aim only at cases failing this share of runs (default 0.5 if re-run)",
+    )
     p.add_argument("--traces")
     p.add_argument("--project")
     p.add_argument("--tests")
@@ -736,6 +777,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("clusters", help="group failed traces into failure types")
     p.add_argument("traces")
     p.add_argument("--llm")
+    p.add_argument("--min-fail-rate", type=float, help="only cases failing at least this share of their runs")
     p.set_defaults(fn=cmd_clusters)
 
     p = sub.add_parser("show", help="print readable trace summaries")

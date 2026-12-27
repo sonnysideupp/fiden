@@ -3,7 +3,11 @@
 Two stages. A deterministic signature groups failures that broke the same way (same component, same
 error class, same scorer verdict) with numbers, quoted literals and ids masked. Optionally an LLM then
 names each group and merges groups that are the same underlying problem, working only from a few
-examples per group (cheap, and bounded no matter how many traces there are)."""
+examples per group (cheap, and bounded no matter how many traces there are).
+
+A single failure may be chance: models sample, simulated users vary. When a traces file holds
+several runs of a case (`proofloop eval --repeat-failures K`), `failure_rates` says how often each
+case failed, and `cluster_failures(min_fail_rate=...)` keeps only the failures that repeat."""
 
 from __future__ import annotations
 
@@ -60,6 +64,7 @@ class Cluster:
     traces: list[Trace] = field(default_factory=list)
     description: str = ""
     keys: list[str] = field(default_factory=list)  # signatures merged into this cluster
+    rates: dict[str, tuple[int, int]] = field(default_factory=dict)  # case -> (failed runs, runs)
 
     @property
     def size(self) -> int:
@@ -77,17 +82,54 @@ class Cluster:
             "size": self.size,
             "cases": self.case_ids,
             "signatures": self.keys or [self.key],
+            **({"fail_rates": {k: list(v) for k, v in sorted(self.rates.items())}} if self.rates else {}),
         }
 
+    @property
+    def fail_rate(self) -> float | None:
+        """Failed runs over all runs of this cluster's cases, when they were run more than once."""
+        runs = sum(n for _, n in self.rates.values())
+        return sum(f for f, _ in self.rates.values()) / runs if runs else None
 
-def cluster_failures(traces: list[Trace], llm: ChatModel | None = None, examples: int = 3) -> list[Cluster]:
-    failed = [t for t in traces if t.error or t.passed is False]
+
+def _failed(t: Trace) -> bool:
+    return bool(t.error) or t.passed is False
+
+
+def failure_rates(traces: list[Trace]) -> dict[str, tuple[int, int]]:
+    """For each case run more than once: (failed runs, scored runs). Unscored runs are left out."""
+    out: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for t in traces:
+        if t.case_id is None or (not t.error and t.passed is None):
+            continue
+        out[t.case_id][1] += 1
+        out[t.case_id][0] += _failed(t)
+    return {k: (f, n) for k, (f, n) in out.items() if n > 1}
+
+
+def cluster_failures(
+    traces: list[Trace], llm: ChatModel | None = None, examples: int = 3, min_fail_rate: float | None = None
+) -> list[Cluster]:
+    """Failure types. With `min_fail_rate`, only cases that failed in at least that share of their
+    runs count, once each (cases run only once are kept: there is no evidence either way)."""
+    failed = [t for t in traces if _failed(t)]
+    rates = failure_rates(traces)
+    if min_fail_rate is not None:
+        last: dict[str, Trace] = {}
+        for t in failed:
+            cid = t.case_id or t.trace_id
+            f, n = rates.get(cid, (1, 1))
+            if f / n >= min_fail_rate:
+                last[cid] = t
+        failed = list(last.values())
     groups: dict[str, list[Trace]] = defaultdict(list)
     for t in failed:
         groups[signature(t)].append(t)
     clusters = [Cluster(k, k, v, keys=[k]) for k, v in groups.items()]
     if llm is not None and clusters:
         clusters = _label(clusters, llm, examples)
+    for c in clusters:
+        c.rates = {cid: rates[cid] for cid in c.case_ids if cid in rates}
     return sorted(clusters, key=lambda c: -c.size)
 
 
