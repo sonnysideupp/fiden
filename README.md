@@ -310,6 +310,20 @@ arch = Architecture(
 groundtruth = GroundTruthSpec(architecture=arch, categories=[...], complications=[...])
 ```
 
+Or build it from the tool definitions you already have: OpenAI function schemas, Anthropic tools,
+MCP tools, LangChain tools or plain Python functions (schema from the signature and docstring):
+
+```python
+arch = Architecture.from_tools(POLICY, [get_order, cancel_order], writes=["cancel_order"])
+```
+
+`writes` names the tools that change state. Without it, MCP's `readOnlyHint`/`destructiveHint`
+decide, then the name (`get_`, `list_`, `search_`... read; anything else is assumed to write).
+Without `new_world`, there is no sandboxed copy of your system, so **write tools are never run**:
+drafting must not issue real refunds. Drafts then name the actions a correct agent takes, two
+solvers must agree on those actions, and no end state is claimed. Give `new_world` and a `call`
+that acts on it to have writes executed and end states checked.
+
 ```bash
 fiden tests spec intents.txt     # expected outcomes for intents you know (one per line)
 fiden tests generate -n 50       # invent scenarios from real data, each solved twice

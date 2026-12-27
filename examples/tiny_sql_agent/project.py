@@ -15,7 +15,7 @@ from agent import DEPTS, TinySQLAgent, make_db  # noqa: E402
 
 import fiden as fd  # noqa: E402
 from fiden.groundtruth import GroundTruthSpec  # noqa: E402
-from fiden.groundtruth.spec import Architecture, ToolSpec  # noqa: E402
+from fiden.groundtruth.spec import Architecture  # noqa: E402
 
 GOLD = {
     "count": "SELECT COUNT(*) FROM employees WHERE dept = '{d}' AND status = 'active'",
@@ -89,9 +89,9 @@ POLICY = """An HR analytics assistant answers questions about the `employees` ta
 - "Most recent" means the latest `hired` date."""
 
 
-def _run_sql(_world, name: str, args: dict):
-    sql = str(args.get("sql", ""))
-    if name != "run_sql" or not sql.lstrip().lower().startswith("select"):
+def run_sql(sql: str):
+    """Run one read-only SQLite SELECT; returns up to 25 rows."""
+    if not sql.lstrip().lower().startswith("select"):
         return "Error: only SELECT queries"
     try:
         with _DB_LOCK:
@@ -114,18 +114,10 @@ def _seed(rng, _world):
 GROUNDTRUTH = GroundTruthSpec(
     brief=POLICY,
     extra_keys={"sql": "the gold SQL query"},
-    architecture=Architecture(
+    architecture=Architecture.from_tools(  # the schema comes from run_sql's signature and docstring
         POLICY,
-        [
-            ToolSpec(
-                "run_sql",
-                "Run one read-only SQLite SELECT; returns up to 25 rows.",
-                {"properties": {"sql": {"type": "string"}}},
-            )
-        ],
-        new_world=lambda: None,
-        call=_run_sql,
-        view=lambda _w: {},
+        [run_sql],
+        writes=[],  # nothing here changes state (unlisted names default to "writes", to be safe)
         seed=_seed,
         extra_keys={"sql": "the gold SQL query (you ran it and checked the result)"},
         name="tiny-sql",

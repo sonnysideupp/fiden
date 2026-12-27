@@ -19,6 +19,7 @@ Both produce `Expectation`s for the same review flow and scorer as trace-drafted
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import random
 import re
@@ -68,6 +69,7 @@ class Architecture:
     seed: Callable[[random.Random, Any], Any] | None = None
     extra_keys: dict[str, str] = field(default_factory=dict)
     name: str = "agent"
+    sandboxed: bool = True  # new_world() is a real copy of the state, so writes run and changes are known
 
     def tool(self, name: str) -> ToolSpec | None:
         return next((t for t in self.tools if t.name == name), None)
@@ -91,6 +93,136 @@ class Architecture:
             steps.append({"call": c, "result": result, "error": err})
         after = _json(self.view(world))
         return Execution(steps, diff(before, after), after)
+
+    @classmethod
+    def from_tools(
+        cls,
+        policy: str,
+        tools: list[Any],
+        call: Callable[[Any, str, dict], Any] | None = None,
+        *,
+        writes: Any = None,
+        new_world: Callable[[], Any] | None = None,
+        view: Callable[[Any], Any] | None = None,
+        seed: Callable[[random.Random, Any], Any] | None = None,
+        extra_keys: dict[str, str] | None = None,
+        name: str = "agent",
+    ) -> Architecture:
+        """An architecture from the tool definitions you already have: OpenAI function schemas,
+        Anthropic tools, MCP tools, LangChain tools, ToolSpecs or plain Python functions (schema from
+        the signature and docstring). With no `call`, functions and LangChain tools are called directly.
+
+        `writes` lists the state-changing tools; by default MCP's readOnlyHint/destructiveHint decide,
+        then the name (get_/list_/search_/... read; anything else is assumed to write).
+
+        Without `new_world` there is no sandboxed copy of the state, so write tools are never run:
+        drafting must not issue real refunds. A drafter then proposes write calls without executing
+        them, and the replay verifier has no state to check. Give `new_world` (and a `call` that acts
+        on it) to have writes executed against a copy."""
+        specs = tool_specs(tools, writes)
+        if call is None:
+            fns = {spec.name: _callable(t) for spec, t in zip(specs, tools, strict=True)}
+            missing = [n for n, f in fns.items() if f is None]
+            if missing:
+                raise ValueError(f"no `call` given and these tools are schemas, not functions: {missing}")
+
+            def call(_world, tool_name, args):
+                return fns[tool_name](**args)
+
+        if new_world is None:
+            inner, by_name = call, {t.name: t for t in specs}
+
+            def call(world, tool_name, args):
+                if by_name[tool_name].writes:
+                    return {"not_run": f"{tool_name} changes state; it is not run without a sandboxed world"}
+                return inner(world, tool_name, args)
+
+        return cls(
+            policy,
+            specs,
+            new_world or (lambda: None),
+            call,
+            view or (lambda w: w if new_world is not None else {}),
+            seed=seed,
+            extra_keys=extra_keys or {},
+            name=name,
+            sandboxed=new_world is not None,
+        )
+
+
+_READ_WORDS = {
+    "get", "list", "find", "search", "read", "lookup", "look", "fetch", "query", "show", "describe",
+    "check", "count", "calculate", "compute", "view", "retrieve", "browse", "inspect", "is", "has", "think",
+}  # fmt: skip
+_JSON_TYPES = {int: "integer", float: "number", str: "string", bool: "boolean", list: "array", dict: "object"}
+
+
+def _first_word(name: str) -> str:
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", name.replace("-", "_"))
+    return words[0].lower() if words else name.lower()
+
+
+def _callable(tool: Any) -> Callable[..., Any] | None:
+    if hasattr(tool, "invoke") and hasattr(tool, "name") and not isinstance(tool, dict):  # LangChain tool
+        return lambda **kw: tool.invoke(kw)
+    if callable(tool) and not isinstance(tool, (dict, ToolSpec)):
+        return tool
+    return None
+
+
+def callable_schema(fn: Callable[..., Any]) -> dict:
+    """A JSON Schema for a function's keyword arguments, from its annotations and defaults."""
+    import inspect
+    import typing
+
+    try:
+        hints = typing.get_type_hints(fn)
+    except Exception:  # noqa: BLE001 - unresolvable annotations: fall back to untyped
+        hints = {}
+    props, required = {}, []
+    for pname, p in inspect.signature(fn).parameters.items():
+        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD) or pname in ("self", "world"):
+            continue
+        hint = typing.get_origin(hints.get(pname)) or hints.get(pname)
+        props[pname] = {"type": _JSON_TYPES[hint]} if hint in _JSON_TYPES else {}
+        if p.default is p.empty:
+            required.append(pname)
+    return {"type": "object", "properties": props, **({"required": required} if required else {})}
+
+
+def tool_specs(tools: list[Any], writes: Any = None) -> list[ToolSpec]:
+    """ToolSpecs from OpenAI, Anthropic, MCP or LangChain tool definitions, or Python functions."""
+    out = []
+    for t in tools:
+        hints: dict = {}
+        if isinstance(t, ToolSpec):
+            spec = t
+        elif isinstance(t, dict):
+            f = t.get("function") if t.get("type") == "function" and "function" in t else t  # OpenAI
+            params = f.get("parameters") or f.get("input_schema") or f.get("inputSchema") or {}
+            spec = ToolSpec(str(f["name"]), str(f.get("description") or ""), params)
+            hints = t.get("annotations") or {}  # MCP
+        elif hasattr(t, "name") and hasattr(t, "invoke"):  # LangChain BaseTool
+            schema = getattr(t, "tool_call_schema", None) or getattr(t, "args_schema", None)
+            params = schema.model_json_schema() if hasattr(schema, "model_json_schema") else (schema or {})
+            spec = ToolSpec(str(t.name), str(getattr(t, "description", "") or ""), params)
+        elif callable(t):
+            doc = (getattr(t, "__doc__", "") or "").strip()
+            spec = ToolSpec(t.__name__, doc, callable_schema(t))
+        else:
+            raise TypeError(f"not a tool definition: {t!r}")
+        if isinstance(t, ToolSpec) and writes is None:
+            pass  # a ToolSpec says for itself
+        elif writes is not None:
+            spec = dataclasses.replace(spec, writes=spec.name in set(writes))
+        elif hints.get("readOnlyHint") is True:
+            spec = dataclasses.replace(spec, writes=False)
+        elif hints.get("readOnlyHint") is False or hints.get("destructiveHint") is True:
+            spec = dataclasses.replace(spec, writes=True)
+        else:
+            spec = dataclasses.replace(spec, writes=_first_word(spec.name) not in _READ_WORDS)
+        out.append(spec)
+    return out
 
 
 def _json(value: Any) -> Any:
@@ -417,10 +549,10 @@ class SpecDrafter:
         forbidden = [str(t) for t in final.get("forbidden_tools") or [] if self.arch.tool(str(t))]
         if forbidden:
             expected["forbidden_tools"] = forbidden
-        state = state_expectation(ex) if ex.ok else None
+        state = state_expectation(ex) if ex.ok and self.arch.sandboxed else None
         if state:
             expected["state"] = state
-        elif not calls and not facts and any(t.writes for t in self.arch.tools):
+        elif not calls and not facts and self.arch.sandboxed and any(t.writes for t in self.arch.tools):
             expected["state"] = {"changes": [], "exact": True}  # the correct outcome is no change at all
         for k in self.arch.extra_keys:
             if k in final:
@@ -590,7 +722,12 @@ class ScenarioGenerator:
             )
         other = self.solver.solve(intent, tags=["scenario"])
         theirs = other.execution
-        same_state = theirs.ok and mine.signature() == theirs.signature()
+        if self.arch.sandboxed:
+            same_state = theirs.ok and mine.signature() == theirs.signature()
+        else:  # nothing ran, so the end states are both empty: compare the actions proposed instead
+            same_state = theirs.ok and _write_calls(self.arch, final.get("tool_calls")) == _write_calls(
+                self.arch, other.expectation.expected.get("tool_calls")
+            )
         # facts are phrased freely ("$1,234.50 total" vs "1234.5"): compare the numbers they state
         mine_nums = _numbers(final.get("facts") or [])
         missing = sorted(mine_nums - _numbers(other.expectation.expected.get("facts", [])))
@@ -604,25 +741,38 @@ class ScenarioGenerator:
         forbidden = [str(t) for t in final.get("forbidden_tools") or [] if self.arch.tool(str(t))]
         if forbidden:
             expected["forbidden_tools"] = forbidden
-        state = state_expectation(mine)
+        state = state_expectation(mine) if self.arch.sandboxed else None
         if state:
             expected["state"] = state
-        elif not expected:
+        elif not expected and self.arch.sandboxed:
             expected["state"] = {"changes": [], "exact": True}
+        elif not expected:
+            return Scenario(
+                None,
+                False,
+                category,
+                "nothing to check: no calls, facts or state",
+                loop.calls,
+                target and target.label,
+            )
         expected = validate_expected(expected, self.arch.extra_keys)
+        same = "reached the same end state" if self.arch.sandboxed else "proposed the same actions"
         if agreed:
-            detail = f"an independent solver reached the same end state ({len(mine.changes)} changes)"
+            detail = f"an independent solver {same}" + (
+                f" ({len(mine.changes)} changes)" if self.arch.sandboxed else ""
+            )
         else:
             theirs_calls = other.expectation.expected.get("tool_calls", [])
             if not theirs.ok:
                 detail = "an independent solver's calls failed: " + "; ".join(theirs.errors)
             elif not same_state:
-                detail = "an independent solver reached a different end state: it would call " + (
-                    json.dumps(theirs_calls, default=str)[:1500] if theirs_calls else "nothing"
+                detail = (
+                    f"an independent solver {'reached a different end state' if self.arch.sandboxed else 'proposed different actions'}: it would call "
+                    + (json.dumps(theirs_calls, default=str)[:1500] if theirs_calls else "nothing")
                 )
             else:
                 detail = (
-                    "an independent solver reached the same end state but does not state "
+                    f"an independent solver {same} but does not state "
                     + ", ".join(f"{x:g}" for x in missing)
                     + "; its facts: "
                     + json.dumps(other.expectation.expected.get("facts", []))[:500]
@@ -640,6 +790,16 @@ class ScenarioGenerator:
             group=f"scenario-seed-{seed}",
         )
         return Scenario(e, agreed, category, detail, loop.calls + other.model_calls, target and target.label)
+
+
+def _write_calls(arch: Architecture, calls: Any) -> str:
+    """The state-changing calls, canonical: what two solutions must agree on without a sandbox."""
+    rows = [
+        (c["name"], c.get("args") or {}) for c in _calls(calls) if (t := arch.tool(c["name"])) and t.writes
+    ]
+    return json.dumps(
+        sorted(rows, key=lambda r: json.dumps(r, sort_keys=True, default=str)), sort_keys=True, default=str
+    )
 
 
 def _numbers(facts: list) -> set[float]:
