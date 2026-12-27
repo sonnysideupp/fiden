@@ -31,6 +31,7 @@ def test_built_in_providers(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-not-a-key")
     assert make_llm(None) is None and make_llm("") is None
     assert isinstance(make_llm("anthropic:claude-x"), AnthropicChat)
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")  # CI has no Claude Code
     assert isinstance(make_llm("claude-code:haiku"), ClaudeCodeChat)
     o = make_llm("openai:qwen@http://localhost:8000/v1")
     assert isinstance(o, OpenAICompatChat) and o.model == "qwen" and "localhost:8000" in o.base_url

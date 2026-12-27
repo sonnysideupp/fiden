@@ -269,7 +269,7 @@ settings when two did the work ships as a two-setting change. Pass `simplify=Fal
 - `run.json`: everything, machine-readable.
 
 `fiden.ship.commit_branch` commits the config on a new **local** branch. Pushing is left to you.
-`.github/workflows/fiden-gate.yml` is a CI template that runs the gate on pull requests.
+`templates/github/fiden-gate.yml` is a CI template (copy it into your agent repo's `.github/workflows/`) that runs the gate on pull requests.
 
 ## 4. Ground truth from traces
 
@@ -504,7 +504,7 @@ and those belong in a free check that runs on every pull request.
 - **A ratchet in CI.** `fiden checks ci` runs the agent and applies only the checks. Each check
   lists its known failures; only new ones fail the build, and only if they reproduce on re-runs.
   `--update` drops known failures that now pass, so the baseline only tightens. See
-  `.github/workflows/fiden-checks.yml`.
+  `templates/github/fiden-checks.yml`.
 
 
 ## Checking the judge
