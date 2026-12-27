@@ -5,12 +5,31 @@ description = "Improve production AI agents with fixes that are proven on replay
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Sonny Huang" }]
+keywords = ["llm", "agents", "evaluation", "evals", "prompt-optimization", "opentelemetry", "testing"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+]
 dependencies = []  # the core is stdlib-only, so it installs into any agent project without conflicts
 
 [project.optional-dependencies]
 yaml = ["pyyaml>=6"]
 langchain = ["langchain-core>=0.3"]
 otlp = ["opentelemetry-proto>=1.20"]  # `fiden collect` with OTLP/protobuf exporters (JSON needs nothing)
+
+[project.urls]
+Homepage = "https://fiden.ai"
+Repository = "https://github.com/sonnysideupp/fiden"
+Issues = "https://github.com/sonnysideupp/fiden/issues"
 
 [project.scripts]
 fiden = "fiden.cli:main"
