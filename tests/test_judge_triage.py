@@ -75,7 +75,7 @@ def test_review_serves_the_plan_and_tags_labels_with_their_stratum(tmp_path):
         tmp_path / "wd" / "label_plan.json"
     )
     r = App(s)
-    assert [x["trace_id"] for x in r.label_queue()] == ["t3"]
+    assert [x["trace_id"] for x in r.label_queue(n=0)] == ["t3"]  # the plan is served whole, whatever n
     r.add_label({"trace_id": "t3", "passed": False})
     assert next(iter(LabelStore(tmp_path / "labels.jsonl").load().values())).sampled == "triage:disputed"
     assert r.label_queue() == []

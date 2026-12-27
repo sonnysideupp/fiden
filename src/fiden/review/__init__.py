@@ -387,7 +387,9 @@ class App:
     def label_queue(self, n: int = 20, seed: int = 0) -> list[dict]:
         plan, done = self._plan(), self.labels.load()
         if plan is not None:  # a triaged plan (fiden judge plan): its unlabeled items, in its order
-            todo = [t for i in plan.items if i.key not in done and (t := self.traces.get(i.trace_id))][:n]
+            todo = [
+                t for i in plan.items if i.key not in done and (t := self.traces.get(i.trace_id))
+            ]  # all of it: the plan sized itself
         else:
             todo = sample_for_labeling(self.traces.all(), n, seed, done)
         # never the judge's verdict or reasoning: labels must be blind to it
