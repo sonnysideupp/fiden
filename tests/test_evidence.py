@@ -384,7 +384,7 @@ def test_cli_plan_generate_and_continue(tmp_path, monkeypatch, capsys):
     assert cli.main(["power", "ev_proj.py:project", "--plan", "--gate", "g"]) == 0
     printed = capsys.readouterr().out
     assert "minimum detectable effect" in printed and "cheapest: add" in printed
-    monkeypatch.setattr(cli, "make_llm", lambda spec: scripted_writer())
+    monkeypatch.setattr(cli.tests, "make_llm", lambda spec: scripted_writer())
     assert cli.main(["tests", "generate", "--to-power", "--gate", "g", "--project", "ev_proj.py:project",
                      "--llm", "scripted"]) == 0  # fmt: skip
     printed = capsys.readouterr().out

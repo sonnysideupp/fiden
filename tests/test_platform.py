@@ -107,7 +107,7 @@ def test_tests_draft_uses_the_projects_spec(repo, monkeypatch, capsys):
     _trace_file(repo / "traces.jsonl")
     reply = json.dumps({"expected": {"facts": ["answer"], "sql": "SELECT 1"}, "confidence": 0.6})
     chat = ScriptedChat(lambda prompt: reply)
-    monkeypatch.setattr(cli, "make_llm", lambda spec: chat)
+    monkeypatch.setattr(cli.tests, "make_llm", lambda spec: chat)
     assert cli.main(["tests", "draft", "-n", "2"]) == 0
     assert "Shouts back." in chat.calls[0][0]["content"] and '"sql": gold' in chat.calls[0][0]["content"]
     assert "2 low-confidence" in capsys.readouterr().out
@@ -428,7 +428,7 @@ def test_pii_never_reaches_the_drafting_model_unless_turned_off(repo, monkeypatc
     TraceStore(repo / "traces.jsonl").save(t)
     reply = json.dumps({"expected": {"facts": ["refund sent to <email_1>"]}, "confidence": 0.9})
     chat = ScriptedChat(lambda prompt: reply)
-    monkeypatch.setattr(cli, "make_llm", lambda spec: chat)
+    monkeypatch.setattr(cli.tests, "make_llm", lambda spec: chat)
     assert cli.main(["tests", "draft", "-n", "1"]) == 0
     sent = chat.calls[0][0]["content"]
     assert "ava@example.com" not in sent and "4111" not in sent and "<email_1>" in sent
@@ -453,7 +453,7 @@ def test_drafting_stops_at_the_budget_and_resumes(repo, monkeypatch, capsys):
     _trace_file(repo / "traces.jsonl", n=4)
     (repo / "fiden.toml").write_text((repo / "fiden.toml").read_text() + "[budget]\nllm_calls = 1\n")
     reply = json.dumps({"expected": {"facts": ["answer"]}, "confidence": 0.9})
-    monkeypatch.setattr(cli, "make_llm", lambda spec: ScriptedChat(lambda prompt: reply))
+    monkeypatch.setattr(cli.tests, "make_llm", lambda spec: ScriptedChat(lambda prompt: reply))
     assert cli.main(["tests", "draft", "--workers", "1"]) == 0
     cap = capsys.readouterr()
     assert "drafted 1 expected" in cap.out

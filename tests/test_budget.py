@@ -79,7 +79,7 @@ def test_cli_estimate_and_budget_settings(tmp_path, monkeypatch, capsys):
     (tmp_path / "fiden.toml").write_text("[budget]\nllm_calls = 5\nprice = { input = 3, output = 15 }\n")
     s = settings.load()
     assert s.budget_llm_calls == 5 and s.budget_price == {"input": 3.0, "output": 15.0}
-    monkeypatch.setattr(cli, "_project", lambda a: _project())
+    monkeypatch.setattr(cli.optimize, "_project", lambda a: _project())
     assert cli.main(["optimize", "--estimate"]) == 0
     out = capsys.readouterr().out
     assert "at most" in out and "gate (test+guards)" in out

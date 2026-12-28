@@ -609,7 +609,7 @@ def test_labels_on_a_queue_that_was_rebuilt_meanwhile_are_kept(tmp_path):
 
 def test_judge_label_queue_labels_in_queue_order_blind(tmp_path, monkeypatch, capsys):
     st, _ = _queued(tmp_path)
-    monkeypatch.setattr(cli, "_settings", lambda a: st)
+    monkeypatch.setattr(cli.judge, "_settings", lambda a: st)
     answers = iter(["p", "f", "q"])
     a = SimpleNamespace(labels=None, traces=None, queue=True, n=0, seed=0, by="me", component=None, call=0)
     assert cli.cmd_judge_label(a, ask=lambda _: next(answers)) == 0
@@ -625,7 +625,7 @@ def test_judge_queue_builds_from_the_monitor_store_and_respects_a_triage_plan(tm
     from fiden.judge.triage import PlanItem
 
     st, _ = _queued(tmp_path)
-    monkeypatch.setattr(cli, "_settings", lambda a: st)
+    monkeypatch.setattr(cli.judge, "_settings", lambda a: st)
     path = tmp_path / ".fiden" / "label_plan.json"
     Plan([PlanItem("a1", "k", "disputed", 1.0)], {"disputed": 1}).save(path)
     a = SimpleNamespace(labels=None, traces=None, n=10, seed=0, random_share=0.2, show=False, force=False)
@@ -724,7 +724,7 @@ def test_fiden_monitor_from_the_command_line_with_a_monitoring_only_judge(tmp_pa
                                          'judge = "scripted"\nrubric = "Answer the question."\nmin_samples = 20\n')  # fmt: skip
     chat = ScriptedChat(lambda p: json.dumps({"reasoning": "r", "verdict": "pass" if "fine" in p else "fail",
                                               "problem": "" if "fine" in p else "wrong", "confidence": 0.9}))  # fmt: skip
-    monkeypatch.setattr(cli, "make_llm", lambda spec: chat if spec == "scripted" else None)
+    monkeypatch.setattr(cli.monitor, "make_llm", lambda spec: chat if spec == "scripted" else None)
     st = settings.load(tmp_path)
     add(st, 40, 1_700_000_000.0, lambda i: i % 4 != 0, "a")
     assert cli.main(["monitor", "--once"]) == 0

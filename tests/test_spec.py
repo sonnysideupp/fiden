@@ -202,7 +202,7 @@ def test_cli_spec_and_generate_use_the_projects_architecture(tmp_path, monkeypat
     seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
     gt = GroundTruthSpec(architecture=arch(seed), categories=["cancel"])
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "_project", lambda a: SimpleNamespace(groundtruth=gt))
+    monkeypatch.setattr(cli.tests, "_project", lambda a: SimpleNamespace(groundtruth=gt))
     gen_final = json.dumps(
         {
             "intent": "Ava wants o1 cancelled.",
@@ -212,7 +212,7 @@ def test_cli_spec_and_generate_use_the_projects_architecture(tmp_path, monkeypat
     )
     replies = {"gen": f"<final>{gen_final}</final>"}
     monkeypatch.setattr(
-        cli,
+        cli.tests,
         "make_llm",
         lambda spec: ScriptedChat(lambda prompt: replies["gen"] if "Kind of request" in prompt else FINAL),
     )
@@ -336,7 +336,7 @@ def test_cli_generate_aim_clusters_the_failing_traces(tmp_path, monkeypatch, cap
     seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
-        cli, "_project", lambda a: SimpleNamespace(groundtruth=GroundTruthSpec(architecture=arch(seed)))
+        cli.tests, "_project", lambda a: SimpleNamespace(groundtruth=GroundTruthSpec(architecture=arch(seed)))
     )
     store = TraceStore(tmp_path / "traces.jsonl")
     store.save(
@@ -361,7 +361,7 @@ def test_cli_generate_aim_clusters_the_failing_traces(tmp_path, monkeypatch, cap
             else FINAL
         )
     )
-    monkeypatch.setattr(cli, "make_llm", lambda spec: chat)
+    monkeypatch.setattr(cli.tests, "make_llm", lambda spec: chat)
     args = [
         "tests",
         "generate",
@@ -413,10 +413,10 @@ def test_cli_generate_counts_only_written_scenarios(tmp_path, monkeypatch, capsy
     seed = lambda rng, world: {"orders": world["orders"]}  # noqa: E731
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
-        cli, "_project", lambda a: SimpleNamespace(groundtruth=GroundTruthSpec(architecture=arch(seed)))
+        cli.tests, "_project", lambda a: SimpleNamespace(groundtruth=GroundTruthSpec(architecture=arch(seed)))
     )
     monkeypatch.setattr(
-        cli, "make_llm", lambda spec: ScriptedChat(lambda p: '<final>{"category": "x"}</final>')
+        cli.tests, "make_llm", lambda spec: ScriptedChat(lambda p: '<final>{"category": "x"}</final>')
     )
     code = cli.main(["tests", "generate", "-n", "2", "--project", "x", "--tests", "t.jsonl", "--llm", "x"])
     out = capsys.readouterr().out

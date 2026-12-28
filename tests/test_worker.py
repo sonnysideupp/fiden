@@ -213,7 +213,7 @@ def test_a_jobs_limits_only_tighten_the_workers_own(tmp_path, monkeypatch):
                                          "[loop]\nrounds = 2\nmin_confirmed = 8\n")  # fmt: skip
     monkeypatch.chdir(tmp_path)
     got = {}
-    monkeypatch.setattr(cli, "cmd_worker", lambda a: got.setdefault("a", a) and 0)
+    monkeypatch.setattr(cli.worker, "cmd_worker", lambda a: got.setdefault("a", a) and 0)
     cli.main(["worker", "--server", "http://127.0.0.1:1"])
     a = got["a"]
     lp = cli._loop(a, {"max_llm_calls": 3, "max_runs": 100, "min_cases": 2})
@@ -494,7 +494,7 @@ def test_a_monitor_or_improve_jobs_settings_only_tighten_the_workers_own(tmp_pat
                                          "[monitor]\nsample_rate = 0.2\nmin_samples = 80\n")  # fmt: skip
     monkeypatch.chdir(tmp_path)
     got = {}
-    monkeypatch.setattr(cli, "cmd_worker", lambda a: got.setdefault("a", a) and 0)
+    monkeypatch.setattr(cli.worker, "cmd_worker", lambda a: got.setdefault("a", a) and 0)
     cli.main(["worker", "--server", "http://127.0.0.1:1"])
     st = cli._settings(got["a"])
     p = cli._monitor_policy(st.monitor, {"sample_rate": 0.9, "min_samples": 10, "daily_budget": 50,
