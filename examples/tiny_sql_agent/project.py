@@ -125,6 +125,16 @@ GROUNDTRUTH = GroundTruthSpec(
     categories=["a headcount", "an average salary", "the most recent hire", "the top earner"],
 )
 
+# A quarter of the groups in test: with the default (0.6, 0.2, 0.2) the test split has 7 groups, and
+# the gate needs 5 to improve with none worse (exact sign test), more than the base config fails there.
 project = fd.Project(
-    "tiny-sql", build, BASE, cases(), score, SPACE, code_version="example", groundtruth=GROUNDTRUTH
+    "tiny-sql",
+    build,
+    BASE,
+    cases(),
+    score,
+    SPACE,
+    code_version="example",
+    groundtruth=GROUNDTRUTH,
+    fractions=(0.5, 0.25, 0.25),
 )

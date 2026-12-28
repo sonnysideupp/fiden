@@ -12,6 +12,10 @@ know") groups the failures it precedes, however their scorer details differ. Eac
 that evidence ("in 13/18 failing runs, 2/102 passing"), and near-identical labels and details
 ("Includes internal QA notes" / "Reply includes internal QA notes") are merged without a model.
 
+With a blame result (`fiden blame`, counterfactual swaps), each group also says which component
+caused it: the share of its failures that swapping that component for a known-good one fixed
+("caused by qa (82%, 9 of 11)").
+
 A single failure may be chance: models sample, simulated users vary. When a traces file holds
 several runs of a case (`fiden eval --repeat-failures K`), `failure_rates` says how often each
 case failed, and `cluster_failures(min_fail_rate=...)` keeps only the failures that repeat."""
@@ -262,6 +266,9 @@ class Cluster:
     keys: list[str] = field(default_factory=list)  # signatures merged into this cluster
     rates: dict[str, tuple[int, int]] = field(default_factory=dict)  # case -> (failed runs, runs)
     evidence: list[str] = field(default_factory=list)  # span patterns these failures share, vs passing runs
+    blame: dict[str, tuple[float, int]] = field(
+        default_factory=dict
+    )  # component -> (fixed by its swap, swaps scored)
 
     @property
     def size(self) -> int:
@@ -282,7 +289,27 @@ class Cluster:
             "example": self.example,
             **({"evidence": self.evidence} if self.evidence else {}),
             **({"fail_rates": {k: list(v) for k, v in sorted(self.rates.items())}} if self.rates else {}),
+            **(
+                {"blame": {k: list(v) for k, v in self.blame.items()}, "cause": self.cause}
+                if self.blame
+                else {}
+            ),
         }
+
+    @property
+    def cause(self) -> str:
+        """ "caused by qa (82%, 9 of 11)": the component whose swap fixed most of these failures, when
+        it fixed at least half of those it was tried on; else what the swaps showed."""
+        if not self.blame:
+            return ""
+        comp, (fixed, n) = max(
+            self.blame.items(), key=lambda kv: (kv[1][0] / kv[1][1] if kv[1][1] else 0, kv[1][1])
+        )
+        if not n:
+            return ""
+        if fixed / n >= 0.5:
+            return f"caused by {comp} ({fixed / n:.0%}, {fixed:g} of {n})"
+        return f"no single component: the best swap ({comp}) fixed {fixed:g} of {n}"
 
     @property
     def example(self) -> str:
@@ -318,9 +345,11 @@ def cluster_failures(
     examples: int = 3,
     min_fail_rate: float | None = None,
     behavior: str | None = None,
+    blame=None,
 ) -> list[Cluster]:
     """Failure types. With `min_fail_rate`, only cases that failed in at least that share of their
-    runs count, once each (cases run only once are kept: there is no evidence either way)."""
+    runs count, once each (cases run only once are kept: there is no evidence either way). With
+    `blame` (a `fiden.blame.Blame`), each type says which component its failures were fixed by."""
     failed = [t for t in traces if _failed(t)]
     rates = failure_rates(traces)
     if min_fail_rate is not None:
@@ -340,10 +369,16 @@ def cluster_failures(
         c.evidence = contrasts.evidence(c.traces)
     if llm is not None and clusters:
         clusters = _label(clusters, llm, examples, contrasts, behavior)
+    swaps = blame.by_trace() if blame is not None else {}
     for c in clusters:
         c.rates = {cid: rates[cid] for cid in c.case_ids if cid in rates}
         if not c.evidence:
             c.evidence = contrasts.evidence(c.traces)
+        for t in c.traces:
+            for comp, fixed in swaps.get(t.trace_id, {}).items():
+                if fixed is not None:
+                    f, n = c.blame.get(comp, (0.0, 0))
+                    c.blame[comp] = (f + fixed, n + 1)
     return sorted(clusters, key=lambda c: -c.size)
 
 

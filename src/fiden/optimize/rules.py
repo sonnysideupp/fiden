@@ -7,6 +7,8 @@ Used by `ReflectiveProposer(rules=True)` and `GEPAProposer(rules=True)`."""
 
 from __future__ import annotations
 
+import re
+
 from fiden.behavior import section
 from fiden.cluster import Cluster
 from fiden.llm import ChatModel, extract_json
@@ -36,8 +38,21 @@ entity or expected answer.
 Reply with JSON only: {{"rules": ["<rule>", ...], "rationale": "<which failures they address>"}}"""
 
 
+# A list mark a model put before a rule: "1.", "2)", "(3)", "Rule 4:", "-", "*", "•". A number that is
+# the rule's own text ("2024 rules apply", "3.5 is the cap") has no space after its dot and stays.
+_MARK = re.compile(r"^\s*(?:(?:rule\s*)?\(?\d+[.):]\s+|rule\s+\d+\s*[-:.]\s*|[-*•]\s+)", re.I)
+
+
+def clean_rule(rule: str) -> str:
+    """A rule without the list marks a model numbered it with (fiden numbers rules itself)."""
+    text = str(rule).strip()
+    while (m := _MARK.match(text)) and m.end() < len(text):
+        text = text[m.end() :].strip()
+    return text
+
+
 def render_rules(rules: list[str]) -> str:
-    return "Rules:\n" + "\n".join(f"{i}. {r.strip()}" for i, r in enumerate(rules, 1))
+    return "Rules:\n" + "\n".join(f"{i}. {clean_rule(r)}" for i, r in enumerate(rules, 1))
 
 
 def induce_rules(
@@ -76,7 +91,7 @@ def induce_rules(
     except (ValueError, RuntimeError):
         return None
     rules = spec.get("rules") if isinstance(spec, dict) else spec if isinstance(spec, list) else None
-    rules = [str(r).strip() for r in rules or [] if str(r).strip()][:n]
+    rules = [r for r in (clean_rule(r) for r in rules or []) if r][:n]
     if not rules:
         return None
     rationale = str(spec.get("rationale", "")) if isinstance(spec, dict) else ""

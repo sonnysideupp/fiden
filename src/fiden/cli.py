@@ -21,7 +21,11 @@
   fiden import    EXPORT.json [--feedback NAME]   (OTLP/JSON, LangSmith runs, Langfuse traces)
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
   fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
-  fiden clusters  TRACES.jsonl [--llm SPEC] [--min-fail-rate 0.5]
+  fiden clusters  TRACES.jsonl [--llm SPEC] [--min-fail-rate 0.5] [--blame BLAME.json]
+  fiden blame     PROJECT --traces T.jsonl [--component NAME ...] [--stronger-config NAME:KEY=VALUE]
+                             [--max-runs N]  (which component caused each failure: counterfactual swaps)
+  fiden optimize  PROJECT --component NAME --component-traces T.jsonl ...  (optimize one component:
+                             its own cases with the upstream replayed, gated with the end-to-end guard)
   fiden rescore   [PROJECT] TRACES.jsonl [--out F | --in-place]   (current scorer, recorded outputs)
   fiden show      TRACES.jsonl [--failed] [--limit N]
   fiden otlp      TRACES.jsonl OUT.json
@@ -279,8 +283,58 @@ def make_proposers(names: str, llm, rules: bool = False, seed: int = 0) -> list:
     return out
 
 
+def _component_project(a, project):
+    """With --component NAME: the project narrowed to that component (`fiden.components`), from the
+    base config's recorded runs in --component-traces, graded by a component judge. Returns
+    (project, the recorded runs), or (project, None) without --component."""
+    name = getattr(a, "component", None)
+    if not name:
+        return project, None
+    from fiden.components import base_runs, component_judge, component_project, load_rubric, rubric_file
+
+    if not a.component_traces:
+        raise SystemExit("fiden: --component needs --component-traces: recorded runs of the base config "
+                         "on every split (e.g. from fiden eval --traces)")  # fmt: skip
+    traces, other = base_runs(project, TraceStore(a.component_traces).load())
+    if other:
+        print(f"[fiden] {other} runs in {a.component_traces} used another config than the base: left out")
+    judge = _private(make_llm(a.judge or a.llm), a)
+    path = Path(a.rubric) if a.rubric else rubric_file(project, name)
+    try:
+        criteria, drafted = load_rubric(path, judge, project, name)
+        scorer = component_judge(judge, name, criteria, policy=project.behavior)
+        narrowed = component_project(project, name, traces, scorer, calls=a.calls)
+    except ValueError as exc:
+        raise SystemExit(f"fiden: {exc}") from None
+    if drafted:
+        print(f"[fiden] drafted the {name} judge's rubric in {path}; review it (it is fixed from now on):")
+        for line in criteria:
+            print(f"[fiden]   - {line}")
+    n = {s: len(narrowed.splits()[s]) for s in ("train", "val", "test")}
+    print(f"[fiden] component {name}: {n['train']} train / {n['val']} val / {n['test']} test calls from "
+          f"{len(traces)} recorded runs; only {', '.join(narrowed.space.names)} may change; "
+          f"guard: the {len(narrowed.guards[0].cases)} end-to-end test cases")  # fmt: skip
+    return narrowed, traces
+
+
+def _component_flags(p, optimize: bool = True) -> None:
+    p.add_argument("--component", metavar="NAME",
+                   help="optimize/gate one component: its own calls, upstream replayed, end-to-end test set as a guard")  # fmt: skip
+    p.add_argument("--component-traces", metavar="FILE",
+                   help="recorded runs of the base config on every split: the component's cases come from them")  # fmt: skip
+    p.add_argument("--judge", metavar="SPEC", help="the component judge's model (default: --llm)")
+    p.add_argument("--rubric", metavar="FILE",
+                   help="the component judge's criteria, one per '- ' line (default: drafted into "
+                        ".fiden/components/NAME/rubric.md)")  # fmt: skip
+    p.add_argument("--calls", choices=["each", "first"], default="each",
+                   help="a case per call to the component, or per run's first call")  # fmt: skip
+    if optimize:
+        p.add_argument("--rerun-base", action="store_true",
+                       help="run the base config on the component's cases instead of reusing the recorded runs")  # fmt: skip
+
+
 def cmd_optimize(a) -> int:
-    project = _project(a)
+    project, recorded = _component_project(a, _project(a))
     llm = _private(make_llm(a.llm), a)
     proposers = make_proposers(a.proposers, llm, rules=a.rules, seed=a.seed)
     opt = Optimizer(
@@ -307,6 +361,19 @@ def cmd_optimize(a) -> int:
             )
         print("cached results, racing and settled cases usually cut this a lot; cap it with --max-runs")
         return 0
+    from fiden.optimize.engine import BudgetTooSmall
+
+    try:
+        opt.check_budget()  # before seeding: scoring the recorded runs is not free
+    except BudgetTooSmall as exc:
+        raise SystemExit(f"fiden: {exc}") from None
+    if recorded is not None and not a.rerun_base:
+        from fiden.components import seed_base
+
+        seeded = seed_base(opt, project, recorded)
+        if seeded:
+            print(f"[fiden] the base config's runs on the {a.component} cases are the {seeded} recorded runs "
+                  "(scored by the component judge; no agent run)")  # fmt: skip
     report = opt.run()
     from fiden.ship import write_outputs
 
@@ -389,7 +456,7 @@ def cmd_gate(a) -> int:
     from fiden.evals.gate import GatePolicy
     from fiden.evals.power import best_case
 
-    project = _project(a)
+    project, _ = _component_project(a, _project(a))
     if a.trials:
         project.trials = a.trials
     # a candidate file may hold only the changes: the rest is the base config
@@ -441,7 +508,9 @@ def cmd_gate(a) -> int:
         g.name: (opt.run_suite(g, project.base_config), opt.run_suite(g, candidate), g.cases)
         for g in project.guards
     }
-    uses = GateLedger(project.workdir).record(actual, candidate)
+    from fiden.optimize.engine import record_uses
+
+    uses = record_uses(GateLedger(project.workdir), actual, candidate, project.guards)
     result = gate(
         base_run,
         cand_run,
@@ -467,7 +536,7 @@ def cmd_gate(a) -> int:
         print(f"CASE  ... {len(moved) - 10} more changed cases in gate.json")
     for w in _sanity(base_run.traces + cand_run.traces):
         print(f"WARN  {w}")
-    print(result.verdict)
+    print(f"{result.verdict}: {result.reason}" if result.reason else result.verdict)
     history.record(
         project.workdir,
         "gate",
@@ -582,15 +651,24 @@ def cmd_checks_ci(a) -> int:
     return 0 if result.passed else 1
 
 
+def _judge_traces(a, st) -> list:
+    """The traces to label or grade; with --component NAME, each seen as that component's call
+    (`fiden.components.component_view`): its input and output, so labels attach to what it returned."""
+    traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
+    if not getattr(a, "component", None):
+        return traces
+    from fiden.components import component_view
+
+    return [v for t in traces if (v := component_view(t, a.component, a.call)) is not None]
+
+
 def cmd_judge_label(a, ask=input) -> int:
     """Label judged outputs blind: the judge's verdict is never shown, so it cannot anchor people."""
     from fiden.judge import Label, LabelStore, sample_for_labeling
 
     st = _settings(a)
     store = LabelStore(_path(a.labels, st.labels, "labels file"))
-    todo = sample_for_labeling(
-        TraceStore(_path(a.traces, st.traces, "traces file")).load(), a.n, a.seed, store.load()
-    )
+    todo = sample_for_labeling(_judge_traces(a, st), a.n, a.seed, store.load())
     print(f"{len(todo)} outputs to label (random sample). p = pass, f = fail, s = skip, q = quit")
     for i, t in enumerate(todo, 1):
         print(f"\n[{i}/{len(todo)}] case {t.case_id}\ninput: {json.dumps(t.inputs, default=str)[:1500]}")
@@ -608,11 +686,7 @@ def cmd_judge_calibrate(a) -> int:
     from fiden.judge import LabelStore, calibrate, judge_vs_labels, ppi_mean
 
     st = _settings(a)
-    traces = [
-        t
-        for t in TraceStore(_path(a.traces, st.traces, "traces file")).load()
-        if t.outcome.get("passed") is not None
-    ]
+    traces = [t for t in _judge_traces(a, st) if t.outcome.get("passed") is not None]
     labels = {
         k: v
         for k, v in LabelStore(_path(a.labels, st.labels, "labels file")).load().items()
@@ -695,7 +769,7 @@ def cmd_judge_reference(a) -> int:
     from fiden.judge.triage import run_reference
 
     st = _settings(a)
-    traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
+    traces = _judge_traces(a, st)
     if a.limit:
         traces = traces[-a.limit :]
     path = _judge_dir(st) / "reference.jsonl"
@@ -717,7 +791,7 @@ def cmd_judge_plan(a) -> int:
     from fiden.project import load_attr
 
     st = _settings(a)
-    traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
+    traces = _judge_traces(a, st)
     votes = load_votes(_judge_dir(st) / "reference.jsonl")
     if not votes:
         print("no reference votes yet: run `fiden judge reference` first")
@@ -752,7 +826,7 @@ def cmd_judge_agreement(a) -> int:
     if plan is None:
         print("no label plan: run `fiden judge plan` first")
         return 1
-    traces = {t.trace_id: t for t in TraceStore(_path(a.traces, st.traces, "traces file")).load()}
+    traces = {t.trace_id: t for t in _judge_traces(a, st)}
     labels = LabelStore(_path(a.labels, st.labels, "labels file")).load()
     human = {i.trace_id: labels[i.key].passed for i in plan.items if i.key in labels}
     print(f"{len(human)} of {len(plan.items)} planned outputs labeled")
@@ -1302,7 +1376,12 @@ def cmd_clusters(a) -> int:
 
     llm = _private(make_llm(a.llm), a)
     intended = behavior.text(settings=_settings(a)) if llm is not None else None
-    clusters = cluster_failures(traces, llm, min_fail_rate=a.min_fail_rate, behavior=intended)
+    blamed = None
+    if a.blame:
+        from fiden.blame import Blame
+
+        blamed = Blame.load(a.blame)
+    clusters = cluster_failures(traces, llm, min_fail_rate=a.min_fail_rate, behavior=intended, blame=blamed)
     failed = sum(c.size for c in clusters)
     what = (
         f"cases failing at least {a.min_fail_rate:.0%} of their runs"
@@ -1312,13 +1391,87 @@ def cmd_clusters(a) -> int:
     print(f"{failed} {what} of {len(traces)} traces, {len(clusters)} failure types")
     for c in clusters:
         rate = f"  (fails {c.fail_rate:.0%} of runs)" if c.fail_rate is not None else ""
-        print(f"\n{c.size:4d}  {c.label}{rate}" + (f"\n      {c.description}" if c.description else ""))
+        cause = f"  [{c.cause}]" if c.cause else ""
+        print(
+            f"\n{c.size:4d}  {c.label}{rate}{cause}" + (f"\n      {c.description}" if c.description else "")
+        )
         if c.case_ids:  # production traces have none
             print("      cases: " + ", ".join(c.case_ids[:8]) + (" …" if len(c.case_ids) > 8 else ""))
         if c.example and c.example not in c.label:
             print(f"      e.g. {c.example[:160]}")
         for e in c.evidence:
             print(f"      seen: {e}")
+    return 0
+
+
+def _stronger(project, a) -> dict[str, dict]:
+    """--stronger-config NAME:KEY=VALUE (values read as JSON when they parse) and --stronger VALUE
+    (every component's model params set to VALUE)."""
+    out: dict[str, dict] = {}
+    if a.stronger:
+        for p in project.space.params:
+            if p.model and p.component:
+                if p.choices is not None and a.stronger not in p.choices:
+                    raise SystemExit(f"fiden: --stronger {a.stronger!r} is not one of {p.name}'s {p.choices}")
+                out.setdefault(p.component, {})[p.name] = a.stronger
+        if not out:
+            raise SystemExit("fiden: --stronger: no Param(model=True, component=...) in the search space; "
+                             "use --stronger-config NAME:KEY=VALUE")  # fmt: skip
+    for item in a.stronger_config:
+        name, sep, rest = item.partition(":")
+        key, eq, value = rest.partition("=")
+        if not (sep and eq and name and key):
+            raise SystemExit(f"fiden: --stronger-config {item!r}: expected NAME:KEY=VALUE")
+        try:
+            parsed = json.loads(value)
+        except json.JSONDecodeError:
+            parsed = value
+        out.setdefault(name, {})[key] = parsed
+    return out
+
+
+def cmd_blame(a) -> int:
+    from fiden.blame import blame
+    from fiden.jsonl import lines
+
+    project = _project(a)
+    st = _settings(a)
+    traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
+    if a.split != "all":
+        ids = {c.id for c in project.splits()[a.split]}
+        traces = [t for t in traces if t.case_id in ids]
+    fixtures: dict = {}
+    if a.fixtures:
+        for line in lines(Path(a.fixtures)):
+            row = json.loads(line)
+            fixtures[(row["case"], row["component"])] = list(row["outputs"])
+    kw = dict(
+        components=a.component, sources=tuple(x.strip() for x in a.sources.split(",") if x.strip()),
+        stronger=_stronger(project, a), fixtures=fixtures, match=a.match, max_runs=a.max_runs,
+        trials=a.trials, control=a.control,
+    )  # fmt: skip
+    try:
+        planned = blame(project, traces, **kw, dry_run=True)
+    except ValueError as exc:
+        raise SystemExit(f"fiden: {exc}") from None
+    c = planned.cost
+    print(f"{len(planned.failing)} failing {a.split} runs, components {', '.join(planned.components) or '(none)'}: "
+          f"{c['planned']} swap runs planned, {c['cached']} in the result cache, {c['to_make']} to make"
+          + (f", {c['over_budget']} left out by --max-runs {a.max_runs}" if c["over_budget"] else ""))  # fmt: skip
+    for reason, k in sorted(planned.skipped.items()):
+        print(f"  not tried ({k}): {reason}")
+    if a.plan or not c["planned"]:
+        return 0
+    result = blame(project, traces, **kw, usage_wait=_usage_wait(a), progress=not a.quiet)
+    out = Path(a.out) if a.out else Path(project.workdir) / "blame.json"
+    result.save(out)
+    print(result.render())
+    print(f"blame: {out}")
+    history.record(project.workdir, "blame", project=project.name, failing=len(result.failing),
+                   rates={k: {"rate": r.rate, "ci": [r.ci_low, r.ci_high], "tried": r.tried}
+                          for k, r in result.rates().items()},
+                   attribution={k: v for k, v in result.attribution().items() if k != "shared_runs"},
+                   cost=result.cost)  # fmt: skip
     return 0
 
 
@@ -1532,6 +1685,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--anyway", action="store_true",
                    help="search even when the test split most likely can't certify any change")  # fmt: skip
     p.add_argument("--quiet", action="store_true", help="no progress lines")
+    _component_flags(p)
     _wait_flags(p)
     p.set_defaults(fn=cmd_optimize)
 
@@ -1564,6 +1718,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--run-anyway", action="store_true",
                    help="run every test case even when the verdict is decided before (changed tests, no power)")  # fmt: skip
     p.add_argument("--quiet", action="store_true", help="no progress lines")
+    p.add_argument("--llm", help="the component judge's model, with --component (or --judge)")
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
+    _component_flags(p, optimize=False)
     _wait_flags(p)
     p.set_defaults(fn=cmd_gate)
 
@@ -1606,10 +1763,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", type=int, default=30)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--by")
+    p.add_argument("--component", metavar="NAME", help="judge one component's calls: its input and output")
+    p.add_argument(
+        "--call", type=int, default=0, help="with --component: which of its calls in a run (from 0)"
+    )
     p.set_defaults(fn=cmd_judge_label)
     p = jsub.add_parser("calibrate", help="judge-vs-human agreement and a corrected pass rate")
     p.add_argument("--traces")
     p.add_argument("--labels")
+    p.add_argument("--component", metavar="NAME", help="judge one component's calls: its input and output")
+    p.add_argument(
+        "--call", type=int, default=0, help="with --component: which of its calls in a run (from 0)"
+    )
     p.set_defaults(fn=cmd_judge_calibrate)
     p = jsub.add_parser("audit", help="does the judge see what the agent saw? (no labels needed)")
     p.add_argument("--traces")
@@ -1628,6 +1793,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tiebreak", type=int, default=1, help="extra votes on a split")
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--limit", type=int, help="the last N traces")
+    p.add_argument("--component", metavar="NAME", help="judge one component's calls: its input and output")
+    p.add_argument(
+        "--call", type=int, default=0, help="with --component: which of its calls in a run (from 0)"
+    )
     p.set_defaults(fn=cmd_judge_reference)
     p = jsub.add_parser("plan", help="choose the few outputs worth labeling (stratified, weighted)")
     p.add_argument("--traces")
@@ -1636,11 +1805,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--disputed-share", type=float, default=0.7)
     p.add_argument("--check", help="file.py:fn, a code check trace -> True/False/None")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--component", metavar="NAME", help="judge one component's calls: its input and output")
+    p.add_argument(
+        "--call", type=int, default=0, help="with --component: which of its calls in a run (from 0)"
+    )
     p.set_defaults(fn=cmd_judge_plan)
     p = jsub.add_parser("agreement", help="each grader's agreement with people over all outputs")
     p.add_argument("--traces")
     p.add_argument("--labels")
     p.add_argument("--check", help="file.py:fn, the same code check as the plan")
+    p.add_argument("--component", metavar="NAME", help="judge one component's calls: its input and output")
+    p.add_argument(
+        "--call", type=int, default=0, help="with --component: which of its calls in a run (from 0)"
+    )
     p.set_defaults(fn=cmd_judge_agreement)
 
     tests = sub.add_parser(
@@ -1769,9 +1946,43 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("traces")
     p.add_argument("--llm")
     p.add_argument("--min-fail-rate", type=float, help="only cases failing at least this share of their runs")
+    p.add_argument(
+        "--blame", metavar="FILE", help="a blame.json from fiden blame: which component caused each type"
+    )
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_clusters)
+
+    p = sub.add_parser(
+        "blame", help="which component caused each failure: re-run it with one component swapped"
+    )
+    p.add_argument("project", nargs="?")
+    p.add_argument(
+        "--traces", help="recorded runs; the failing ones are blamed, passing ones give known-good outputs"
+    )
+    p.add_argument("--split", choices=["train", "val", "test", "all"], default="train",
+                   help="only runs of this split's cases (default train: blame decides what to work on)")  # fmt: skip
+    p.add_argument("--component", action="append", metavar="NAME",
+                   help="a component to blame (repeat; default: every one the runs recorded)")  # fmt: skip
+    p.add_argument("--sources", default=",".join(("passing", "stronger", "fixture")),
+                   help="known-good sources in order of preference (default passing,stronger,fixture)")  # fmt: skip
+    p.add_argument("--stronger", metavar="VALUE",
+                   help="a stronger model: set each component's model param (Param(model=True)) to it")  # fmt: skip
+    p.add_argument("--stronger-config", action="append", default=[], metavar="NAME:KEY=VALUE",
+                   help="config change that makes component NAME stronger (repeat), e.g. qa:qa_model=sonnet")  # fmt: skip
+    p.add_argument("--fixtures", metavar="FILE",
+                   help='JSONL of {"case": ID, "component": NAME, "outputs": [...]}: known-good outputs')  # fmt: skip
+    p.add_argument("--match", choices=["order", "key"], default="order",
+                   help="swapped calls get outputs by order per caller (default) or by exact inputs")  # fmt: skip
+    p.add_argument("--max-runs", type=int, help="swap runs to make at most (cached ones are free)")
+    p.add_argument("--trials", type=int, default=1, help="runs per swap")
+    p.add_argument("--control", action="store_true",
+                   help="also re-run each component as is, upstream held: the chance a failure goes away")  # fmt: skip
+    p.add_argument("--plan", action="store_true", help="say what it would run, then stop")
+    p.add_argument("--out", help="where to write blame.json (default: .fiden/blame.json)")
+    p.add_argument("--quiet", action="store_true", help="no progress lines")
+    _wait_flags(p)
+    p.set_defaults(fn=cmd_blame)
 
     p = sub.add_parser("rescore", help="apply the current scorer to recorded runs (no agent runs)")
     p.add_argument("project", nargs="?")

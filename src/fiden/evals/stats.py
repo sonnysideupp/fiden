@@ -23,6 +23,7 @@ class PairedResult:
     wins: int  # groups where the candidate is better
     losses: int  # groups where the candidate is worse
     p_value: float  # two-sided sign test on wins vs losses
+    p_better: float = 1.0  # one-sided sign test: P(at least `wins` of the disagreeing groups by chance)
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -44,6 +45,28 @@ def sign_test(wins: int, losses: int) -> float:
     k = min(wins, losses)
     tail = sum(math.comb(n, i) for i in range(k + 1)) / 2**n
     return min(1.0, 2 * tail)
+
+
+def sign_test_greater(wins: int, losses: int) -> float:
+    """Exact one-sided binomial test that the candidate wins more often than it loses (ties dropped):
+    P(at least `wins` of `wins + losses` fair coin flips). 4 wins and 0 losses give 1/16 = 0.0625."""
+    n = wins + losses
+    if n == 0:
+        return 1.0
+    return min(1.0, sum(math.comb(n, i) for i in range(wins, n + 1)) / 2**n)
+
+
+def sign_alpha(confidence: float) -> float:
+    """The level of the gate's one-sided sign test: 0.05 at the default 95% confidence."""
+    return 1 - confidence
+
+
+def shows_improvement(r: PairedResult, min_delta: float, confidence: float) -> bool:
+    """The gate's improvement rule: the paired bootstrap CI's lower bound clears the margin AND the exact
+    one-sided sign test is significant at `sign_alpha(confidence)`. The bootstrap alone is lenient on
+    few groups (4 better and 0 worse resample to a lower bound above 0, while p = 0.0625); the sign test
+    is exact at any n, so at least 5 groups must improve with none worse at the default policy."""
+    return r.ci_low > min_delta and r.p_better <= sign_alpha(confidence) + 1e-12
 
 
 def paired_compare(
@@ -83,6 +106,7 @@ def paired_compare(
         wins,
         losses,
         sign_test(wins, losses),
+        sign_test_greater(wins, losses),
     )
 
 
@@ -95,6 +119,26 @@ def wilson(passed: int, n: int, z: float = 1.96) -> tuple[float, float]:
     centre = (p + z * z / (2 * n)) / denom
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
     return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def cluster_mean(
+    values: dict[str, list[float]], resamples: int = 4000, confidence: float = 0.95, seed: int = 0
+) -> tuple[float, float, float]:
+    """(mean, CI low, CI high) of values that come in groups (several runs of one case group are not
+    independent): the mean over all values, and a bootstrap interval that resamples whole groups."""
+    groups = [v for v in values.values() if v]
+    total = sum(len(v) for v in groups)
+    if not total:
+        return 0.0, 0.0, 1.0
+    mean = sum(sum(v) for v in groups) / total
+    rng = random.Random(seed)
+    boots = []
+    for _ in range(resamples):
+        pick = [groups[rng.randrange(len(groups))] for _ in groups]
+        boots.append(sum(sum(v) for v in pick) / sum(len(v) for v in pick))
+    boots.sort()
+    alpha = (1 - confidence) / 2
+    return mean, boots[int(alpha * (resamples - 1))], boots[int((1 - alpha) * (resamples - 1))]
 
 
 def _wealth(xs: list[float], c: float = 0.8) -> float:

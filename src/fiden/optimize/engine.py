@@ -59,6 +59,10 @@ from fiden.project import Project, Suite
 from fiden.tracing.span import Trace
 
 
+class BudgetTooSmall(ValueError):
+    """`max_runs` can't pay for the base config's runs and the gate."""
+
+
 class ResultCache:
     def __init__(self, root: str | Path):
         self.root = Path(root) / "cache"
@@ -67,7 +71,11 @@ class ResultCache:
         h = hashlib.sha256()
         h.update(json.dumps(config, sort_keys=True, default=str).encode())
         h.update(fingerprint(cases, suite.scorer).encode())
-        h.update(f"{project.code_version}|{suite.name}|{suite.trials or project.trials}".encode())
+        # A suite that runs the project's own build with nothing replayed gives the same runs whatever
+        # it is called: an end-to-end guard reuses the end-to-end evaluation of the same cases.
+        plain = suite.build is None and suite.cassettes is None and not suite.replay
+        name = "primary" if plain else suite.name
+        h.update(f"{project.code_version}|{name}|{suite.trials or project.trials}".encode())
         return h.hexdigest()[:20]
 
     def get(self, key: str) -> RunResult | None:
@@ -656,6 +664,16 @@ class Optimizer:
             "max_total": per * (1 + cands) + simplify + gate_runs,
         }
 
+    def check_budget(self) -> None:
+        """Raise BudgetTooSmall when `max_runs` can't pay for the base config and the gate (cached runs
+        count, as they do during the run). Cheap: call it before any expensive setup."""
+        est = self.estimate()
+        if self.max_runs is not None and est["base"] + est["gate"] > self.max_runs:
+            raise BudgetTooSmall(
+                f"budget.agent_runs={self.max_runs} is too small: the base config needs {est['base']} runs "
+                f"and the gate {est['gate']} (cached runs count too)"
+            )
+
     def _affordable(self, runs: int, reserve: int) -> bool:
         return self.max_runs is None or self.charged + runs + reserve <= self.max_runs
 
@@ -674,11 +692,7 @@ class Optimizer:
         fp = project_fingerprint(p, test)
         est = self.estimate()
         reserve = est["gate"]  # the gate's runs are set aside: a verdict on half a test set is no verdict
-        if self.max_runs is not None and est["base"] + reserve > self.max_runs:
-            raise ValueError(
-                f"budget.agent_runs={self.max_runs} is too small: the base config needs {est['base']} runs "
-                f"and the gate {reserve}"
-            )
+        self.check_budget()
         tgroups = {c.id: c.group for c in train}
         vgroups = {c.id: c.group for c in val}
         base = Candidate(dict(p.base_config), "base")
@@ -821,7 +835,7 @@ class Optimizer:
             ledger = GateLedger(p.workdir)
             if {c.id for c in test} <= set(base_test.scores()):  # complete: what the next preflight reads
                 ledger.save_base(fp, p.base_config, base_test.scores(), p.code_version)
-            uses = ledger.record(fp, best_cfg)
+            uses = record_uses(ledger, fp, best_cfg, p.guards)
             gate_result = gate(
                 base_test, best_test, test, self.policy, guards, fp, p.scorer, uses,
                 actual_fingerprint=project_fingerprint(p, test),  # re-taken: did anything change since?
@@ -829,6 +843,8 @@ class Optimizer:
             verdict = gate_result.verdict
             pr = gate_result.primary  # the same per-group average the verdict and its report use
             state.log(f"test gate: {verdict} ({gate_line(pr, base_test, best_test)})")
+            if gate_result.reason:
+                state.log(f"test gate: no verdict: {gate_result.reason}")
         else:
             state.log("no candidate beat the base config on validation")
         return OptimizationReport(
@@ -898,6 +914,16 @@ class Optimizer:
             None, None, None, {}, fp, state.messages, time.time() - started, splits.summary(),
             self._cost(state, train, val, test, gated=False), power, why,
         )  # fmt: skip
+
+
+def record_uses(ledger: GateLedger, fp: str, config: dict, guards: list[Suite]) -> int:
+    """Record that `config` is judged on this test set, and on every guard that is itself a test set
+    (`Suite.ledger`); the most uses any of them has had."""
+    uses = ledger.record(fp, config)
+    for g in guards:
+        if g.ledger:
+            uses = max(uses, ledger.record(g.ledger, config))
+    return uses
 
 
 def _pct(run: RunResult) -> str:

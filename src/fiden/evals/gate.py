@@ -1,16 +1,21 @@
 """The merge gate: is a candidate config really better than the baseline, on cases it never saw?
 
 A candidate passes only if every check holds:
-- it improves the test score, with a paired confidence interval above the margin;
+- it improves the test score: the paired confidence interval's lower bound is above the margin AND
+  the exact one-sided sign test on groups better vs worse is significant at 1 - confidence (a bootstrap
+  interval alone is lenient on few groups: 4 better and 0 worse can clear it, at p = 0.0625);
 - it does not lose more test case groups than allowed;
 - every guard suite (other components, end-to-end, safety) is non-inferior;
 - the cases and scorers it was judged on are byte-for-byte the ones fixed before optimizing
   (an optimizer that can rewrite its tests will "pass" them);
-- the runs replayed cleanly enough to trust (few calls fell back to live execution);
+- the runs replayed cleanly enough to trust: at most `max_replay_miss_rate` (10%) of replayable calls
+  fell back to live execution, on either side. A run that mostly ran live measured something other
+  than the recorded cases, so too many misses make the verdict INCONCLUSIVE, not REJECTED: nothing was
+  shown either way, and the fix is better recordings, not a different candidate;
 - the test set has not judged so many candidates that passing it is luck (every look at a test set
   leaks a little: pick the best of enough candidates on it and one will pass by chance).
 
-When even a perfect candidate could not have cleared the improvement check (too few test groups the
+When test cases go unscored, the verdict is INCONCLUSIVE as well. When even a perfect candidate could not have cleared the improvement check (too few test groups the
 base config fails), the verdict is INSUFFICIENT_EVIDENCE, not REJECTED: the change was not shown to
 be worse, the test split could not show anything (see `fiden.evals.power`)."""
 
@@ -27,7 +32,7 @@ from fiden.evals.cases import Case
 from fiden.evals.power import Power, best_case
 from fiden.evals.runner import RunResult
 from fiden.evals.scoring import Scorer
-from fiden.evals.stats import PairedResult, paired_compare
+from fiden.evals.stats import PairedResult, paired_compare, shows_improvement, sign_alpha
 
 _DATA = (str, int, float, bool, type(None), tuple, list, dict, set, frozenset)
 
@@ -126,8 +131,15 @@ class GatePolicy:
     confidence: float = 0.95
     max_loss_share: float = 0.10  # at most this share of test groups may get worse
     guard_margin: float = 0.02  # guards may drop by at most this much (CI lower bound)
-    max_replay_miss_rate: float = 0.5  # share of replayable calls that fell back to live execution
+    # share of replayable calls that may fall back to live execution (replay fidelity >= 90%); above
+    # it, on either side, the verdict is INCONCLUSIVE
+    max_replay_miss_rate: float = 0.1
     max_test_uses: int | None = 10  # distinct candidates one test set may judge before it must be refreshed
+
+    @property
+    def alpha(self) -> float:
+        """The one-sided sign test's level: 0.05 at 95% confidence."""
+        return sign_alpha(self.confidence)
 
 
 def config_hash(config: dict) -> str:
@@ -203,7 +215,7 @@ class GateResult:
     primary: PairedResult
     guards: dict[str, PairedResult] = field(default_factory=dict)
     checks: list[Check] = field(default_factory=list)
-    inconclusive: bool = False  # some test cases were not scored: no verdict either way
+    inconclusive: bool = False  # test cases unscored, or too many calls ran live: no verdict either way
     power: Power | None = None  # what the test split could certify at all, from the base config's runs
     cases: list[dict] = field(default_factory=list)  # per test case: base and candidate score, trace ids
     costs: dict[str, PairedResult] = field(default_factory=dict)  # latency, model calls, tokens per run
@@ -215,6 +227,14 @@ class GateResult:
         if self.accepted or self.inconclusive or self.power is None or self.power.possible is not False:
             return False
         return all(c.passed or c.name == "test improvement" for c in self.checks)
+
+    @property
+    def reason(self) -> str | None:
+        """Why there is no verdict (the failed checks that make it INCONCLUSIVE), or None."""
+        if not self.inconclusive:
+            return None
+        why = [f"{c.name}: {c.detail}" for c in self.checks if not c.passed and c.name in _NO_VERDICT]
+        return "; ".join(why) or None
 
     @property
     def verdict(self) -> str:
@@ -231,10 +251,14 @@ class GateResult:
             "primary": self.primary.to_dict(),
             "guards": {k: v.to_dict() for k, v in self.guards.items()},
             "checks": [c.__dict__ for c in self.checks],
+            **({"reason": self.reason} if self.inconclusive else {}),
             **({"power": self.power.to_dict()} if self.power is not None else {}),
             **({"costs": {k: v.to_dict() for k, v in self.costs.items()}} if self.costs else {}),
             "cases": self.cases,
         }
+
+
+_NO_VERDICT = ("all test cases scored", "replay fidelity")  # failing either leaves no verdict
 
 
 def _unscored_reason(*runs: RunResult) -> str:
@@ -272,10 +296,33 @@ def per_case(baseline: RunResult, candidate: RunResult, cases: list[Case]) -> li
     return sorted(rows, key=lambda r: (-(abs(r["change"]) if r["change"] is not None else 2), r["case"]))
 
 
-def _miss_rate(run: RunResult) -> float:
+def _replay_counts(run: RunResult) -> tuple[int, int]:
+    """(replayable calls answered from a recording, replayable calls that ran live instead)."""
     hits = sum(t.meta.get("replay", {}).get("hits", 0) for t in run.traces)
-    misses = run.replay_misses
-    return misses / (hits + misses) if hits + misses else 0.0
+    return hits, run.replay_misses
+
+
+def _replay_check(baseline: RunResult, candidate: RunResult, limit: float) -> Check:
+    """Replay fidelity on both sides: a baseline that ran live is as untrustworthy as a candidate."""
+    parts, worst = [], 0.0
+    for side, run in (("base", baseline), ("candidate", candidate)):
+        hits, misses = _replay_counts(run)
+        if hits + misses:
+            rate = misses / (hits + misses)
+            worst = max(worst, rate)
+            parts.append(f"{side} {rate:.0%} ({misses} of {hits + misses})")
+    if not parts:
+        return Check("replay fidelity", True, "no replayable calls")
+    detail = (
+        f"{', '.join(parts)} of replayable calls ran live "
+        f"(limit {limit:.0%}: replay fidelity must be at least {1 - limit:.0%})"
+    )
+    if worst > limit:
+        detail += (
+            f"; a {worst:.0%} replay miss rate means the runs measured live tools, not the recorded "
+            "cases: no verdict. Record the missing calls (or fix what changed their inputs) and re-run"
+        )
+    return Check("replay fidelity", worst <= limit, detail)
 
 
 def project_fingerprint(project, test: list[Case] | None = None) -> str:
@@ -321,9 +368,10 @@ def gate(
     checks = [
         Check(
             "test improvement",
-            primary.ci_low > policy.min_delta,
+            shows_improvement(primary, policy.min_delta, policy.confidence),
             f"Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI [{primary.ci_low:+.3f}, {primary.ci_high:+.3f}], "
-            f"n={primary.n}, sign-test p={primary.p_value:.3g}",
+            f"n={primary.n}; {primary.wins} better / {primary.losses} worse, one-sided sign-test "
+            f"p={primary.p_better:.3g} (must be <= {policy.alpha:.3g})",
         ),
         Check(
             "few regressions",
@@ -360,14 +408,8 @@ def gate(
                 + ("" if actual == expected_fingerprint else f" != {expected_fingerprint}"),
             )
         )
-    rate = _miss_rate(candidate)
-    checks.append(
-        Check(
-            "replay fidelity",
-            rate <= policy.max_replay_miss_rate,
-            f"{rate:.0%} of replayable calls ran live",
-        )
-    )
+    replay = _replay_check(baseline, candidate, policy.max_replay_miss_rate)
+    checks.append(replay)
     if test_uses is not None and policy.max_test_uses is not None:
         checks.append(
             Check(
@@ -390,7 +432,7 @@ def gate(
         primary,
         guard_results,
         checks,
-        inconclusive=not complete.passed,
+        inconclusive=not complete.passed or not replay.passed,
         power=power,
         cases=per_case(baseline, candidate, cases),
         costs=cost_compare(baseline, candidate, _groups(cases), policy.confidence),

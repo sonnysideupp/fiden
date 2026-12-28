@@ -31,24 +31,65 @@ def _cases(n: int):
 
 def test_the_number_of_groups_that_must_improve():
     p = GatePolicy()
-    assert needed_groups(10, p) == 4  # 0.7**10 = 2.8% of resamples have no improved group: not enough
-    assert needed_groups(4, p) == 3
+    # the exact one-sided sign test sets the bar at the default policy: 5 better, none worse (p = 1/32)
+    assert [needed_groups(n, p) for n in (5, 10, 37, 77)] == [5, 5, 5, 5]
+    assert needed_groups(4, p) is None  # 4 of 4 better: p = 1/16 > 0.05, however large the gain
     assert needed_groups(0, p) is None
-    for margin in (0.0, 0.3, 0.5):  # the closed form agrees with the gate's own bootstrap
+    for margin in (0.3, 0.5):  # with a margin the CI binds too: the closed form agrees with the bootstrap
         policy, n = GatePolicy(min_delta=margin), 12
         k = needed_groups(n, policy)
+        assert k > 5
         for better, clears in ((k, True), (k - 2, False)):
             base = {f"c{i}": 0.0 if i < better else 1.0 for i in range(n)}
             cmp = paired_compare(base, dict.fromkeys(base, 1.0))
             assert (cmp.ci_low > margin) is clears
     assert needed_groups(3, GatePolicy(min_delta=1.0)) is None  # a margin no gain can clear
+    assert needed_groups(10, GatePolicy(confidence=0.99)) == 7  # 2**-7 < 0.01 < 2**-6
+
+
+def test_four_better_and_none_worse_is_not_enough():
+    """The bootstrap CI alone clears 0 with 4 of 10 groups better and none worse; the exact one-sided
+    sign test says p = 1/16, so the gate must not accept."""
+    cases = _cases(10)
+    base = {c.id: (0.0 if i < 6 else 1.0) for i, c in enumerate(cases)}
+    cand = {**base, **{f"c{i}": 1.0 for i in range(4)}}
+    result = gate(_run(base), _run(cand), cases)
+    assert result.primary.ci_low > 0 and result.primary.wins == 4 and result.primary.losses == 0
+    assert result.primary.p_better == 0.0625
+    assert result.verdict == "REJECTED"
+    improvement = next(c for c in result.checks if c.name == "test improvement")
+    assert not improvement.passed and "4 better / 0 worse, one-sided sign-test p=0.0625" in improvement.detail
+    five = {**base, **{f"c{i}": 1.0 for i in range(5)}}
+    assert gate(_run(base), _run(five), cases).verdict == "ACCEPTED"  # p = 1/32
+
+
+def test_preflight_and_gate_agree_on_every_small_split():
+    """`needed_groups` (the preflight's "needs N of M"), `best_case` and the gate decide alike: for each
+    n, a candidate fixing k of the base config's failing groups (none worse) is accepted exactly when
+    k >= needed, and a perfect candidate is possible exactly when the base fails at least `needed`."""
+    policy = GatePolicy()
+    for n in [*range(1, 16), 37, 77]:
+        need = needed_groups(n, policy)
+        assert need == (5 if n >= 5 else None)
+        for k in sorted({0, 4, 5, n} & set(range(n + 1))):
+            cases = _cases(n)
+            base = {c.id: (0.0 if i < k else 1.0) for i, c in enumerate(cases)}
+            result = gate(_run(base), _run(dict.fromkeys(base, 1.0)), cases, policy)
+            expect = need is not None and k >= need
+            assert result.accepted is expect and result.power.possible is expect, (n, k)
+            assert result.verdict == ("ACCEPTED" if expect else "INSUFFICIENT_EVIDENCE"), (n, k)
+        if need is not None:  # the base fails every group: fixing `need` passes, one fewer does not
+            base = {c.id: 0.0 for c in _cases(n)}
+            for fixed, ok in ((need, True), (need - 1, False)):
+                cand = {**base, **{f"c{i}": 1.0 for i in range(fixed)}}
+                assert gate(_run(base), _run(cand), _cases(n), policy).accepted is ok, (n, fixed)
 
 
 def test_eight_of_ten_passing_cannot_certify_even_a_perfect_fix():
     cases = _cases(10)
     base = {c.id: (0.0 if i < 2 else 1.0) for i, c in enumerate(cases)}
     power = best_case(base, {}, GatePolicy())
-    assert power.possible is False and power.headroom == 2 and power.needed == 4
+    assert power.possible is False and power.headroom == 2 and power.needed == 5
     assert "even a perfect change could not be accepted" in power.summary()
 
     perfect = dict.fromkeys(base, 1.0)

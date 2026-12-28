@@ -54,7 +54,7 @@ from fiden.llm import ChatModel
 from fiden.optimize.proposers import Candidate
 from fiden.optimize.rules import induce_rules
 from fiden.optimize.space import Param, config_key
-from fiden.optimize.text import feedback, fenced, implicated, text_params
+from fiden.optimize.text import feedback, fenced, implicated, text_params, vet_text
 
 REFLECT_PROMPT = """I gave an assistant the following instruction (the `{param}` parameter of an AI agent{about}):
 ```
@@ -320,6 +320,7 @@ class GEPAProposer:
             "reflection_failed": 0,
             "shortened": 0,  # over-long rewrites shortened by a second call, then used
             "too_long": 0,  # over-long rewrites that stayed too long, dropped
+            "vetoed": 0,  # rewrites that were a placeholder or an unintended drastic cut (vet_text)
             "merges_tried": 0,
             "merges_accepted": 0,
             "rollouts": 0,
@@ -452,6 +453,10 @@ class GEPAProposer:
             state.space.validate(cfg, state.base_config)
         except ValueError as exc:
             state.log(f"gepa: rejected an edit of {param.name} ({exc})")
+            return "invalid"
+        if (why := vet_text(str(parent.config.get(param.name) or ""), text, rationale)) is not None:
+            self.stats["vetoed"] += 1
+            state.log(f"gepa: rejected an edit of {param.name}: {why}")
             return "invalid"
         if cfg == parent.config or config_key(cfg) in self._keys() | self._tried:
             return "duplicate"

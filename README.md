@@ -104,7 +104,11 @@ evidence-backed change, and the evidence is built to be hard to fool:
   the gate fails until the test set is refreshed (pick the best of enough candidates on a fixed test
   set and one passes by chance).
 - **Paired statistics.** A cluster bootstrap CI and an exact sign test are computed on per-case
-  differences. Variants count as one unit, not as independent evidence.
+  differences. Variants count as one unit, not as independent evidence. The gate needs both: the
+  CI's lower bound above the margin, and the exact one-sided sign test on groups better vs worse at
+  1 − confidence (0.05 by default). A bootstrap alone is lenient on few groups (4 better and 0 worse
+  can clear it, while the sign test gives p = 1/16), so at the default policy at least 5 test groups
+  must improve with none worse (p = 1/32), however many groups the split has.
 - **Guard suites.** Other components, end-to-end tasks and safety cases must stay non-inferior.
 - **Tamper check.** The test cases, the scorer (its source and the plain data and helpers it reads),
   and every guard suite are fingerprinted before optimizing and checked again at the gate. In CI,
@@ -113,8 +117,11 @@ evidence-backed change, and the evidence is built to be hard to fool:
   base branch so the check itself cannot be edited away). Data behind a connection, such as a
   database the scorer queries, is not covered: pin it with a version the scorer reads. Candidates
   may only change declared parameters.
-- **Replay fidelity.** Tool calls replay from recordings. The gate rejects runs where too many calls
-  had to fall back to live execution.
+- **Replay fidelity.** Tool calls replay from recordings. When more than 10% of replayable calls on
+  either side had to fall back to live execution (`GatePolicy.max_replay_miss_rate = 0.1`: replay
+  fidelity must be at least 90%), the runs measured live tools rather than the recorded cases, and
+  the verdict is INCONCLUSIVE (exit 2), with the measured miss rate: "candidate 30% (90 of 300) of
+  replayable calls ran live". That is no verdict either way; record the missing calls and re-run.
 
 ## 1. Trace
 
@@ -381,9 +388,21 @@ Proposers:
   model each component uses.
 - **`reflect`** shows an LLM the failing *training* traces, grouped by failure type, and asks for
   targeted edits to text and knobs: one reflective mutation of the current best per round.
-  Proposals outside the search space are dropped.
+  Proposals outside the search space are dropped. A text parameter is edited, not retyped: the
+  model returns `{"append": ...}` or `{"replace": <exact span>, "with": ...}` and fiden applies the
+  edits to the current text, so a 15k-char prompt stays intact around a one-line change. An edit
+  whose span is not in the text exactly once is rejected; the model may still write a short text
+  out in full.
 - **`gepa`** is full GEPA (below): a pool of prompts evolved on training minibatches.
 - **`fewshot`** is MIPROv2's demos plus instruction proposal (below), searched together.
+
+Every proposed text (reflect and its rules, GEPA rewrites, few-shot instruction variants) is checked
+before it is raced. It is rejected, with the reason in the log, when it holds a placeholder instead of
+the text (`<EXISTING system_prompt verbatim, with this bullet added>`, "rest unchanged", "... same as
+before") that the original does not contain, or when it cuts a text over 1,000 chars to under half
+its length and its rationale (for a few-shot variant, the prompting tip it was written under) does
+not say it means to shorten it: "reflect: rejected proposal: system_prompt shrinks the text from
+15,400 to 991 chars (6%) without saying it means to shorten it".
 
 Proposers only see training data. Each gets a view of the search with every validation result
 removed, and the searching ones (`gepa`, `fewshot`) run candidates through `state.train`, which
@@ -514,13 +533,16 @@ writes the simplified `config.json`, which then goes through `fiden gate` like a
 ### Power before spending
 
 A gate can only accept a change if the test split has room to show it. With 10 test groups of which
-8 already pass, even a perfect fix gives per-group gains of `[1, 1, 0 x 8]`, and the 95% lower bound
-stays at 0: no change can pass, however long the search runs. fiden checks this before runs are
-spent:
+8 already pass, even a perfect fix gives per-group gains of `[1, 1, 0 x 8]`: the 95% lower bound
+stays at 0 and 2 better / 0 worse has sign-test p = 0.25, so no change can pass, however long the
+search runs. At the default policy the gate needs at least 5 groups to improve with none worse, at
+any split size (a split with fewer than 5 groups can never accept). The power checks below use the
+gate's own rule, so "needs N of M groups to improve" is exactly what the gate will accept. fiden
+checks this before runs are spent:
 
 - **Before the search**, from the base config's failure rate on train and validation (the test
   outcomes are not read), `fiden optimize` estimates how many test groups will have room to improve
-  and the chance that this reaches the gate's bar (about 4 improved groups at the default policy).
+  and the chance that this reaches the gate's bar (5 improved groups at the default policy).
   When that chance is under 5% it stops and says what to change (more test cases, other
   fractions); `--anyway` searches regardless.
 - **From an earlier gate on the same tests.** Every gate saves the base config's per-case test
@@ -529,7 +551,7 @@ spent:
   the estimate and computes what a perfect candidate would get. If that can't clear the margin, it
   stops before even the base config runs, with exit code 4: "the gate can't accept any change (based
   on the earlier gate run on 2026-12-20: the base config fails 2 of 13 test groups, and the gate
-  needs at least 4 to improve)". `--anyway` searches regardless. A changed base config or test set
+  needs at least 5 to improve)". `--anyway` searches regardless. A changed base config or test set
   makes the saved scores stale, so they are ignored. A change to the agent's code is not part of
   the key, but the message says so when the code differs.
 
@@ -679,6 +701,69 @@ true ones) and, for SQL, the agent's execution-accuracy rule. What the numbers d
   identical item, a τ-bench convention (47 of its 500 train tasks) that its simulated customer
   reads as a request for a different variant. Before aiming at a failure type, re-run its
   failures: aim only at those that repeat.
+
+## Testing one agent
+
+In a crew, an end-to-end failure says something went wrong, not which agent did it. Mark each agent
+as a component (`@fd.agent(name="qa")`, or `@fd.component`); the rest builds on recorded runs.
+
+```python
+import fiden as fd
+from fiden.tracing.recorder import Cassette
+
+
+class Crew:
+    @fd.agent(name="support")
+    def draft(self, ticket): ...
+    @fd.agent(name="qa")
+    def review(self, ticket, draft): ...
+    def run(self, ticket):
+        return self.review(ticket, self.draft(ticket))
+
+
+# QA alone: everything before its first call (the support draft, and the draft's tool calls) comes
+# from run t, unchanged; QA and whatever follows it run live.
+with fd.trace(inputs=t.inputs, cassette=Cassette.upstream(t, "qa")) as again:
+    crew.run(ticket)
+```
+
+- **Upstream replay.** `Cassette.upstream(trace, name, call=0)` holds fixed every component that
+  started before that call, matched by name and exact inputs. Calls after it are downstream: they run
+  live and are not replay misses (a manager that delegates back to a held agent works). A replayed
+  agent brings its recorded tool calls along, marked `replayed`, so a judge that reads tool results
+  sees the same evidence, and costs count only what ran.
+- **Cases from one agent's calls.** `fd.evals.cases_from_spans(traces, "qa", which="failed")` gives
+  one case per call (or `calls="first"`), with its source case's group and split, so a QA case from a
+  test ticket stays in test.
+- **Blame by swap.** `fiden blame` re-runs each failing run with one component's output replaced by a
+  known-good one and checks whether the run now passes. Known-good comes, in order, from a passing run
+  of the same case, a stronger config (`--stronger-config qa:qa_model=sonnet`, or `--stronger sonnet`
+  for every component's model parameter), or your fixtures (`--fixtures file.jsonl`, rows of `case`,
+  `component`, `outputs`). A component whose output is the run's answer skips the passing source,
+  since swapping that in only re-scores the passing answer. Repeated calls are matched by order per
+  caller (the k-th call from the manager gets the k-th recorded output from the manager); `--match
+  key` matches by exact inputs instead. It reports each component's blame rate with a 95% CI
+  (bootstrap over cases), and shared blame: failures no single swap fixes. `--control` adds a plain
+  re-run of each held run, so you can read the rates against chance. Cost: one run per (failing run,
+  component); `--plan` prints it without running, `--max-runs` caps the runs made (whole failing runs
+  are kept together, spread over cases), and the result cache makes a repeat free.
+- **Clusters.** `fiden clusters runs.jsonl --blame .fiden/blame.json` labels each failure type with
+  its cause, e.g. `[caused by qa (82%, 9 of 11)]`.
+- **Optimizing one agent.** `fiden optimize --component qa --component-traces runs.jsonl` searches
+  only QA's parameters, on QA's own cases with the upstream replayed. A judge grades QA's output
+  against its role: the rubric is drafted from QA's prompt texts and BEHAVIOR.md into
+  `.fiden/components/qa/rubric.md` (edit it; it is read from there afterwards), and `fiden judge
+  label|calibrate|agreement --component qa` labels and checks it on QA's calls. The base side of every
+  split is the recorded runs themselves (`--rerun-base` to run them again). The gate checks QA's test
+  cases and adds the end-to-end test set as a guard, which must be non-inferior; that look is counted
+  in the end-to-end test set's gate ledger too. `fiden gate --component qa` re-checks a candidate.
+
+On a two-agent CrewAI support crew (Haiku agents, Sonnet judge), `fiden blame` over 37 failing train
+runs (74 swap runs) put QA at 59% (CI 39-77%) and the support drafter at 41% (24-57%), with 9 failures
+no single swap fixed. Optimizing QA alone with the drafts replayed found one edit of its expected output;
+the gate accepted it on QA's test cases (18% to 89%) and on the end-to-end guard (16% to 69%, CI of the
+gain +39 to +66 pp). That matched an end-to-end search of the same crew (70%) with 250 runs against 364,
+its search runs being QA alone (1.25 model calls a run against 5).
 
 ## 6. On its own: `fiden loop`
 

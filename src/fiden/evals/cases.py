@@ -1,5 +1,6 @@
 """Test cases, deterministic train / validation / test splits that keep near-duplicates together, and
-building cases from production traces."""
+building cases from production traces: whole runs (`cases_from_traces`) or one component's calls
+inside them (`cases_from_spans`)."""
 
 from __future__ import annotations
 
@@ -390,4 +391,81 @@ def cases_from_traces(traces: list[Trace], only_failed: bool = True) -> list[Cas
                 },
             )
         )
+    return out
+
+
+def _picked(t: Trace, which: str) -> bool:
+    if which not in ("failed", "passed", "all"):
+        raise ValueError(f"which must be 'failed', 'passed' or 'all', not {which!r}")
+    if t.outcome.get("unavailable"):  # never ran: says nothing about the component
+        return False
+    failed = bool(t.error) or t.passed is False
+    if which == "failed":
+        return failed
+    return which == "all" or (not failed and t.passed is True)
+
+
+def cases_from_spans(
+    traces: list[Trace],
+    component: str,
+    which: str = "all",
+    cases: list[Case] | Splits | None = None,
+    calls: str = "each",
+) -> list[Case]:
+    """One case per recorded call to `component` (an agent, an LLM call, any `@component`), from runs
+    that `which` picks: "failed", "passed" or "all".
+
+    A case runs the whole system again from the run's own inputs, with everything before that call
+    held fixed (`Cassette.upstream(trace, component, call)`, built from `meta["source_trace"]`), so
+    the component gets its exact recorded boundary inputs and the upstream components cost nothing.
+    `inputs` are therefore the run's inputs (the project's own `build` runs the case); the call's
+    boundary inputs and recorded output are in `meta["component"]`. Expected values come from the
+    source case, else from the trace's outcome; the run's verdict and failure label are kept in meta.
+
+    `cases` (the project's cases, or its `Splits`) gives each case the group of the case its run
+    came from, so all calls from one case and its variants stay one statistical unit; with `Splits`
+    each case is also pinned to its source case's split, so a component case from a test run is
+    never trained on. `calls="first"` keeps only each run's first call to the component."""
+    if calls not in ("each", "first"):
+        raise ValueError(f"calls must be 'each' or 'first', not {calls!r}")
+    from fiden.tracing.recorder import component_spans
+
+    pins: dict[str, str] = {}
+    if isinstance(cases, Splits):
+        pins = {c.id: name for name in SPLITS for c in cases[name]}
+        cases = [*cases.train, *cases.val, *cases.test]
+    by_id = {c.id: c for c in cases or []}
+    out = []
+    for t in traces:
+        if not _picked(t, which):
+            continue
+        spans = component_spans(t, component)
+        source = by_id.get(t.case_id or "")
+        inputs = source.inputs if source is not None else plain(t.inputs)
+        if not isinstance(inputs, dict):
+            inputs = {"input": inputs}
+        base_id = t.case_id or f"trace-{t.trace_id}"
+        for k, span in enumerate(spans[:1] if calls == "first" else spans):
+            meta = {
+                "group": source.group if source is not None else base_id,
+                "source_trace": t.trace_id,
+                "source_case": t.case_id,
+                "source_passed": t.passed,
+                "component": {"name": component, "call": k, "inputs": span.inputs, "output": span.output,
+                              **({"error": span.error} if span.error else {})},
+            }  # fmt: skip
+            label = (t.outcome.get("labels") or {}).get("failure")
+            if label:
+                meta["source_failure"] = label
+            if t.case_id in pins:
+                meta["split"] = pins[t.case_id]
+            out.append(
+                Case(
+                    id=f"{base_id}/{component}/{t.trace_id[:8]}" + (f"#{k}" if k else ""),
+                    inputs=dict(inputs),
+                    expected=source.expected if source is not None else t.outcome.get("expected"),
+                    tags=list(source.tags) if source is not None else list(t.outcome.get("tags", [])),
+                    meta=meta,
+                )
+            )
     return out
