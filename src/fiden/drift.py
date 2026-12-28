@@ -8,8 +8,10 @@ Here every comparison holds at every look at once.
 **Windows.** Monitoring runs in epochs. An epoch freezes a *reference window* (the scored traffic of the
 `reference_days` before it started, extended back until it has `min_samples` runs) and then watches the
 *recent window*, all scored traffic since it started. An epoch lasts `epoch_days`; the next one takes the
-traffic just before it as its reference (unless an alarm is open: then the reference is kept, so an
-unresolved regression does not become the new normal). `fiden monitor --rebaseline` starts one now.
+traffic just before it as its reference, unless an alarm is open: then the reference is kept and the
+alarm carried into the next epoch (a carried failure type is tested from its start), until the metric
+is shown back or someone accepts the new level, so an unresolved regression never becomes the new
+normal (`fiden.online` decides both). `fiden monitor --rebaseline` starts one now and accepts open alarms.
 
 **The test, per metric.** For a rate (the pass rate, a component's pass rate, the share of runs failing
 with one failure type) at the metric's share alpha of the family: the reference rate gets an exact
@@ -36,10 +38,14 @@ reference high, recent high - reference low], valid at every look at once with p
   one-off failure types never take a share. By the union bound, the chance of any false alarm in an
   epoch, over every metric and every look, is at most alpha.
 
-What it assumes: within each window, the scored runs are a random sample of traffic whose outcomes do not
-depend on when in the window they were sampled (`fiden.online` samples by a hash of the trace id, at a rate
-fixed for each day). `scripts/drift_sim.py` measures the false-alarm rate and the detection delay; the
-README has its numbers."""
+What it assumes: which runs are scored never depends on how they turn out, and depends on earlier
+outcomes at most through what was already spent. `fiden.online` samples by a hash of the trace id, at a
+rate fixed for each day, and when a run's budget is short keeps the part of its sample with the smallest
+hashes, counting a free run (a crash, a repeated output) at its full cost. Under that, if no stretch of
+the recent window is worse than the reference, the counts give a false alarm with probability at most
+alpha, whatever the sampling rates (a quiet day sampled more heavily than a spike does not bias the
+test; `Observation.weight` gives the traffic-weighted rate for reading). `scripts/drift_sim.py` measures
+the false-alarm rate and the detection delay; the README has its numbers."""
 
 from __future__ import annotations
 
@@ -91,6 +97,7 @@ class Observation:
     passed: bool
     failure_type: str | None = None  # its failure type's key, when it failed
     components: dict[str, bool] = field(default_factory=dict)  # component -> its judge's verdict
+    weight: float = 1.0  # 1 / its chance of having been scored: how many runs of traffic it stands for
 
 
 @dataclass
@@ -262,7 +269,12 @@ class Tracker:
             (k for k in self.ref if k.startswith("failure:") and self.ref[k][0] >= self.slot_after),
             key=lambda k: (-self.ref[k][0], k),
         )
-        self.slots: dict[str, tuple[int, int]] = {k: (i + 1, 0) for i, k in enumerate(ref_types)}
+        # an alarm carried over from the last epoch is tested from the start (it must be able to resolve),
+        # even when its type is too rare in the reference to take a slot: known before any recent data
+        carried = [
+            k for k in epoch.get("carried_alarms") or [] if k.startswith("failure:") and k not in ref_types
+        ]
+        self.slots: dict[str, tuple[int, int]] = {k: (i + 1, 0) for i, k in enumerate([*ref_types, *carried])}
         self.fails: dict[str, int] = dict.fromkeys(self.slots, 0)
         self.seen: dict[str, int] = {}  # failures so far of the types without a slot yet
 

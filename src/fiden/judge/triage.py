@@ -18,6 +18,7 @@ random spot-check each week."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import random
@@ -139,7 +140,15 @@ class Plan:
     built_at: float | None = None
 
     def save(self, path: str | Path) -> None:
+        """Write the plan to `path`. The plan it replaces keeps its items in `replaced_items(path)`:
+        labels given on them elsewhere (fiden cloud's annotation page) while it was being replaced
+        still find their outputs."""
         Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            old = Plan.load(path)
+            mine = {i.key for i in self.items}
+            if old is not None and old.items:
+                _remember(path, [i for i in old.items if i.key not in mine], old.built_at)
         body = {"kind": self.kind, "built_at": self.built_at, "strata": self.strata,
                 "items": [i.__dict__ for i in self.items]}  # fmt: skip
         tmp = Path(path).with_suffix(".tmp")
@@ -157,6 +166,41 @@ class Plan:
         return cls(
             items, {k: int(v) for k, v in d["strata"].items()}, d.get("kind", "triage"), d.get("built_at")
         )
+
+
+REPLACED_ITEMS = 5000  # items of replaced plans kept, newest first
+
+
+def _replaced_path(path: str | Path) -> Path:
+    return Path(path).with_name(Path(path).stem + ".replaced.jsonl")
+
+
+def _remember(path: str | Path, items: list[PlanItem], built_at: float | None) -> None:
+    if not items:
+        return
+    out = _replaced_path(path)
+    with jsonl.locked(out) as fd:
+        jsonl.write(fd, [{**i.__dict__, "plan_built_at": built_at} for i in items])
+    lines = list(jsonl.lines(out))
+    if len(lines) > 2 * REPLACED_ITEMS:  # bounded: the oldest are forgotten
+        tmp = out.with_suffix(".tmp")
+        tmp.write_text("".join(x if x.endswith("\n") else x + "\n" for x in lines[-REPLACED_ITEMS:]))
+        tmp.replace(out)
+
+
+def replaced_items(path: str | Path) -> list[PlanItem]:
+    """The items of the plans that `Plan.save` replaced at `path`, newest first."""
+    out = _replaced_path(path)
+    if not out.exists():
+        return []
+    known = set(PlanItem.__dataclass_fields__)
+    items = []
+    for line in reversed(list(jsonl.lines(out))):
+        with contextlib.suppress(json.JSONDecodeError, TypeError):
+            d = json.loads(line)
+            if isinstance(d, dict) and isinstance(d.get("key"), str) and isinstance(d.get("trace_id"), str):
+                items.append(PlanItem(**{k: v for k, v in d.items() if k in known}))
+    return items
 
 
 def stratum(t: Trace, votes: Votes | None, check: bool | None) -> str:

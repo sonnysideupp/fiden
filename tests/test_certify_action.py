@@ -249,6 +249,17 @@ def test_the_summary_cannot_issue_workflow_commands(workflow, tmp_path):
     assert lines[0] == "::stop-commands::fiden-42" and lines[-1] == "::fiden-42::"
 
 
+def test_a_multi_line_verdict_cannot_issue_workflow_commands(workflow, tmp_path):
+    """The verdict is echoed before stop-commands (when it disagrees with the exit code): only one word
+    of capitals reaches the log."""
+    gate = {"verdict": "ACCEPTED\n::error::forged\n::add-mask::x", "summary": "ok"}
+    out, _ = _run(workflow, "Verdict", tmp_path, {"GATE_CODE": "0"}, gate_json=gate, job="verdict")
+    assert out.returncode != 0 and "::error title=fiden gate did not finish::" in out.stdout
+    lines = out.stdout.splitlines()
+    assert not any(line.startswith(("::error::", "::add-mask::")) for line in lines), out.stdout
+    assert "gate.json says MALFORMED" in out.stdout
+
+
 def test_actionlint_accepts_the_workflow():
     actionlint = shutil.which("actionlint")
     if actionlint is None:

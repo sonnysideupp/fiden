@@ -58,10 +58,15 @@ class Counting:
         return self.fn(case, output, trace)
 
 
+# The monitor reads traffic that already happened: its clock runs this far after `now`, the traffic
+# time these tests move forward (a trace stamped later than the clock is quarantined).
+AFTER = 365 * DAY
+
+
 def monitor(st, now, judge_fn=judge, project=None, **policy):
     drift = DriftPolicy(**{k: policy.pop(k) for k in list(policy) if k in DriftPolicy().__dict__})
     return Monitor(st, project, None, MonitorPolicy(**{"sample_rate": 1.0, **policy}, drift=drift),
-                   judge=judge_fn, clock=lambda: now[0])  # fmt: skip
+                   judge=judge_fn, clock=lambda: now[0] + AFTER)  # fmt: skip
 
 
 # -- sampling, budget, dedupe, store -----------------------------------------------------------------
@@ -200,6 +205,242 @@ def test_an_open_alarm_keeps_the_reference_when_the_epoch_rolls(tmp_path):
     assert r["epoch"]["reference"]["runs"] == 300 and r["epoch"]["carried_alarms"]
 
 
+def _events(tmp_path):
+    path = tmp_path / ".fiden" / "monitor" / "events.jsonl"
+    return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_an_alarm_stays_open_across_epochs_until_the_metric_is_shown_back_and_regressed_traffic_never_becomes_the_reference(
+    tmp_path,
+):
+    st = make_settings(tmp_path)
+    now = [T0]
+    add(st, 300, T0, lambda i: i % 10 != 0, "a", step=60)  # 90%
+    monitor(st, now).run()
+    ref = MonitorState.load(tmp_path / ".fiden" / "monitor" / "state.json").epoch["reference"]
+    add(st, 300, T0 + 300 * 60, lambda i: i % 2 == 0, "b", step=60)  # 50%: alarms
+    assert "pass_rate" in [a["key"] for a in monitor(st, now).run()["alarms"]]
+    # four more epochs of the same regressed traffic: the alarm stays open, the reference stays
+    for week in range(1, 5):
+        add(st, 120, T0 + week * 8 * DAY, lambda i: i % 2 == 0, f"c{week}-", step=60)
+        r = monitor(st, now).run()
+        assert r["epoch"]["number"] == 1 + week and "reference kept" in r["epoch"]["reason"]
+        assert r["epoch"]["carried_alarms"] and "pass_rate" in [a["key"] for a in r["open_alarms"]]
+        assert MonitorState.load(tmp_path / ".fiden" / "monitor" / "state.json").epoch["reference"] == ref
+        assert not r["alarms"]  # still the same alarm: not raised again
+    assert "drift_resolved" not in [e["kind"] for e in _events(tmp_path)]
+    # traffic recovers: once the evidence shows it, the alarm resolves; the next epoch takes new traffic
+    add(st, 400, T0 + 33 * DAY, lambda i: i % 10 != 0, "d", step=60)  # within the current epoch
+    r = monitor(st, now).run()
+    assert "pass_rate" in [c["key"] for c in r["resolved"]] and "pass_rate" not in [
+        a["key"] for a in r["open_alarms"]
+    ]
+    assert "drift_resolved" in [e["kind"] for e in _events(tmp_path)]
+    add(st, 60, T0 + 41 * DAY, lambda i: i % 10 != 0, "e", step=60)
+    r = monitor(st, now).run()
+    assert r["epoch"]["reason"] == "rolled" and r["epoch"]["reference"]["from"] > ref["to"]
+
+
+def test_rebaseline_accepts_an_open_alarm(tmp_path):
+    st = make_settings(tmp_path)
+    now = [T0]
+    add(st, 300, T0, lambda i: True, "a", step=60)
+    monitor(st, now).run()
+    add(st, 200, T0 + 300 * 60, lambda i: i % 2 == 0, "b", step=60)
+    assert monitor(st, now).run()["alarms"]
+    r = monitor(st, now).run(rebaseline=True)
+    assert (
+        r["epoch"]["reason"] == "rebaseline" and r["open_alarms"] == [] and not r["epoch"]["carried_alarms"]
+    )
+    assert "drift_accepted" in [e["kind"] for e in _events(tmp_path)]
+
+
+def test_a_carried_failure_type_alarm_is_still_tested_in_the_next_epoch(tmp_path):
+    st = make_settings(tmp_path)
+    now = [T0]
+    add(st, 300, T0, lambda i: True, "a", step=60)  # no failures at all in the reference
+    monitor(st, now).run()
+    add(st, 300, T0 + 300 * 60, lambda i: i % 3 != 0, "b", step=60)  # a new failure type appears
+    keys = [a["key"] for a in monitor(st, now).run()["alarms"]]
+    ft = next(k for k in keys if k.startswith("failure:"))
+    add(st, 60, T0 + 8 * DAY, lambda i: i % 3 != 0, "c", step=60)
+    r = monitor(st, now).run()
+    assert ft in r["epoch"]["carried_alarms"] and ft in [c["key"] for c in r["drift"]]
+
+
+# -- traffic time ---------------------------------------------------------------------------------
+def test_traffic_times_in_any_unit_or_iso_are_read_as_seconds():
+    from fiden.online import traffic_time
+
+    s = 1_798_000_000.5
+    for v in (s, s * 1e3, s * 1e6, s * 1e9, str(s), "2026-12-23T04:26:40.5Z", "2026-12-23T04:26:40.5+00:00",
+              "2026-12-23T04:26:40.5"):  # fmt: skip
+        assert traffic_time(v) == pytest.approx(s, abs=1e-3), v
+    for v in (None, 0, 0.0, -5, "", "soon", float("nan"), float("inf"), True, [], {}):
+        assert traffic_time(v) is None, v
+
+
+def test_one_trace_stamped_in_milliseconds_or_in_the_future_cannot_turn_drift_off(tmp_path):
+    st = make_settings(tmp_path)
+    now = [T0]
+    good = add(st, 300, T0, lambda i: i % 10 != 0, "a", step=60)
+    ms = Trace("ms", "agent", {"q": "x"}, "fine answer", start=(T0 + 10) * 1000, end=(T0 + 13) * 1000)
+    ns = Trace("ns", "agent", {"q": "y"}, "fine answer", start=int((T0 + 20) * 1e9), end=int((T0 + 23) * 1e9))
+    iso = Trace(
+        "iso", "agent", {"q": "z"}, "fine answer", start="2026-12-23T04:26:50Z", end="2026-12-23T04:26:53Z"
+    )
+    future = Trace("future", "agent", {"q": "w"}, "fine answer", start=T0 * 4, end=T0 * 4 + 3)  # year 2197
+    TraceStore(st.traces).save_all([ms, ns, iso, future])
+    r = monitor(st, now).run()
+    assert r["scoring"]["quarantined"] == 1 and r["scoring"]["scored"] == 303
+    times = {t.trace_id: t.meta["monitor"]["at"] for t in Monitor(st).stored()}
+    assert times["ms"] == pytest.approx(T0 + 13) and times["ns"] == pytest.approx(T0 + 23)
+    assert "future" not in times
+    assert r["epoch"]["start"] == pytest.approx(good[-1].end)  # the epoch is where the traffic is
+    assert [e for e in _events(tmp_path) if e["kind"] == "timestamps_quarantined"]
+    q = (tmp_path / ".fiden" / "monitor" / "quarantine.jsonl").read_text()
+    assert '"future"' in q
+    # a real drop afterwards still alarms
+    add(st, 300, T0 + 300 * 60, lambda i: i % 10 < 3, "b", step=60)
+    assert "pass_rate" in [a["key"] for a in monitor(st, now).run()["alarms"]]
+
+
+def test_a_state_poisoned_by_a_future_time_is_repaired(tmp_path):
+    st = make_settings(tmp_path)
+    now = [T0]
+    add(st, 300, T0, lambda i: i % 10 != 0, "a", step=60)
+    monitor(st, now).run()
+    path = tmp_path / ".fiden" / "monitor" / "state.json"
+    state = MonitorState.load(path)
+    state.epoch["start"] = state.traffic_at = (T0 + 300 * 60) * 1000  # what an old version saved
+    state.save(path)
+    add(st, 300, T0 + 300 * 60, lambda i: i % 10 < 3, "b", step=60)
+    r = monitor(st, now).run()
+    assert "epoch_reset" in [e["kind"] for e in _events(tmp_path)]
+    assert r["epoch"] is not None and r["epoch"]["start"] < T0 + 30 * DAY
+
+
+def test_traces_without_a_time_count_from_when_they_were_read(tmp_path):
+    st = make_settings(tmp_path)
+    now = [T0]
+    ts = [Trace(f"n{i}", "agent", {"q": f"q{i}"}, "fine answer") for i in range(60)]
+    TraceStore(st.traces).save_all(ts)
+    r = monitor(st, now).run()
+    assert r["scoring"]["unstamped"] == 60 and r["epoch"] is not None
+    assert {t.meta["monitor"]["at"] for t in Monitor(st).stored()} == {T0 + AFTER}
+
+
+# -- the daily budget under a traffic spike, and a backlog ------------------------------------------
+def _day_of(st, day, n, crash_every=10, prefix="d"):
+    """`n` runs spread over one UTC day: every `crash_every`-th crashes (free to score), 90% of the rest pass."""
+    t0 = 1_798_070_400.0 + day * DAY  # a UTC midnight
+    out = []
+    for i in range(n):
+        at = t0 + (i + 0.5) * DAY / n
+        tid = f"{prefix}{day}-{i}"
+        if i % crash_every == 0:
+            out.append(Trace(tid, "agent", {"q": tid}, None, error="TimeoutError", start=at, end=at + 1))
+        else:
+            out.append(
+                Trace(
+                    tid, "agent", {"q": tid}, "fine answer" if i % 9 else "wrong total", start=at, end=at + 1
+                )
+            )
+    TraceStore(st.traces).save_all(out)
+    return t0
+
+
+def test_a_spike_over_the_daily_budget_is_sampled_uniformly_never_crash_only(tmp_path):
+    st = make_settings(tmp_path)
+    clock = [0.0]
+    m = lambda: Monitor(st, None, None, MonitorPolicy(sample_rate=1.0, daily_budget=60), judge=judge,  # noqa: E731
+                        clock=lambda: clock[0])  # fmt: skip
+    t0 = _day_of(st, 0, 2000)  # 10x a usual day, at the same quality
+    clock[0] = t0 + DAY - 60
+    r = m().run()
+    assert r["scoring"]["budget"]["used_today"] <= 60 and r["scoring"]["over_budget"] > 1000
+    scored = Monitor(st).stored()
+    crashed = sum(bool(t.error) for t in scored)
+    # the traffic is 10% crashes: so is the sample (the old rule kept every free crash, ~80% of the sample)
+    assert len(scored) <= 60 and crashed <= 0.25 * len(scored)
+    times = sorted(t.meta["monitor"]["at"] for t in scored)
+    assert times[-1] - times[0] > 0.8 * DAY  # spread over the day, not its first hours
+    assert all(t.meta["monitor"]["rate"] < 0.05 for t in scored)  # the chance each had, thinned
+
+
+def test_hourly_runs_spread_the_daily_budget_over_the_day(tmp_path):
+    st = make_settings(tmp_path)
+    clock = [0.0]
+    t0 = 1_798_070_400.0
+    for h in range(24):
+        n = 2000 if h == 2 else 40  # a burst in the third hour
+        out = [Trace(f"h{h}-{i}", "agent", {"q": f"{h}-{i}"}, "fine answer", start=t0 + h * 3600 + i * 3600 / n,
+                     end=t0 + h * 3600 + i * 3600 / n + 1) for i in range(n)]  # fmt: skip
+        TraceStore(st.traces).save_all(out)
+        clock[0] = t0 + (h + 1) * 3600 - 1
+        Monitor(st, None, None, MonitorPolicy(sample_rate=1.0, daily_budget=240), judge=judge,
+                clock=lambda: clock[0]).run()  # fmt: skip
+    per_hour = [0] * 24
+    for t in Monitor(st).stored():
+        per_hour[int((t.meta["monitor"]["at"] - t0) // 3600)] += 1
+    assert sum(per_hour) <= 240
+    assert per_hour[2] < 60, per_hour  # the burst does not take the day's budget...
+    assert min(per_hour[12:]) >= 5, str(per_hour)  # ...and the afternoon is still sampled
+
+
+def test_a_first_run_over_a_backlog_spreads_its_budget_over_the_backlog(tmp_path):
+    st = make_settings(tmp_path)
+    for d in range(14):
+        t0 = _day_of(st, d, 500)
+    clock = [t0 + DAY - 60]
+    r = Monitor(st, None, None, MonitorPolicy(sample_rate=0.2, daily_budget=150), judge=judge,
+                clock=lambda: clock[0]).run()  # fmt: skip
+    assert r["scoring"]["budget"]["used_today"] <= 150
+    days = {int((t.meta["monitor"]["at"] - 1_798_070_400.0) // DAY) for t in Monitor(st).stored()}
+    assert days == set(range(14))  # every day of the backlog, not the first one only
+    pr = next(c for c in r["drift"] if c["key"] == "pass_rate")
+    assert 0.65 < pr["reference"]["rate"] < 0.95  # the traffic's pass rate is 80%
+    assert 0.65 < pr["traffic_rate"]["reference"] < 0.95  # weighted by each run's chance of being scored
+    # tomorrow's rate comes from one traffic day's volume, not the whole backlog read today
+    clock[0] += DAY
+    _day_of(st, 14, 500)
+    assert Monitor(st, None, None, MonitorPolicy(sample_rate=0.2, daily_budget=150), judge=judge,
+                   clock=lambda: clock[0]).run()["scoring"]["rate"] == 0.2  # fmt: skip
+
+
+# -- runs that overlap ------------------------------------------------------------------------------
+def test_overlapping_runs_never_judge_the_same_traces_twice(tmp_path):
+    import threading
+
+    st = make_settings(tmp_path)
+    now = [T0]
+    add(st, 200, T0, lambda i: i % 5 != 0, "a", step=60)
+    entered, gate = threading.Event(), threading.Event()
+    j = Counting()
+
+    def slow(case, output, trace):
+        if threading.current_thread().name == "A" and not entered.is_set():
+            entered.set()
+            gate.wait(5)
+        return judge(case, output, trace)
+
+    j.fn = slow
+    a = threading.Thread(target=lambda: monitor(st, now, j).run(), name="A")
+    a.start()
+    entered.wait(5)
+    b = threading.Thread(target=lambda: monitor(st, now, j).run(), name="B")
+    b.start()
+    b.join(0.5)
+    assert b.is_alive()  # B waits for A: one run at a time
+    gate.set()
+    a.join(10)
+    b.join(10)
+    ids = [t.trace_id for t in Monitor(st).stored()]
+    assert j.calls == 200 and len(ids) == len(set(ids)) == 200
+    r = monitor(st, now, j).run(rebaseline=True)
+    assert r["epoch"]["reference"]["runs"] == 200
+
+
 # -- component and session judges ------------------------------------------------------------------
 def _planner_spans(i):
     return [
@@ -331,15 +572,39 @@ def test_labels_from_elsewhere_land_in_the_label_store_and_feed_calibration(tmp_
     plan = Plan.load(tmp_path / ".fiden" / "label_plan.json")
     items = [{"id": f"l{k}", "key": i.key, "passed": True, "by": "ana@example.com", "at": T0}
              for k, i in enumerate(plan.items)]  # fmt: skip
-    items.append({"id": "gone", "key": "not-queued", "passed": False})
+    items.append({"id": "unknown", "key": "not-queued", "passed": False})
+    items.append({"id": "no-verdict", "key": plan.items[0].key})
     done = apply_labels(st, items)
-    assert done == [f"l{k}" for k in range(20)]
+    # stored; never storable (no verdict); a key not known here is neither (the server keeps it)
+    assert done == {"stored": [f"l{k}" for k in range(20)], "dropped": ["no-verdict"]}
     labels = LabelStore(st.labels).load()
     assert len(labels) == 20 and sum(lab.sampled == "random" for lab in labels.values()) == 5
     assert {lab.sampled for lab in labels.values()} >= {"random"}
     st.traces = tmp_path / ".fiden" / "monitor" / "scored.jsonl"  # calibrate against the scored copies
     cal = mon.calibration(st.labels, st.traces)
     assert cal["labels"] == 5  # only the random slice feeds the unbiased estimates
+
+
+def test_labels_on_a_queue_that_was_rebuilt_meanwhile_are_kept(tmp_path):
+    """A person labels the queue in the cloud while this machine rebuilds it (a failure type was flagged):
+    the labels still find their outputs, as the random-sample labels they were."""
+    st, r = _queued(tmp_path)
+    old = Plan.load(tmp_path / ".fiden" / "label_plan.json")
+    now = [T0 + 5 * DAY]
+    add(st, 200, T0 + 3 * DAY, lambda i: i % 2 == 0, "b")  # a drop: its failure types are flagged
+    state = MonitorState.load(tmp_path / ".fiden" / "monitor" / "state.json")
+    state.queued_flags = []  # as if a failure type were flagged after this queue was built
+    state.save(tmp_path / ".fiden" / "monitor" / "state.json")
+    r = monitor(st, now, queue_size=20, random_share=0.25, min_failures=1).run()
+    assert r["queue"]["rebuilt"]
+    new = Plan.load(tmp_path / ".fiden" / "label_plan.json")
+    gone = [i for i in old.items if i.key not in {j.key for j in new.items}]
+    assert gone, "the rebuilt queue should hold other outputs"
+    labels = [{"id": f"l{k}", "key": i.key, "passed": True, "by": "ana"} for k, i in enumerate(old.items)]
+    done = apply_labels(st, labels)
+    assert done == {"stored": [f"l{k}" for k in range(20)], "dropped": []}
+    stored = LabelStore(st.labels).load()
+    assert sum(lab.sampled == "random" for lab in stored.values()) == sum(i.random for i in old.items)
 
 
 def test_judge_label_queue_labels_in_queue_order_blind(tmp_path, monkeypatch, capsys):
@@ -521,7 +786,7 @@ def test_a_worker_run_counts_its_traffic_as_read_only_once_committed_and_a_lost_
     def stop():
         return j.calls - 40 >= 5
 
-    lost = Monitor(st, None, None, MonitorPolicy(sample_rate=1.0), judge=j, clock=lambda: now[0],
+    lost = Monitor(st, None, None, MonitorPolicy(sample_rate=1.0), judge=j, clock=lambda: now[0] + AFTER,
                    should_stop=stop)  # fmt: skip
     with pytest.raises(LeaseLost):
         lost.run(commit=False)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import traceback
@@ -19,6 +20,13 @@ from pathlib import Path
 from fiden import history
 
 RUNNING, DONE, FAILED, INTERRUPTED = "running", "done", "failed", "interrupted"
+# a run id names a file in this server's runs dir and nothing else: no separators, no dots, no paths
+RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def valid_id(run_id: object) -> bool:
+    """Whether `run_id` can be a run's id (`history.new_id`, or a history record's `kind-millis`)."""
+    return isinstance(run_id, str) and RUN_ID.fullmatch(run_id) is not None
 
 
 class Busy(RuntimeError):
@@ -44,8 +52,23 @@ class Jobs:
     def root(workdir: str | Path) -> Path:
         return Path(workdir) / "mcp" / "runs"
 
-    def traces_path(self, workdir: str | Path, run_id: str) -> Path:
-        return self.root(workdir) / f"{run_id}.traces.jsonl"
+    def _file(self, workdir: str | Path, run_id: str, suffix: str) -> Path | None:
+        """`<runs dir>/<run_id><suffix>`, or None when `run_id` is not an id or the file would resolve
+        outside the runs dir (a link)."""
+        if not valid_id(run_id):
+            return None
+        root = self.root(workdir)
+        path = root / f"{run_id}{suffix}"
+        try:
+            if path.exists() and path.resolve().parent != root.resolve():
+                return None
+        except OSError:
+            return None
+        return path
+
+    def traces_path(self, workdir: str | Path, run_id: str) -> Path | None:
+        """The traces file of run `run_id`, or None when that is not a run id of this work dir."""
+        return self._file(workdir, run_id, ".traces.jsonl")
 
     def _write(self, workdir: str | Path, rec: dict) -> None:
         root = self.root(workdir)
@@ -89,8 +112,8 @@ class Jobs:
             thread.join(seconds)
 
     def get(self, workdir: str | Path, run_id: str) -> dict | None:
-        path = self.root(workdir) / f"{run_id}.json"
-        if not path.is_file():
+        path = self._file(workdir, run_id, ".json")
+        if path is None or not path.is_file():
             return None
         try:
             rec = json.loads(path.read_text())

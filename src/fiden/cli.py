@@ -1566,7 +1566,9 @@ def _shipper(st):
 
 
 # A job's params (from fiden cloud) are requests, not orders: the worker spends this machine's model
-# keys, so its own [loop] and [budget] settings are bounds a job can only tighten.
+# keys, so its own [loop] and [budget] settings are bounds a job can only tighten. A cap of 0 (or null)
+# asks for nothing: the local cap holds (0 would otherwise read as "no limit" in places, or turn the
+# job into a no-op nobody asked for).
 _AT_MOST = ("window", "judge_sample", "draft_per_tick", "rounds", "max_runs", "max_llm_calls", "max_llm_usd")
 _AT_LEAST = ("min_cases", "growth", "min_confirmed")
 
@@ -1577,6 +1579,15 @@ def _job_number(key: str, value) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
         raise ValueError(f"job param {key}={value!r}: not a non-negative number")
     return value
+
+
+def _job_params(params: dict | None, caps: tuple[str, ...]) -> dict:
+    """A job's params without the caps it leaves to this machine: a cap of 0 or null (see `_AT_MOST`)."""
+    return {
+        k: v
+        for k, v in (params or {}).items()
+        if not (k in caps and (v is None or (v == 0 and not isinstance(v, bool))))
+    }
 
 
 def _loop(a, params: dict | None = None, on_event=None, should_stop=None, confirm_lease=None):
@@ -1590,7 +1601,7 @@ def _loop(a, params: dict | None = None, on_event=None, should_stop=None, confir
     spec = getattr(a, "project", None) or st.project
     policy_keys = {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
                    "max_runs"}  # fmt: skip
-    params = dict(params or {})
+    params = _job_params(params, _AT_MOST)
     unknown = set(params) - set(_AT_MOST) - set(_AT_LEAST)
     if unknown:
         raise ValueError(f"unknown loop settings {sorted(unknown)}")
@@ -1601,18 +1612,21 @@ def _loop(a, params: dict | None = None, on_event=None, should_stop=None, confir
         if k in policy_keys and k != "max_runs":
             mine = getattr(local, k)
             v = min(mine, v) if k in _AT_MOST else max(mine, v)
-            tight[k] = int(v) if isinstance(mine, int) and not isinstance(mine, bool) else v
+            v = int(v) if isinstance(mine, int) and not isinstance(mine, bool) else v
+            if k in _AT_MOST and not v:  # a cap that rounds to 0: the local one holds (see `_AT_MOST`)
+                continue
+            tight[k] = v
     policy = local.updated(tight)
     a._budget = None  # a fresh budget per tick
     budget = _budget(a)
     tighter = lambda mine, job: job if mine is None else min(mine, job)  # noqa: E731
-    if "max_llm_calls" in job:
+    if int(job.get("max_llm_calls") or 0):
         budget.llm_calls = tighter(budget.llm_calls, int(job["max_llm_calls"]))
-    if "max_llm_usd" in job:
+    if job.get("max_llm_usd"):
         budget.llm_usd = tighter(budget.llm_usd, float(job["max_llm_usd"]))
     llm = _private(make_llm(getattr(a, "llm", None) or st.draft_llm), a)
     runs = budget.agent_runs
-    if "max_runs" in job:
+    if int(job.get("max_runs") or 0):  # rounds to 0: the local cap holds
         runs = tighter(runs, int(job["max_runs"]))
     if runs:
         policy.max_runs = tighter(policy.max_runs, runs)
@@ -1754,12 +1768,24 @@ def cmd_worker(a) -> int:
 
         return apply_labels(st, items)
 
+    def loop_job(project, params, on_event, should_stop=None, confirm_lease=None):
+        """A `tick` or `optimize` job: the job's lease reaches the loop, which stops between steps once
+        it is lost and confirms it before shipping."""
+        return _loop(a, params, on_event, should_stop=should_stop, confirm_lease=confirm_lease)
+
+    from fiden.worker import JOBS_PER_DAY
+
+    per_day = a.max_jobs_per_day or st.worker.get("jobs_per_day") or JOBS_PER_DAY
     worker = Worker(Client(a.server, token), a.name or socket.gethostname(), {name: spec or ""},
-                    lambda project, params, on_event: _loop(a, params, on_event), redact=redact,
+                    loop_job, redact=redact,
                     examples=bool(st.worker.get("examples")), annotation=annotation,
-                    runners={"monitor": monitor_job, "improve": improve_job}, on_labels=labels)  # fmt: skip
+                    runners={"monitor": monitor_job, "improve": improve_job}, on_labels=labels,
+                    jobs_per_day=per_day, state_dir=Path(st.workdir) / "worker")  # fmt: skip
     if a.once:  # one job if there is one: for cron, or to check the setup
         worker.hello()
+        if worker.capped():
+            print(f"no job run: {per_day} jobs ran today, the most [worker] jobs_per_day allows")
+            return 0
         job = worker.claim()
         if job is None:
             print("no job waiting")
@@ -1787,7 +1813,7 @@ def _improve_cases(min_new: object = None, new: object = None) -> tuple[int, int
     lo, hi = IMPROVE_MIN_NEW_CASES, IMPROVE_NEW_CASES
     if min_new is not None:
         lo = max(lo, int(_job_number("min_new_cases", min_new)))
-    if new is not None:
+    if new:  # 0 or null: the local default
         hi = min(hi, int(_job_number("new_cases", new)))
     if lo > hi:
         raise ValueError(f"min_new_cases={lo} confirmed cases cannot come from new_cases={hi} drafted ones")
@@ -1804,7 +1830,11 @@ def _monitor_policy(cfg: dict, params: dict | None):
         local = MonitorPolicy().updated({k: v for k, v in cfg.items() if k in keys})
     except (ValueError, TypeError) as exc:
         raise SystemExit(f"fiden: [monitor] {exc}") from None
-    params = {k: v for k, v in (params or {}).items() if k not in ("max_llm_calls", "max_llm_usd")}
+    params = {
+        k: v
+        for k, v in _job_params(params, _MONITOR_AT_MOST).items()
+        if k not in ("max_llm_calls", "max_llm_usd")
+    }
     unknown = set(params) - set(_MONITOR_AT_MOST) - set(_MONITOR_AT_LEAST) - set(_MONITOR_SHAPE)
     if unknown:
         raise ValueError(f"unknown monitor settings {sorted(unknown)}")
@@ -1817,7 +1847,10 @@ def _monitor_policy(cfg: dict, params: dict | None):
         elif k in _MONITOR_AT_LEAST:
             v = max(mine, v)
         whole = isinstance(mine, int) and not isinstance(mine, bool) or k == "daily_budget"
-        tight[k] = int(v) if whole else float(v)
+        v = int(v) if whole else float(v)
+        if k in _MONITOR_AT_MOST and not v:  # rounds to 0: the local setting holds (see `_AT_MOST`)
+            continue
+        tight[k] = v
     return local.updated(tight)
 
 
@@ -1830,15 +1863,16 @@ def _monitor(a, params: dict | None = None, on_event=None, should_stop=None, fre
 
     st = _settings(a)
     cfg = dict(st.monitor)
-    caps = {k: _job_number(k, v) for k, v in (params or {}).items() if k in ("max_llm_calls", "max_llm_usd")}
+    caps = {k: _job_number(k, v) for k, v in _job_params(params, _MONITOR_AT_MOST).items()
+            if k in ("max_llm_calls", "max_llm_usd")}  # fmt: skip
     policy = _monitor_policy(cfg, params)
     if fresh_budget:
         a._budget = None  # a fresh budget per run
     budget = _budget(a)
     tighter = lambda mine, job: job if mine is None else min(mine, job)  # noqa: E731
-    if "max_llm_calls" in caps:
+    if int(caps.get("max_llm_calls") or 0):
         budget.llm_calls = tighter(budget.llm_calls, int(caps["max_llm_calls"]))
-    if "max_llm_usd" in caps:
+    if caps.get("max_llm_usd"):
         budget.llm_usd = tighter(budget.llm_usd, float(caps["max_llm_usd"]))
     llm = _private(make_llm(getattr(a, "llm", None) or st.draft_llm), a)
     spec = getattr(a, "project", None) or st.project
@@ -1895,8 +1929,16 @@ def _print_monitor(r: dict) -> None:
     print(line)
     if sc.get("rate_note"):
         print(f"  sampling rate {sc['rate_note']}")
-    if b.get("exhausted_at"):
-        print("  the daily budget ran out today: later traffic is not sampled")
+    if sc.get("over_budget"):
+        print(f"  over today's budget: scored a uniform part of the sample, {sc['over_budget']} sampled traces "
+              "left unscored")  # fmt: skip
+    elif b.get("exhausted_at"):
+        print("  today's sample is more than the daily budget: each run scores a uniform part of its traffic")
+    if n := sc.get("quarantined"):
+        print(f"  {n} trace{'s have' if n != 1 else ' has'} a time that cannot be right (before 2000 or ahead of "
+              "this clock): not scored, listed in .fiden/monitor/quarantine.jsonl")  # fmt: skip
+    if n := sc.get("unstamped"):
+        print(f"  {n} trace{'s record' if n != 1 else ' records'} no time: counted from when read")
     if sc.get("unscorable"):
         print(f"  {sc['unscorable']} sampled traces could not be judged (a scorer that needs an expected answer "
               "cannot judge live traffic: set [monitor] judge and rubric for a reference-free judge)")  # fmt: skip
@@ -1910,6 +1952,13 @@ def _print_monitor(r: dict) -> None:
         ref = ep["reference"]
         print(f"drift epoch {ep['number']} ({ep['reason']}): reference {ref['runs']} runs; at most {ep['alpha']:.0%} "
               "chance of any false alarm this epoch, however often it is checked")  # fmt: skip
+        if ep.get("carried_alarms"):
+            print(f"  open since an earlier epoch: {', '.join(ep['carried_alarms'])} (resolved once shown back, "
+                  "or accept the new level with --rebaseline)")  # fmt: skip
+        for c in r.get("resolved") or []:
+            print(
+                f"  resolved     {c['label']}: back to {c['recent']['rate']:.1%} (reference {c['reference']['rate']:.1%})"
+            )
         for c in r.get("drift") or []:
             if c["status"] == "insufficient" and c["kind"] == "failure_type":
                 continue
@@ -3307,6 +3356,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-llm-calls", type=int)
     p.add_argument("--max-llm-usd", type=float)
     p.add_argument("--max-runs", type=int)
+    p.add_argument("--max-jobs-per-day", type=int, metavar="N",
+                   help="the most jobs to run per UTC day (default: [worker] jobs_per_day, else 200)")  # fmt: skip
     p.set_defaults(fn=cmd_worker)
 
     p = sub.add_parser("reviewers", help="who may sign in to a shared review server")
