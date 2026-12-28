@@ -78,6 +78,9 @@ class FidenTracer(BaseCallbackHandler):
         return self._attach.get(parent_run_id, self._root_parent)
 
     def _open(self, run_id: UUID, parent_run_id: UUID | None, name: str, kind: str, inputs: Any, **attrs):
+        node = (attrs.pop("metadata", None) or {}).get("langgraph_node")
+        if node and "component" not in attrs:  # the graph node it ran in: LangGraph's metadata says
+            attrs["component"] = node
         with self._lock:
             span = start_span(
                 kind, name, inputs, parent=self._parent_of(parent_run_id), trace=self.trace,
@@ -123,7 +126,7 @@ class FidenTracer(BaseCallbackHandler):
         if parent_run_id is None:
             self._open(run_id, None, name, "agent", _chain_io(inputs))
         elif node and node == name:
-            self._open(run_id, parent_run_id, name, "component", _chain_io(inputs), node=node)
+            self._open(run_id, parent_run_id, name, "component", _chain_io(inputs), node=node, component=node)
         else:
             self._skip(run_id, parent_run_id)
 
@@ -146,6 +149,7 @@ class FidenTracer(BaseCallbackHandler):
                 "messages": [_message(m) for m in messages[0]],
                 "tools": [t.get("function", t).get("name") for t in params.get("tools") or []],
             },
+            metadata=kw.get("metadata"),
         )
 
     def on_llm_start(self, serialized, prompts, *, run_id, parent_run_id=None, **kw):
@@ -155,6 +159,7 @@ class FidenTracer(BaseCallbackHandler):
             kw.get("name") or (serialized or {}).get("name") or "llm",
             "llm",
             {"prompts": prompts},
+            metadata=kw.get("metadata"),
         )
 
     def on_llm_end(self, response, *, run_id, **kw):
@@ -171,7 +176,8 @@ class FidenTracer(BaseCallbackHandler):
     # -- tools and retrievers --------------------------------------------------------------------------
     def on_tool_start(self, serialized, input_str, *, run_id, parent_run_id=None, inputs=None, **kw):
         name = kw.get("name") or (serialized or {}).get("name") or "tool"
-        self._open(run_id, parent_run_id, name, "tool", inputs if inputs is not None else input_str)
+        self._open(run_id, parent_run_id, name, "tool", inputs if inputs is not None else input_str,
+                   metadata=kw.get("metadata"))  # fmt: skip
 
     def on_tool_end(self, output, *, run_id, **kw):
         self._close(run_id, _tool_output(output))
@@ -181,7 +187,7 @@ class FidenTracer(BaseCallbackHandler):
 
     def on_retriever_start(self, serialized, query, *, run_id, parent_run_id=None, **kw):
         name = kw.get("name") or (serialized or {}).get("name") or "retriever"
-        self._open(run_id, parent_run_id, name, "retriever", {"query": query})
+        self._open(run_id, parent_run_id, name, "retriever", {"query": query}, metadata=kw.get("metadata"))
 
     def on_retriever_end(self, documents, *, run_id, **kw):
         self._close(run_id, [{"page_content": d.page_content, "metadata": d.metadata} for d in documents])

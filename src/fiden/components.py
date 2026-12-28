@@ -38,6 +38,7 @@ from fiden.project import Project, Suite
 from fiden.tracing.codec import plain
 from fiden.tracing.recorder import Cassette, component_spans
 from fiden.tracing.span import Span, Trace
+from fiden.tracing.tree import mentions
 
 
 def component_params(project: Project, component: str) -> list[Param]:
@@ -238,6 +239,13 @@ def component_suite(
     build with everything upstream of the call replayed (`Cassette.upstream`). Cases keep their
     source case's group and split."""
     cases = cases_from_spans(traces, component, which, project.splits(), calls)
+    recorded = any(component_spans(t, component) for t in traces)
+    if not cases and not recorded and any(mentions(t, component) for t in traces):
+        raise ValueError(
+            f"{component!r} ran in these traces, but only a framework's or an import's spans show it: fiden can "
+            f"replay and test a component it recorded by name. Wrap it (@fd.agent(name={component!r}), "
+            "fd.component, or fiden.integrations.langgraph.instrument for a graph's nodes) and record runs again"
+        )
     by_id = {t.trace_id: t for t in traces}
     cassettes = {c.id: Cassette.upstream(by_id[c.meta["source_trace"]], component, _call(c)) for c in cases}
     return Suite(name or f"component:{component}", cases, scorer, None, cassettes, trials=1)

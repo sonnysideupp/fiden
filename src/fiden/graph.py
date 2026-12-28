@@ -15,7 +15,9 @@ its model several times a run; a manager may call a sub-agent twice).
 same masking `fiden clusters` uses: "Step 3" -> "Step <n>", "call_a8f2c91e..." -> "<id>"), so runs
 of the same system give the same nodes. Agents and components are named globally; an LLM call, tool
 or retriever that fiden did not record by name is named under the agent or component it ran in
-("searcher/web_search"), since frameworks give every agent's model call the same span name.
+("searcher/web_search"), since frameworks give every agent's model call the same span name. A call
+no agent or component span encloses is named under the component its trace gives it
+(`Span.component`, read by `fiden.tracing.tree`), when there is one.
 
 **Graph ids first.** When a trace says which node of the agent's own execution graph a span is,
 that is the node's identity, before any of the heuristics here: OpenInference's `graph.node.id`
@@ -62,6 +64,7 @@ from typing import Any
 from fiden.cluster import span_name
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Span, Trace
+from fiden.tracing.tree import components
 
 UNITS = ("agent", "component")  # what other spans are named under
 MIN_DATA_CHARS = 32
@@ -262,6 +265,7 @@ def resolve(trace: Trace) -> list[_Call]:
     calls: dict[str, _Call] = {}
     out: list[_Call] = []
     by_gid: dict[str, _Call] = {}  # graph node id -> its latest call
+    comp = components(trace)  # the agent or role each span belongs to (fiden.tracing.tree)
     for s in kept:
         p = calls.get(parent[s.span_id] or "")
         g = graph_node(s)
@@ -277,13 +281,18 @@ def resolve(trace: Trace) -> list[_Call]:
         unit = p
         while unit is not None and not _unit(unit):
             unit = unit.parent
+        # a call no unit span encloses, whose trace says which agent it ran for (an agent's name on
+        # each model call, a flat export): named under that agent, as if its span enclosed it
+        owner = unit.node if unit is not None else _named(comp.get(s.span_id), s)
         if g is not None:
-            node, unit = g[1], None
-        elif s.kind in UNITS or (not s.attrs.get("observed") and (unit is None or unit.gid is None)):
-            node, unit = name, None
-        else:  # framework call (or any call inside a graph node): named under its unit
-            node = f"{unit.node}/{name}" if unit is not None else name
-        c = _Call(s, node, p, unit.node if unit is not None else None, tokens[s.span_id], costs[s.span_id],
+            node, owner = g[1], None
+        elif s.kind in UNITS or (
+            not s.attrs.get("observed") and (unit.gid is None if unit else owner is None)
+        ):
+            node, owner = name, None
+        else:  # framework call (or any call inside a graph node): named under its unit or component
+            node = f"{owner}/{name}" if owner else name
+        c = _Call(s, node, p, owner, tokens[s.span_id], costs[s.span_id],
                   gid=g[0] if g is not None else None)  # fmt: skip
         if c.gid is not None:
             by_gid[c.gid] = c
@@ -292,6 +301,12 @@ def resolve(trace: Trace) -> list[_Call]:
         calls[s.span_id] = c
         out.append(c)
     return out
+
+
+def _named(component: str | None, s: Span) -> str | None:
+    return (
+        None if component is None or stable_name(component) == stable_name(s.name) else stable_name(component)
+    )
 
 
 def _under(sid: str, root: str, parent: dict[str, str | None]) -> bool:

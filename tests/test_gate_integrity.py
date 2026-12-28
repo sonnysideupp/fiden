@@ -537,11 +537,15 @@ def test_b10_concurrent_writers_lose_no_look(tmp_path):
     assert EvidenceStore(tmp_path).uses("fp") == 200
 
 
+# Loads this file by its path, under the name pytest gives it (the project's build is named by its
+# module, so the fingerprint matches the parent's), without adding the tests dir to the child's path.
 GATE_WORKER = """
-import random, sys
-from pathlib import Path
-sys.path.insert(0, {tests!r})
-from test_gate_integrity import null_project
+import importlib.util, random, sys
+spec = importlib.util.spec_from_file_location("test_gate_integrity", {here!r})
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+null_project = module.null_project
 from fiden.actions import run_gate
 random.seed(int(sys.argv[1]))
 p = null_project({tmp!r})
@@ -553,7 +557,7 @@ print("ok")
 
 def test_b10_concurrent_gate_processes_do_not_corrupt_the_store(tmp_path):
     script = tmp_path / "worker.py"
-    script.write_text(GATE_WORKER.format(tests=str(Path(__file__).parent), tmp=str(tmp_path)))
+    script.write_text(GATE_WORKER.format(here=str(Path(__file__).resolve()), tmp=str(tmp_path)))
     procs = [subprocess.Popen([sys.executable, str(script), str(i + 1)], stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) for i in range(6)]  # fmt: skip
     outs = [p.communicate(timeout=300) for p in procs]

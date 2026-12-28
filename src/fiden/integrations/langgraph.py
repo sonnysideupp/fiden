@@ -232,6 +232,15 @@ def _resume_point(config: dict) -> dict:
     }
 
 
+def _attempt(conf: dict) -> int:
+    """Which try of its node this call is, from 0: LangGraph counts a node's runs under a retry
+    policy in its runtime's `execution_info.node_attempt` (1 on the first run)."""
+    info = getattr(conf.get(_RUNTIME), "execution_info", None)
+    n = getattr(info, "node_attempt", None)
+    return n - 1 if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else 0
+
+
+_RUNTIME = "__pregel_runtime"  # langgraph._internal._constants.CONFIG_KEY_RUNTIME
 _SEND = "__pregel_send"  # langgraph._internal._constants.CONFIG_KEY_SEND: a task's channel writes
 _TASK = "__pregel_task_id"
 WRITES = "langgraph.writes"  # the span holding the channel writes a node made itself
@@ -252,7 +261,8 @@ class _Call:
         self.config = {**(config or {}), "configurable": conf}
         point = _resume_point(config)
         self.attrs = {"source": SOURCE, "graph": graph, "node": node_name, "step": point["step"],
-                      "resume": point, "task": self.task}  # fmt: skip
+                      "resume": point, "task": self.task, "component": name,
+                      "attempt": _attempt(conf)}  # fmt: skip
 
     def _capture(self, writes) -> None:
         writes = list(writes)

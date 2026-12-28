@@ -46,6 +46,10 @@ def to_otlp(trace: Trace, service: str = "agent") -> dict:
             attrs.append(_attr("gen_ai.response.finish_reasons", [s.finish_reason]))
         if s.replay:
             attrs.append(_attr("fiden.replay", s.replay))
+        if s.component:
+            attrs.append(_attr("fiden.component", s.component))
+        if s.attempt:
+            attrs.append(_attr("fiden.attempt", s.attempt))
         spans.append(
             {
                 "traceId": trace_id,

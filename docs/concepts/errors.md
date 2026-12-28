@@ -13,7 +13,10 @@ the evidence: the span's id, the error type and a short message.
 | `quality` | no error: the scorer failed the answer |
 
 A tool error the agent got past (a retry that worked, another tool) is recorded as recovered and
-doesn't class the run. Errors are read from exception type names and messages (anthropic, openai,
+doesn't class the run. A call that was tried again (its span's `attempt`, from LangGraph's retry
+policy, an HTTP resend count or fiden's own export, or the same call repeated with the same inputs
+after it failed) is recovered only if a later try succeeded: a call whose every try failed is not,
+whatever else ran after it. Errors are read from exception type names and messages (anthropic, openai,
 httpx, litellm, LangChain, LangGraph, CrewAI, smolagents, pydantic-ai, OpenAI Agents), without
 importing them. An error's origin is also named by its [system graph](../guides/system-graph.md)
 component, so it reads the same in every run.

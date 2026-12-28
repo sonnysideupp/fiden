@@ -57,6 +57,8 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+from fiden.dbfile import guard
+
 SCHEMA = 1
 
 _TABLES = """
@@ -137,15 +139,20 @@ def open_db(path: Path, **kw) -> sqlite3.Connection:
     processes at once: switching a new file to WAL takes a lock the busy timeout does not wait for,
     so that step is retried."""
     db = sqlite3.connect(path, check_same_thread=False, timeout=120, **kw)
-    db.execute("PRAGMA busy_timeout=120000")
-    for attempt in range(200):
-        try:
-            db.execute("PRAGMA journal_mode=WAL")
-            return db
-        except sqlite3.OperationalError as exc:
-            if "locked" not in str(exc) or attempt == 199:
-                raise
-            time.sleep(0.05)
+    try:
+        with guard(path):
+            db.execute("PRAGMA busy_timeout=120000")
+            for attempt in range(200):
+                try:
+                    db.execute("PRAGMA journal_mode=WAL")
+                    return db
+                except sqlite3.OperationalError as exc:
+                    if "locked" not in str(exc) or attempt == 199:
+                        raise
+                    time.sleep(0.05)
+    except BaseException:
+        db.close()
+        raise
     return db
 
 
@@ -175,30 +182,37 @@ class EvidenceStore:
         if self._db is None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._db = open_db(self.path, isolation_level=None)
-            with self._write() as tx:  # statement by statement: executescript would commit midway
-                for stmt in filter(None, (s.strip() for s in _TABLES.split(";"))):
-                    tx.execute(stmt)
-                tx.execute("INSERT OR IGNORE INTO meta VALUES ('schema', ?)", (str(SCHEMA),))
-            self._migrate()
+            try:
+                with guard(self.path), self._write() as tx:  # one by one: executescript commits midway
+                    for stmt in filter(None, (s.strip() for s in _TABLES.split(";"))):
+                        tx.execute(stmt)
+                    tx.execute("INSERT OR IGNORE INTO meta VALUES ('schema', ?)", (str(SCHEMA),))
+                with guard(self.path):
+                    self._migrate()
+            except BaseException:
+                self._db.close()
+                self._db = None  # not set up: the next use tries again
+                raise
         return self._db
 
     @contextlib.contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
         """One write transaction, taken before reading what it decides on (no lost updates)."""
-        with self._lock:
+        with self._lock, guard(self.path):
             db = self._db if self._db is not None else self._conn()
             db.execute("BEGIN IMMEDIATE")
             try:
                 yield db
             except BaseException:
-                db.execute("ROLLBACK")
+                with contextlib.suppress(sqlite3.Error):  # a damaged file may refuse the rollback too
+                    db.execute("ROLLBACK")
                 raise
             db.execute("COMMIT")
 
     def _read(self, sql: str, args: tuple = ()) -> list[tuple]:
         if self._db is None and not self.path.exists() and not self._legacy_files(ledgers_only=True):
             return []  # nothing recorded yet: don't create a store just to read it
-        with self._lock:
+        with self._lock, guard(self.path):
             return self._conn().execute(sql, args).fetchall()
 
     def close(self) -> None:

@@ -43,6 +43,7 @@ from fiden.project import Project, Suite
 from fiden.tracing.codec import plain
 from fiden.tracing.recorder import Cassette, Swap, ancestors, component_spans
 from fiden.tracing.span import Trace
+from fiden.tracing.tree import mentions
 
 SOURCES = ("passing", "stronger", "fixture")
 
@@ -323,7 +324,11 @@ def plan(
         case = cases[t.trace_id]
         for comp in components:
             if not component_spans(t, comp):
-                skipped[f"{comp} was not called in the failing run"] += 1
+                if mentions(t, comp):  # it ran, but only a framework's or an import's spans show it
+                    skipped[f"{comp} ran in the failing run but fiden did not record it by name "
+                            f"(@fd.agent(name={comp!r})): it can't be swapped"] += 1  # fmt: skip
+                else:
+                    skipped[f"{comp} was not called in the failing run"] += 1
                 continue
             job = None
             for src in sources:

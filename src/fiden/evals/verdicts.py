@@ -25,6 +25,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from fiden.dbfile import guard
 from fiden.evals.cases import Case
 from fiden.evals.scoring import Score, as_score
 from fiden.tracing.codec import encode
@@ -49,13 +50,19 @@ class VerdictStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
-        self._db = sqlite3.connect(self.path, check_same_thread=False)
-        self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.execute("CREATE TABLE IF NOT EXISTS verdicts (key TEXT PRIMARY KEY, score TEXT NOT NULL)")
-        self._db.commit()
+        db = sqlite3.connect(self.path, check_same_thread=False)
+        try:
+            with guard(self.path):  # a damaged file: a clear error naming it, never a raw DatabaseError
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE IF NOT EXISTS verdicts (key TEXT PRIMARY KEY, score TEXT NOT NULL)")
+                db.commit()
+        except BaseException:
+            db.close()
+            raise
+        self._db = db
 
     def get(self, key: str) -> Score | None:
-        with self._lock:
+        with self._lock, guard(self.path):
             row = self._db.execute("SELECT score FROM verdicts WHERE key = ?", (key,)).fetchone()
         if row is None:
             return None
@@ -67,7 +74,7 @@ class VerdictStore:
             {"value": score.value, "passed": score.passed, "detail": score.detail, "labels": score.labels},
             default=str,
         )
-        with self._lock:
+        with self._lock, guard(self.path):
             self._db.execute("INSERT OR REPLACE INTO verdicts VALUES (?, ?)", (key, body))
             self._db.commit()
 

@@ -25,7 +25,10 @@ framework's own spans that start and end with a component fiden recorded (CrewAI
 spans around `@fd.agent(name="qa")`) are folded into it, and framework step spans are transparent. When a trace says which node of the agent's own
 graph a span is, that comes first: OpenInference's `graph.node.id` (named by `graph.node.name`,
 placed under the span with its `graph.node.parent_id`) and LangGraph's node spans name the node as
-the graph does, unmasked, and the model calls and tools inside it are named under it.
+the graph does, unmasked, and the model calls and tools inside it are named under it. A call no
+agent span encloses, whose trace says which agent it ran for (each span's `component`: GenAI's
+`gen_ai.agent.name`, OpenInference's `agent.name`, LangGraph's `langgraph_node` in LangSmith,
+Langfuse or Braintrust metadata), is named under that agent the same way.
 
 Per node: runs and calls a run, the pass rate of the runs through it, error rate, latency p50/p90,
 tokens a run (its own model calls and those nested in it), cost when spans carry `cost_usd`, and
