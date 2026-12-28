@@ -212,8 +212,7 @@ class EvalRuntime:
         todo = [(c, k) for c, k in jobs if (c.id, k) not in hits]
         made = RunResult(config)
         if todo:
-            if self.cache is not None:  # the cases runs are made on keep their split from now on (with
-                self.project.keep_splits()  # --no-cache nothing is written; a store already there records)
+            self.project.keep_splits()  # the cases runs are made on keep their split, --no-cache or not
             made = self._evaluate(suite, config, cases, name or suite.name, jobs=todo, keys=keys,
                                   progress=progress, store=store)  # fmt: skip
         if progress is not None and hits:

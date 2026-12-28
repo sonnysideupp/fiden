@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import importlib
+import sqlite3
 import subprocess
 import sys
 import time
@@ -84,35 +85,52 @@ class Project:
                 bind(self.workdir)
 
     def splits(self) -> Splits:
-        """The train / val / test split (`fiden.evals.cases.split`). Each case's first assignment is
-        recorded in the evidence store (once anything has run: `keep_splits`) and kept from then on:
-        adding cases never moves one."""
+        """The train / val / test split (`fiden.evals.cases.split`), keeping every assignment the
+        evidence store recorded. Reading it writes nothing: a run records it first (`keep_splits`)."""
         key = fingerprint(self.cases, self.scorer)  # re-split if the cases change
         if self._splits is None or self._splits[0] != key:  # embedding is not free: split once
             from fiden.evals.evidence import EvidenceStore
 
             store = EvidenceStore(self.workdir)
             sch = scheme(self.split_salt, self.fractions)
-            recorded = store.split_records(sch)  # nothing (and no store made) before anything ran
+            try:  # nothing (and no store made) before anything ran
+                recorded = store.split_records(sch)
+            except (sqlite3.Error, OSError) as exc:
+                raise self._unrecorded(store, "read", exc) from exc
+            finally:
+                store.close()
             made = split(self.cases, self.fractions, self.split_salt, self.case_text, self.max_similarity,
                          self.embed, self.max_cosine, recorded=recorded)  # fmt: skip
             self._splits = (key, made)
-            if store.path.exists():
-                self.keep_splits()
         return self._splits[1]
 
     def keep_splits(self) -> None:
-        """Record the current split's new assignments (`splits`): called before any run is made, so
-        every case a run was made on keeps the split it had."""
+        """Record the current split's new assignments (`splits`) in the evidence store. Every run
+        calls it before it is made, with or without the result cache: a split assignment is
+        evidence, not a cached result. A store it cannot write raises `SplitsNotRecorded`."""
         from fiden.evals.evidence import EvidenceStore
 
         made = self.splits()
         store = EvidenceStore(self.workdir)
         sch = scheme(self.split_salt, self.fractions)
-        recorded = store.split_records(sch)
-        new = {k: v for k, v in assignments(made).items() if k not in recorded}
-        if new:
-            store.record_splits(sch, new)
+        try:
+            recorded = store.split_records(sch)
+            new = {k: v for k, v in assignments(made).items() if k not in recorded}
+            if new:
+                store.record_splits(sch, new)
+        except (sqlite3.Error, OSError) as exc:
+            raise self._unrecorded(store, "record", exc) from exc
+        finally:
+            store.close()
+
+    def _unrecorded(self, store, verb: str, exc: Exception) -> Exception:
+        from fiden.errors import SplitsNotRecorded
+
+        return SplitsNotRecorded(
+            f"fiden: cannot {verb} the split of {self.name}'s cases in {store.path} ({exc}). Each case's split "
+            "is recorded before anything runs on it, so that adding cases never moves one (a test case later "
+            "trained on). Make the work dir writable (or set workdir to one that is) and run again"
+        )
 
     def code(self) -> str:
         """The code version runs are keyed on: `code_version` when the project declares one, else the

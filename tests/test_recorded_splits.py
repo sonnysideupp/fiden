@@ -95,3 +95,65 @@ def test_a_project_records_its_split_once_it_runs_and_keeps_it(tmp_path):
         moved_before_records += c.id not in {x.id for x in split(grown.cases).test}
     assert {c.id for c in p.splits().test} == before
     assert moved_before_records > 0  # the records are what kept them
+
+
+def _store_project(tmp_path, cases):
+    return fd.Project("rec", lambda cfg: lambda q: "ok", {}, cases, lambda c, o, t: True,
+                      workdir=str(Path(tmp_path) / ".fiden"))  # fmt: skip
+
+
+def test_runs_without_the_result_cache_record_the_split_too(tmp_path):
+    """A split assignment is evidence, not a cached result: `--no-cache` records it as well."""
+    from fiden.actions import run_eval
+    from fiden.evals.cases import scheme
+    from fiden.evals.evidence import EvidenceStore
+
+    cases = _cases()
+    p = _store_project(tmp_path, cases)
+    run_eval(p, None, "val", cache=False)
+    kept = EvidenceStore(p.workdir).split_records(scheme(p.split_salt, p.fractions))
+    assert kept == assignments(p.splits())  # every case's split, not only the ones that ran
+    for c in p.splits().test:  # so a near-copy added later moves nothing, cache or not
+        grown = _store_project(tmp_path, [*cases, _near_copy(c, "a-" + c.id)])
+        assert c.id in {x.id for x in grown.splits().test}
+
+
+def test_reading_the_split_writes_nothing(tmp_path):
+    p = _store_project(tmp_path, _cases())
+    (Path(tmp_path) / ".fiden").mkdir()
+    p.splits()
+    assert not (Path(tmp_path) / ".fiden" / "cache").exists()
+
+
+def test_a_run_whose_split_cannot_be_recorded_is_refused(tmp_path, capsys):
+    """A read-only store: fiden says so and runs nothing, rather than run on a split it can't keep."""
+    import os
+    import stat
+
+    import pytest
+
+    from fiden import cli
+    from fiden.errors import SplitsNotRecorded
+    from fiden.evals.runtime import EvalRuntime
+
+    p = _store_project(tmp_path, _cases())
+    EvalRuntime(p, cache=False).run_suite(p.primary, {}, p.splits().val[:1])  # the store exists now
+    db = Path(p.workdir) / "cache" / "runs.sqlite"
+    added = _store_project(tmp_path, [*_cases(), fd.Case("new-1", {"q": "a question nobody asked before"})])
+    os.chmod(db, stat.S_IRUSR)
+    try:
+        ran = []
+        added.build = lambda cfg: lambda q: ran.append(q) or "ok"
+        with pytest.raises(SplitsNotRecorded, match="cannot (read|record) the split"):
+            EvalRuntime(added, cache=False).run_suite(added.primary, {}, added.cases)
+        assert not ran
+        (Path(tmp_path) / "proj.py").write_text(
+            "import fiden as fd\n"
+            f"cases = [fd.Case(f'n{{i}}', {{'q': f'fresh question {{i}} on {{i * 31}}'}}) for i in range(10)]\n"
+            f"project = fd.Project('rec', lambda cfg: lambda q: 'ok', {{}}, cases, lambda c, o, t: True, "
+            f"workdir={str(Path(p.workdir))!r})\n"
+        )
+        code = cli.run(["eval", str(Path(tmp_path) / "proj.py") + ":project", "--no-cache"])
+        assert code == 64 and "the split of rec's cases" in capsys.readouterr().err
+    finally:
+        os.chmod(db, stat.S_IRUSR | stat.S_IWUSR)

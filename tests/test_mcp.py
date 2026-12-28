@@ -227,9 +227,30 @@ async def test_judge_agreement_from_existing_labels(client):
     assert out["human_pass_rate"]["value"] is not None
 
 
+def _store_state(ws) -> dict:
+    """Every row of the work dir's SQLite file (the evidence store and the result cache), by table,
+    leaving out empty tables and `meta` (the schema version and which earlier-version files were
+    imported: bookkeeping of opening the store, not evidence)."""
+    import sqlite3
+
+    path = ws / ".fiden" / "cache" / "runs.sqlite"
+    if not path.exists():
+        return {}
+    db = sqlite3.connect(path)
+    try:
+        tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        rows = {t: sorted(map(repr, db.execute(f"SELECT * FROM {t}"))) for t in tables if t != "meta"}  # noqa: S608 - names from sqlite_master
+        return {t: r for t, r in rows.items() if r}
+    finally:
+        db.close()
+
+
 @pytest.mark.anyio
 async def test_power_check_before_and_after_runs_and_optimize_dry_run_spend_nothing(client, ws, sizes):
     ran = history.load(ws / ".fiden")  # the fixture's eval of today's traffic
+    # it ran without the result cache: no run is kept, but its cases' splits are (they are evidence)
+    stored = _store_state(ws)
+    assert stored.get("split_cases") and not stored.get("runs")
     before = await call(client, "power_check", confirm=True)
     assert before["can_decide"] == "unknown" and before["source"] == "split sizes"
     assert before["test_groups"] == sizes["test_groups"] and before["power"]["needed"] == sizes["needed"]
@@ -242,7 +263,7 @@ async def test_power_check_before_and_after_runs_and_optimize_dry_run_spend_noth
     capped = await call(client, "optimize_dry_run", confirm=True, max_runs=100)
     assert capped["runs_at_most"] == 100 and capped["per_run"] is None  # nothing cached to price from
     assert history.load(ws / ".fiden") == ran  # neither ran anything
-    assert not (ws / ".fiden" / "cache").exists()
+    assert _store_state(ws) == stored  # and neither wrote anything: no run, no look, no split
 
     for split in ("train", "val"):
         await finished(
