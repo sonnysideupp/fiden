@@ -305,13 +305,12 @@ def _judge_view(settings, project) -> tuple[Callable[[Trace], str] | None, str |
     scorer = getattr(project, "scorer", None) if project is not None else None
     if scorer is None:
         return None, None
-    from fiden.judge.audit import llm_judge_view
-    from fiden.judge.scorer import LLMJudge
+    from fiden.judge.audit import find_judge, judge_view
 
-    scorer = scorer if isinstance(scorer, LLMJudge) else getattr(scorer, "fallback", None)
-    if not isinstance(scorer, LLMJudge):
+    judge = find_judge(scorer)
+    if judge is None:
         return None, None
-    return llm_judge_view(scorer), "the project's llm_judge"
+    return judge_view(judge), f"the project's {getattr(judge, 'kind', 'llm_judge')}"
 
 
 # -- labeling -----------------------------------------------------------------------------------------

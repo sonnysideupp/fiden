@@ -979,7 +979,8 @@ people. `fiden.judge` keeps it honest with a small number of human labels:
 - `fiden judge audit` needs no labels. It checks whether the judge sees what the agent saw: for
   each judged trace it compares the facts in the tool results and the output (numbers, ids) with
   the text the judge was given, and counts the failed verdicts that say support was missing where
-  the judge's view lacked the evidence. The view defaults to `fd.llm_judge`'s own prompt; for an
+  the judge's view lacked the evidence. The view defaults to `fd.llm_judge`'s own prompt (for a
+  [DeepEval metric](#use-deepeval-metrics), the test case fields it reads); for another
   outside judge, pass `--view file.py:fn`, a function that renders a trace the way that judge's code
   does. On a production chat agent whose judge cut tool results to 900 characters, the audit found
   that the judge saw on average 55% of the facts in the tool results, and that 172 of its 262
@@ -995,6 +996,62 @@ people. `fiden.judge` keeps it honest with a small number of human labels:
   agreement` then estimates each grader's agreement with people over all outputs from the weighted
   labels, so oversampling the hard cases does not bias it. A reference judge that agrees with people
   well (kappa >= 0.8) can grade from then on, with a small random spot-check.
+
+## Use DeepEval metrics
+
+Any single-turn [DeepEval](https://github.com/confident-ai/deepeval) metric can be a fiden scorer:
+GEval, DAG, tool correctness, task completion, the RAG metrics, or your own `BaseMetric`. Install the
+extra with `pip install 'fiden[deepeval]'`.
+
+```python
+from deepeval.metrics import GEval, ToolCorrectnessMetric
+from deepeval.test_case import SingleTurnParams
+from fiden.integrations.deepeval import metric_scorer
+
+correctness = metric_scorer(
+    GEval(
+        name="Correctness",
+        criteria="The answer agrees with the expected output and every figure in it comes from a tool result.",
+        evaluation_params=[
+            SingleTurnParams.INPUT,
+            SingleTurnParams.ACTUAL_OUTPUT,
+            SingleTurnParams.EXPECTED_OUTPUT,
+            SingleTurnParams.TOOLS_CALLED,
+        ],
+        evaluation_steps=[
+            "Compare the figures in the answer with the expected output.",
+            "Check each figure against the tool outputs.",
+        ],
+        threshold=0.7,
+    )
+)
+project = fd.Project(..., scorer=correctness)
+guards = [fd.Suite("tools", tool_cases, metric_scorer(ToolCorrectnessMetric()))]
+```
+
+- **The test case** is built from the case and the run: `input` from the case's inputs, `actual_output`
+  from the output, `expected_output` from `case.expected`, `retrieval_context` from the run's
+  `@fd.retriever` spans, and `tools_called` from its tool spans (name, arguments, output or error).
+  `expected_tools` comes from `case.expected["expected_tools"]`, given as names or as dicts with
+  `name`, `input_parameters` and `output`. `fields=(case, output, trace) -> dict` sets or replaces any
+  `LLMTestCase` field.
+- **The verdict is the metric's.** The score comes from `measure()`, pass or fail from
+  `is_successful()` against the metric's `threshold`, and the reason from `reason`. Each run measures a
+  fresh copy of the metric (DeepEval's `evaluate()` copies metrics the same way), so parallel runs don't
+  share state. A metric that errs or skips leaves the run unscored, not failed.
+- **It is part of the tamper check.** The metric's class, its configuration (criteria, evaluation
+  steps, rubric, DAG, threshold, strict mode, evaluation params), its judge model and the DeepEval
+  version all go into the gate's fingerprint. A pull request that loosens the metric fails the gate. When
+  GEval has no `evaluation_steps`, it drafts new steps from `criteria` at every measurement, so pass
+  them explicitly to keep the judge fixed between runs. GEval without `evaluation_params` grades a
+  DeepEval trace, which fiden does not produce, so it is refused when the scorer is built.
+- **It is checked like any judge.** Verdicts are cached in `.fiden/verdicts.sqlite`. `fiden judge
+  calibrate`, `audit`, `reference` and `agreement` work with `--project` as they do for `fd.llm_judge`
+  (see [Checking the judge](#checking-the-judge)). For the audit, the metric's view is the test case
+  fields it reads (GEval's `evaluation_params`, otherwise the fields the metric requires), so it shows
+  whether a metric that ignores the tool calls is grading claims it cannot check.
+
+Conversational and arena metrics are not supported yet: they grade a whole conversation, not one run.
 
 ## License
 

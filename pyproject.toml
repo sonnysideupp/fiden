@@ -25,6 +25,7 @@ dependencies = []  # the core is stdlib-only, so it installs into any agent proj
 yaml = ["pyyaml>=6"]
 langchain = ["langchain-core>=0.3"]
 otlp = ["opentelemetry-proto>=1.20"]  # `fiden collect` with OTLP/protobuf exporters (JSON needs nothing)
+deepeval = ["deepeval>=4.0"]  # DeepEval metrics as scorers (fiden.integrations.deepeval)
 
 [project.urls]
 Homepage = "https://fiden.ai"

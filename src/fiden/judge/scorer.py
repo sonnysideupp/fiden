@@ -246,6 +246,10 @@ class LLMJudge:
             text = "[earlier part of the run cut]\n" + text[-self.max_chars :]
         return text + "\n\nGrade this run. Answer with the JSON object only."
 
+    def view(self, case: Case, output: Any, trace: Trace | None) -> str:
+        """What the judge grades (its prompt): read by `fiden judge audit`."""
+        return self.prompt(case, output, trace)
+
     def __call__(self, case: Case, output: Any, trace: Trace | None = None) -> Score:
         prompt = self.prompt(case, output, trace)
         key = hashlib.sha256(
