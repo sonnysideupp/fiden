@@ -66,6 +66,19 @@ unscorable = dataclasses.replace(project, name="unscorable", scorer=broken)
 FIX = {"instructions": "Answer in uppercase."}
 
 
+def _plugin_registered() -> bool:
+    from importlib.metadata import entry_points
+
+    return any(ep.value.startswith("fiden") for ep in entry_points(group="pytest11"))
+
+
+def _run(pytester, *args):
+    """Run the inner pytest with fiden's plugin, whether or not this environment's install
+    registered its entry point (a stale editable install would not have)."""
+    extra = () if _plugin_registered() else ("-p", "fiden.pytest_plugin")
+    return pytester.runpytest(*extra, *args)
+
+
 @pytest.fixture
 def proj(pytester):
     pytester.makepyfile(fiden_project=PROJECT)
@@ -83,7 +96,7 @@ def test_fix(fiden_gate):
     assert report.accepted and report.runs == 2 * {len(proj.splits().test)}
 """
     )
-    r = pytester.runpytest()
+    r = _run(pytester)
     r.assert_outcomes(passed=1)
     out = r.stdout.str()
     n = len({c.group for c in proj.splits().test})
@@ -102,7 +115,7 @@ def test_nothing_changed(fiden_gate):
     fiden_gate({})
 """
     )
-    r = pytester.runpytest()
+    r = _run(pytester)
     r.assert_outcomes(failed=1)
     out = r.stdout.str()
     assert "GateFailed: fiden gate on casing: REJECTED: test 0.0% -> 0.0%, Δ +0.000" in out
@@ -126,7 +139,7 @@ def test_allowed(fiden_gate):
     assert report.runs == 0  # the base config's test runs are cached from test_strict; the candidate never ran
 """
     )
-    r = pytester.runpytest()
+    r = _run(pytester)
     r.assert_outcomes(passed=1, failed=1)
     out = r.stdout.str()
     assert re.search(r"fiden gate on solved: INSUFFICIENT_EVIDENCE: the gate needs at least \d+ of \d+ test "
@@ -150,15 +163,15 @@ def test_allowed(fiden_gate):
     assert report.verdict == "INCONCLUSIVE" and report.stopped == "budget" and report.runs == 0
 """
     )
-    r = pytester.runpytest("--fiden-max-runs", "5")
+    r = _run(pytester, "--fiden-max-runs", "5")
     r.assert_outcomes(passed=1, failed=1)
     need = 2 * len(proj.splits().test)
     assert (
         f"INCONCLUSIVE: the gate needs {need} agent runs and max_runs is 5; nothing was run" in r.stdout.str()
     )
-    pytester.runpytest("-k", "strict", f"--fiden-max-runs={need}").assert_outcomes(passed=1)
+    _run(pytester, "-k", "strict", f"--fiden-max-runs={need}").assert_outcomes(passed=1)
     # cached results are free: once the gate has run, no cap stops it
-    pytester.runpytest("-k", "strict", "--fiden-max-runs=0").assert_outcomes(passed=1)
+    _run(pytester, "-k", "strict", "--fiden-max-runs=0").assert_outcomes(passed=1)
 
 
 def test_unscored_test_cases_are_inconclusive(pytester, proj):
@@ -170,7 +183,7 @@ def test_unscored():
     fd.assert_gate("fiden_project.py:unscorable", {FIX!r})
 """
     )
-    r = pytester.runpytest()
+    r = _run(pytester)
     r.assert_outcomes(failed=1)
     out = r.stdout.str()
     assert "fiden gate on unscorable: INCONCLUSIVE" in out
@@ -192,7 +205,7 @@ def test_tampered():
     fd.assert_gate("fiden_project.py:project", "opt/config.json")
 """
     )
-    r = pytester.runpytest()
+    r = _run(pytester)
     r.assert_outcomes(failed=1)
     out = r.stdout.str()
     assert "GateFailed: fiden gate on casing: REJECTED: the tests changed; no test case was run" in out
@@ -217,7 +230,7 @@ def test_fixed(fiden_case):
 """
     )
     train, val = proj.splits().train, proj.splits().val
-    r = pytester.runpytest("-v")
+    r = _run(pytester, "-v")
     r.assert_outcomes(failed=len(train), passed=len(val))
     out = r.stdout.str()
     first = train[0]
@@ -248,7 +261,7 @@ def test_contains(fiden_case):
     assert_case(fiden_case)
 """
     )
-    r = pytester.runpytest()
+    r = _run(pytester)
     test = proj.splits().test
     r.assert_outcomes(failed=len(test))
     assert f"failed Contains (score 0.00): {test[0].inputs['question']}: missing 'ANSWER" in r.stdout.str()
@@ -267,15 +280,15 @@ def pytest_addoption(parser):
     parser.addoption("--expect")
 """)
     pytester.makefile(".toml", fiden='project = "fiden_project.py:unscorable"\n')
-    pytester.runpytest("--expect=unscorable").assert_outcomes(passed=1)
+    _run(pytester, "--expect=unscorable").assert_outcomes(passed=1)
     pytester.makeini("[pytest]\nfiden_project = fiden_project.py:solved\n")
-    pytester.runpytest("--expect=solved").assert_outcomes(passed=1)
-    pytester.runpytest("--expect=casing", "--fiden-project=fiden_project.py:project").assert_outcomes(
-        passed=1
-    )
+    _run(pytester, "--expect=solved").assert_outcomes(passed=1)
+    _run(pytester, "--expect=casing", "--fiden-project=fiden_project.py:project").assert_outcomes(passed=1)
 
 
 def test_gate_tests_are_marked_so_they_can_be_deselected_and_the_plugin_is_inert_otherwise(pytester, proj):
+    if not _plugin_registered():
+        pytest.skip("checks registration through the pytest11 entry point, which this install lacks")
     pytester.makepyfile(
         test_mixed=f"""
 def test_gate(fiden_gate):
@@ -285,7 +298,7 @@ def test_plain(request):
     assert request.config.pluginmanager.has_plugin("fiden")  # registered by its pytest11 entry point
 """
     )
-    r = pytester.runpytest("-m", "not fiden_gate", "--fiden-project=fiden_project.py:project")
+    r = _run(pytester, "-m", "not fiden_gate", "--fiden-project=fiden_project.py:project")
     r.assert_outcomes(passed=1, deselected=1)
     assert "fiden gate" not in r.stdout.str() and "fiden cases" not in r.stdout.str()
 
@@ -304,7 +317,7 @@ def test_tighter_cap_wins():
     assert testing._tighter(10, 3, None) == 3 and testing._tighter(None, None) is None
 """
     )
-    pytester.runpytest("--fiden-max-runs", "3", "--fiden-no-wait").assert_outcomes(passed=2)
+    _run(pytester, "--fiden-max-runs", "3", "--fiden-no-wait").assert_outcomes(passed=2)
     pytester.makepyfile(
         test_options="""
 from fiden import testing
@@ -314,7 +327,7 @@ def test_defaults():
     assert (s.max_runs, s.wait) == (None, True) and testing._usage_wait(s) is not None
 """
     )
-    pytester.runpytest().assert_outcomes(passed=1)
+    _run(pytester).assert_outcomes(passed=1)
 
 
 def test_the_fiden_case_mark_needs_its_fixture(pytester, proj):
@@ -327,7 +340,7 @@ def test_case():
     pass
 """
     )
-    r = pytester.runpytest()
+    r = _run(pytester)
     assert (
         r.ret != 0
         and "@pytest.mark.fiden_case needs a `fiden_case` argument" in r.stdout.str() + r.stderr.str()
