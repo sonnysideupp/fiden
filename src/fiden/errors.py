@@ -39,6 +39,13 @@ class Unavailable(RuntimeError):
             del _events[:-1000]
 
 
+class SplitsNotRecorded(RuntimeError):
+    """A run would be made on cases whose split assignment fiden cannot record in the work dir's
+    evidence store (read-only, or not a usable SQLite file). The record is what keeps a case on its
+    split as cases are added (`fiden.project.Project.keep_splits`), so fiden refuses to run rather
+    than use an assignment it may not be able to reproduce."""
+
+
 class ProviderError(RuntimeError):
     """A model provider failed the request for a reason that is the provider's, not the request's: a
     5xx or an overload that retries did not get past. fiden's own model clients raise it, so a gate

@@ -3684,6 +3684,7 @@ def run(argv: list[str] | None = None) -> int:
     a verdict (`fiden.exit_codes`): a usage or configuration error is 64, a crash 70 (with its
     traceback), Ctrl-C 130. Only a finished verdict exits 0 to 3."""
     from fiden import exit_codes
+    from fiden.errors import SplitsNotRecorded
 
     try:
         return main(argv)
@@ -3691,6 +3692,9 @@ def run(argv: list[str] | None = None) -> int:
         if exc.code is None or isinstance(exc.code, int):
             return exc.code or 0
         print(exc.code, file=sys.stderr)  # a message: fiden refused to run or to finish
+        return exit_codes.USAGE
+    except SplitsNotRecorded as exc:  # fiden refused to run: a usage error, not a crash
+        print(exc, file=sys.stderr)
         return exit_codes.USAGE
     except KeyboardInterrupt:
         print("fiden: interrupted", file=sys.stderr)
