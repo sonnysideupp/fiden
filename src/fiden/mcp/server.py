@@ -42,7 +42,7 @@ from pydantic import BaseModel, Field
 
 from fiden import actions, history
 from fiden import settings as settings_mod
-from fiden.mcp.jobs import DONE, RUNNING, Busy, Jobs
+from fiden.mcp.jobs import DONE, RUNNING, Busy, Jobs, valid_id
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
 from fiden.tracing.store import TraceStore
@@ -419,8 +419,10 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         if traces and run_id:
             raise ToolError("pass traces or run_id, not both")
         if run_id:
+            if not valid_id(run_id):
+                raise ToolError(f"{run_id!r} is not a run id: list_runs shows the ids")
             file = jobs.traces_path(st.workdir, run_id)
-            if not file.is_file():
+            if file is None or not file.is_file():
                 raise ToolError(f"run {run_id} has no traces (only evaluate runs keep them)")
         else:
             if not (traces or st.traces):
@@ -537,6 +539,8 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         finishes (or the wait ends)."""
         if bool(run_id) == bool(path):
             raise ToolError("pass run_id or path")
+        if run_id and not valid_id(run_id):
+            raise ToolError(f"{run_id!r} is not a run id: list_runs shows the ids")
         st = settings()
         files: list[str] = []
         markdown = None
