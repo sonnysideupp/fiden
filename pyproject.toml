@@ -1,6 +1,6 @@
 [project]
 name = "fiden"
-version = "0.1.0"
+dynamic = ["version"]  # from src/fiden/__init__.py: one place to bump
 description = "Improve production AI agents with fixes that are proven on replayed traces before they merge."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -10,14 +10,18 @@ authors = [{ name = "Sonny Huang" }]
 keywords = ["llm", "agents", "evaluation", "evals", "prompt-optimization", "opentelemetry", "testing"]
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Framework :: Pytest",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Software Development :: Quality Assurance",
     "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
 ]
 dependencies = []  # the core is stdlib-only, so it installs into any agent project without conflicts
 
@@ -27,14 +31,21 @@ langchain = ["langchain-core>=0.3"]
 otlp = ["opentelemetry-proto>=1.20"]  # `fiden collect` with OTLP/protobuf exporters (JSON needs nothing)
 mcp = ["mcp>=2.4,<3"]  # `fiden mcp`: fiden's tools for coding agents (Claude Code, Cursor, ...)
 deepeval = ["deepeval>=4.0"]  # DeepEval metrics as scorers (fiden.integrations.deepeval)
+langgraph = ["langgraph>=1.0", "langchain-core>=0.3"]  # fiden.integrations.langgraph: replay a graph's tools
+all = ["fiden[yaml,langchain,otlp,mcp,langgraph]"]  # every extra but deepeval, which pulls in a large stack
 
 [project.urls]
 Homepage = "https://fiden.ai"
+Documentation = "https://github.com/sonnysideupp/fiden/tree/main/docs"
+Changelog = "https://github.com/sonnysideupp/fiden/releases"
 Repository = "https://github.com/sonnysideupp/fiden"
 Issues = "https://github.com/sonnysideupp/fiden/issues"
 
 [project.scripts]
 fiden = "fiden.cli:main"
+
+[project.entry-points."fiden.platforms"]  # trace platforms for fiden start / doctor / verify, beyond the built-ins
+braintrust = "fiden.onboard.braintrust:PLATFORM"
 
 [project.entry-points.pytest11]
 fiden = "fiden.pytest_plugin"  # fixtures, marks and the gate summary; inert in suites that don't use them
@@ -43,8 +54,17 @@ fiden = "fiden.pytest_plugin"  # fixtures, marks and the gate summary; inert in 
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "src/fiden/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/fiden"]
+exclude = ["__pycache__", "*.pyc"]
+
+[tool.hatch.build.targets.sdist]  # what a source build needs, its tests and docs; no caches, no CI files
+include = ["src/fiden", "tests", "docs", "examples", "scripts", "mkdocs.yml", "llms.txt", "README.md",
+           "RELEASING.md", "LICENSE", "pyproject.toml"]
+exclude = ["__pycache__", "*.pyc", ".fiden"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6", "langchain-core>=0.3", "langgraph>=1.0", "langchain>=1.0", "opentelemetry-proto>=1.20", "mcp>=2.4,<3"]

@@ -1,5 +1,10 @@
 """fiden command line.
 
+  fiden start     [PLATFORM | --traces FILE | --demo]   (a first verdict on traces you have: failure
+                             types, judge trust, power, replay coverage; no agent code)
+  fiden doctor    (environment, keys present, project, replay coverage, ledger, cache: PASS/WARN/FAIL)
+  fiden verify    A B   (recompute an A/B you already ran: paired CI, sign test, power; exit 0 helps,
+                             1 hurts, 2 not shown)
   fiden eval      PROJECT [--config c.json] [--split all|train|val|test] [--traces out.jsonl]
                              [--repeat-failures K]   (re-run failures: which repeat, which were chance)
   fiden splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
@@ -185,7 +190,7 @@ def _speed_flags(p, gate: bool = False) -> None:
         stop = p.add_mutually_exclusive_group()
         stop.add_argument("--sequential", action="store_true",
                           help="stop the gate as soon as the evidence is clear either way (group-sequential "
-                               "sign test at the same alpha; see the README). Default: stop only when the "
+                               "sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the "
                                "fixed gate's verdict is already certain")  # fmt: skip
         stop.add_argument("--no-early-stop", action="store_true",
                           help="run the candidate on every test group, even once the verdict is certain")  # fmt: skip
@@ -2217,7 +2222,13 @@ def main(argv: list[str] | None = None) -> int:
         prog="fiden", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--settings", help="fiden.toml to use (default: the nearest one)")
+    from fiden import __version__
+
+    ap.add_argument("--version", action="version", version=f"fiden {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    from fiden.onboard.cli import add_parsers as add_onboard_parsers
+
+    add_onboard_parsers(sub)  # start, doctor, verify: the first commands a new user runs
 
     p = sub.add_parser(
         "init", help="set up fiden here: fiden.toml, and a project from a template or your repo"
@@ -2312,7 +2323,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--quiet", action="store_true", help="no progress lines")
     p.add_argument("--continue", dest="continue_dir", metavar="DIR",
                    help="continue the INSUFFICIENT_EVIDENCE / INCONCLUSIVE gate in DIR on added evidence: its "
-                        "looks share one alpha (an e-process; see the README)")  # fmt: skip
+                        "looks share one alpha (an e-process; see docs/guides/to-a-verdict.md)")  # fmt: skip
     p.add_argument("--test-set", metavar="VERSION",
                    help="judge on a test-set version from `fiden tests generate --to-power`")  # fmt: skip
     p.add_argument("--effect", type=float,
