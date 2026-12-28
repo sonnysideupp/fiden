@@ -306,3 +306,15 @@ def test_component_project_needs_the_component_params(tmp_path):
 
     with pytest.raises(ValueError, match="no parameter"):
         component_project(dataclasses.replace(p, space=space), "reviewer", cs.record(p), cs.reviewer_score)
+
+
+def test_rescoring_runs_in_parallel_and_reports_progress(tmp_path):
+    from fiden.evals.rescore import rescore
+
+    p = cs.project(tmp_path)
+    traces = cs.record(p, which=p.cases[:12])
+    before = [t.passed for t in traces]
+    seen = []
+    out = rescore(traces, p.cases, cs.score, workers=4, progress=lambda d, n: seen.append((d, n)))
+    assert sorted(seen)[-1] == (12, 12) and len(seen) == 12
+    assert [t.passed for t in out.traces] == before and not out.changed

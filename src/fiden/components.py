@@ -307,6 +307,16 @@ def component_project(
     )
 
 
+def _progress(name: str):
+    import sys
+
+    def show(done: int, total: int) -> None:
+        if done == total or done % 10 == 0:
+            print(f"[fiden] scoring the recorded {name} runs: {done}/{total}", file=sys.stderr, flush=True)
+
+    return show
+
+
 def seed_base(opt, project: Project, traces: list[Trace]) -> int:
     """Store the recorded runs as the base config's runs of `project`'s component cases (in `opt`'s
     result cache), scored by the project's scorer: a case is its recorded call with the upstream
@@ -318,7 +328,9 @@ def seed_base(opt, project: Project, traces: list[Trace]) -> int:
         return 0
     by_id = {t.trace_id: t for t in traces}
     seeded = 0
-    for part in project.splits():
+    splits = project.splits()
+    for name in ("train", "val", "test"):
+        part = splits[name]
         if not part:
             continue
         key = opt.cache.key(project, project.primary, project.base_config, part)
@@ -333,7 +345,7 @@ def seed_base(opt, project: Project, traces: list[Trace]) -> int:
             t.case_id = c.id
             t.meta = {**t.meta, "trial": 0, "seeded_from": src.trace_id}
             copies.append(t)
-        rescore(copies, part, project.scorer)
+        rescore(copies, part, project.scorer, workers=project.workers or 1, progress=_progress(name))
         opt.cache.put(key, RunResult(dict(project.base_config), copies))
         seeded += len(copies)
     return seeded
