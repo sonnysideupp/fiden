@@ -130,13 +130,17 @@ class Finding:
     error_type: str | None
     message: str
     recovered: bool = False
+    component: str | None = None  # its node in the system graph (fiden.graph): "searcher/web_search"
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        if d["component"] is None:
+            del d["component"]
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> Finding:
-        return cls(**{k: d.get(k) for k in ("cls", "kind", "span_id", "span", "error_type", "message")},
+        return cls(**{k: d.get(k) for k in ("cls", "kind", "span_id", "span", "error_type", "message", "component")},
                    recovered=bool(d.get("recovered")))  # fmt: skip
 
     @property
@@ -145,6 +149,8 @@ class Finding:
 
     def line(self) -> str:
         where = f"{self.span} [{self.span_id}]" if self.span_id else self.span
+        if self.component and self.span.split(":", 1)[-1] != self.component:
+            where += f" in {self.component}"
         what = f"{self.error_type}: {self.message}" if self.error_type else self.message
         return f"{self.label} at {where}: {_cut(what, 120)}"
 
@@ -630,6 +636,7 @@ def findings(t: Trace, rules: ErrorRules = DEFAULT) -> list[Finding]:
             bad[i] = ("model", sig, None, f"stopped: {sig}")
     if not bad:
         return []
+    nodes = _graph_nodes(t)
     failed_ids = {spans[i].span_id for i in bad} | errored
     out = []
     for i, (cls, kind, etype, msg) in sorted(bad.items()):
@@ -642,8 +649,20 @@ def findings(t: Trace, rules: ErrorRules = DEFAULT) -> list[Finding]:
             and (x.parent_id == s.parent_id or _masked(x.name) == _masked(s.name))
         )
         recovered = next(later, None) is not None
-        out.append(Finding(cls, kind, s.span_id, _span_label(s), etype, _cut(msg, 300), recovered))
+        out.append(Finding(cls, kind, s.span_id, _span_label(s), etype, _cut(msg, 300), recovered,
+                           nodes.get(s.span_id)))  # fmt: skip
     return out
+
+
+def _graph_nodes(t: Trace) -> dict[str, str]:
+    """span id -> its node in the system graph (`fiden.graph`): the stable component id `fiden graph`
+    shows, so an error's origin is named the same way in every run."""
+    from fiden.graph import resolve
+
+    try:
+        return {c.span.span_id: c.node for c in resolve(t)}
+    except Exception:  # noqa: BLE001 - a trace the graph can't read still gets its error class
+        return {}
 
 
 def _crash_origin(t: Trace, found: list[Finding]) -> Finding:
@@ -871,9 +890,10 @@ def lines(b: dict) -> list[str]:
     return out
 
 
-def compare_lines(base: dict, cand: dict) -> list[str]:
-    """Two breakdowns side by side, for the gate: `tool           3     1  raised 2/1, timeout 1/0`
-    (kinds as base/candidate)."""
+def compare_rows(base: dict, cand: dict) -> list[tuple[str, int, int, str]]:
+    """Two breakdowns side by side, one (class, base runs, candidate runs, note) per class either side
+    saw, kinds as base/candidate (`raised 2/1, timeout 1/0`), then outages, ungrounded passes and
+    retries. Runs without an error are left out: the score already counts them."""
     rows = []
     for cls in CLASSES:
         b, c = base["classes"].get(cls, 0), cand["classes"].get(cls, 0)
@@ -894,6 +914,12 @@ def compare_lines(base: dict, cand: dict) -> list[str]:
                     "ungrounded": "judged passes whose answer reports a tool failure",
                     "retried": "runs rerun after a transient infra error"}[label]  # fmt: skip
             rows.append((label, b, c, note))
+    return rows
+
+
+def compare_lines(base: dict, cand: dict) -> list[str]:
+    """`compare_rows` as aligned text: `tool           3     1  raised 2/1, timeout 1/0`."""
+    rows = compare_rows(base, cand)
     if not rows:
         return []
     return [f"{'class':<10} {'base':>5} {'cand':>5}  kinds"] + [

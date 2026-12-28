@@ -24,25 +24,68 @@ _CONTENT_CAP = 4000  # characters of each input and output kept in gate_run.json
 
 
 # -- the gate run ---------------------------------------------------------------------------------------
-def _row(t: Trace) -> dict:
-    def cap(v: Any) -> str:
-        text = json.dumps(plain(v), default=str, ensure_ascii=False)
-        return text if len(text) <= _CONTENT_CAP else text[: _CONTENT_CAP - 1] + "…"
+_SPAN_CAP = 200  # spans of each run kept in its outline (names, kinds, timing; never their content)
+
+
+def _cap(v: Any) -> str:
+    text = json.dumps(plain(v), default=str, ensure_ascii=False)
+    return text if len(text) <= _CONTENT_CAP else text[: _CONTENT_CAP - 1] + "…"
+
+
+def _outline(t: Trace) -> list[dict]:
+    """The run's spans in tree order, as (depth, name, kind, seconds, error, replay): enough to put two
+    runs side by side and see where they went different ways, without any span's inputs or outputs."""
+    by_parent: dict[str | None, list] = {}
+    ids = {s.span_id for s in t.spans}
+    for s in t.spans:
+        by_parent.setdefault(s.parent_id if s.parent_id in ids else None, []).append(s)
+    out: list[dict] = []
+    stack = [(s, 0) for s in reversed(sorted(by_parent.get(None, []), key=lambda s: s.start))]
+    while stack and len(out) < _SPAN_CAP:
+        s, depth = stack.pop()
+        out.append({"depth": depth, "name": str(s.name)[:120], "kind": s.kind, "s": round(s.duration_s, 4),
+                    "error": bool(s.error), "replay": s.replay})  # fmt: skip
+        kids = sorted(by_parent.get(s.span_id, []), key=lambda k: k.start)
+        stack.extend((k, depth + 1) for k in reversed(kids))
+    return out
+
+
+def _clip(text: str, n: int) -> str:
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def run_row(t: Trace) -> dict:
+    """One run as plain data: its score, timing, cost, replay counts, span outline, and its input and
+    output capped (kept locally)."""
+    from fiden import attribution, monitor
+    from fiden.evals.costs import run_metrics
 
     o = t.outcome
+    found = attribution.of(t)
+    metrics = run_metrics(t)
+    replay = t.meta.get("replay") or {}
     return {
         "trace": t.trace_id,
         "case": t.case_id,
         "trial": int(t.meta.get("trial") or 0),
         "score": o.get("score"),
         "passed": o.get("passed"),
-        "unscored": bool(o.get("scorer_error") or o.get("unavailable")),
-        "detail": str(o.get("detail") or "")[:500],
-        "error": (t.error or "")[:500] or None,
+        "unscored": attribution.not_scored(t),  # an infra error included: not run, never a failure
+        "error_class": found.label if found.cls else None,
+        "detail": _clip(str(o.get("detail") or ""), 1000),
+        "error": _clip(t.error or "", 500) or None,
         "start": t.start,
         "end": t.end,
-        "input": cap(t.inputs),
-        "output": cap(t.output),
+        "input": _cap(t.inputs),
+        "output": _cap(t.output),
+        # for the comparison report (fiden.compare): what the run cost, and how faithfully it replayed
+        "latency_s": round(metrics["latency_s"], 6),
+        "llm_calls": metrics["llm_calls"],
+        "tokens": metrics["tokens"],
+        "usd": monitor.cost(t),
+        "replay": {"hits": int(replay.get("hits") or 0), "misses": int(replay.get("misses") or 0)},
+        "tags": list(t.meta.get("case_tags") or []),
+        "spans": _outline(t),
     }
 
 
@@ -70,8 +113,16 @@ def gate_record(run: Any, project: str) -> dict:
         "checks": checks,
         "reasons": run.reasons,
         "summary": run.summary(),
+        "headline": run.headline,
+        "note": run.note,
+        "stopped": run.stopped,
+        "base_values": plain(getattr(run, "base_values", None) or {}),
+        "cases": {
+            c.id: {"group": c.group, "tags": list(c.tags), "expected": _cap(c.expected)}
+            for c in getattr(run, "test_cases", None) or []
+        },
         "runs": {
-            side: [_row(t) for t in res.traces]
+            side: [run_row(t) for t in res.traces]
             for side, res in (("baseline", run.base_run), ("candidate", run.candidate_run))
             if res is not None
         },
@@ -119,6 +170,7 @@ class ExperimentItem:
     end: float
     input: Any = None  # the scrubbed content, only with include_content
     output: Any = None
+    error_class: str | None = None  # fiden.attribution: tool/raised, infra/rate_limit, ...
 
 
 @dataclass
@@ -203,6 +255,7 @@ def experiments(record: dict, scrub: Scrub, include_content: bool = False) -> li
                 start=start, end=max(start, float(r.get("end") or start)),
                 input=scrub.value(r.get("input")) if include_content else None,
                 output=scrub.value(r.get("output")) if include_content else None,
+                error_class=r.get("error_class") or None,
             ))  # fmt: skip
         out.append(
             Experiment(
@@ -237,6 +290,8 @@ def experiment_scores(record: dict, exps: list[Experiment], scrub: Scrub) -> lis
                 out.append(
                     Score("fiden.verdict", bool(it.passed), "boolean", comment=it.detail or None, **common)
                 )
+            if it.error_class:
+                out.append(Score("fiden.error_class", it.error_class, "categorical", **common))
     if exps:
         target = next((e for e in exps if e.side == "candidate"), exps[0])
         p = record.get("primary") or {}
@@ -349,7 +404,7 @@ def trace_scores(
               key: str = "") -> None:  # fmt: skip
         out.append(Score(name, value, kind, trace_id=t.trace_id, observation_id=obs,
                          comment=scrub.text(comment) if comment else None, at=t.start or None, key=key,
-                         environment=t.meta.get("environment")))  # fmt: skip
+                         environment=t.meta.get("environment"), container=t.meta.get("container")))  # fmt: skip
 
     for t, v, obs in views:
         original = v.outcome.get("passed")

@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from writeback_support import GATE, GOOD, run_gate
 
 from fiden import cli
 from fiden.blame import Blame, SwapRun
@@ -230,43 +231,8 @@ def keys(fake, monkeypatch):
     monkeypatch.setenv("LANGFUSE_HOST", fake.url)
 
 
-# -- a project whose candidate prompt fixes half the test cases ----------------------------------------
-PROJECT_PY = """
-import fiden as fd
-from fiden.evals.scoring import exact_match
-
-BAD = "You are terse."
-GOOD = "Answer from the order record and quote the order number."
-
-def build(cfg):
-    return lambda q, i: "ok" if (cfg["system_prompt"] == GOOD or i % 2) else "wrong, mail ana@example.com"
-
-def project():
-    cases = [fd.Case(f"c{i}", {"q": f"question {i} from bob@example.com", "i": i}, expected="ok")
-             for i in range(20)]
-    space = fd.SearchSpace([fd.Param("system_prompt", [BAD, GOOD]), fd.Param("temperature", [0, 1])])
-    return fd.Project("wb", build, {"system_prompt": BAD, "temperature": 0}, cases, exact_match, space,
-                      fractions=(0.0, 0.0, 1.0))
-"""
-GOOD = "Answer from the order record and quote the order number."
-
-
-@pytest.fixture
-def proj(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.syspath_prepend(str(tmp_path))
-    (tmp_path / "wb_proj.py").write_text(PROJECT_PY)
-    (tmp_path / "cand.json").write_text(json.dumps({"system_prompt": GOOD}))
-    return tmp_path
-
-
-GATE = ["gate", "wb_proj.py:project", "--candidate", "cand.json", "--out", "g", "--quiet"]
-
-
 def _gate(tmp_path, capsys):
-    assert cli.main(GATE) == 0
-    capsys.readouterr()
-    return load_gate_record(tmp_path / "g")
+    return run_gate(tmp_path, capsys)
 
 
 # -- scores ---------------------------------------------------------------------------------------------
@@ -353,10 +319,11 @@ def test_gate_push_writes_experiments_scores_and_a_certified_prompt(proj, fake, 
     blob = json.dumps(fake.requests)
     assert "question" not in blob and "bob@example.com" not in blob and "ana@example.com" not in blob
 
-    # scores: each item's score and verdict on its root observation, and the verdict on the experiment
+    # scores: each item's score, verdict and error class on its root observation, the verdict on the experiment
     assert_spec(list(fake.scores.values()), "CreateScoresRequest")
     item = [s for s in fake.scores.values() if s.get("observationId")]
-    assert len(item) == 80 and all((s["traceId"], s["observationId"]) in fake.spans for s in item)
+    assert len(item) == 90 and all((s["traceId"], s["observationId"]) in fake.spans for s in item)
+    assert sorted({s["value"] for s in item if s["name"] == "fiden.error_class"}) == ["quality/failed"]
     failed = [s for s in item if s["name"] == "fiden.verdict" and s["value"] == 0]
     assert len(failed) == 10 and all("<email_1>" in s["comment"] for s in failed)
     gate = [s for s in fake.scores.values() if s["name"] == "fiden.gate"]
@@ -410,7 +377,7 @@ def test_dry_run_prints_the_requests_and_ids_and_sends_nothing(proj, fake, monke
     assert fake.requests == []
     assert "dry run: nothing was sent and no key was read" in out
     assert "POST /api/public/otel/v1/traces  experiment fiden-gate-" in out and "no content" in out
-    assert "POST /api/public/scores  81 scores" in out
+    assert "POST /api/public/scores  91 scores" in out
     assert "POST /api/public/v2/prompts  prompt support/system: a new text version" in out
     trace_id, span_id = item_ids(rec["run_id"], "candidate", "c0")
     assert f"trace {trace_id} observation {span_id}" in out  # each score with its id and subject

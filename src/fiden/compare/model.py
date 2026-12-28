@@ -1,0 +1,777 @@
+"""The comparison behind every gate report: baseline vs candidate, case by case, with the gate's
+statistics kept beside each number.
+
+`build` is a pure function of plain data: a gate's `gate.json` payload (`GateRun.report()`) and,
+when there is one, its run record (`gate_run.json`, `fiden.sinks.records.gate_record`), which adds
+each run's trials, latency, cost, replay counts and content. The same inputs always give the same
+`Comparison`; nothing reads the clock, the disk or a model. `from_run` builds it from a `GateRun` in
+memory, `load` from a `fiden gate --out` directory, so `fiden compare DIR` shows exactly what
+`fiden gate` showed.
+
+Each case is matched by id across the two sides, its trials collapsed into one row, and classed the
+way Braintrust classes a comparison row, across score, latency and cost:
+
+- Improvement: better on at least one of them and worse on none;
+- Regression: worse on at least one and better on none;
+- Tradeoff: better on one, worse on another;
+- Tie: no difference past the thresholds (`Thresholds`; latency and cost are noisy, so a small
+  relative change does not count);
+
+and, before any of those, the cases that cannot be compared honestly: "not run" (the candidate did
+not run it, e.g. an early-stopped gate's remaining groups), "unscored" (a side has no score), and
+"replay miss" (a replayable call ran live on either side, so the run measured something other than
+the recorded case).
+
+Per case there is no interval (two trials are no sample); the intervals are where the gate computed
+them: the test score over case groups (bootstrap CI and the exact one-sided sign test), every guard,
+every cost metric, and each tag's slice of the test groups."""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from fiden.compare import fmt
+
+CLASSES = ("regression", "tradeoff", "replay_miss", "unscored", "improvement", "tie", "not_run")
+LABELS = {
+    "regression": "Regression",
+    "tradeoff": "Tradeoff",
+    "improvement": "Improvement",
+    "tie": "Tie",
+    "replay_miss": "Replay miss",
+    "unscored": "Unscored",
+    "not_run": "Not run",
+}
+# a shape for every class, so no meaning is carried by color alone
+SYMBOLS = {
+    "regression": "▼",
+    "tradeoff": "◆",
+    "improvement": "▲",
+    "tie": "=",
+    "replay_miss": "↯",
+    "unscored": "?",
+    "not_run": "·",
+}
+SORTS = ("regressions", "delta", "case")
+ONLY = {"regressions": "regression", "improvements": "improvement", "tradeoffs": "tradeoff"}
+DIMENSIONS = ("score", "latency", "cost")
+COST_UNITS = {"usd": "cost (USD)", "tokens": "tokens", "calls": "model calls"}
+EPS = 1e-9  # the gate's own tie tolerance (fiden.evals.stats)
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    """How large a per-case latency or cost change must be to count as better or worse. Both are
+    relative to the base side's value (latency also needs `latency_abs_s` in absolute terms, so a
+    20 ms run getting 5 ms slower is not a regression). Any score difference counts, as in the gate."""
+
+    latency_rel: float = 0.25
+    latency_abs_s: float = 0.05
+    cost_rel: float = 0.10
+
+
+@dataclass
+class Paired:
+    """One paired comparison as the gate computed it (`fiden.evals.stats.PairedResult`)."""
+
+    n: int
+    baseline: float
+    candidate: float
+    delta: float
+    ci_low: float
+    ci_high: float
+    wins: int
+    losses: int
+    p_value: float = 1.0  # two-sided sign test
+    p_better: float = 1.0  # one-sided sign test: the gate's
+
+    @property
+    def ties(self) -> int:
+        return max(0, self.n - self.wins - self.losses)
+
+    @property
+    def excludes_zero(self) -> int:
+        """1 when the whole interval is above 0, -1 when below, 0 when it spans 0."""
+        return 1 if self.ci_low > 0 else -1 if self.ci_high < 0 else 0
+
+    @classmethod
+    def from_dict(cls, d: dict | None) -> Paired | None:
+        if not d:
+            return None
+        return cls(int(d.get("n") or 0), float(d.get("baseline") or 0.0), float(d.get("candidate") or 0.0),
+                   float(d.get("delta") or 0.0), float(d.get("ci_low") or 0.0), float(d.get("ci_high") or 0.0),
+                   int(d.get("wins") or 0), int(d.get("losses") or 0), float(d.get("p_value", 1.0)),
+                   float(d.get("p_better", 1.0)))  # fmt: skip
+
+
+@dataclass
+class Trial:
+    """One run of one case on one side."""
+
+    trial: int
+    score: float | None
+    passed: bool | None
+    unscored: bool
+    latency_s: float | None = None
+    cost: float | None = None  # in the comparison's cost unit
+    tokens: float | None = None
+    llm_calls: float | None = None
+    usd: float | None = None
+    replay_hits: int = 0
+    replay_misses: int = 0
+    detail: str = ""
+    error: str | None = None
+    error_class: str | None = None  # fiden.attribution: tool/raised, infra/rate_limit, ...
+    trace: str | None = None
+    input: str | None = None
+    output: str | None = None
+    spans: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class Side:
+    """One side of one case, its trials collapsed."""
+
+    trials: int = 0
+    scored: int = 0
+    passed: int = 0
+    score: float | None = None  # mean over scored trials (the gate's case score)
+    latency_s: float | None = None
+    cost: float | None = None
+    replay_hits: int = 0
+    replay_misses: int = 0
+    binary: bool = True  # every scored trial scored 0 or 1 (a pass count says it all)
+
+    @property
+    def pass_rate(self) -> float | None:
+        return self.passed / self.scored if self.scored else None
+
+
+@dataclass
+class CaseRow:
+    case: str
+    group: str
+    klass: str
+    base: Side
+    candidate: Side
+    ran: bool  # the candidate ran it
+    score_delta: float | None = None
+    latency_delta: float | None = None
+    cost_delta: float | None = None
+    dims: dict[str, int | None] = field(default_factory=dict)  # +1 better, -1 worse, 0 same, None unknown
+    tags: list[str] = field(default_factory=list)
+    input: str | None = None
+    expected: str | None = None
+    base_trials: list[Trial] = field(default_factory=list)
+    candidate_trials: list[Trial] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        return LABELS[self.klass]
+
+    @property
+    def symbol(self) -> str:
+        return SYMBOLS[self.klass]
+
+    @property
+    def replay_misses(self) -> int:
+        return self.base.replay_misses + self.candidate.replay_misses
+
+    @property
+    def worse_on(self) -> list[str]:
+        return [d for d in DIMENSIONS if self.dims.get(d) == -1]
+
+    @property
+    def better_on(self) -> list[str]:
+        return [d for d in DIMENSIONS if self.dims.get(d) == 1]
+
+
+@dataclass
+class GroupRow:
+    """One case group: the unit the CI resamples and the sign test counts."""
+
+    group: str
+    cases: list[str]
+    ran: bool
+    baseline: float | None
+    candidate: float | None
+    delta: float | None
+    direction: str  # better, worse, tie, not run, unscored
+
+
+@dataclass
+class Slice:
+    """The test groups that carry one tag, compared with the gate's own statistics."""
+
+    tag: str
+    groups: int
+    paired: Paired
+
+
+@dataclass
+class Guard:
+    name: str
+    paired: Paired | None
+    passed: bool | None
+    detail: str = ""
+
+
+@dataclass
+class CostMetric:
+    metric: str  # latency_s, llm_calls, tokens
+    label: str
+    unit: str  # s, calls, tokens
+    paired: Paired
+
+
+@dataclass
+class Coverage:
+    """Which test groups the comparison covers. An early-stopped gate ran only some of them: its
+    delta, interval and sign test are over those, and the report must say so."""
+
+    total_groups: int
+    ran: list[str]
+    not_run: list[str]
+    stopped: bool = False  # the candidate stopped before its last group
+    mode: str | None = None  # exact, sequential, off; None: no early stopping
+    decision: str | None = None
+    reason: str = ""
+    scored_groups: int | None = None  # groups scored on both sides (primary.n)
+    started: bool = True  # the candidate ran at all (a gate can stop before it: changed tests, no power)
+
+    @property
+    def partial(self) -> bool:
+        return self.stopped or (self.scored_groups is not None and self.scored_groups < self.total_groups)
+
+    def sentence(self) -> str:
+        """What the delta and interval cover, in one sentence."""
+        n, k = self.total_groups, len(self.ran)
+        if not self.started:
+            return f"the candidate was not run on any of the {n} test groups"
+        if self.stopped:
+            return (f"Δ, CI and sign test cover only the {k} of {n} test groups the candidate ran; "
+                    f"the other {n - k} were not run")  # fmt: skip
+        if self.scored_groups is not None and self.scored_groups < n:
+            return (f"Δ, CI and sign test cover only the {self.scored_groups} of {n} test groups scored on "
+                    "both sides")  # fmt: skip
+        return f"all {n} test groups ran on both sides" if n else "no test group ran"
+
+    def why(self) -> str:
+        """Why it stopped, and what the verdict then rests on."""
+        if not self.stopped:
+            return ""
+        reason = self.reason or "the verdict was decided"
+        if self.mode == "sequential":
+            return (f"{reason}; the verdict is the group-sequential test's (false-accept rate at most alpha), "
+                    "and had every group run, the fixed gate might have decided differently")  # fmt: skip
+        return f"{reason}, so the verdict is the one the full gate would reach"
+
+
+@dataclass
+class Comparison:
+    project: str
+    verdict: str
+    accepted: bool
+    summary: str
+    confidence: float
+    primary: Paired | None
+    coverage: Coverage
+    cases: list[CaseRow]
+    groups: list[GroupRow]
+    guards: list[Guard] = field(default_factory=list)
+    costs: list[CostMetric] = field(default_factory=list)
+    slices: list[Slice] = field(default_factory=list)
+    checks: list[dict] = field(default_factory=list)
+    why: list[str] = field(default_factory=list)  # why it is not ACCEPTED: failed checks, what stopping meant
+    headline: str | None = None  # why nothing (more) ran, when the gate stopped before the candidate
+    measure: str = "pass rate"  # or "mean score" (partial credit)
+    top: float = 1.0  # the score scale's top: 1 unless the scorer uses a wider one
+    cost_unit: str | None = None  # usd, tokens, calls: what the per-case cost column shows
+    change: dict = field(default_factory=dict)  # key -> [base value, candidate value]
+    diff: dict | None = None  # a code change (fiden.certify)
+    component: str | None = None
+    fingerprint: str | None = None
+    warnings: list[str] = field(default_factory=list)
+    timing: list[str] = field(default_factory=list)
+    replay: dict[str, dict[str, int]] = field(default_factory=dict)  # side -> hits, misses
+    errors: dict[str, dict] = field(default_factory=dict)  # side -> error-class breakdown (fiden.attribution)
+    thresholds: Thresholds = field(default_factory=Thresholds)
+    has_runs: bool = False  # per-trial data (gate_run.json) was available
+    run_id: str | None = None
+
+    @property
+    def alpha(self) -> float:
+        return 1 - self.confidence
+
+    @property
+    def counts(self) -> dict[str, int]:
+        out = dict.fromkeys(CLASSES, 0)
+        for c in self.cases:
+            out[c.klass] += 1
+        return out
+
+    def counts_phrase(self) -> str:
+        """1 regression · 11 tradeoffs · 18 improvements · 10 not run."""
+        many = {"regression": "regressions", "tradeoff": "tradeoffs", "improvement": "improvements", "tie": "ties",
+                "replay_miss": "replay misses", "unscored": "unscored", "not_run": "not run"}  # fmt: skip
+        return " · ".join(
+            f"{n} {LABELS[k].lower() if n == 1 else many[k]}" for k, n in self.counts.items() if n
+        )
+
+    @property
+    def error_rows(self) -> list[tuple[str, int, int, str]]:
+        """(class, base runs, candidate runs, kinds) for each error class either side hit."""
+        from fiden.attribution import compare_rows
+
+        base, cand = self.errors.get("base"), self.errors.get("candidate")
+        return compare_rows(base, cand) if base and cand else []
+
+    @property
+    def error_brief(self) -> str:
+        """`tool 3 → 1 · infra 1 → 0`: the tool outages and infra noise, base → candidate."""
+        rows = self.error_rows
+        parts = [f"{cls} {b} → {c}" for cls, b, c, _ in rows if cls in ("tool", "infra")]
+        return " · ".join(parts) or f"{len(rows)} kinds"
+
+    @property
+    def has_replay(self) -> bool:
+        """Some run had replayable calls: the "ran live" column means something."""
+        return any(r["hits"] + r["misses"] for r in self.replay.values())
+
+    @property
+    def score_worse(self) -> list[CaseRow]:
+        """Every case whose score dropped, whatever else it gained."""
+        return [c for c in self.cases if c.dims.get("score") == -1]
+
+    @property
+    def inconclusive(self) -> bool:
+        return self.verdict in ("INCONCLUSIVE", "INSUFFICIENT_EVIDENCE")
+
+    def score_line(self, minus: str = "-") -> str:
+        """ "+31.1 pts [18.2, 44.0] 95% CI, sign test p=0.0002 (one-sided), 23 better / 2 worse of 37
+        groups": the test change with its interval, never without."""
+        p = self.primary
+        if p is None or p.n == 0:
+            return "no test group was scored on both sides"
+        return (
+            f"{fmt.score_delta(p.delta, self.top, minus)} {fmt.interval(p.ci_low, p.ci_high, self.top, minus)} "
+            f"{self.confidence:.0%} CI, sign test {fmt.pvalue(p.p_better)} (one-sided), "
+            f"{p.wins} better / {p.losses} worse of {fmt.plural(p.n, 'group')}"
+        )
+
+    def select(self, sort: str = "regressions", only: str | None = None) -> list[CaseRow]:
+        return sort_cases(filter_cases(self.cases, only), sort)
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["alpha"] = self.alpha
+        d["counts"] = self.counts
+        for row, c in zip(d["cases"], self.cases, strict=True):
+            row["label"], row["symbol"] = c.label, c.symbol
+        return d
+
+
+# -- sorting and filtering --------------------------------------------------------------------------
+def natural(text: str) -> list:
+    """c2 before c10."""
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", text)]
+
+
+_RANK = {k: i for i, k in enumerate(CLASSES)}
+
+
+def sort_cases(cases: list[CaseRow], sort: str = "regressions") -> list[CaseRow]:
+    """regressions: every case whose score dropped first (a tradeoff that got faster by failing is
+    still a score drop), worst first; then regressions on latency or cost, tradeoffs, the cases that
+    cannot be compared, improvements, ties and not run. delta: the largest score change either way
+    first. case: by case id."""
+    if sort not in SORTS:
+        raise ValueError(f"sort is one of {SORTS}, not {sort!r}")
+    if sort == "case":
+        return sorted(cases, key=lambda c: natural(c.case))
+    if sort == "delta":
+        return sorted(
+            cases, key=lambda c: (c.score_delta is None, -abs(c.score_delta or 0.0), natural(c.case))
+        )
+    return sorted(
+        cases,
+        key=lambda c: (c.dims.get("score") != -1, _RANK[c.klass], c.score_delta if c.score_delta is not None
+                       else math.inf, natural(c.case)),
+    )  # fmt: skip
+
+
+def filter_cases(cases: list[CaseRow], only: str | None) -> list[CaseRow]:
+    """only: regressions, improvements or tradeoffs (None: every case)."""
+    if only is None:
+        return list(cases)
+    if only not in ONLY:
+        raise ValueError(f"only is one of {tuple(ONLY)}, not {only!r}")
+    return [c for c in cases if c.klass == ONLY[only]]
+
+
+# -- building ---------------------------------------------------------------------------------------
+def _display(text: Any) -> str | None:
+    """A recorded value as readable text: a JSON string literal decoded, objects indented; a value
+    cut at the record's length cap kept as it is."""
+    if text is None:
+        return None
+    if not isinstance(text, str):
+        return json.dumps(text, indent=2, ensure_ascii=False, default=str, sort_keys=True)
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError):
+        return text
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, indent=2, ensure_ascii=False, sort_keys=True)
+
+
+def _f(v: Any) -> float | None:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(x) else x
+
+
+def _mean(xs: list[float | None]) -> float | None:
+    vals = [x for x in xs if x is not None]
+    return sum(vals) / len(vals) if vals else None
+
+
+def _cost_unit(rows: list[dict]) -> str | None:
+    """What the cost column shows: dollars when every run recorded them, else tokens when any run
+    recorded usage, else model calls."""
+    if not rows:
+        return None
+    if all(_f(r.get("usd")) is not None for r in rows):
+        return "usd"
+    if any((_f(r.get("tokens")) or 0) > 0 for r in rows):
+        return "tokens"
+    if any((_f(r.get("llm_calls")) or 0) > 0 for r in rows):
+        return "calls"
+    return None
+
+
+def _trial(r: dict, unit: str | None) -> Trial:
+    start, end = _f(r.get("start")), _f(r.get("end"))
+    latency = _f(r.get("latency_s"))
+    if latency is None and start is not None and end is not None and start > 0 and end >= start:
+        latency = end - start
+    usd, tokens, calls = _f(r.get("usd")), _f(r.get("tokens")), _f(r.get("llm_calls"))
+    cost = {"usd": usd, "tokens": tokens, "calls": calls}.get(unit) if unit else None
+    replay = r.get("replay") or {}
+    return Trial(
+        trial=int(r.get("trial") or 0),
+        score=_f(r.get("score")),
+        passed=r.get("passed"),
+        unscored=bool(r.get("unscored")),
+        latency_s=latency,
+        cost=cost,
+        tokens=tokens,
+        llm_calls=calls,
+        usd=usd,
+        replay_hits=int(replay.get("hits") or 0),
+        replay_misses=int(replay.get("misses") or 0),
+        detail=str(r.get("detail") or ""),
+        error=r.get("error") or None,
+        error_class=r.get("error_class") or None,
+        trace=r.get("trace"),
+        input=_display(r.get("input")),
+        output=_display(r.get("output")),
+        spans=list(r.get("spans") or []),
+    )
+
+
+def _side(trials: list[Trial], fallback: float | None) -> Side:
+    if not trials:
+        return Side(score=fallback, binary=fallback in (None, 0.0, 1.0))
+    scored = [t for t in trials if not t.unscored]
+    scores = [t.score or 0.0 for t in scored]  # as RunResult.scores: a scored run without a score is 0
+    return Side(
+        trials=len(trials),
+        scored=len(scored),
+        passed=sum(bool(t.passed) for t in scored),
+        score=sum(scores) / len(scores) if scores else None,
+        latency_s=_mean([t.latency_s for t in trials]),
+        cost=_mean([t.cost for t in trials]),
+        replay_hits=sum(t.replay_hits for t in trials),
+        replay_misses=sum(t.replay_misses for t in trials),
+        binary=all(s in (0.0, 1.0) for s in scores),
+    )
+
+
+def _direction(new: float | None, old: float | None, rel: float, absolute: float = 0.0) -> int | None:
+    """Lower is better (latency, cost): +1 when `new` is lower by more than the thresholds."""
+    if new is None or old is None:
+        return None
+    d = new - old
+    if abs(d) <= absolute or abs(d) <= rel * abs(old) or abs(d) < EPS:
+        return 0
+    return 1 if d < 0 else -1
+
+
+def classify(row: CaseRow, th: Thresholds) -> str:
+    if not row.ran:
+        return "not_run"
+    if row.base.score is None or row.candidate.score is None:
+        return "unscored"
+    if row.replay_misses:
+        return "replay_miss"
+    dims = [v for v in row.dims.values() if v is not None]
+    better, worse = any(v > 0 for v in dims), any(v < 0 for v in dims)
+    if better and worse:
+        return "tradeoff"
+    return "improvement" if better else "regression" if worse else "tie"
+
+
+def build(
+    gate: dict,
+    record: dict | None = None,
+    *,
+    project: str | None = None,
+    component: str | None = None,
+    thresholds: Thresholds | None = None,
+    timing_lines: list[str] | None = None,
+) -> Comparison:
+    """The comparison from a gate's `gate.json` payload and, optionally, its run record. Pure and
+    deterministic."""
+    from fiden.evals.stats import paired_compare
+
+    th = thresholds or Thresholds()
+    record = record or {}
+    confidence = float(record.get("confidence") or gate.get("confidence") or 0.95)
+    primary = Paired.from_dict(gate.get("primary"))
+    runs = record.get("runs") or {}
+    rows = {side: list(runs.get(side) or []) for side in ("baseline", "candidate")}
+    unit = _cost_unit(rows["baseline"] + rows["candidate"])
+    meta_cases = record.get("cases") or {}
+    gate_cases = {c["case"]: c for c in gate.get("cases") or [] if c.get("case") is not None}
+
+    by_case: dict[str, dict[str, list[Trial]]] = {}
+    tags: dict[str, list[str]] = {}
+    for side, side_rows in rows.items():
+        for r in side_rows:
+            cid = r.get("case")
+            if cid is None:
+                continue
+            by_case.setdefault(str(cid), {}).setdefault(side, []).append(_trial(r, unit))
+            tags.setdefault(str(cid), list(r.get("tags") or []))
+    ids = sorted(set(meta_cases) | set(gate_cases) | set(by_case), key=natural)
+
+    def group_of(cid: str) -> str:
+        return str(
+            (meta_cases.get(cid) or {}).get("group") or (gate_cases.get(cid) or {}).get("group") or cid
+        )
+
+    # which groups the candidate ran: the early stop's order when it stopped, else every group
+    early = gate.get("early_stop") or record.get("early_stop")
+    all_groups = sorted({group_of(c) for c in ids}, key=natural)
+    stopped = bool(early and early.get("decision"))
+    if stopped and early.get("order"):
+        ran_groups = list(early["order"][: int(early.get("groups_run") or 0)])
+    elif stopped:  # an older gate.json without the order: the groups with a candidate result
+        ran_groups = sorted({group_of(c) for c in ids if (gate_cases.get(c) or {}).get("candidate") is not None
+                             or by_case.get(c, {}).get("candidate")}, key=natural)  # fmt: skip
+    else:
+        ran_groups = list(all_groups)
+    ran_set = set(ran_groups)
+    started = bool(rows["candidate"]) or any(c.get("candidate") is not None for c in gate_cases.values())
+
+    cases: list[CaseRow] = []
+    for cid in ids:
+        sides = by_case.get(cid, {})
+        g = gate_cases.get(cid) or {}
+        base = _side(sides.get("baseline", []), _f(g.get("base")))
+        cand = _side(sides.get("candidate", []), _f(g.get("candidate")))
+        group = group_of(cid)
+        ran = bool(sides.get("candidate")) or cand.score is not None
+        row = CaseRow(cid, group, "tie", base, cand, ran, tags=sorted(set(tags.get(cid) or
+                      (meta_cases.get(cid) or {}).get("tags") or [])))  # fmt: skip
+        if base.score is not None and cand.score is not None:
+            row.score_delta = cand.score - base.score
+        if base.latency_s is not None and cand.latency_s is not None:
+            row.latency_delta = cand.latency_s - base.latency_s
+        if base.cost is not None and cand.cost is not None:
+            row.cost_delta = cand.cost - base.cost
+        sd = row.score_delta
+        row.dims = {
+            "score": None if sd is None else (1 if sd > EPS else -1 if sd < -EPS else 0),
+            "latency": _direction(cand.latency_s, base.latency_s, th.latency_rel, th.latency_abs_s),
+            "cost": _direction(cand.cost, base.cost, th.cost_rel),
+        }
+        row.klass = classify(row, th)
+        first = (sides.get("baseline") or sides.get("candidate") or [None])[0]
+        row.input = first.input if first is not None else None
+        expected = (meta_cases.get(cid) or {}).get("expected")
+        row.expected = _display(expected)
+        row.base_trials = sorted(sides.get("baseline", []), key=lambda t: t.trial)
+        row.candidate_trials = sorted(sides.get("candidate", []), key=lambda t: t.trial)
+        cases.append(row)
+
+    groups = []
+    for gname in all_groups:
+        members = [c for c in cases if c.group == gname]
+        shared = [c for c in members if c.base.score is not None and c.candidate.score is not None]
+        b = _mean([c.base.score for c in shared]) if shared else _mean([c.base.score for c in members])
+        k = _mean([c.candidate.score for c in shared]) if shared else None
+        delta = k - b if shared and k is not None and b is not None else None
+        ran = any(c.ran for c in members)
+        direction = ("not run" if not ran else "unscored" if delta is None else
+                     "better" if delta > EPS else "worse" if delta < -EPS else "tie")  # fmt: skip
+        groups.append(GroupRow(gname, [c.case for c in members], ran, b, k, delta, direction))
+
+    coverage = Coverage(
+        total_groups=int((early or {}).get("total_groups") or len(all_groups)),
+        ran=sorted(ran_set, key=natural) if started else [],
+        not_run=[g for g in all_groups if g not in ran_set or not started],
+        stopped=stopped,
+        mode=(early or {}).get("mode"),
+        decision=(early or {}).get("decision"),
+        reason=str((early or {}).get("reason") or ""),
+        scored_groups=primary.n if primary is not None else None,
+        started=started,
+    )
+
+    # slices by tag: each tag's groups, compared with the gate's statistics
+    slices = []
+    all_tags = sorted({t for c in cases for t in c.tags})
+    if len(all_tags) > 1:
+        for tag in all_tags:
+            members = [c for c in cases if tag in c.tags and c.base.score is not None and c.candidate.score
+                       is not None]  # fmt: skip
+            if not members:
+                continue
+            r = paired_compare({c.case: c.base.score for c in members}, {c.case: c.candidate.score for c in members},
+                               {c.case: c.group for c in members}, confidence=confidence)  # fmt: skip
+            if r.n >= 2:  # a slice of one group is that group, already in the table
+                slices.append(Slice(tag, r.n, Paired.from_dict(r.to_dict())))
+
+    checks = [dict(c) for c in gate.get("checks") or record.get("checks") or []]
+    by_check = {c.get("name"): c for c in checks}
+    guards = []
+    for name, d in sorted((gate.get("guards") or {}).items()):
+        chk = by_check.get(f"guard: {name}")
+        guards.append(Guard(name, Paired.from_dict(d), chk.get("passed") if chk else None,
+                            chk.get("detail", "") if chk else ""))  # fmt: skip
+    from fiden.evals.costs import LABELS as COST_LABELS
+
+    costs = [
+        CostMetric(
+            m,
+            COST_LABELS.get(m, m),
+            {"latency_s": "s", "llm_calls": "calls", "tokens": "tokens"}.get(m, ""),
+            Paired.from_dict(d),
+        )  # fmt: skip
+        for m, d in (gate.get("costs") or {}).items()
+        if d
+    ]
+
+    why = list(record.get("reasons") or [])
+    if not why:
+        why = [f"{c['name']}: {c.get('detail', '')}" for c in checks if not c.get("passed")]
+        if record.get("note"):
+            why.append(record["note"])
+    if (
+        gate.get("reason")
+        and gate.get("verdict") == "INCONCLUSIVE"
+        # the reason joins the failed no-verdict checks: add it only when none of them is listed already
+        and not any(w.split(":")[0] and w.split(":")[0] in gate["reason"] for w in why)
+    ):
+        why.insert(0, str(gate["reason"]))
+    if gate.get("verdict") == "INSUFFICIENT_EVIDENCE" and gate.get("power", {}).get("summary"):
+        why.insert(0, str(gate["power"]["summary"]))
+
+    base_values = record.get("base_values") or {}
+    change_src = record.get("change") or {}
+    change = {k: [base_values.get(k), v] for k, v in sorted(change_src.items())}
+
+    all_scores = [s for c in cases for s in (c.base.score, c.candidate.score) if s is not None]
+    top = max([1.0, *all_scores])
+    binary = all(c.base.binary and c.candidate.binary for c in cases)  # per trial: a case's mean may be 0.5
+    replay = {}
+    for side, side_rows in rows.items():
+        if side_rows:
+            replay[side] = {"hits": sum(int((r.get("replay") or {}).get("hits") or 0) for r in side_rows),
+                            "misses": sum(int((r.get("replay") or {}).get("misses") or 0) for r in side_rows)}  # fmt: skip
+    if timing_lines is None:
+        from fiden.evals.timing import lines
+
+        timing_lines = lines(gate["timing"]) if gate.get("timing") else []
+    return Comparison(
+        project=str(project or record.get("project") or gate.get("project") or "project"),
+        verdict=str(gate.get("verdict") or record.get("verdict") or "REJECTED"),
+        accepted=bool(gate.get("accepted")),
+        summary=str(gate.get("summary") or record.get("summary") or ""),
+        confidence=confidence,
+        primary=primary,
+        coverage=coverage,
+        cases=cases,
+        groups=groups,
+        guards=guards,
+        costs=costs,
+        slices=slices,
+        checks=checks,
+        why=[] if gate.get("verdict") == "ACCEPTED" else why,
+        headline=record.get("headline"),
+        measure="pass rate" if binary else "mean score",
+        top=top,
+        cost_unit=unit,
+        change=change,
+        diff=gate.get("diff"),
+        component=component,
+        fingerprint=record.get("fingerprint") or gate.get("fingerprint"),
+        warnings=list(record.get("warnings") or gate.get("warnings") or []),
+        timing=list(timing_lines),
+        replay=replay,
+        errors=dict(gate.get("errors") or {}),
+        thresholds=th,
+        has_runs=bool(rows["baseline"] or rows["candidate"]),
+        run_id=record.get("run_id"),
+    )
+
+
+def from_run(
+    run, project: str, *, component: str | None = None, thresholds: Thresholds | None = None
+) -> Comparison:
+    """From a `fiden.actions.GateRun` in memory: the same data `fiden gate --out` saves."""
+    from fiden.sinks.records import gate_record
+
+    record = gate_record(run, project)
+    record["warnings"] = list(run.warnings)
+    if run.early is not None:
+        record["early_stop"] = run.early.to_dict()
+    return build(run.report(), record, project=project, component=component, thresholds=thresholds)
+
+
+def load(path: str | Path, *, thresholds: Thresholds | None = None) -> Comparison:
+    """From a `fiden gate --out DIR` directory (gate.json, and gate_run.json when it is there), a
+    `fiden optimize --out DIR` directory (run.json: its gate, without per-run data), or one of
+    those files."""
+    p = Path(path)
+    folder = p if p.is_dir() else p.parent
+    gate_file, record_file, run_file = folder / "gate.json", folder / "gate_run.json", folder / "run.json"
+    record = json.loads(record_file.read_text()) if record_file.is_file() else None
+    if gate_file.is_file():
+        gate = json.loads(gate_file.read_text())
+        project = None
+    elif run_file.is_file() and isinstance(json.loads(run_file.read_text()).get("gate"), dict):
+        run = json.loads(run_file.read_text())
+        gate, project = run["gate"], run.get("project")
+        record = record or {"project": project, "change": {k: run["best_config"].get(k) for k in run.get("best_config", {})
+                                                           if run["base_config"].get(k) != run["best_config"].get(k)},
+                            "base_values": run.get("base_config") or {}}  # fmt: skip
+    else:
+        raise ValueError(
+            f"{path}: no gate.json (fiden gate --out DIR) or run.json with a gate (fiden optimize --out DIR)"
+        )
+    if record is not None and record.get("fiden_gate_run") not in (None, 1):
+        raise ValueError(f"{record_file}: not a fiden gate run record this fiden can read")
+    return build(gate, record, project=project, thresholds=thresholds)

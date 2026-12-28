@@ -36,7 +36,7 @@ import urllib.parse
 from collections.abc import Mapping
 
 from fiden import __version__
-from fiden.sinks.base import CERTIFIED_LABEL, PromptVersion, PushResult, Score, Scrub
+from fiden.sinks.base import CERTIFIED_LABEL, PromptVersion, PushResult, Score, Scrub, batches
 from fiden.sinks.records import Experiment, experiment_scores, experiments
 from fiden.tracing.http_api import BatchResult
 from fiden.tracing.langfuse_api import FIDEN_ENVIRONMENT, LangfuseAPI, LangfuseError, iso
@@ -99,7 +99,12 @@ def otel_payload(exp: Experiment, items: list | None = None) -> dict:
             it.output
             if it.output is not None
             else json.dumps(
-                {"score": it.score, "passed": it.passed, **({"detail": it.detail} if it.detail else {})}
+                {
+                    "score": it.score,
+                    "passed": it.passed,
+                    **({"detail": it.detail} if it.detail else {}),
+                    **({"error_class": it.error_class} if it.error_class else {}),
+                }
             )
         )
         attrs = [
@@ -148,15 +153,7 @@ def prompt_payload(v: PromptVersion, config: Mapping | None = None) -> dict:
 
 
 def _batches(rows: list, size: int) -> list[list]:
-    out, cur, nbytes = [], [], 0
-    for r in rows:
-        n = len(json.dumps(r, default=str))
-        if cur and (len(cur) >= size or nbytes + n > _MAX_BODY):
-            out.append(cur)
-            cur, nbytes = [], 0
-        cur.append(r)
-        nbytes += n
-    return out + ([cur] if cur else [])
+    return batches(rows, size, _MAX_BODY)
 
 
 def describe_score(body: dict) -> str:
@@ -177,6 +174,7 @@ def describe_score(body: dict) -> str:
 # -- the sink -------------------------------------------------------------------------------------------
 class LangfuseSink:
     name = "langfuse"
+    default_rate = 30  # requests a minute: the Hobby plan's limit
 
     def __init__(self, api: LangfuseAPI | None, *, dry_run: bool = False, scrub: Scrub | None = None):
         if api is None and not dry_run:

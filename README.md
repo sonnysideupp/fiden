@@ -27,6 +27,8 @@ fiden tests generate -n 20 --aim                           # or invent scenarios
 fiden review                                               # confirm tests, label outputs, see the dashboard
 fiden optimize --out out                                   # search for a better config, gated on test cases
 fiden gate --candidate out/config.json --comment gate.md   # the verdict, as a pull-request comment
+fiden graph traces.jsonl                                   # the system graph: components, calls, data flow
+fiden improve --traces runs.jsonl --llm SPEC --plan        # optimize one component at a time, in blame order
 fiden gate --base main --head my-branch                    # or certify any change between two commits
 fiden mcp                                                  # or let a coding agent do it (section 7)
 ```
@@ -172,6 +174,7 @@ exporter at fiden.
 fiden import langsmith --since 7d --feedback thumbs       # LangSmith's API (v2), see below
 fiden import langfuse --since 7d --feedback thumbs        # Langfuse's API (v4), see below
 fiden import phoenix --since 7d --feedback thumbs         # Arize Phoenix's REST API, see below
+fiden import braintrust --since 7d --feedback thumbs      # Braintrust's REST API, see below
 fiden import otel_export.json                             # OTLP/JSON: OpenInference, OTel GenAI, OpenLLMetry
 fiden collect --port 4318                                 # live OTLP/HTTP endpoint, any language
 ```
@@ -355,6 +358,46 @@ fiden import phoenix.json                               # the saved rows again, 
   evaluations as feedback. A run with no trace, such as one that failed, becomes a trace of its own.
 - **License.** Phoenix is under the Elastic License 2.0. fiden only talks to a Phoenix you run, or
   to Phoenix Cloud, over its public API, and includes none of Phoenix's code.
+
+#### Braintrust
+
+`fiden import braintrust` reads a Braintrust project over its REST API: the project's logs, and
+optionally experiments and a dataset. Logs come from Braintrust's SQL endpoint (`POST /btql`), one
+page per batch of whole traces (`project_logs('<id>', shape => 'traces')`, newest first, the next
+page from the `x-bt-cursor` header). Experiments and datasets come from `POST /v1/experiment/{id}/fetch`
+and `POST /v1/dataset/{id}/fetch`, page by page. Those pages can repeat an older version of a row,
+so only each row's newest version (`_xact_id`) is kept.
+
+```bash
+export BRAINTRUST_API_KEY=...                                             # never printed, logged or saved
+export BRAINTRUST_API_URL=https://api-eu.braintrust.dev                   # only off the default, https://api.braintrust.dev
+export BRAINTRUST_PROJECT=support-bot                                     # or pass --project
+fiden import braintrust --since 7d --feedback thumbs --save-raw bt.json   # the project's logs
+fiden import braintrust --trace ROOT_SPAN_ID                              # one trace
+fiden import braintrust --experiment prompt-v2 --dataset refunds          # also an experiment and a dataset
+fiden import braintrust --experiments --no-logs                           # every experiment since --since, no logs
+fiden import bt.json                                                      # the saved rows again, offline
+```
+
+- **Configuration.** The key and the URL are read only from the environment, as Braintrust's own
+  SDK reads them (`BRAINTRUST_API_KEY`, `BRAINTRUST_API_URL`, `BRAINTRUST_ORG_NAME`). The key goes
+  out as a bearer token. The project is `--project` (a name or an id), else `BRAINTRUST_PROJECT`.
+- **Pacing.** Braintrust allows 20 SQL queries a minute per organization, and `/fetch` calls count
+  against it too, so `--rate` defaults to 20 a minute. A 429 waits as long as its `Retry-After`
+  says. A large result that Braintrust hands over from object storage (a redirect to another host)
+  is followed without the API key.
+- **Spans.** Each row is a span: `llm` rows are model calls (tokens, cached tokens, cost and time to
+  first token from `metrics`, the model from `metadata.model`), `tool` rows are tool calls, and the
+  rest are components. A `task` or `eval` root is the run itself, so its children become the
+  trace's top-level spans. Parents come from `span_parents`. A conversation (`metadata.thread_id`,
+  `session_id` or `conversation_id`) is one unit for splits and the bootstrap, as elsewhere.
+- **Scores.** A row's scores are feedback: the trace's own, then its spans' (a scorer's span). Rows
+  an online scoring automation wrote (`span_attributes.purpose: scorer`) are not part of the trace.
+- **Experiments and datasets.** An experiment's rows become traces with `meta.experiment` and their
+  `expected` output. A row that ran a dataset record (its `origin`) gets that record's expected
+  output, and a log trace that a record was curated from gets it too, with `meta.dataset`.
+- **fiden's own output** is skipped: `fiden_*` scores, experiments named `fiden-gate-*` or with
+  `fiden_run` in their metadata.
 
 `fiden collect` is how agents in other languages send traces: set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses
@@ -805,6 +848,53 @@ TIME  gate: candidate: 5.6 s; 8 runs (8 made, 0 reused); 2.0 runs at once on ave
 TIME  model calls via claude-code: 8, at most 2 at once (limit 2)
 ```
 
+### Comparing base and candidate, case by case
+
+Every gate prints the comparison after its checks, and `fiden gate --out DIR` keeps it:
+`gate.json`, `gate_run.json` (each run's score, timing, cost, replay counts and span outline),
+`report.md`, and `report.html`. `fiden compare DIR` reads a saved gate back:
+
+```
+fiden compare gate                                  # regressions first
+fiden compare gate --sort delta --only tradeoffs    # --sort regressions|delta|case
+fiden compare gate --html again.html --md again.md  # --only regressions|improvements|tradeoffs
+```
+
+Cases are matched by id and their trials collapsed: the base and candidate columns show passes over
+trials (`1/2`) or the mean score. Each case gets one class from its score, latency and cost:
+**Improvement** (better on one, worse on none), **Regression** (the reverse), **Tradeoff** (both),
+**Tie**, and three that are not comparisons at all: **Not run** (an early-stopped gate skipped its
+group), **Unscored**, and **Replay miss** (a replayable call ran live). Any score difference
+counts; latency counts past ±25% and 50 ms, cost past ±10%. Every class has a symbol as well as a
+color (▼ ◆ ▲ = ↯ ? ·), in every renderer.
+
+The aggregate is the gate's own: the delta with its paired-bootstrap interval, the one-sided sign
+test and the better / worse group counts, for the test score, each guard, each cost metric and each
+case tag with two or more groups. A case row has no interval of its own, and the reports say so. An
+early-stopped gate names the groups that ran and the ones that did not, and states that the delta,
+interval and sign test cover only the groups that ran. An inconclusive or rejected gate says why.
+
+- **The terminal** shows the summary, then the case table (15 rows in `fiden gate`, all in
+  `fiden compare`; `--limit N`). Color only on a terminal, and never with `NO_COLOR`.
+- **The pull-request comment** (`--comment`) leads with the verdict and the statistics, then the
+  regressions table (a case whose class is Regression, or whose score dropped); tradeoffs,
+  improvements, groups not run, tags, checks and the change are folded in `<details>`. It is cut to
+  stay under GitHub's 65,536-character limit, with a pointer to `report.html` for the rest. It holds
+  case ids and numbers, never inputs or outputs; every outside string is escaped, `@` mentions are
+  defused and emails and other `[privacy]` kinds are redacted.
+- **`report.md`** has every case row, the groups, tags, checks, the change and the time breakdown.
+- **`report.html`** is one self-contained file: no external assets or libraries, light and dark
+  themes from the system setting (or the theme button), a sticky header with the verdict and the
+  interval, filter chips by class, a search box, sortable columns, and per case an expandable panel:
+  each trial's scores, latency, tokens, scorer detail, error and span outline, and a word- or
+  character-level diff (base → candidate, expected → base or expected → candidate), inline or side
+  by side. It holds each case's input and outputs, so it stays a local file: share the comment or
+  `report.md` instead. Everything in it is escaped; the case data sits in a JSON block that cannot
+  close its script tag.
+
+`fiden optimize --out DIR` writes the same `report.html` next to its `report.md`, whose gate section
+gets the case table.
+
 ### Power before spending
 
 A gate can only accept a change if the test split has room to show it. With 10 test groups of which
@@ -1087,6 +1177,127 @@ the gate accepted it on QA's test cases (18% to 89%) and on the end-to-end guard
 gain +39 to +66 pp). That matched an end-to-end search of the same crew (70%) with 250 runs against 364,
 its search runs being QA alone (1.25 model calls a run against 5).
 
+## The system graph
+
+```bash
+fiden graph traces.jsonl                                  # tree of components, data flow, per-node stats
+fiden graph traces.jsonl --blame .fiden/blame.json --clusters   # with blame shares and failure types
+fiden graph traces.jsonl --format json --out graph.json   # or --format mermaid
+fiden graph --diff before.jsonl after.jsonl               # two configs or code versions (traces or saved graphs)
+```
+
+`fiden graph` derives the system's structure from its traces; nothing is declared. Nodes are the
+components the runs recorded: agents, LLM calls, tools, retrievers and `@fd.component` spans. Edges
+are calls (span nesting) and data flow: a component's output (32 characters or more) that appears
+in a later component's input, whole or as at least 3 of 5 evenly spaced 64-character windows, found
+with a bounded scan per run. Of nested producers and consumers only the outermost pair is kept (the
+drafter handed its draft to the reviewer, not its last model call to the reviewer's model call),
+except that a tool never stands in for the agent it ran (a code tool that runs a sub-agent). The
+graph is the union over the runs: per node, the runs it appears in and its calls; per edge, how
+often it was used. Loops, repeated calls and recursion are kept.
+
+Names are stable across runs: ids, counters and step numbers are masked as in `fiden clusters`
+("Step 3" → "Step <n>", "call_8f2a9c1e4b7d" → "<id>"). Agents and components are named globally; a
+model call, tool or retriever that fiden did not record by name is named under its agent
+(`searcher/web_search`), since frameworks give every agent's model call the same span name. A
+framework's own spans that start and end with a component fiden recorded (CrewAI's task and agent
+spans around `@fd.agent(name="qa")`) are folded into it, and framework step spans are transparent. When a trace says which node of the agent's own
+graph a span is, that comes first: OpenInference's `graph.node.id` (named by `graph.node.name`,
+placed under the span with its `graph.node.parent_id`) and LangGraph's node spans name the node as
+the graph does, unmasked, and the model calls and tools inside it are named under it.
+
+Per node: runs and calls a run, the pass rate of the runs through it, error rate, latency p50/p90,
+tokens a run (its own model calls and those nested in it), cost when spans carry `cost_usd`, and
+replay fidelity (of its calls in replayed runs, the share served from the recording). With
+`--blame`, each blamed component's share of the failing runs its swap fixed, with its 95% interval;
+with a project (`--project`, or `project` in fiden.toml), the parameters that tune it and the
+accepted changes to it from the run history; and the failure types of the failing runs through it
+(`--clusters` prints those that are about one component: its error signature names it, or its swap
+fixed most of them). The fingerprint covers the topology only (node ids and kinds, edges), so two
+configs with the same structure share it; `optimize`, `gate` and `improve` store it in their history
+records and `run.json`, and `--diff` lists the nodes and edges added or removed and the stats that
+moved. `fiden loop` sends each tick's graph to fiden cloud (names, counts and rates only).
+
+The CrewAI support crew from above, 46 train runs, with blame:
+
+```
+system graph over 46 runs, 9/46 passed (fingerprint cd2c4e7f4125f6d8): 4 tools, 3 agents, 2 llms
+  component                                       kind        runs calls/run   pass   err   p50 s   p90 s  tok/run  blame
+  crew:crew                                       agent         46      1.00    20%    0%    31.8    61.6   27,765
+  ├─ support                                      agent         46      1.35    20%    0%    15.9    28.9   19,326  41% [24%, 57%] of 37
+  │  ├─ llm:Senior Support Representative         llm           46      4.15    20%    0%     4.2    10.7   19,326
+  │  ├─ tool:search_crew_ai_docs                  tool          46      1.59    20%    0%     0.0     0.0        0
+  │  └─ tool:read_crew_ai_docs_page               tool          30      1.87    23%    0%     0.0     0.0        0
+  └─ qa                                           agent         46      1.00    20%    0%    12.6    42.6    9,843  59% [39%, 77%] of 37
+     ├─ support (↺ above)
+     ├─ llm:Support Quality Assurance Specialist  llm           46      1.39    20%    0%    10.8    13.3    8,439
+     ├─ tool:ask_question_to_coworker             tool           8      1.88    12%   40%     7.4    16.6        0
+     └─ tool:delegate_work_to_coworker            tool           6      1.17    17%    0%    11.5    17.0        0
+data flow (an output consumed by a later input):
+  support → qa  in 46 of 46 runs
+  ...
+```
+
+Support drafts with its two doc tools, QA reads the draft (the data edge in every run) and, in a
+few runs, delegates back to support or asks it a question. The smolagents manager and its search
+agent (120 runs) come out as the manager calling its code tool, which runs the sub-agent, whose
+report the manager's next model call reads:
+
+```
+  CodeAgent.run                 agent        120      1.00    88%    0%    30.5    67.3   47,934
+  ├─ FidenModel.generate        llm          120      2.72    88%    0%     2.6     4.6   15,414
+  └─ python_interpreter         tool         120      2.37    88%    2%    10.8    31.2   32,520
+     ├─ web_search_agent.run    agent        120      1.32    88%    0%    19.9    35.5   32,520
+     │  ├─ FidenModel.generate  llm          120      6.97    88%    0%     3.1     7.9   32,520
+     │  ├─ web_search           tool         120      2.13    88%    0%     0.0     0.0        0
+     │  ├─ visit_webpage        tool         112      2.79    88%    0%     0.0     0.0        0
+     │  └─ final_answer         tool         120      1.00    88%    0%     0.0     0.0        0
+     └─ final_answer            tool         120      1.00    88%    0%     0.0     0.0        0
+data flow (an output consumed by a later input):
+  web_search_agent.run → CodeAgent.run/FidenModel.generate  in 85 of 120 runs, 150 hand-offs
+```
+
+## Improving node by node
+
+```bash
+fiden improve app.py:project --traces runs.jsonl --blame .fiden/blame.json \
+    --llm claude-code:sonnet --proposers reflect --max-runs 300 --max-steps 2 --plan   # then without --plan
+```
+
+`fiden improve` optimizes one component at a time, in the order blame gives, from the base config's
+recorded runs on every split (`--traces`, as for `optimize --component`). Each step:
+
+1. blames the failing training runs (a `--blame` file of those runs is reused for the first ranking;
+   later blames reuse the result cache);
+2. ranks the components by blame share × fixability: the share of failing runs the component's swap
+   fixed, for components the search space can change (`Param(component=...)`);
+3. optimizes the top one alone, its own calls with the upstream replayed (`optimize --component`),
+   with a component judge whose rubric is drafted into `.fiden/components/NAME/rubric.md` or given
+   with `--rubric NAME=FILE`;
+4. gates it on that component's test calls plus the end-to-end test set as a guard;
+5. on ACCEPTED, adopts the change, runs the new config on train and val (its test runs are the
+   guard's, already made) and blames again, since the ranking shifts; otherwise sets the component
+   aside for this config and tries the next;
+6. stops when no component is left, the runs are spent, `--max-steps` gates were made, the test
+   set has no look left, or blame is too thin to rank on.
+
+A ranking from fewer than `--min-failing` failing train runs (default 10) is not trusted: with a
+handful, each share is 0%, 50% or 100% with an interval across most of the range, and the little
+headroom left gives a component's test calls almost no power. The loop neither guesses nor falls
+back to graph order, which would spend a test-set look on a component nothing points at: it refuses
+to start, or stops after a re-blame, and says so. Each gate is `fiden gate`'s own (`run_gate`): the
+result cache, `--concurrency`, and early stopping (`--sequential`, `--no-early-stop`) apply.
+
+`--max-runs` caps the agent runs made by the whole loop (blame, measuring, searches and gates); the
+recorded runs and cached results are free. Each gate is one more look at the end-to-end test set,
+which judges at most `GatePolicy.max_test_uses` (10) candidates before it must be refreshed. The
+loop refuses to start when the looks left can't cover `--max-steps`, and says how many are left;
+`--plan` prints the looks, the ranking and the first step's run estimate without running anything.
+Everything goes into one experiment record (`history.jsonl`, kind `improve`) and into
+`--out` (default `.fiden/improve`): `improve.json`, `config.json` (all accepted changes) and one
+`report.md` for one pull request, the accepted component changes in the order they were made, each
+step's own optimizer report beside it.
+
 ## LangGraph
 
 `fiden init --from-langgraph my_agent.graph:graph` sets up a LangGraph project in one step. It writes
@@ -1272,38 +1483,61 @@ decide (exit 3 when it can't) and runs nothing.
 
 ## Writing results back
 
-fiden's results can land in the tool a team already watches. `fiden push langfuse` writes them to
-Langfuse; the design keeps one small interface (`fiden.sinks`: `post_scores`, `post_experiment`,
-`post_prompt_version`) so LangSmith, Phoenix and Braintrust can follow. It is opt-in and uses the same
-keys as `fiden import langfuse`: `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST`,
-read from the environment and never printed.
+fiden's results can land in the tool a team already watches: `fiden push langfuse`, `langsmith`,
+`phoenix` or `braintrust`. Each is one small sink (`fiden.sinks`: `post_scores`, `post_experiment`,
+`post_prompt_version`) over the same records. It is opt-in and uses the same environment as
+`fiden import` from that tool, never printed:
+
+| Sink | Credentials | Default `--rate` |
+| --- | --- | --- |
+| `langfuse` | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | 30 a minute (the Hobby limit) |
+| `langsmith` | `LANGSMITH_API_KEY` (or `LANGCHAIN_API_KEY`), `LANGSMITH_ENDPOINT`, `LANGSMITH_WORKSPACE_ID` | 300 |
+| `phoenix` | `PHOENIX_ENDPOINT` (or `PHOENIX_COLLECTOR_ENDPOINT`, `PHOENIX_BASE_URL`), `PHOENIX_API_KEY` | 300 |
+| `braintrust` | `BRAINTRUST_API_KEY`, `BRAINTRUST_API_URL`, and `BRAINTRUST_PROJECT` for a gate run | 60 |
 
 ```bash
 fiden gate --candidate c.json --out g --push langfuse --push-prompt support/system=system_prompt
-fiden push langfuse --run g --prompt support/system=system_prompt --report-url "$PR_URL"   # later, or again
-fiden push langfuse --scores traces.jsonl --audit --blame .fiden/blame.json               # production traces
-fiden push langfuse --run g --dry-run     # each request with its ids; sends nothing, reads no key
+fiden push langsmith --run g --prompt support-system=system_prompt --report-url "$PR_URL"   # later, or again
+fiden push braintrust --scores traces.jsonl --audit --blame .fiden/blame.json               # production traces
+fiden push phoenix --run g --dry-run      # each request with its ids; sends nothing, reads no key
 ```
 
-What lands where:
+The same three things land in each tool, in its own terms:
 
-- **A gate run becomes two experiments.** These are `fiden-gate-<run>-baseline` and
-  `fiden-gate-<run>-candidate`. Each test run is one item, on the same dataset id, so Langfuse's
-  compare view lines the two up case by case. Each item carries `fiden.score` and `fiden.verdict` on
-  its root observation. The verdict, the confidence interval and the sign-test p are in each
-  experiment's metadata. They are also a `fiden.gate` score (`accepted`, `rejected`, ...) on the
-  candidate's experiment. Langfuse v4 has no endpoint that creates an experiment, so fiden sends the
-  item traces over OpenTelemetry with Langfuse's experiment attributes. They go to the `fiden`
-  environment, away from production traffic. `fiden gate --out DIR` keeps the run in
-  `DIR/gate_run.json`, which `fiden push --run DIR` reads.
+- **A gate run becomes two experiments**, `fiden-gate-<run>-baseline` and
+  `fiden-gate-<run>-candidate`, one item per test run, on one test set so the tool's compare view
+  lines the two up case by case. Each item carries `fiden.score` and `fiden.verdict`; the verdict,
+  the confidence interval and the sign-test p are in each experiment's metadata.
+  - Langfuse v4 has no endpoint that creates an experiment, so fiden sends the item traces over
+    OpenTelemetry with Langfuse's experiment attributes, in the `fiden` environment, away from
+    production traffic. The verdict is also a `fiden.gate` score on the candidate's experiment.
+  - LangSmith: each side is uploaded with `POST /api/v1/datasets/upload-experiment`, both on one
+    external dataset `fiden-test-<fingerprint>`; the verdict is the candidate's `fiden.gate`
+    summary score.
+  - Phoenix: the test set becomes a dataset (`POST /v1/datasets/upload`), each side an experiment
+    on it, each test run an experiment run with `fiden.score` and `fiden.verdict` as its
+    evaluations.
+  - Braintrust: each side is an experiment (`POST /v1/experiment`), the candidate's `base_exp_id`
+    set to the baseline so Braintrust compares the pair; each test run is a row with `fiden_score`
+    and `fiden_verdict` scores (a Braintrust score name has no dots).
+
+  `fiden gate --out DIR` keeps the run in `DIR/gate_run.json`, which `fiden push --run DIR` reads.
 - **An accepted prompt becomes a certified version.** On ACCEPTED, `--prompt NAME=KEY` adds a version
-  of the Langfuse prompt `NAME` with the candidate's `KEY` as its text, labeled `fiden-certified`.
-  Its commit message names the gate run and the verdict. `config.fiden` holds the evidence: the run,
-  the CI, p, the experiment ids and `--report-url`. The rest of `config` is copied from the current
-  version, so model settings stay. fiden never sets `production`: promoting the version is your
-  step, in Langfuse. The prompt must already exist there. A prompt with anything the `[privacy]`
-  filter catches is not written: a certified version is the exact text that was gated.
-- **Production traces get fiden's verdicts.** `--scores` takes traces imported from Langfuse and
+  of the tool's prompt `NAME` with the candidate's `KEY` as its text. Its message names the gate run
+  and the verdict, and the evidence (the run, the CI, p, the experiment ids, `--report-url`) goes
+  with it. Model settings are copied from the current version. The prompt must already exist in the
+  tool, and a prompt with anything the `[privacy]` filter catches is not written: a certified
+  version is the exact text that was gated. fiden never promotes it: promoting is your step, in the
+  tool.
+  - Langfuse: a version labeled `fiden-certified`, the evidence in `config.fiden`.
+  - LangSmith: a Prompt Hub commit on the latest one (`NAME` is `repo` or `owner/repo`) with only
+    the template replaced, so a `prompt | model` manifest keeps its model; tagged `fiden-certified`.
+  - Phoenix: a prompt version tagged `fiden-certified`, the evidence in `metadata.fiden`.
+  - Braintrust: a new version of the prompt with slug `NAME`, its description starting
+    `[fiden-certified]`. Braintrust prompts have no labels, and fiden never assigns an environment.
+  In LangSmith, Phoenix and Braintrust, code that loads a prompt's latest version, rather than a
+  tag or an environment, gets the certified version as soon as it is written.
+- **Production traces get fiden's verdicts.** `--scores` takes traces imported from that tool and
   writes:
   - `fiden.verdict`: the corrected pass/fail. A person's label wins, then the reference judge's
     majority, then fiden's own scorer.
@@ -1314,21 +1548,65 @@ What lands where:
   - `fiden.error_class`: where the run's error came from (`tool/raised`, `infra/rate_limit`, ...).
   - `fiden.blame`: the component whose swap fixed the run (`--blame`).
 
-  With `--component NAME`, the verdicts are about that component's call and land on its
-  observation.
+  They are Langfuse scores, LangSmith feedback (on the trace's root run, with the tracing project
+  as its session), Phoenix trace annotations (`annotator_kind: CODE`), and in Braintrust a merge into
+  the trace's root row: booleans and numbers in `scores` (`fiden_verdict`, ...), and every result
+  with its reason in `metadata.fiden`, which is where the categorical ones live. With
+  `--component NAME`, the verdicts are about that component's call and land on its observation, run
+  or span.
 
-Running a push twice changes nothing. Each score's id is derived from what it is about and its name,
-with a fixed timestamp, and Langfuse updates a score sent again with the same id and timestamp. An
-experiment that is already there is not sent again, and a version certified by the same run is not
-added twice. Requests are paced (`--rate`, default 30 a minute) and a 429 waits for its
-`Retry-After`. A partly rejected batch (HTTP 207) is reported and not retried. A failed push never
-changes `fiden gate`'s exit code: the verdict stands. Missing keys stop the gate before it runs
-anything.
+Running a push twice changes nothing. Every id is derived from what it is about: a score's or
+feedback's id from its subject and name (with a fixed timestamp), a Phoenix annotation's
+`identifier`, a Braintrust row's id, a LangSmith row id. Sending one again updates it in place. An
+experiment that is already there is not created again, and a version certified by the same run is
+not added twice. A write the server numbers itself (a prompt version, a commit, an upload) is never
+retried after a server error, so it cannot land twice. Requests are paced (`--rate`) and a 429
+waits for its `Retry-After`. A failed push never changes `fiden gate`'s exit code: the verdict
+stands. Missing credentials stop the gate before it runs anything.
 
 fiden writes ids, numbers and short reasons by default, never a run's inputs or outputs
 (`--include-content` sends them, capped). Every text it sends goes through the `[privacy]` filter
-first. `fiden import langfuse` skips fiden's own `fiden.*` scores and its `fiden` environment, so
-fiden never reads its own output back as feedback.
+first. Each importer skips what fiden wrote: `fiden.*` scores, feedback and annotations, Braintrust's
+`fiden_*` scores, Langfuse's `fiden` environment, and experiments named `fiden-gate-*` or carrying
+`fiden_run`, so fiden never reads its own output back as feedback or traffic.
+
+### What is confirmed, and what needs a real account
+
+The LangSmith, Phoenix and Braintrust sinks and the Braintrust importer were built without an
+account on any of them. Their tests run against local fakes that check every request body against
+the platform's published OpenAPI spec, strictly (a field the spec does not name fails the test):
+`tests/fixtures/{langsmith,phoenix,braintrust}/`, cut from the specs on 2026-12-28.
+
+Confirmed from the specs, the docs and the official SDKs:
+
+- **Braintrust** (github.com/braintrustdata/braintrust-openapi, the Python SDK, docs.braintrust.dev):
+  every endpoint and field fiden sends; bearer auth; list pagination (`limit`, `starting_after`);
+  `/fetch` cursors and that pages may repeat a row's older versions; that `POST /v1/experiment`
+  with an existing name returns that experiment unchanged; that `POST /v1/prompt` with an existing
+  slug appends a version; that `_is_merge` merges a row (the SDK's `log_feedback` sends scores
+  this way); the SQL endpoint's body, `shape => 'traces'`, `_trace_pagination_key`, the
+  `x-bt-cursor` header and `OFFSET '<cursor>'` paging; the 20-a-minute SQL limit.
+- **LangSmith** (api.smith.langchain.com/openapi.json, docs.langchain.com): the feedback, upload,
+  sessions, repo, commit and tag endpoints and every field fiden sends; that an uploaded
+  experiment's rows must fall within its start and end times and that experiments on one external
+  dataset are grouped for comparison.
+- **Phoenix** (schemas/openapi.json in github.com/Arize-ai/phoenix): every endpoint and field; that
+  an annotation's `identifier` updates an existing one; that experiment evaluations are upserted;
+  that an upload's `create` of an existing name is a 409.
+
+Not confirmed until someone runs it against a real account:
+
+- **LangSmith**: what a POST of a feedback id that exists returns. fiden treats 409 as "replace it"
+  (`PATCH /api/v1/feedback/{id}`) and also works with a server that upserts, but the spec says
+  neither. How LangSmith uses an upload's `row_id` (fiden sends the same one for an item on both
+  sides) and whether `GET .../commits/{owner}/{repo}/latest` resolves when the repo response has no
+  manifest.
+- **Braintrust**: the SQL filter `created >= '<ISO time>'` on the `traces` shape against real data,
+  the cursor across an object-storage redirect, and that a merge deep-merges `metadata.fiden` as the
+  SDK's docs describe. The rate limit for inserts.
+- **Phoenix**: that `example_ids` in an upload are kept as the examples' ids (fiden maps examples by
+  `metadata.fiden_item` instead, so it does not depend on it), that a second run of an example is a
+  409, and how an older self-hosted Phoenix answers endpoints it lacks.
 
 ## Privacy
 

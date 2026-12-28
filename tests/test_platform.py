@@ -328,13 +328,14 @@ def test_gate_comment_renders_every_verdict():
     rejected = GateResult(False, p, {"safety": p}, [Check("improves test score", False, "CI includes 0")])
     md = gate_comment("tau", {"notes": ""}, {"notes": "Always | confirm `first`"}, rejected)
     assert "❌ fiden gate: rejected" in md and "Don't merge" in md and "guard: safety" in md
-    assert "Always \\| confirm 'first'" in md and "-5.0% (-26.0% to +15.0%)" in md
+    assert "Always \\| confirm 'first'" in md and "-5.0 pts** [-26.0, 15.0]" in md and "p=1.00" in md
     inconclusive = GateResult(False, p, {}, [], inconclusive=True)
     assert "Re-run the gate" in gate_comment("tau", {}, {}, inconclusive)
     live = Check("replay fidelity", False, "candidate 40% (8 of 20) of replayable calls ran live")
     leaky = GateResult(False, p, {}, [live], inconclusive=True)
     md = gate_comment("tau", {}, {}, leaky)
-    assert "⚠️ replay fidelity: candidate 40% (8 of 20) of replayable calls ran live" in md
+    assert "**Why there is no verdict:**" in md
+    assert ">  - replay fidelity: candidate 40% (8 of 20) of replayable calls ran live" in md
 
 
 def test_groundtruth_spec_scorer_uses_project_checks():

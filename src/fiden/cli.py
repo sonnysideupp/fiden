@@ -8,6 +8,8 @@
                                     (revert what a candidate doesn't need, on validation only)
   fiden gate      PROJECT --candidate c.json [--out DIR]     (exit 1 rejected, 2 inconclusive,
                                                              3 insufficient evidence: no change could pass)
+  fiden compare   DIR [--sort regressions|delta|case] [--only regressions|improvements|tradeoffs] [--html F]
+                                    (a saved gate, case by case: deltas with their intervals)
   fiden gate      PROJECT --base REF [--head REF]   (certify any change between two commits: code,
                                                      prompts, models; the base's test set, pinned)
   fiden checks synth PROJECT --traces T.jsonl --llm SPEC [--checks F] [--brief TEXT]
@@ -21,8 +23,8 @@
   fiden init                       (write a fiden.toml)
   fiden comment  GATE.md           (post / update the gate's pull-request comment in CI)
   fiden import    EXPORT.json [--feedback NAME]   (OTLP/JSON, LangSmith runs, Langfuse traces)
-  fiden import    langfuse | langsmith [--since 7d]   (read the service's API)
-  fiden push langfuse --run DIR | --scores T.jsonl [--dry-run]   (scores, experiments, certified prompts)
+  fiden import    langfuse | langsmith | phoenix | braintrust [--since 7d]   (read the service's API)
+  fiden push langfuse | langsmith | phoenix | braintrust --run DIR | --scores T.jsonl [--dry-run]
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
   fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
   fiden power     [PROJECT]     (could a gate decide at all? from earlier runs; runs nothing; exit 3: no)
@@ -32,6 +34,10 @@
                              [--max-runs N]  (which component caused each failure: counterfactual swaps)
   fiden optimize  PROJECT --component NAME --component-traces T.jsonl ...  (optimize one component:
                              its own cases with the upstream replayed, gated with the end-to-end guard)
+  fiden graph     [TRACES.jsonl] [--blame B.json] [--format text|json|mermaid] [--diff A B]
+                             (the system graph: components, calls, data flow, per-node stats)
+  fiden improve   PROJECT --traces T.jsonl [--blame B.json] --llm SPEC [--max-runs N] [--max-steps K]
+                             [--plan]  (optimize one component at a time in blame order, each gated)
   fiden rescore   [PROJECT] TRACES.jsonl [--out F | --in-place]   (current scorer, recorded outputs)
   fiden show      TRACES.jsonl [--failed] [--limit N]
   fiden otlp      TRACES.jsonl OUT.json
@@ -398,9 +404,13 @@ def cmd_optimize(a) -> int:
     ):
         print(f"[fiden] WARNING: {w}")
     g = report.gate
+    from fiden.graph import fingerprint_of
+
+    base_traces = [t for e in report.history[:1] for t in e.result.traces]
     history.record(
         project.workdir,
         "optimize",
+        graph=fingerprint_of(base_traces),
         project=project.name,
         verdict=g.verdict if g else None,
         base_mean=g.primary.baseline if g else None,
@@ -460,12 +470,32 @@ def cmd_simplify(a) -> int:
     return 0
 
 
-def _write_gate(a, payload: dict, comment: str | None = None) -> None:
+def _write_gate(a, payload: dict, comment: str | None = None, comp=None) -> None:
+    """gate.json, report.md and report.html with --out (the HTML holds case inputs and outputs: a
+    local file only), and the pull-request comment with --comment."""
     if a.out:
-        Path(a.out).mkdir(parents=True, exist_ok=True)
-        (Path(a.out) / "gate.json").write_text(json.dumps(payload, indent=2, default=str))
+        out = Path(a.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "gate.json").write_text(json.dumps(payload, indent=2, default=str))
+        if comp is not None:
+            from fiden.compare import html, markdown
+
+            (out / "report.md").write_text(markdown.report(comp, scrub=_scrub(a)))
+            (out / "report.html").write_text(html.render(comp))
     if getattr(a, "comment", None) and comment is not None:
         Path(a.comment).write_text(comment)
+
+
+def _scrub(a):
+    """The [privacy] filter from fiden.toml (every kind, when there is none)."""
+    from fiden.sinks.base import Scrub
+
+    try:
+        return Scrub.from_settings(_settings(a))
+    except (ValueError, OSError):
+        from fiden.redact import DEFAULT_KINDS
+
+        return Scrub(DEFAULT_KINDS)
 
 
 def cmd_gate(a) -> int:
@@ -538,10 +568,13 @@ def _gate_change(a) -> int:
 
 
 def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) -> int:
-    """Print a gate's verdict and write gate.json and the pull-request comment. `base_config` is None
-    for a code change: its comment shows the change (run.diff) instead of a config table."""
-    from fiden.evals.costs import describe
+    """Print a gate's verdict and write gate.json, report.md, report.html and the pull-request
+    comment. `base_config` is None for a code change: its reports show the change (run.diff)."""
+    from fiden.compare import from_run
+    from fiden.compare.text import render, wants_color
 
+    comp = from_run(run, name, component=getattr(a, "component", None))
+    comment = _gate_comment(a, comp)
     result = run.result
     if result is None:  # decided before (all) runs: changed tests, a budget too small, no power
         if run.stopped == "fingerprint":
@@ -559,7 +592,7 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
                   "(--run-anyway runs it regardless).")  # fmt: skip
         else:
             print(f"{run.verdict}: {run.note or run.headline}")
-        _write_gate(a, run.report(), _gate_comment(name, base_config, run))
+        _write_gate(a, run.report(), comment, comp)
         return run.exit_code
     for c in result.checks:
         print(f"{'PASS' if c.passed else 'FAIL'}  {c.name}: {c.detail}")
@@ -567,18 +600,9 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
         print(
             f"NOTE  tests untouched: not checked (fingerprint {run.fingerprint}); pass --expect-fingerprint from the base branch"
         )
-    for metric, r in result.costs.items():
-        print(f"COST  {describe(metric, r, policy.confidence)}")
-    if result.errors:
-        from fiden.attribution import compare_lines
-
-        for line in compare_lines(result.errors["base"], result.errors["candidate"]):
-            print(f"ERRS  {line}")
-    moved = [row for row in result.cases if row["change"]]
-    for row in moved[:10]:
-        print(f"CASE  {row['case']}: {row['base']:.2f} -> {row['candidate']:.2f}")
-    if len(moved) > 10:
-        print(f"CASE  ... {len(moved) - 10} more changed cases in gate.json")
+    print()
+    hint = f"fiden compare {a.out}" if a.out else "--out DIR keeps every case: fiden compare DIR"
+    print(render(comp, sort=a.sort, only=a.only, limit=a.limit, color=wants_color(), more_hint=hint))
     for w in run.warnings:
         print(f"WARN  {w}")
     if run.early is not None:
@@ -586,7 +610,9 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
     for line in _timing_lines(run.timing):
         print(f"TIME  {line}")
     print(f"{result.verdict}: {result.reason}" if result.reason else result.verdict)
-    _write_gate(a, run.report(), _gate_comment(name, base_config, run))
+    if a.out:
+        print(f"report: {Path(a.out) / 'report.html'} (local: it holds each case's input and outputs)")
+    _write_gate(a, run.report(), comment, comp)
     return run.exit_code  # 1 rejected, 2 inconclusive (no verdict, re-run), 3 insufficient evidence
 
 
@@ -1431,13 +1457,44 @@ def cmd_worker(a) -> int:
     return 0
 
 
-def _gate_comment(name: str, base_config: dict | None, run) -> str:
-    """The pull-request comment: the verdict with the test numbers, or why nothing (more) was run."""
-    from fiden.ship.github import gate_comment, stopped_comment
+def _gate_comment(a, comp) -> str | None:
+    """The pull-request comment (with --comment): regressions first, the rest folded, every outside
+    text through the [privacy] filter."""
+    if not getattr(a, "comment", None):
+        return None
+    from fiden.compare.markdown import comment
 
-    if run.result is None:
-        return stopped_comment(name, run, base_config)
-    return gate_comment(name, base_config or {}, run.candidate, run.result, diff=run.diff)
+    return comment(comp, scrub=_scrub(a))
+
+
+def cmd_compare(a) -> int:
+    """A saved gate, baseline vs candidate case by case: `fiden gate --out DIR`, then this."""
+    from fiden.compare import html, load, markdown
+    from fiden.compare.text import render, wants_color
+
+    try:
+        comp = load(a.dir)
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"fiden compare: {exc}") from None
+    print(render(comp, sort=a.sort, only=a.only, limit=a.limit, color=wants_color() and not a.no_color,
+                 more_hint="--limit N shows more"), end="")  # fmt: skip
+    if a.html:
+        Path(a.html).write_text(html.render(comp))
+        print(f"report: {a.html} (local: it holds each case's input and outputs)")
+    if a.md:
+        Path(a.md).write_text(markdown.report(comp, scrub=_scrub(a), sort=a.sort))
+        print(f"markdown: {a.md}")
+    return 0
+
+
+def _compare_flags(p, limit: int | None) -> None:
+    from fiden.compare import ONLY, SORTS
+
+    p.add_argument("--sort", choices=SORTS, default="regressions",
+                   help="case order: regressions first (default), largest score change, or case id")  # fmt: skip
+    p.add_argument("--only", choices=list(ONLY), help="only the cases of this class")
+    p.add_argument("--limit", type=int, default=limit, metavar="N",
+                   help=f"case rows to print (default {'all' if limit is None else limit})")  # fmt: skip
 
 
 def cmd_comment(a) -> int:
@@ -1567,6 +1624,184 @@ def cmd_blame(a) -> int:
                           for k, r in result.rates().items()},
                    attribution={k: v for k, v in result.attribution().items() if k != "shared_runs"},
                    cost=result.cost)  # fmt: skip
+    return 0
+
+
+# -- the system graph, and improving it node by node --------------------------------------------------
+def _graph_input(path: str, a=None):
+    """(system graph, its traces) from a traces file, or (graph, None) from one saved with `fiden graph
+    --format json`. With --config, only the runs whose config has those values."""
+    from fiden.graph import SystemGraph
+    from fiden.tracing.codec import plain
+
+    file = Path(path)
+    if not file.exists():
+        raise SystemExit(f"fiden: {path}: no such file")
+    with file.open("rb") as f:
+        head = f.read(4096)
+    if head.lstrip()[:1] == b"{" and b'"fingerprint"' in head and b'"nodes"' in file.read_bytes()[:200_000]:
+        try:
+            d = json.loads(file.read_text())
+            if isinstance(d, dict) and "nodes" in d and "edges" in d:
+                return SystemGraph.from_dict(d), None
+        except json.JSONDecodeError:
+            pass  # a traces file after all
+    traces = TraceStore(file).load()
+    if a is not None and getattr(a, "config", None):
+        want = json.loads(Path(a.config).read_text())
+        traces = [
+            t for t in traces if all(plain(t.meta.get("config") or {}).get(k) == v for k, v in want.items())
+        ]
+    return SystemGraph.from_traces(traces), traces
+
+
+def cmd_graph(a) -> int:
+    from fiden.graph import render_diff
+
+    if a.diff:
+        (ga, _), (gb, _) = (_graph_input(x, a) for x in a.diff)
+        d = ga.diff(gb)
+        print(json.dumps(d, indent=1) if a.format == "json" else render_diff(d))
+        return 0
+    st = _settings(a)
+    path = _path(a.traces, st.traces, "traces file")
+    g, traces = _graph_input(str(path), a)
+    if not g.nodes:
+        raise SystemExit(f"fiden: no component calls in {path}")
+    project = None
+    if a.project or st.project:
+        try:
+            project = _project(a)
+        except (SystemExit, Exception) as exc:  # the graph needs no project; it only adds what is tunable
+            print(
+                f"[fiden] project not loaded ({exc}): no parameters or accepted changes shown",
+                file=sys.stderr,
+            )
+    if project is not None:
+        g.attach_project(project)
+        g.attach_changes(history.load(project.workdir), project)
+    b = None
+    if a.blame:
+        from fiden.blame import Blame
+
+        b = Blame.load(a.blame)
+        g.attach_blame(b)
+    if traces is not None:
+        g.attach_clusters(cluster_failures(traces, blame=b))
+    if a.format == "json":
+        text = json.dumps(g.to_dict(), indent=1, default=str)
+    elif a.format == "mermaid":
+        text = g.mermaid()
+    else:
+        text = g.render()
+        if a.clusters:  # the failure types about one component; every failing run goes through the root
+            about = [(n, c) for n in g.ordered() for c in n.clusters if c.get("about")]
+            text += (
+                "\nfailure types about one component (its error signature, or its swap fixed most of them):"
+            )
+            for n, c in about:
+                text += f"\n  {n.id}: {c['runs']} of {c['size']} runs  {c['label'][:90]}  [{c['about']}]"
+            if not about:
+                text += "\n  none" + ("" if a.blame else " (judged failures need --blame to be attributed)")
+    if a.out:
+        Path(a.out).write_text(text + "\n")
+        print(f"graph: {a.out} (fingerprint {g.fingerprint()})")
+    else:
+        print(text)
+    return 0
+
+
+def cmd_improve(a) -> int:
+    from fiden.blame import Blame
+    from fiden.components import component_judge, load_rubric, rubric_file
+    from fiden.improve import Improver, ImproveRefused, record, write
+
+    project = _project(a)
+    st = _settings(a)
+    traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
+    llm = _private(make_llm(a.llm), a)
+    judge = _private(make_llm(a.judge), a) if a.judge else llm
+    scorers: dict[str, object] = {}
+
+    rubrics = {}
+    for item in a.rubric:
+        node, eq, file = item.partition("=")
+        if not (eq and node and file):
+            raise SystemExit(f"fiden: --rubric {item!r}: expected NODE=FILE")
+        rubrics[node] = Path(file)
+
+    def scorer_for(node: str):
+        if node not in scorers:
+            path = rubrics.get(node) or rubric_file(project, node)
+            try:
+                criteria, drafted = load_rubric(path, judge, project, node)
+            except ValueError as exc:
+                raise ValueError(f"{node}: {exc}") from None
+            if drafted:
+                print(
+                    f"[fiden] drafted the {node} judge's rubric in {path}; review it (it is fixed from now on):"
+                )
+                for line in criteria:
+                    print(f"[fiden]   - {line}")
+            scorers[node] = component_judge(judge, node, criteria, policy=project.behavior)
+        return scorers[node]
+
+    start = None
+    if a.blame:
+        start = Blame.load(a.blame)
+        known = {t.trace_id for t in traces}
+        missing = [x for x in start.failing if x not in known]
+        if missing:
+            raise SystemExit(f"fiden: {a.blame} blames {len(missing)} runs that are not in {a.traces}: "
+                             "it is about other runs (run without --blame to blame these)")  # fmt: skip
+    kw = dict(
+        sources=tuple(x.strip() for x in a.sources.split(",") if x.strip()), stronger=_stronger(project, a),
+        match=a.match,
+    )  # fmt: skip
+    imp = Improver(
+        project, traces, scorer_for, lambda: make_proposers(a.proposers, llm, rules=a.rules, seed=a.seed),
+        max_runs=_budget(a).agent_runs, max_steps=a.max_steps, rounds=a.rounds, max_candidates=a.max_candidates,
+        calls=a.calls, blame_kw=kw, blame_runs=a.blame_runs, usage_wait=_usage_wait(a), progress=not a.quiet,
+        out=a.out, preflight="warn" if a.anyway else "stop", min_failing=a.min_failing, early_stop=_early_stop(a),
+    )  # fmt: skip
+    plan = imp.plan(start)
+    lk = plan["looks"]
+    print(f"improve {project.name}: the end-to-end test set {lk['fingerprint']} has judged {lk['used']} "
+          f"candidate(s) of {lk['limit']}; {lk['left']} look(s) left; this plan spends up to {plan['steps']} "
+          "(one per component gate)")  # fmt: skip
+    bl = plan["blame"]
+    if bl["source"] == "given":
+        print(f"  blame: {a.blame} ({bl['failing']} failing train runs)")
+        for i, r in enumerate(plan["ranking"], 1):
+            print(f"  {i}. {r['node']}: blame {r['rate']:.0%} [{r['ci'][0]:.0%}, {r['ci'][1]:.0%}] of {r['tried']}; "
+                  f"tunes {', '.join(r['params'])}")  # fmt: skip
+    else:
+        c = bl["cost"]
+        print(f"  blame first: {bl['failing']} failing train runs, {c['planned']} swap runs planned, "
+              f"{c['cached']} cached, {c['to_make']} to make")  # fmt: skip
+    if plan.get("first_step") and "max_total" in plan["first_step"]:
+        f = plan["first_step"]
+        print(f"  first step ({f['node']}): at most {f['max_total']:,} agent runs (base {f['base']}, "
+              f"{f['per_candidate']} per candidate, gate {f['gate']}); recorded and cached runs are free")  # fmt: skip
+    if a.max_runs:
+        print(f"  budget: --max-runs {a.max_runs} agent runs for the whole loop")
+    if plan["refusal"]:
+        print(f"REFUSED: {plan['refusal']}")
+        return 3
+    if a.plan:
+        print("plan only: nothing was run")
+        return 0
+    try:
+        res = imp.run(start)
+    except ImproveRefused as exc:
+        print(f"REFUSED: {exc}")
+        return 3
+    except ValueError as exc:
+        raise SystemExit(f"fiden: {exc}") from None
+    paths = write(res, a.out)
+    record(res, project.workdir)
+    print(res.render())
+    print(f"report: {paths['report']}\nconfig: {paths['config']}")
     return 0
 
 
@@ -1769,6 +2004,44 @@ def _fetch_phoenix(a) -> tuple[str, list]:
     return "phoenix API", from_phoenix([bundle], feedback=a.feedback, threshold=a.threshold)
 
 
+def _fetch_braintrust(a) -> tuple[str, list]:
+    from fiden.tracing.braintrust_api import (
+        ENV_PROJECT,
+        BraintrustAPI,
+        BraintrustError,
+        fetch,
+        project_from_env,
+    )
+    from fiden.tracing.importers import from_braintrust
+
+    project = a.project or project_from_env()
+    if not project:
+        raise SystemExit(f"fiden import braintrust: pass --project NAME (or set {ENV_PROJECT})")
+    now = time.time()
+    try:
+        api = BraintrustAPI.from_env(per_minute=20 if a.rate is None else a.rate)
+        print(f"reading {api.host}, project {project}", flush=True)
+        bundle = fetch(
+            api,
+            project,
+            _when(a.since, now),
+            _when(a.until, now) if a.until else None,
+            trace=a.trace,
+            max_spans=a.max_spans,
+            logs=not a.no_logs,
+            experiments=a.experiment,
+            all_experiments=a.experiments,
+            dataset=a.dataset,
+            progress=lambda m: print("  " + m, flush=True),
+        )
+    except BraintrustError as exc:
+        raise SystemExit(f"fiden import braintrust: {exc}") from None
+    if a.save_raw:
+        Path(a.save_raw).write_text(json.dumps(bundle))
+        print(f"  saved the raw rows to {a.save_raw} (fiden import {a.save_raw} reads them again)")
+    return "braintrust API", from_braintrust([bundle], feedback=a.feedback, threshold=a.threshold)
+
+
 def cmd_import(a) -> int:
     from fiden.tracing.importers import import_file
 
@@ -1779,6 +2052,8 @@ def cmd_import(a) -> int:
         fmt, traces = _fetch_langsmith(a)
     elif a.file == "phoenix":  # likewise
         fmt, traces = _fetch_phoenix(a)
+    elif a.file == "braintrust":  # likewise
+        fmt, traces = _fetch_braintrust(a)
     else:
         fmt, traces = import_file(a.file, a.format, a.feedback, a.threshold, a.observations)
     store = TraceStore(out)
@@ -1799,7 +2074,7 @@ def cmd_import(a) -> int:
 
 
 def cmd_push(a) -> int:
-    """Write fiden's results back to the tool the traces came from (Langfuse)."""
+    """Write fiden's results back to the tool the traces came from."""
     from fiden.sinks.cli import cmd_push as push
 
     return push(a, _settings(a))
@@ -1937,7 +2212,20 @@ def main(argv: list[str] | None = None) -> int:
     from fiden.sinks.cli import add_gate_flags, add_push_parser
 
     add_gate_flags(p)
+    _compare_flags(p, limit=15)
     p.set_defaults(fn=cmd_gate)
+
+    p = sub.add_parser(
+        "compare", help="a saved gate (fiden gate --out DIR), baseline vs candidate case by case"
+    )
+    p.add_argument(
+        "dir", help="the gate's --out directory (gate.json, gate_run.json), or fiden optimize --out"
+    )
+    _compare_flags(p, limit=None)
+    p.add_argument("--html", metavar="FILE", help="also write the self-contained HTML report here")
+    p.add_argument("--md", metavar="FILE", help="also write the markdown report here")
+    p.add_argument("--no-color", action="store_true", help="no color, even on a terminal")
+    p.set_defaults(fn=cmd_compare)
 
     p = sub.add_parser("fingerprint", help="print the fingerprint of the test cases, scorer and guards")
     p.add_argument("project", nargs="?")
@@ -2218,6 +2506,72 @@ def main(argv: list[str] | None = None) -> int:
     _wait_flags(p)
     p.set_defaults(fn=cmd_blame)
 
+    p = sub.add_parser("graph", help="the system graph: components, calls and data flow, from traces")
+    p.add_argument(
+        "traces", nargs="?", help="recorded runs (default: `traces` in fiden.toml), or a saved graph"
+    )
+    p.add_argument(
+        "--project",
+        dest="project",
+        help="PROJECT: show which parameters tune each node, and accepted changes",
+    )
+    p.add_argument("--blame", metavar="FILE", help="a blame.json: each component's blame share and CI")
+    p.add_argument("--config", metavar="FILE", help="only runs whose config has these values (a config.json)")
+    p.add_argument("--format", choices=["text", "json", "mermaid"], default="text")
+    p.add_argument(
+        "--clusters", action="store_true", help="text: also list the failure types through each node"
+    )
+    p.add_argument("--diff", nargs=2, metavar=("A", "B"),
+                   help="compare two graphs (traces files or saved graphs): two configs or code versions")  # fmt: skip
+    p.add_argument("--out", help="write here instead of printing")
+    p.set_defaults(fn=cmd_graph)
+
+    p = sub.add_parser("improve", help="optimize one component at a time, in blame order, each gated")
+    p.add_argument("project", nargs="?")
+    p.add_argument(
+        "--traces", help="recorded runs of the base config on every split (e.g. fiden eval --traces)"
+    )
+    p.add_argument("--blame", metavar="FILE", help="a blame.json of these runs: reused for the first ranking")
+    p.add_argument("--llm", help="the proposers' model (and the component judges', unless --judge)")
+    p.add_argument("--judge", metavar="SPEC", help="the component judges' model")
+    p.add_argument(
+        "--proposers", default="reflect", help="comma-separated, from: sweep, reflect, gepa, fewshot"
+    )
+    p.add_argument("--rules", action="store_true", help="reflect and gepa: failure types as numbered rules")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--rounds", type=int, default=5, help="optimizer rounds per component step")
+    p.add_argument("--max-candidates", type=int, default=4, help="candidates per round")
+    p.add_argument(
+        "--max-runs", type=int, help="agent runs for the whole loop: blame, measuring, searches, gates"
+    )
+    p.add_argument("--max-steps", type=int,
+                   help="component gates at most, each one look at the end-to-end test set "
+                        "(default: the components blame ranks at the start)")  # fmt: skip
+    p.add_argument("--blame-runs", type=int, help="swap runs per blame at most")
+    p.add_argument(
+        "--sources", default="passing,stronger,fixture", help="blame's known-good sources, in order"
+    )
+    p.add_argument("--stronger", metavar="VALUE", help="blame: set each component's model param to this")
+    p.add_argument("--stronger-config", action="append", default=[], metavar="NAME:KEY=VALUE",
+                   help="blame: the config change that makes component NAME stronger (repeat)")  # fmt: skip
+    p.add_argument("--match", choices=["order", "key"], default="order")
+    p.add_argument("--calls", choices=["each", "first"], default="each",
+                   help="a component case per call, or per run's first call")  # fmt: skip
+    p.add_argument("--rubric", action="append", default=[], metavar="NODE=FILE",
+                   help="a component judge's criteria (default: drafted into .fiden/components/NODE/rubric.md)")  # fmt: skip
+    p.add_argument("--plan", action="store_true", help="print the ranking, the looks and the cost, then stop")
+    p.add_argument("--anyway", action="store_true",
+                   help="search a component even when its test calls most likely can't certify a change")  # fmt: skip
+    p.add_argument("--min-failing", type=int, default=10, metavar="N",
+                   help="fewest failing train runs blame must rank on; below it the loop stops (default 10)")  # fmt: skip
+    p.add_argument("--out", default=".fiden/improve")
+    _speed_flags(p, gate=True)
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
+    p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
+    p.add_argument("--quiet", action="store_true", help="no progress lines")
+    _wait_flags(p)
+    p.set_defaults(fn=cmd_improve)
+
     p = sub.add_parser("rescore", help="apply the current scorer to recorded runs (no agent runs)")
     p.add_argument("project", nargs="?")
     p.add_argument("traces")
@@ -2234,13 +2588,18 @@ def main(argv: list[str] | None = None) -> int:
                    help="only runs of this error class (repeat): ok, " + ", ".join(ERROR_CLASSES))  # fmt: skip
     p.set_defaults(fn=cmd_show)
 
-    p = sub.add_parser("import", help="import traces from OTLP/JSON, Phoenix, LangSmith or Langfuse")
-    p.add_argument(
-        "file",
-        help="an export (JSON or JSON Lines), or `langfuse` / `langsmith` / `phoenix` to read that service's API",
+    p = sub.add_parser(
+        "import", help="import traces from OTLP/JSON, Phoenix, LangSmith, Langfuse or Braintrust"
     )
     p.add_argument(
-        "--format", choices=["otlp", "phoenix", "langsmith", "langfuse", "fiden"], help="default: detected"
+        "file",
+        help="an export (JSON or JSON Lines), or `langfuse` / `langsmith` / `phoenix` / `braintrust` to read "
+        "that service's API",
+    )
+    p.add_argument(
+        "--format",
+        choices=["otlp", "phoenix", "langsmith", "langfuse", "braintrust", "fiden"],
+        help="default: detected",
     )
     p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
     p.add_argument(
@@ -2248,25 +2607,30 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--threshold", type=float, default=0.5)
     p.add_argument("--observations", help="Langfuse observations exported separately from the traces")
-    g = p.add_argument_group("fiden import langfuse | langsmith | phoenix", "read the service's API")
+    g = p.add_argument_group(
+        "fiden import langfuse | langsmith | phoenix | braintrust", "read the service's API"
+    )
     g.add_argument("--since", default="7d", help="runs started since: 7d, 36h or a date (default 7d)")
     g.add_argument("--until", help="and before: a duration ago or a date (default now)")
     g.add_argument("--trace", help="one trace id")
     g.add_argument(
         "--project",
         help="LangSmith: project name or id (default LANGSMITH_PROJECT); "
-        "Phoenix: the project (default PHOENIX_PROJECT); else `default`",
+        "Phoenix: the project (default PHOENIX_PROJECT); else `default`; "
+        "Braintrust: project name or id (default BRAINTRUST_PROJECT; required)",
     )
     g.add_argument("--session", help="Langfuse or Phoenix: one session id")
     g.add_argument(
         "--experiments",
         action="store_true",
-        help="also read experiments: Langfuse's experiment items, or the Phoenix --dataset's experiment runs",
+        help="also read experiments: Langfuse's experiment items, the Phoenix --dataset's experiment runs, "
+        "or every Braintrust experiment created since --since",
     )
     g.add_argument(
         "--rate",
         type=float,
-        help="requests per minute (default 30 for Langfuse, its Hobby limit; 60 for LangSmith and Phoenix)",
+        help="requests per minute (default 30 for Langfuse, its Hobby limit; 60 for LangSmith and Phoenix; "
+        "20 for Braintrust, its query limit)",
     )
     g.add_argument("--save-raw", metavar="PATH", help="also write the rows as read, to import again later")
     g = p.add_argument_group(
@@ -2286,9 +2650,21 @@ def main(argv: list[str] | None = None) -> int:
         "Phoenix's REST API; key from PHOENIX_API_KEY, server from PHOENIX_ENDPOINT, "
         "PHOENIX_COLLECTOR_ENDPOINT or PHOENIX_BASE_URL (default http://localhost:6006)",
     )
-    g.add_argument("--max-spans", type=int, help="stop after this many spans")
-    g.add_argument("--dataset", help="also read this dataset's examples (their expected outputs)")
+    g.add_argument("--max-spans", type=int, help="stop after this many spans (Phoenix and Braintrust)")
+    g.add_argument(
+        "--dataset",
+        help="also read this dataset's examples (Phoenix) or records (Braintrust): expected outputs",
+    )
     g.add_argument("--no-annotations", action="store_true", help="skip span, trace and session annotations")
+    g = p.add_argument_group(
+        "fiden import braintrust",
+        "Braintrust's REST API; key from BRAINTRUST_API_KEY, data plane from BRAINTRUST_API_URL "
+        "(default https://api.braintrust.dev)",
+    )
+    g.add_argument(
+        "--experiment", action="append", metavar="NAME", help="also read this experiment's rows (repeatable)"
+    )
+    g.add_argument("--no-logs", action="store_true", help="read only --experiment/--dataset, not the logs")
     p.set_defaults(fn=cmd_import)
 
     add_push_parser(sub)

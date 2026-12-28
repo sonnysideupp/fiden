@@ -525,3 +525,15 @@ def test_the_tracer_keeps_the_exceptions_module_qualified_type():
     )
     t, _ = _one(lambda q: book(flight="UA1", seat="12A"))
     assert t.find(kind="tool")[0].error_type == "TypeError"  # builtins: the bare name
+
+
+def test_an_errors_origin_is_named_by_its_system_graph_component():
+    @fd.agent(name="searcher")
+    def searcher(q):
+        fd.record("tool", "web_search", {"q": q}, None, error="ConnectionError: search backend down")
+        return "wrong"
+
+    t, a = _one(searcher)
+    assert a.evidence.component == "searcher/web_search"  # the node `fiden graph` shows, in every run
+    assert "at tool:web_search [" in a.line() and "] in searcher/web_search:" in a.line()
+    assert attribution.Finding.from_dict(a.evidence.to_dict()) == a.evidence

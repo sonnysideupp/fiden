@@ -182,6 +182,7 @@ class EarlyStop:
             "final_decision": self.final_decision,
             "reason": self.reason,
             "alpha_spent": self.alpha_spent,
+            "order": list(self.order),  # the groups in run order: the first groups_run of them ran
             "looks": [x.to_dict() for x in self.looks],
             "summary": self.summary(),
         }
