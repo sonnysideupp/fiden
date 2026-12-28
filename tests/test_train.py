@@ -367,3 +367,37 @@ def test_a_base_open_model_is_a_change_too(crew, tmp_path, capsys):
         code == 0 and "PASS  training data held out: " + spec + ": no training record (a base model)" in out
     )
     assert main(["train", "models"]) == 0 and spec in capsys.readouterr().out
+
+
+def test_training_refuses_a_nearly_full_disk_and_reports_a_failed_run(crew, tmp_path, capsys, monkeypatch):
+    import shutil
+    from collections import namedtuple
+
+    main(
+        [
+            "train",
+            "export",
+            "proj.py:project",
+            *COMPONENT,
+            "--teacher",
+            "reviewer_model=strong",
+            "--out",
+            "sft",
+            "--quiet",
+        ]
+    )
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: usage(100e9, 98e9, 2e9))
+    args = ["train", "run", "--data", "sft", "--base", "b", "--name", "rev", "--backend", "fake"]
+    with pytest.raises(SystemExit, match="only 2.0 GB free"):
+        main(args)
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: usage(100e9, 50e9, 50e9))
+
+    def broken(self, job, out):
+        raise RuntimeError("mlx_lm training failed (exit -15)")
+
+    monkeypatch.setattr(ts.FakeTrainer, "train", broken)
+    with pytest.raises(SystemExit, match="exit -15"):
+        main(args)
+    with pytest.raises(ValueError, match="no local model 'rev'"):  # nothing registered
+        local.load_model("rev")

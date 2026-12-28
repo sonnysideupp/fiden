@@ -1554,7 +1554,17 @@ def cmd_train_run(a) -> int:
     out = where / local._name_ok(a.name)
     print(f"[fiden] training {a.backend} LoRA on {a.base}: {manifest['rows']['train']} rows, {a.iters} steps "
           f"-> {out}", flush=True)  # fmt: skip
-    trained = trainer.train(job, out)
+    import shutil
+
+    out.mkdir(parents=True, exist_ok=True)
+    free_gb = shutil.disk_usage(out).free / 1e9
+    if free_gb < a.min_free_gb:  # training swaps a large model in and out: a full disk stops the machine
+        raise SystemExit(f"fiden: only {free_gb:.1f} GB free on the disk of {out} (need --min-free-gb "
+                         f"{a.min_free_gb:g}); not training")  # fmt: skip
+    try:
+        trained = trainer.train(job, out)
+    except (RuntimeError, ValueError) as exc:
+        raise SystemExit(f"fiden: {exc}") from None
     model = local.register_model(
         a.name, trained.base_model, trained.adapter_path, backend=trained.backend,
         training={"job": job.to_dict(), "metrics": trained.meta, "data": manifest, "data_dir": job.data},
@@ -2238,6 +2248,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--thinking", action="store_true", help="serve with the chat template's thinking on")
     p.add_argument("--workdir", help="where models are kept (default: fiden.toml's work dir, else .fiden)")
+    p.add_argument("--min-free-gb", type=float, default=5.0,
+                   help="refuse to start with less free disk than this (default 5)")  # fmt: skip
     p.set_defaults(fn=cmd_train_run)
 
     p = tsub2.add_parser("register", help="register a base model (and optionally an adapter) as local:NAME")
