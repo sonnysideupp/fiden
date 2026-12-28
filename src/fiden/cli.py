@@ -8,6 +8,8 @@
                                     (revert what a candidate doesn't need, on validation only)
   fiden gate      PROJECT --candidate c.json [--out DIR]     (exit 1 rejected, 2 inconclusive,
                                                              3 insufficient evidence: no change could pass)
+  fiden compare   DIR [--sort regressions|delta|case] [--only regressions|improvements|tradeoffs] [--html F]
+                                    (a saved gate, case by case: deltas with their intervals)
   fiden gate      PROJECT --base REF [--head REF]   (certify any change between two commits: code,
                                                      prompts, models; the base's test set, pinned)
   fiden checks synth PROJECT --traces T.jsonl --llm SPEC [--checks F] [--brief TEXT]
@@ -462,12 +464,32 @@ def cmd_simplify(a) -> int:
     return 0
 
 
-def _write_gate(a, payload: dict, comment: str | None = None) -> None:
+def _write_gate(a, payload: dict, comment: str | None = None, comp=None) -> None:
+    """gate.json, report.md and report.html with --out (the HTML holds case inputs and outputs: a
+    local file only), and the pull-request comment with --comment."""
     if a.out:
-        Path(a.out).mkdir(parents=True, exist_ok=True)
-        (Path(a.out) / "gate.json").write_text(json.dumps(payload, indent=2, default=str))
+        out = Path(a.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "gate.json").write_text(json.dumps(payload, indent=2, default=str))
+        if comp is not None:
+            from fiden.compare import html, markdown
+
+            (out / "report.md").write_text(markdown.report(comp, scrub=_scrub(a)))
+            (out / "report.html").write_text(html.render(comp))
     if getattr(a, "comment", None) and comment is not None:
         Path(a.comment).write_text(comment)
+
+
+def _scrub(a):
+    """The [privacy] filter from fiden.toml (every kind, when there is none)."""
+    from fiden.sinks.base import Scrub
+
+    try:
+        return Scrub.from_settings(_settings(a))
+    except (ValueError, OSError):
+        from fiden.redact import DEFAULT_KINDS
+
+        return Scrub(DEFAULT_KINDS)
 
 
 def cmd_gate(a) -> int:
@@ -540,10 +562,13 @@ def _gate_change(a) -> int:
 
 
 def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) -> int:
-    """Print a gate's verdict and write gate.json and the pull-request comment. `base_config` is None
-    for a code change: its comment shows the change (run.diff) instead of a config table."""
-    from fiden.evals.costs import describe
+    """Print a gate's verdict and write gate.json, report.md, report.html and the pull-request
+    comment. `base_config` is None for a code change: its reports show the change (run.diff)."""
+    from fiden.compare import from_run
+    from fiden.compare.text import render, wants_color
 
+    comp = from_run(run, name, component=getattr(a, "component", None))
+    comment = _gate_comment(a, comp)
     result = run.result
     if result is None:  # decided before (all) runs: changed tests, a budget too small, no power
         if run.stopped == "fingerprint":
@@ -561,7 +586,7 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
                   "(--run-anyway runs it regardless).")  # fmt: skip
         else:
             print(f"{run.verdict}: {run.note or run.headline}")
-        _write_gate(a, run.report(), _gate_comment(name, base_config, run))
+        _write_gate(a, run.report(), comment, comp)
         return run.exit_code
     for c in result.checks:
         print(f"{'PASS' if c.passed else 'FAIL'}  {c.name}: {c.detail}")
@@ -569,13 +594,9 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
         print(
             f"NOTE  tests untouched: not checked (fingerprint {run.fingerprint}); pass --expect-fingerprint from the base branch"
         )
-    for metric, r in result.costs.items():
-        print(f"COST  {describe(metric, r, policy.confidence)}")
-    moved = [row for row in result.cases if row["change"]]
-    for row in moved[:10]:
-        print(f"CASE  {row['case']}: {row['base']:.2f} -> {row['candidate']:.2f}")
-    if len(moved) > 10:
-        print(f"CASE  ... {len(moved) - 10} more changed cases in gate.json")
+    print()
+    hint = f"fiden compare {a.out}" if a.out else "--out DIR keeps every case: fiden compare DIR"
+    print(render(comp, sort=a.sort, only=a.only, limit=a.limit, color=wants_color(), more_hint=hint))
     for w in run.warnings:
         print(f"WARN  {w}")
     if run.early is not None:
@@ -583,7 +604,9 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
     for line in _timing_lines(run.timing):
         print(f"TIME  {line}")
     print(f"{result.verdict}: {result.reason}" if result.reason else result.verdict)
-    _write_gate(a, run.report(), _gate_comment(name, base_config, run))
+    if a.out:
+        print(f"report: {Path(a.out) / 'report.html'} (local: it holds each case's input and outputs)")
+    _write_gate(a, run.report(), comment, comp)
     return run.exit_code  # 1 rejected, 2 inconclusive (no verdict, re-run), 3 insufficient evidence
 
 
@@ -1428,13 +1451,44 @@ def cmd_worker(a) -> int:
     return 0
 
 
-def _gate_comment(name: str, base_config: dict | None, run) -> str:
-    """The pull-request comment: the verdict with the test numbers, or why nothing (more) was run."""
-    from fiden.ship.github import gate_comment, stopped_comment
+def _gate_comment(a, comp) -> str | None:
+    """The pull-request comment (with --comment): regressions first, the rest folded, every outside
+    text through the [privacy] filter."""
+    if not getattr(a, "comment", None):
+        return None
+    from fiden.compare.markdown import comment
 
-    if run.result is None:
-        return stopped_comment(name, run, base_config)
-    return gate_comment(name, base_config or {}, run.candidate, run.result, diff=run.diff)
+    return comment(comp, scrub=_scrub(a))
+
+
+def cmd_compare(a) -> int:
+    """A saved gate, baseline vs candidate case by case: `fiden gate --out DIR`, then this."""
+    from fiden.compare import html, load, markdown
+    from fiden.compare.text import render, wants_color
+
+    try:
+        comp = load(a.dir)
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"fiden compare: {exc}") from None
+    print(render(comp, sort=a.sort, only=a.only, limit=a.limit, color=wants_color() and not a.no_color,
+                 more_hint="--limit N shows more"), end="")  # fmt: skip
+    if a.html:
+        Path(a.html).write_text(html.render(comp))
+        print(f"report: {a.html} (local: it holds each case's input and outputs)")
+    if a.md:
+        Path(a.md).write_text(markdown.report(comp, scrub=_scrub(a), sort=a.sort))
+        print(f"markdown: {a.md}")
+    return 0
+
+
+def _compare_flags(p, limit: int | None) -> None:
+    from fiden.compare import ONLY, SORTS
+
+    p.add_argument("--sort", choices=SORTS, default="regressions",
+                   help="case order: regressions first (default), largest score change, or case id")  # fmt: skip
+    p.add_argument("--only", choices=list(ONLY), help="only the cases of this class")
+    p.add_argument("--limit", type=int, default=limit, metavar="N",
+                   help=f"case rows to print (default {'all' if limit is None else limit})")  # fmt: skip
 
 
 def cmd_comment(a) -> int:
@@ -2096,7 +2150,20 @@ def main(argv: list[str] | None = None) -> int:
     from fiden.sinks.cli import add_gate_flags, add_push_parser
 
     add_gate_flags(p)
+    _compare_flags(p, limit=15)
     p.set_defaults(fn=cmd_gate)
+
+    p = sub.add_parser(
+        "compare", help="a saved gate (fiden gate --out DIR), baseline vs candidate case by case"
+    )
+    p.add_argument(
+        "dir", help="the gate's --out directory (gate.json, gate_run.json), or fiden optimize --out"
+    )
+    _compare_flags(p, limit=None)
+    p.add_argument("--html", metavar="FILE", help="also write the self-contained HTML report here")
+    p.add_argument("--md", metavar="FILE", help="also write the markdown report here")
+    p.add_argument("--no-color", action="store_true", help="no color, even on a terminal")
+    p.set_defaults(fn=cmd_compare)
 
     p = sub.add_parser("fingerprint", help="print the fingerprint of the test cases, scorer and guards")
     p.add_argument("project", nargs="?")
