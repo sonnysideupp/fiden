@@ -595,19 +595,16 @@ def test_doctor_never_prints_a_key_and_flags_half_set_platforms(monkeypatch, cap
     assert "anthropic" in checks["models"]["detail"]
 
 
-def test_doctor_checks_project_coverage_ledger_and_cache(tiny, tmp_path, capsys, monkeypatch):
+def test_doctor_checks_project_coverage_ledger_and_cache(example, tmp_path, capsys, monkeypatch):
     from fiden.evals.gate import GateLedger, project_fingerprint
 
-    workdir = Path(tiny.workdir)
+    workdir = tmp_path / ".fiden"
     (tmp_path / "fiden.toml").write_text(
-        f'project = "{Path(__file__).parents[1] / "examples/tiny_sql_agent/project.py"}:project"\n'
+        f'project = "{example.spec}"\n'
         f'traces = "runs.jsonl"\nworkdir = "{workdir}"\n[draft]\nllm = "anthropic:claude-x"\n'
     )
     TraceStore(tmp_path / "runs.jsonl").save_all([_trace("t", [("q", {"a": 1}, None, None)])])
-    import project as tiny_project
-
-    p = tiny_project.project
-    p.workdir = str(workdir)
+    p = example.project  # the same cases and scorer doctor loads from the copy
     fp = project_fingerprint(p, p.splits().test)
     ledger = GateLedger(workdir)
     for i in range(9):

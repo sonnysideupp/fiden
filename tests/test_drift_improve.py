@@ -132,9 +132,13 @@ def test_an_unknown_metric_is_not_improved(app):
 
 
 CREW_APP = """
-import pathlib, sys
-sys.path.insert(0, {tests!r})
-import component_support as cs
+import importlib.util, pathlib, sys
+_spec = importlib.util.spec_from_file_location("component_support", {support!r})
+cs = sys.modules.get("component_support")
+if cs is None:  # loaded by path: nothing is put on sys.path
+    cs = importlib.util.module_from_spec(_spec)
+    sys.modules["component_support"] = cs
+    _spec.loader.exec_module(cs)
 project = cs.project(pathlib.Path(__file__).parent / ".fiden")
 """
 
@@ -172,7 +176,9 @@ def test_a_system_of_components_is_improved_by_fiden_improve_gated_on_the_drift_
     from fiden.loop import LoopPolicy
 
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "app.py").write_text(CREW_APP.format(tests=str(Path(__file__).parent)))
+    (tmp_path / "app.py").write_text(
+        CREW_APP.format(support=str(Path(__file__).parent / "component_support.py"))
+    )
     (tmp_path / "agent_config.json").write_text(json.dumps(cs.BASE) + "\n")
     for args in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-qm", "start"]):
         subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=t", *args], cwd=tmp_path,

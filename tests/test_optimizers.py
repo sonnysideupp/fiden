@@ -783,9 +783,7 @@ def test_make_proposers_by_name():
             cli.make_proposers(bad, None)
 
 
-def test_cli_runs_each_optimizer_alone_under_one_budget(tmp_path, monkeypatch):
-    from conftest import EXAMPLE
-
+def test_cli_runs_each_optimizer_alone_under_one_budget(tmp_path, monkeypatch, example):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "scripted.py").write_text(
         textwrap.dedent(
@@ -806,7 +804,7 @@ def test_cli_runs_each_optimizer_alone_under_one_budget(tmp_path, monkeypatch):
             """
         )
     )
-    project = f"{EXAMPLE / 'project.py'}:project"
+    project = example.spec
     for name in ("gepa", "fewshot", "sweep"):
         out = tmp_path / name
         code = cli.main(["optimize", project, "--proposers", name, "--llm", "scripted.py:make",
@@ -819,14 +817,12 @@ def test_cli_runs_each_optimizer_alone_under_one_budget(tmp_path, monkeypatch):
         assert "runs charged by proposer:" in (out / "report.md").read_text()
 
 
-def test_cli_estimate_names_the_searching_proposers(tmp_path, monkeypatch, capsys):
-    from conftest import EXAMPLE
-
+def test_cli_estimate_names_the_searching_proposers(tmp_path, monkeypatch, capsys, example):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "scripted.py").write_text(
         "from fiden.llm import ScriptedChat\n\ndef make():\n    return ScriptedChat([])\n"
     )
-    project = f"{EXAMPLE / 'project.py'}:project"
+    project = example.spec
     assert (
         cli.main(
             [

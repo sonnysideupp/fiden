@@ -260,6 +260,21 @@ def test_terminal_table():
     assert "  no improvements" not in text_render(comp, only="improvements")
 
 
+@pytest.mark.parametrize("columns", ["1", "40", "80", "0", "x", ""])
+def test_the_terminal_table_fits_any_terminal(monkeypatch, columns):
+    """However narrow (or nonsensical) COLUMNS is, the output keeps its layout: never under 80
+    columns, every summary and footer line wrapped to the width, nothing lost."""
+    from fiden.compare.text import MIN_WIDTH, terminal_width
+
+    monkeypatch.setenv("COLUMNS", columns)
+    gate, record = scenario()
+    width = terminal_width()
+    text = text_render(build(gate, record))
+    assert width >= MIN_WIDTH and all(len(line) <= width for line in text.splitlines())
+    assert "that ran live" in text and "Regression" in text
+    assert text_render(build(gate, record), width=200) == text_render(build(gate, record), width=200)
+
+
 def test_report_md_snapshot():
     md = report(build(*scenario()))
     assert md.splitlines()[:3] == [

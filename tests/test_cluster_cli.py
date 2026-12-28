@@ -50,18 +50,11 @@ def test_extract_json():
     assert extract_json('Sure! {"a": [1, 2]} thanks') == {"a": [1, 2]}
 
 
-SPEC = "examples/tiny_sql_agent/project.py:project"
-
-
-def test_cli_end_to_end(tmp_path, monkeypatch, capsys):
-    from pathlib import Path
-
-    import project as tiny_project
-
-    monkeypatch.chdir(Path(__file__).resolve().parents[1])
-    tiny_project.project.workdir = str(tmp_path / "wd")
+def test_cli_end_to_end(tmp_path, monkeypatch, capsys, example):
+    spec = example.spec
+    monkeypatch.chdir(tmp_path)  # the example sets no workdir: .fiden here
     traces = tmp_path / "t.jsonl"
-    assert main(["eval", SPEC, "--split", "all", "--spend-test-look", "--traces", str(traces)]) == 0
+    assert main(["eval", spec, "--split", "all", "--spend-test-look", "--traces", str(traces)]) == 0
     assert "passed" in capsys.readouterr().out and len(TraceStore(traces).load()) == 48
 
     assert main(["clusters", str(traces)]) == 0
@@ -73,13 +66,13 @@ def test_cli_end_to_end(tmp_path, monkeypatch, capsys):
     assert otlp["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["traceId"]
 
     out = tmp_path / "opt"
-    assert main(["optimize", SPEC, "--rounds", "3", "--out", str(out)]) == 0
+    assert main(["optimize", spec, "--rounds", "3", "--out", str(out)]) == 0
     assert (out / "report.md").exists()
-    assert main(["gate", SPEC, "--candidate", str(out / "config.json")]) == 0
+    assert main(["gate", spec, "--candidate", str(out / "config.json")]) == 0
     assert "ACCEPTED" in capsys.readouterr().out
     base = tmp_path / "base.json"
-    base.write_text(json.dumps(tiny_project.BASE))
-    assert main(["gate", SPEC, "--candidate", str(base)]) == 1
+    base.write_text(json.dumps(example.module.BASE))
+    assert main(["gate", spec, "--candidate", str(base)]) == 1
 
 
 def _run(tid, passed, spans, detail=None, label=None):

@@ -23,6 +23,24 @@ _VERDICT_TONE = {
 _VERDICT_MARK = {"ACCEPTED": "✓", "REJECTED": "✗", "INCONCLUSIVE": "!", "INSUFFICIENT_EVIDENCE": "?"}
 
 
+DEFAULT_WIDTH = 110  # a file, a pipe or a CI log: no terminal to ask
+MIN_WIDTH = 80  # the narrowest the case table fits in; narrower terminals wrap its lines
+
+
+def terminal_width(width: int | None = None) -> int:
+    """Columns to lay the output out in: `width`, else the terminal's (COLUMNS first, as
+    `shutil.get_terminal_size` reads it), never fewer than MIN_WIDTH. A missing, zero or nonsense
+    size is the default."""
+    import shutil
+
+    if width is None:
+        try:
+            width = shutil.get_terminal_size((DEFAULT_WIDTH, 24)).columns
+        except (OSError, ValueError):
+            width = DEFAULT_WIDTH
+    return max(MIN_WIDTH, width if width > 0 else DEFAULT_WIDTH)
+
+
 def wants_color(stream=None) -> bool:
     stream = stream or sys.stdout
     if os.environ.get("NO_COLOR"):
@@ -188,7 +206,7 @@ def summary(comp: Comparison, color: bool = False, width: int | None = None) -> 
     title = comp.project + (f" · component {comp.component}" if comp.component else "")
     out = [paint(f"{_VERDICT_MARK.get(comp.verdict, '')} {comp.verdict}", tone) + f"  {title}"]
     label = 18
-    room = max(40, (width or 110) - label - 2)
+    room = terminal_width(width) - label - 2
 
     def row(name: str, text: str, t: str | None = None) -> None:
         import textwrap
@@ -260,10 +278,11 @@ def render(
     color: bool = False,
     more_hint: str | None = None,
 ) -> str:
-    """The summary and the case table (`limit` rows at most; `more_hint` says where the rest are)."""
-    import shutil
+    """The summary and the case table (`limit` rows at most; `more_hint` says where the rest are),
+    laid out in `width` columns (`terminal_width`)."""
+    import textwrap
 
-    width = width or shutil.get_terminal_size((110, 24)).columns
+    width = terminal_width(width)
     out = summary(comp, color, width)
     rows = comp.select(sort, only)
     if not comp.cases:
@@ -278,7 +297,10 @@ def render(
         out.append(f"  … {len(rows) - len(shown)} more" + (f" ({more_hint})" if more_hint else ""))
     th = comp.thresholds
     if comp.has_runs:
-        out.append(_Paint(color)(
-            f"  latency counts past ±{th.latency_rel:.0%} (and {fmt.seconds(th.latency_abs_s)}), cost past "
-            f"±{th.cost_rel:.0%}" + ("; LIVE: replayable calls that ran live" if comp.has_replay else ""), "dim"))  # fmt: skip
+        note = (f"latency counts past ±{th.latency_rel:.0%} (and {fmt.seconds(th.latency_abs_s)}), cost past "
+                f"±{th.cost_rel:.0%}" + ("; LIVE: replayable calls that ran live" if comp.has_replay else ""))  # fmt: skip
+        paint = _Paint(color)
+        out += [
+            paint(x, "dim") for x in textwrap.wrap(note, width, initial_indent="  ", subsequent_indent="  ")
+        ]
     return "\n".join(out) + "\n"

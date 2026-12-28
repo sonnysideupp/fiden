@@ -375,16 +375,18 @@ def test_cli_optimize_stops_on_an_earlier_gate_of_the_same_test_set(tmp_path, mo
     assert cli.main(["optimize", "known_proj.py:project", "--quiet", "--out", "o", "--anyway"]) == 0
 
 
-def test_fiden_power_says_whether_a_gate_could_decide_from_earlier_runs_only(tmp_path, monkeypatch, capsys):
-    from pathlib import Path
+def test_fiden_power_says_whether_a_gate_could_decide_from_earlier_runs_only(
+    tmp_path, monkeypatch, capsys, example
+):
+    from example_support import importer
 
     from fiden.cli import main
 
-    example = Path(__file__).parents[1] / "examples" / "tiny_sql_agent"
     monkeypatch.chdir(tmp_path)
     (tmp_path / "app.py").write_text(
-        f"import dataclasses, sys\nsys.path.insert(0, {str(example)!r})\nfrom project import project as ex\n"
-        "project = dataclasses.replace(ex, base_config=dict(ex.base_config), guards=[])\n"
+        "import dataclasses\n"
+        + importer(example, "ex")
+        + "project = dataclasses.replace(ex, base_config=dict(ex.base_config), guards=[])\n"
     )
     (tmp_path / "fiden.toml").write_text('project = "app.py:project"\n')
     assert main(["power"]) == 0

@@ -3,10 +3,9 @@ sequential mode keeps the false-accept rate at alpha, and both are what `fiden g
 
 import math
 import random
-import sys
-from pathlib import Path
 
 import pytest
+from scripts_support import script
 
 import fiden as fd
 from fiden.evals.gate import GatePolicy, gate
@@ -15,8 +14,7 @@ from fiden.evals.sequential import GroupSequential, fixed_rule, obrien_fleming, 
 from fiden.evals.stats import bootstrap_interval, paired_compare, sequential_decision, sign_test_greater
 from fiden.tracing.span import Trace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import sequential_sim as sim  # noqa: E402
+sim = script("sequential_sim")
 
 POLICY = GatePolicy()
 

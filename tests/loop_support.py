@@ -3,19 +3,15 @@ lives in agent_config.json, production traffic, and a scripted model."""
 
 import json
 import subprocess
-from pathlib import Path
 
 import fiden as fd
 from fiden import settings
 from fiden.loop import Loop, LoopPolicy
 from fiden.tracing.store import TraceStore
 
-EXAMPLE = Path(__file__).parents[1] / "examples" / "tiny_sql_agent"
-
-APP = f"""
-import dataclasses, json, pathlib, sys
-sys.path.insert(0, {str(EXAMPLE)!r})
-from project import project as example
+APP = """
+import dataclasses, json, pathlib
+{importer}
 here = pathlib.Path(__file__).parent
 cfg = here / "agent_config.json"
 project = dataclasses.replace(
@@ -46,9 +42,12 @@ def git(repo, *args):
     return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def make_app(tmp_path, monkeypatch):
+def make_app(tmp_path, monkeypatch, example):
+    """`example`: the `example` fixture's copy of the example project, which app.py loads."""
+    from example_support import importer
+
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "app.py").write_text(APP)
+    (tmp_path / "app.py").write_text(APP.format(importer=importer(example)))
     (tmp_path / "agent_config.json").write_text(json.dumps({"instructions": "You write SQLite queries for an "
         "HR database.", "few_shot_k": 0, "max_attempts": 1}, indent=2) + "\n")  # fmt: skip
     (tmp_path / ".gitignore").write_text(".fiden/\n__pycache__/\ntraces.jsonl\nfiden/\n")
