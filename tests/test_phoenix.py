@@ -350,8 +350,9 @@ def test_429_waits_for_retry_after_and_requests_are_paced():
         api = PhoenixAPI(f.url, per_minute=60, sleep=sleep, clock=lambda: now[0])
         assert len(list(api.spans("default", limit=11))) == len(SPANS)  # two pages
         assert api.requests == 4 and len(f.paths("/spans")) == 4
-        # two Retry-After: 0 waits, each followed by the 1 s spacing of 60 requests a minute
-        assert waits == [0.0, 1.0, 0.0, 1.0, 1.0]
+        # two 429s with Retry-After: 0 wait the backoff (1 s, then 2 s: never less than exponential),
+        # which already covers the 1 s spacing of 60 requests a minute
+        assert waits == [1.0, 2.0, 1.0]
     finally:
         f.close()
 

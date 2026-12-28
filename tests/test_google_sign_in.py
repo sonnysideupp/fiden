@@ -138,7 +138,7 @@ def test_google_sign_in_records_decisions_under_the_email(tmp_path, fake):
 
 @pytest.mark.parametrize(
     ("email", "message"),
-    [("eve@evil.com", "eve@evil.com is not on this review server's list"),
+    [("eve@evil.com", "eve@evil.com is not on this review server&#x27;s list"),  # escaped: html_text
      ("new@acme.com", "is not confirmed yet")],
 )  # fmt: skip
 def test_google_sign_in_refuses_people_not_on_the_list(tmp_path, fake, email, message):

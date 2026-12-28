@@ -35,10 +35,11 @@ from urllib.parse import parse_qs, urlparse
 
 from fiden import history
 from fiden.groundtruth import KEYS, ExpectationStore, ReviewConflict, redact, review_stats
-from fiden.httpd import BodyError, read_body
+from fiden.httpd import LOOPBACK, BodyError, read_body
 from fiden.judge import Label, LabelStore, calibrate, judge_vs_labels, output_key
 from fiden.review.supabase import SignInError, SupabaseAuth
 from fiden.settings import Settings
+from fiden.text import clip, html_text
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
 from fiden.tracing.store import TraceIndex
@@ -144,21 +145,9 @@ class Sessions:
 
 
 def _short(value: Any, n: int = 4000) -> Any:
+    """`value` as it is, or as text cut to `n` characters (saying how many more there were)."""
     text = value if isinstance(value, str) else json.dumps(value, indent=2, default=str)
-    if len(text) <= n:
-        return value
-    return text[:n] + f" … [{len(text) - n} more characters]"
-
-
-def _clip(text: str, n: int) -> str:
-    """At most n characters, cut at a word boundary when one is near."""
-    if len(text) <= n:
-        return text
-    cut = text[: n - 1]
-    space = cut.rfind(" ")
-    if space >= n * 0.6:
-        cut = cut[:space]
-    return cut.rstrip(" ,;:.") + "…"
+    return value if len(text) <= n else clip(text, n, one_line=False, more=True)
 
 
 def _preview(value: Any, n: int = 140) -> str:
@@ -172,8 +161,7 @@ def _preview(value: Any, n: int = 140) -> str:
             if value.get("tool_calls"):
                 value = "calls " + ", ".join(str(c.get("name")) for c in value["tool_calls"])
     text = value if isinstance(value, str) else json.dumps(value, default=str)
-    text = " ".join(text.split())
-    return _clip(text, n)
+    return clip(text, n, words=True)
 
 
 def trace_view(t: Trace, redact_keys: tuple[str, ...] = ()) -> dict:
@@ -244,8 +232,7 @@ def _title(inputs: Any, trace: Trace | None = None, n: int = 120) -> str:
                     break
     if not text:
         text = json.dumps(plain(inputs), default=str)
-    text = " ".join(str(text).split())
-    return _clip(text, n)
+    return clip(str(text), n, words=True)
 
 
 def _source(e) -> str:
@@ -525,8 +512,10 @@ class _Handler(BaseHTTPRequestHandler):
             help_.append(
                 'No key yet? Whoever runs this server can make you one with <code>fiden reviewers add "Your Name"</code>.'
             )
-        page = LOGIN.read_text().replace("__PROJECT__", _html(self.app.project_name))
-        page = page.replace("__ERROR__", f'<p class="err" role="alert">{_html(error)}</p>' if error else "")
+        page = LOGIN.read_text().replace("__PROJECT__", html_text(self.app.project_name))
+        page = page.replace(
+            "__ERROR__", f'<p class="err" role="alert">{html_text(error)}</p>' if error else ""
+        )
         page = page.replace("__METHODS__", "\n    ".join(methods)).replace("__HELP__", " ".join(help_))
         self._send(status, page.encode(), "text/html; charset=utf-8")
 
@@ -659,13 +648,6 @@ KEY_FORM = """<form method="post" action="/login">
       <input id="key" name="key" type="password" autocomplete="current-password" spellcheck="false" required__AUTOFOCUS__>
       <button type="submit">Sign in</button>
     </form>"""
-
-
-def _html(text: str) -> str:
-    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
-
-
-LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
 def make_server(

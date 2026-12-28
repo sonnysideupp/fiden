@@ -32,6 +32,7 @@ from typing import Any
 
 from fiden import __version__
 from fiden.loop import LeaseLost
+from fiden.text import clip
 from fiden.tracing.http_api import safe_urlopen
 
 PROTOCOL = 1
@@ -107,7 +108,7 @@ def scrub_paths(text: str) -> str:
 def _scrub(value: Any, redact: Callable[[str], str], limit: int = 500) -> Any:
     if isinstance(value, str):
         text = scrub_paths(redact(value))
-        return text if len(text) <= limit else text[:limit] + "…"
+        return clip(text, limit, one_line=False)
     if isinstance(value, dict):
         return {k: _scrub(v, redact, limit) for k, v in value.items()}
     if isinstance(value, list):

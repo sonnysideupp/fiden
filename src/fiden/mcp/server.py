@@ -42,7 +42,9 @@ from pydantic import BaseModel, Field
 
 from fiden import actions, history
 from fiden import settings as settings_mod
+from fiden.httpd import LOOPBACK
 from fiden.mcp.jobs import DONE, RUNNING, Busy, Jobs, valid_id
+from fiden.text import clip
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
 from fiden.tracing.store import TraceStore
@@ -286,23 +288,18 @@ def _n(count: int, noun: str) -> str:
     return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
-def _short(text: str, n: int) -> str:
-    text = " ".join(str(text).split())
-    return text if len(text) <= n else text[: n - 1] + "…"
-
-
 def _clusters(clusters, scrub: _Scrub, examples: int, cases: int = 20) -> list[ClusterOut]:
     return [
         ClusterOut(
-            label=scrub(_short(c.label, 200)),
+            label=scrub(clip(c.label, 200)),
             size=c.size,
             fail_rate=c.fail_rate,
-            description=scrub(_short(c.description, 400)),
+            description=scrub(clip(c.description, 400)),
             case_ids=c.case_ids[:cases],
             case_count=len(c.case_ids),
             trace_ids=[t.trace_id for t in c.traces[:examples]],
-            evidence=[scrub(_short(e, 200)) for e in c.evidence],
-            example=scrub(_short(c.example, 200)),
+            evidence=[scrub(clip(e, 200)) for e in c.evidence],
+            example=scrub(clip(c.example, 200)),
             error_class=c.error_class,
         )
         for c in clusters
@@ -632,7 +629,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         loaded, file = traces_of(st, traces, run_id)
         clusters = cluster_failures(loaded, min_fail_rate=min_fail_rate)
         failed = sum(c.size for c in clusters)
-        top = ", ".join(f"{c.size} {_short(c.label, 60)}" for c in clusters[:3])
+        top = ", ".join(f"{c.size} {clip(c.label, 60)}" for c in clusters[:3])
         scrub = _Scrub(st)
         line = f"{failed} failed of {len(loaded)} traces in {_n(len(clusters), 'failure type')}" + (
             f"; largest: {scrub(top)}" if clusters else ""
@@ -997,9 +994,6 @@ def _version() -> str:
     from fiden import __version__
 
     return __version__
-
-
-LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
 def serve(settings_path: str | None = None, transport: str = "stdio", host: str = "127.0.0.1",

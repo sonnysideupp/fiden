@@ -25,7 +25,7 @@ an LLM. Every model is an adapter (anything with `complete(messages) -> str`; no
 provider SDKs): `anthropic:<model>`, `openai:<model>[@url]` for any OpenAI-compatible server,
 `claude-code:<model>`, `local:<name>[@digest]` for an open model (fine-tuned or not) served on this
 machine ([post-training](post-training.md)), or your own as `module:Class` / `file.py:factory`. Register a provider with
-`fiden.llm.register(name, factory)` or a `fiden.llm` entry point in an installable package.
+`fiden.llm.register(name, factory)` or a `fiden.llm` entry point in an installable package ([writing a plugin](../integrations/plugins.md)).
 Built-in adapters also take `stop=[...]` and `max_tokens=N` per call (`ClaudeCodeChat` streams and
 ends the CLI process at the first stop sequence, so a ReAct model can't play out an imagined run);
 `fiden.llm.complete(chat, messages, stop=..., max_tokens=...)` works with any adapter, cutting the

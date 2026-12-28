@@ -36,6 +36,7 @@ from fiden.groundtruth import (
     validate_expected,
 )
 from fiden.llm import ChatModel, extract_json
+from fiden.text import clip
 from fiden.tracing.state import diff, pointer_get
 
 
@@ -327,8 +328,9 @@ _FINAL = re.compile(r"<final>(.*?)</final>", re.S)
 
 
 def _cut(value: Any, n: int) -> str:
-    text = value if isinstance(value, str) else json.dumps(value, default=str)
-    return text if len(text) <= n else text[:n] + f"... [{len(text) - n} more characters]"
+    return clip(
+        value if isinstance(value, str) else json.dumps(value, default=str), n, one_line=False, more=True
+    )
 
 
 def _tools_text(arch: Architecture) -> str:

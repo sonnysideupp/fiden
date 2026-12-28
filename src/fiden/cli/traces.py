@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from pathlib import Path
 
@@ -80,153 +79,33 @@ def _traces_out(a) -> Path:
     return Path(_path(None, st.traces, "traces file (--out)"))
 
 
-def _fetch_langfuse(a) -> tuple[str, list]:
-    from fiden.tracing.importers import from_langfuse
-    from fiden.tracing.langfuse_api import LangfuseAPI, LangfuseError, fetch
+def _fetch(source, a) -> tuple[str, list]:
+    """`fiden import NAME`: read the service's API through its source's `fetch`."""
+    import argparse
+
+    from fiden.tracing.sources import SourceError
 
     now = time.time()
+    since, until = _when(a.since, now), (_when(a.until, now) if a.until else None)
+    options = argparse.Namespace(**{**vars(a), "since": since, "until": until})
     try:
-        api = LangfuseAPI.from_env(per_minute=30 if a.rate is None else a.rate)
-        print(f"reading {api.host} (v4 API)", flush=True)
-        bundle = fetch(
-            api,
-            _when(a.since, now),
-            _when(a.until, now) if a.until else None,
-            session=a.session,
-            trace=a.trace,
-            environment=a.environment,
-            max_observations=a.max_observations,
-            experiments=a.experiments,
-            progress=lambda m: print("  " + m, flush=True),
-        )
-    except LangfuseError as exc:
-        raise SystemExit(f"fiden import langfuse: {exc}") from None
+        raw = source.fetch(options, lambda m: print(m, flush=True))
+    except SourceError as exc:
+        raise SystemExit(f"fiden import {source.name}: {exc}") from None
     if a.save_raw:
-        Path(a.save_raw).write_text(json.dumps(bundle))
+        Path(a.save_raw).write_text(json.dumps(raw))
         print(f"  saved the raw rows to {a.save_raw} (fiden import {a.save_raw} reads them again)")
-    return "langfuse API", from_langfuse([bundle], feedback=a.feedback, threshold=a.threshold)
-
-
-def _fetch_langsmith(a) -> tuple[str, list]:
-    from fiden.tracing.importers import from_langsmith
-    from fiden.tracing.langsmith_api import (
-        DEFAULT_PROJECT,
-        ENV_PROJECT,
-        ENV_PROJECT_FALLBACK,
-        LangSmithAPI,
-        LangSmithError,
-        fetch,
-    )
-
-    now = time.time()
-    project = (
-        a.project or os.environ.get(ENV_PROJECT) or os.environ.get(ENV_PROJECT_FALLBACK) or DEFAULT_PROJECT
-    )
-    try:
-        api = LangSmithAPI.from_env(per_minute=60 if a.rate is None else a.rate)
-        print(f"reading {api.host} (v2 API), project {project}", flush=True)
-        bundle = fetch(
-            api,
-            _when(a.since, now),
-            _when(a.until, now) if a.until else None,
-            project=project,
-            thread=a.thread,
-            trace=a.trace,
-            max_runs=a.max_runs,
-            progress=lambda m: print("  " + m, flush=True),
-        )
-    except LangSmithError as exc:
-        raise SystemExit(f"fiden import langsmith: {exc}") from None
-    if a.save_raw:
-        Path(a.save_raw).write_text(json.dumps(bundle))
-        print(f"  saved the raw rows to {a.save_raw} (fiden import {a.save_raw} reads them again)")
-    return "langsmith API", from_langsmith([bundle], feedback=a.feedback, threshold=a.threshold)
-
-
-def _fetch_phoenix(a) -> tuple[str, list]:
-    from fiden.tracing.importers import from_phoenix
-    from fiden.tracing.phoenix_api import PhoenixAPI, PhoenixError, fetch, project_from_env
-
-    if a.experiments and not a.dataset:
-        raise SystemExit(
-            "fiden import phoenix: --experiments reads a dataset's experiments: add --dataset NAME"
-        )
-    now = time.time()
-    try:
-        api = PhoenixAPI.from_env(per_minute=60 if a.rate is None else a.rate)
-        project = a.project or project_from_env()
-        print(f"reading {api.host} (project {project})", flush=True)
-        bundle = fetch(
-            api,
-            project,
-            _when(a.since, now),
-            _when(a.until, now) if a.until else None,
-            session=a.session,
-            trace=a.trace,
-            max_spans=a.max_spans,
-            annotations=not a.no_annotations,
-            dataset=a.dataset,
-            experiments=a.experiments,
-            progress=lambda m: print("  " + m, flush=True),
-        )
-    except PhoenixError as exc:
-        raise SystemExit(f"fiden import phoenix: {exc}") from None
-    if a.save_raw:
-        Path(a.save_raw).write_text(json.dumps(bundle))
-        print(f"  saved the raw rows to {a.save_raw} (fiden import {a.save_raw} reads them again)")
-    return "phoenix API", from_phoenix([bundle], feedback=a.feedback, threshold=a.threshold)
-
-
-def _fetch_braintrust(a) -> tuple[str, list]:
-    from fiden.tracing.braintrust_api import (
-        ENV_PROJECT,
-        BraintrustAPI,
-        BraintrustError,
-        fetch,
-        project_from_env,
-    )
-    from fiden.tracing.importers import from_braintrust
-
-    project = a.project or project_from_env()
-    if not project:
-        raise SystemExit(f"fiden import braintrust: pass --project NAME (or set {ENV_PROJECT})")
-    now = time.time()
-    try:
-        api = BraintrustAPI.from_env(per_minute=20 if a.rate is None else a.rate)
-        print(f"reading {api.host}, project {project}", flush=True)
-        bundle = fetch(
-            api,
-            project,
-            _when(a.since, now),
-            _when(a.until, now) if a.until else None,
-            trace=a.trace,
-            max_spans=a.max_spans,
-            logs=not a.no_logs,
-            experiments=a.experiment,
-            all_experiments=a.experiments,
-            dataset=a.dataset,
-            progress=lambda m: print("  " + m, flush=True),
-        )
-    except BraintrustError as exc:
-        raise SystemExit(f"fiden import braintrust: {exc}") from None
-    if a.save_raw:
-        Path(a.save_raw).write_text(json.dumps(bundle))
-        print(f"  saved the raw rows to {a.save_raw} (fiden import {a.save_raw} reads them again)")
-    return "braintrust API", from_braintrust([bundle], feedback=a.feedback, threshold=a.threshold)
+    return f"{source.name} API", source.to_traces([raw], a.feedback, a.threshold)
 
 
 def cmd_import(a) -> int:
-    from fiden.tracing.importers import import_file
+    from fiden.plugins import SOURCES
+    from fiden.tracing.sources import import_file
 
     out = _traces_out(a)
-    if a.file == "langfuse":  # the API; a file of that name is ./langfuse
-        fmt, traces = _fetch_langfuse(a)
-    elif a.file == "langsmith":  # likewise
-        fmt, traces = _fetch_langsmith(a)
-    elif a.file == "phoenix":  # likewise
-        fmt, traces = _fetch_phoenix(a)
-    elif a.file == "braintrust":  # likewise
-        fmt, traces = _fetch_braintrust(a)
+    source = SOURCES.find(a.file)
+    if source is not None and source.fetch is not None:  # the API; a file of that name is ./langfuse
+        fmt, traces = _fetch(source, a)
     else:
         fmt, traces = import_file(a.file, a.format, a.feedback, a.threshold, a.observations)
     new, refreshed = TraceStore(out).merge(traces)  # traces already there get feedback that came later
@@ -279,6 +158,7 @@ def cmd_collect(a) -> int:
 
 
 def register(sub) -> None:
+    from fiden.plugins import SOURCES
     from fiden.sinks.cli import add_push_parser
 
     p = sub.add_parser("rescore", help="apply the current scorer to recorded runs (no agent runs)")
@@ -305,11 +185,7 @@ def register(sub) -> None:
         help="an export (JSON or JSON Lines), or `langfuse` / `langsmith` / `phoenix` / `braintrust` to read "
         "that service's API",
     )
-    p.add_argument(
-        "--format",
-        choices=["otlp", "phoenix", "langsmith", "langfuse", "braintrust", "fiden"],
-        help="default: detected",
-    )
+    SOURCES.offer(p.add_argument("--format", help="default: detected"))
     p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
     p.add_argument(
         "--feedback", metavar="NAME", help="score name that marks a trace failed when below --threshold"

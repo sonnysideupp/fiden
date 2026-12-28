@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from fiden.sinks.base import PromptVersion, Score, Scrub, item_ids
+from fiden.text import clip
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
 
@@ -30,7 +31,7 @@ _SPAN_CAP = 200  # spans of each run kept in its outline (names, kinds, timing; 
 
 def _cap(v: Any) -> str:
     text = json.dumps(plain(v), default=str, ensure_ascii=False)
-    return text if len(text) <= _CONTENT_CAP else text[: _CONTENT_CAP - 1] + "…"
+    return clip(text, _CONTENT_CAP, one_line=False)
 
 
 def _outline(t: Trace) -> list[dict]:
@@ -51,10 +52,6 @@ def _outline(t: Trace) -> list[dict]:
     return out
 
 
-def _clip(text: str, n: int) -> str:
-    return text if len(text) <= n else text[: n - 1] + "…"
-
-
 def run_row(t: Trace) -> dict:
     """One run as plain data: its score, timing, cost, replay counts, span outline, and its input and
     output capped (kept locally)."""
@@ -73,8 +70,8 @@ def run_row(t: Trace) -> dict:
         "passed": o.get("passed"),
         "unscored": attribution.not_scored(t),  # an infra error included: not run, never a failure
         "error_class": found.label if found.cls else None,
-        "detail": _clip(str(o.get("detail") or ""), 1000),
-        "error": _clip(t.error or "", 500) or None,
+        "detail": clip(str(o.get("detail") or ""), 1000, one_line=False),
+        "error": clip(t.error or "", 500, one_line=False) or None,
         "start": t.start,
         "end": t.end,
         "input": _cap(t.inputs),

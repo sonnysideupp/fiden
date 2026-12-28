@@ -14,8 +14,9 @@ it: `$FIDEN_MLX_PYTHON`). The seam for the others is the same call:
 - an inference host's fine-tuning API (Together, Fireworks): submit `job.data` as a file, poll the
   job, download the adapter (or keep its hosted id in `TrainedAdapter.meta`);
 
-Either is a class with `name` and `train(job, out)`, registered with `register_trainer`; nothing else
-in fiden changes. Tests use a fake trainer, so no real training runs in the test suite."""
+Either is a class with `name` and `train(job, out)`, registered with `register_trainer` or installed
+through the `fiden.trainers` entry point group (`fiden.plugins.TRAINERS`); nothing else in fiden
+changes. Tests use a fake trainer, so no real training runs in the test suite."""
 
 from __future__ import annotations
 
@@ -67,20 +68,23 @@ class Trainer(Protocol):
     def train(self, job: TrainJob, out: Path) -> TrainedAdapter: ...
 
 
-_TRAINERS: dict[str, Callable[..., Trainer]] = {}
-
-
 def register_trainer(name: str, factory: Callable[..., Trainer]) -> None:
-    _TRAINERS[name] = factory
+    """Make `--backend name` train with `factory(**options)` (`fiden.plugins.TRAINERS`)."""
+    from fiden.plugins import TRAINERS
+
+    TRAINERS.register(name, factory)
 
 
 def make_trainer(name: str, **options: Any) -> Trainer:
-    if name not in _TRAINERS:
+    from fiden.plugins import TRAINERS
+
+    factory = TRAINERS.find(name)
+    if factory is None:
         raise ValueError(
-            f"no training backend {name!r} (have: {', '.join(sorted(_TRAINERS))}); register one with "
-            "fiden.train.backends.register_trainer"
+            f"no training backend {name!r} (have: {', '.join(sorted(TRAINERS.names()))}); register one with "
+            "fiden.train.backends.register_trainer or a `fiden.trainers` entry point"
         )
-    return _TRAINERS[name](**options)
+    return factory(**options)
 
 
 class TrainerUnavailable(RuntimeError):
@@ -196,6 +200,3 @@ def summarize(events: list[dict], seconds: float, log: Path) -> dict:
         "examples": done.get("examples"),
         "log": str(log),
     }
-
-
-register_trainer("mlx", MLXTrainer)

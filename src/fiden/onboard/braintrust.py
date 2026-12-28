@@ -36,7 +36,7 @@ def _braintrust_project(window: Window) -> str:
 
 def braintrust_recent(window: Window) -> list[Trace]:
     from fiden.tracing.braintrust_api import BraintrustError, fetch
-    from fiden.tracing.importers import from_braintrust
+    from fiden.tracing.sources.braintrust import from_braintrust
 
     api, project = _braintrust_api(window), _braintrust_project(window)
     window.progress(f"reading {api.host}, project {project} (Braintrust logs)")
@@ -51,7 +51,7 @@ def braintrust_recent(window: Window) -> list[Trace]:
 
 def braintrust_experiment(name: str, window: Window) -> list[Trace]:
     from fiden.tracing.braintrust_api import BraintrustError, fetch
-    from fiden.tracing.importers import from_braintrust
+    from fiden.tracing.sources.braintrust import from_braintrust
 
     api = _braintrust_api(window)
     project, sep, exp = name.partition("/")

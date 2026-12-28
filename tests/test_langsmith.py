@@ -393,8 +393,9 @@ def test_429_is_retried_after_retry_after_and_requests_are_paced():
         api = LangSmithAPI(f.url, KEY, per_minute=60, sleep=sleep, clock=lambda: now[0])
         assert len(list(api.feedback())) == len(FEEDBACK)
         assert api.requests == 3 and len(f.paths("/api/v1/feedback")) == 3
-        # two Retry-After: 0 waits, each followed by the 1 s spacing of 60 requests a minute
-        assert waits == [0.0, 1.0, 0.0, 1.0]
+        # two 429s with Retry-After: 0 wait the backoff (1 s, then 2 s: never less than exponential),
+        # which already covers the 1 s spacing of 60 requests a minute
+        assert waits == [1.0, 2.0]
     finally:
         f.close()
     f = FakeLangSmith(throttle=2, retry_after=None)  # no Retry-After: exponential backoff

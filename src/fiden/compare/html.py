@@ -12,11 +12,11 @@ the colors in `THEMES` meet WCAG AA contrast on the backgrounds they are used on
 from __future__ import annotations
 
 import json
-from html import escape
 from importlib import resources
 
 from fiden.compare import fmt
 from fiden.compare.model import CLASSES, LABELS, SYMBOLS, CaseRow, Comparison, Paired, Trial
+from fiden.text import html_text
 
 # Color tokens. Text tokens must reach 4.5:1 on every background they sit on, UI marks 3:1
 # (tests/test_compare.py checks the pairs in CONTRAST).
@@ -85,7 +85,7 @@ def script_json(value) -> str:
 
 
 def e(value) -> str:
-    return escape("" if value is None else str(value), quote=True)
+    return html_text("" if value is None else str(value))
 
 
 def _tone(direction: int | None) -> str:

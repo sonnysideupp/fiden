@@ -56,6 +56,7 @@ from pathlib import Path
 from typing import Any
 
 from fiden.project import Project, load_project
+from fiden.text import clip
 
 
 class ChangeError(RuntimeError):
@@ -509,9 +510,7 @@ _PROMPT_FILES = {".prompt", ".j2", ".jinja", ".jinja2", ".mustache", ".hbs", ".l
 
 
 def _short(text: Any, n: int = 4000) -> Any:
-    if isinstance(text, str) and len(text) > n:
-        return text[:n] + "…"
-    return text
+    return clip(text, n, one_line=False) if isinstance(text, str) else text
 
 
 def _is_prompt(name: str, value: Any) -> bool:
@@ -670,8 +669,7 @@ def _arrow(e: dict) -> str:
     def one(v):
         if v is None:
             return "(none)"
-        text = " ".join(str(v).split())
-        return text if len(text) <= 40 else text[:40] + "…"
+        return clip(str(v), 40)
 
     return f": {one(e['base'])} -> {one(e['head'])}"
 

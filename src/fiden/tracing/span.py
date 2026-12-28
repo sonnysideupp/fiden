@@ -12,6 +12,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from fiden.text import clip
 from fiden.tracing.codec import plain
 
 KINDS = ("agent", "llm", "tool", "retriever", "component")
@@ -320,6 +321,4 @@ def _brief(value: Any) -> Any:
 
 def _short(value: Any, n: int) -> str:
     value = _brief(value)
-    text = value if isinstance(value, str) else repr(value)
-    text = " ".join(text.split())
-    return text if len(text) <= n else text[:n] + "…"
+    return clip(value if isinstance(value, str) else repr(value), n)

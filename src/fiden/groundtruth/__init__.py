@@ -45,6 +45,7 @@ from fiden import jsonl
 from fiden.evals.cases import Case
 from fiden.evals.scoring import Score, as_score
 from fiden.llm import ChatModel, extract_json
+from fiden.text import clip
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Span, Trace
 from fiden.tracing.state import pointer_get
@@ -292,8 +293,9 @@ def render_trace(
     the state diff: a blind draft, which cannot copy the agent's own decisions."""
 
     def cut(value: Any, n: int) -> str:
-        text = value if isinstance(value, str) else json.dumps(value, default=str)
-        return text if len(text) <= n else text[:n] + f"... [{len(text) - n} chars cut]"
+        return clip(
+            value if isinstance(value, str) else json.dumps(value, default=str), n, one_line=False, more=True
+        )
 
     lines = [f"REQUEST: {cut(plain(trace.inputs), 3000)}"]
     for s in trace.spans:

@@ -142,7 +142,7 @@ def add_push_parser(sub) -> None:
         help="write fiden's results back to Langfuse, LangSmith, Phoenix or Braintrust: scores, experiments, "
         "certified prompts",
     )
-    p.add_argument("sink", choices=sorted(SINKS))
+    SINKS.offer(p.add_argument("sink"))
     p.add_argument("--run", metavar="DIR", help="a gate run: `fiden gate --out DIR` (or DIR/gate_run.json)")
     p.add_argument("--prompt", action="append", metavar="NAME=KEY",
                    help="on ACCEPTED, add a version of prompt NAME from the candidate's config KEY, labeled "
@@ -182,7 +182,7 @@ def add_push_parser(sub) -> None:
 
 # -- fiden gate --push ----------------------------------------------------------------------------------
 def add_gate_flags(p) -> None:
-    p.add_argument("--push", choices=sorted(SINKS), help="also write the run and its verdict there (opt-in)")
+    SINKS.offer(p.add_argument("--push", help="also write the run and its verdict there (opt-in)"))
     p.add_argument("--push-prompt", action="append", metavar="NAME=KEY",
                    help="with --push, on ACCEPTED: certify prompt NAME from config KEY (as fiden push --prompt)")  # fmt: skip
     p.add_argument(

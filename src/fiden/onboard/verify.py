@@ -142,7 +142,7 @@ def read_file(path: Path) -> tuple[str, list[Run]]:
     if path.suffix.lower() == ".csv":
         with path.open(newline="", encoding="utf-8-sig") as f:
             return "CSV", [_row_run(r) for r in csv.DictReader(f)]
-    from fiden.tracing.importers import detect, import_file, read_json_records
+    from fiden.tracing.sources import detect, import_file, read_json_records
 
     records = read_json_records(path)
     try:

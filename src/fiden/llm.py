@@ -37,7 +37,13 @@ from typing import Any, Protocol
 
 from fiden.concurrency import AdaptiveLimit, is_rate_limit, provider_limit
 from fiden.errors import ProviderError, Unavailable
-from fiden.tracing.http_api import retry_after_seconds, safe_urlopen
+from fiden.tracing.http_api import (
+    RETRY_STATUSES,
+    RetryAfterTooLong,
+    retry_after_seconds,
+    retrying,
+    safe_urlopen,
+)
 
 
 class ChatModel(Protocol):
@@ -98,7 +104,8 @@ def _post(
     data = json.dumps(body).encode()
     slots = provider_limit(provider) if provider else None
     opts = {} if follow_redirects else {"follow_redirects": False}
-    for attempt in range(retries + 1):
+
+    def once(attempt: int) -> dict:
         req = urllib.request.Request(url, data=data, headers={"content-type": "application/json", **headers})  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
         try:
             if slots is None:
@@ -109,19 +116,20 @@ def _post(
             slots.succeeded()
             return out
         except urllib.error.HTTPError as exc:
-            resets = _resets(exc)
             if exc.code in (429, 529) and slots is not None:
                 slots.throttled()
-            if exc.code in (429, 500, 502, 503, 529) and attempt < retries:
-                time.sleep(_backoff(attempt, resets))
-                continue
-            body = exc.read()[:500].decode(errors="replace")
-            if exc.code == 429:  # still rate limited: the run could not be made, it did not fail
-                raise Unavailable(f"{url}: HTTP 429 rate limited: {body}", resets_at=resets) from exc
-            if exc.code >= 500:  # the provider's failure, not the request's
-                raise ProviderError(f"{url}: HTTP {exc.code}: {body}") from exc
-            raise RuntimeError(f"{url}: HTTP {exc.code}: {body}") from exc
-    raise RuntimeError("unreachable")
+            raise
+
+    try:
+        return _retrying(once, retries)
+    except urllib.error.HTTPError as exc:
+        resets = _resets(exc)
+        body = exc.read()[:500].decode(errors="replace")
+        if exc.code == 429:  # still rate limited: the run could not be made, it did not fail
+            raise Unavailable(f"{url}: HTTP 429 rate limited: {body}", resets_at=resets) from exc
+        if exc.code >= 500:  # the provider's failure, not the request's
+            raise ProviderError(f"{url}: HTTP {exc.code}: {body}") from exc
+        raise RuntimeError(f"{url}: HTTP {exc.code}: {body}") from exc
 
 
 def _resets(exc: urllib.error.HTTPError) -> float | None:
@@ -131,13 +139,21 @@ def _resets(exc: urllib.error.HTTPError) -> float | None:
     return None if asked is None else time.time() + asked
 
 
-def _backoff(attempt: int, resets: float | None) -> float:
-    """Seconds before retrying: exponential, or what Retry-After asks if that is longer (up to a
-    minute; a longer wait is the caller's to make, see fiden.limits)."""
-    wait = float(2**attempt)
-    if resets is not None:
-        wait = max(wait, min(60.0, resets - time.time()))
-    return wait
+def _retrying(call: Callable[[int], Any], retries: int) -> Any:
+    """`call` with fiden's one retry loop (`fiden.tracing.http_api.retrying`): an HTTP error of a
+    retried status is sent again after a backoff, or after its Retry-After when that is longer. A
+    Retry-After over a minute is not waited out here: the error is raised at once, with when the
+    limit resets, and a longer wait is the caller's to make (see fiden.limits). A dropped connection
+    is not retried: the model may have run, and the error says so."""
+    try:
+        return retrying(
+            call,
+            retries=retries,
+            retry_on=lambda e: isinstance(e, urllib.error.HTTPError) and e.code in RETRY_STATUSES,
+            max_retry_after=60.0,
+        )
+    except RetryAfterTooLong as long:
+        raise long.__cause__ from None  # the HTTP error, which the caller reports with when it resets
 
 
 class _Usage:
@@ -533,33 +549,36 @@ class FidenChat(_Usage):
                      "User-Agent": f"fiden/{__version__}"},
         )  # fmt: skip
         slots = provider_limit("fiden")
-        for attempt in range(4):
+
+        def once(attempt: int) -> dict:
             try:
                 with slots, safe_urlopen(req, timeout=self.timeout) as r:
                     out = json.loads(r.read() or b"{}")
-                slots.succeeded()
-                return out
             except urllib.error.HTTPError as exc:
-                try:
-                    msg = json.loads(exc.read() or b"{}").get("error") or exc.reason
-                except (json.JSONDecodeError, AttributeError):
-                    msg = exc.reason
-                if exc.code == 401:
-                    raise RuntimeError(f"fiden:{self.model}: FIDEN_API_KEY was refused ({msg})") from exc
-                if exc.code == 402:  # out of credit: stop cleanly, like a budget
-                    raise Unavailable(f"fiden:{self.model}: {msg}") from exc
-                resets = _resets(exc)
                 if exc.code == 429:
                     slots.throttled()
-                if exc.code in (429, 500, 502, 503) and attempt < 3:
-                    time.sleep(_backoff(attempt, resets))
-                    continue
-                if exc.code == 429:
-                    raise Unavailable(f"fiden:{self.model}: rate limited ({msg})", resets_at=resets) from exc
-                if exc.code >= 500:
-                    raise ProviderError(f"fiden:{self.model}: HTTP {exc.code}: {msg}") from exc
-                raise RuntimeError(f"fiden:{self.model}: HTTP {exc.code}: {msg}") from exc
-        raise RuntimeError("unreachable")
+                raise
+            slots.succeeded()
+            return out
+
+        try:
+            return _retrying(once, 3)
+        except urllib.error.HTTPError as exc:
+            try:
+                msg = json.loads(exc.read() or b"{}").get("error") or exc.reason
+            except (json.JSONDecodeError, AttributeError):
+                msg = exc.reason
+            if exc.code == 401:
+                raise RuntimeError(f"fiden:{self.model}: FIDEN_API_KEY was refused ({msg})") from exc
+            if exc.code == 402:  # out of credit: stop cleanly, like a budget
+                raise Unavailable(f"fiden:{self.model}: {msg}") from exc
+            if exc.code == 429:
+                raise Unavailable(
+                    f"fiden:{self.model}: rate limited ({msg})", resets_at=_resets(exc)
+                ) from exc
+            if exc.code >= 500:
+                raise ProviderError(f"fiden:{self.model}: HTTP {exc.code}: {msg}") from exc
+            raise RuntimeError(f"fiden:{self.model}: HTTP {exc.code}: {msg}") from exc
 
     @property
     def version(self) -> str:
@@ -606,12 +625,23 @@ def label(chat: Any) -> str:
 
 # -- resolving spec strings ----------------------------------------------------------------------------
 
-_PROVIDERS: dict[str, Callable[[str], ChatModel]] = {}
-
 
 def register(provider: str, factory: Callable[[str], ChatModel]) -> None:
-    """Make `provider:<rest>` resolve to `factory(rest)`."""
-    _PROVIDERS[provider] = factory
+    """Make `provider:<rest>` resolve to `factory(rest)` (`fiden.plugins.MODELS`)."""
+    from fiden.plugins import MODELS
+
+    MODELS.register(provider, factory)
+
+
+# the built-in providers, which `fiden.plugins.MODELS` names
+
+
+def _anthropic(rest: str) -> ChatModel:
+    return AnthropicChat(rest or "claude-sonnet-5-5")
+
+
+def _claude_code(rest: str) -> ChatModel:
+    return ClaudeCodeChat(rest or "haiku")  # billed to the signed-in plan
 
 
 def _openai(rest: str) -> ChatModel:
@@ -619,32 +649,14 @@ def _openai(rest: str) -> ChatModel:
     return OpenAICompatChat(model, url or "https://api.openai.com/v1")
 
 
-register("anthropic", lambda rest: AnthropicChat(rest or "claude-sonnet-5-5"))
-register("claude-code", lambda rest: ClaudeCodeChat(rest or "haiku"))  # billed to the signed-in plan
-register("openai", _openai)
-register("fiden", lambda rest: FidenChat(rest or "judge"))  # hosted, with FIDEN_API_KEY
+def _fiden(rest: str) -> ChatModel:
+    return FidenChat(rest or "judge")  # hosted, with FIDEN_API_KEY
 
 
 def _local(rest: str) -> ChatModel:
     from fiden.train.local import make_local_chat  # an open model served on this machine
 
     return make_local_chat(rest)
-
-
-register("local", _local)
-_ENTRY_POINTS_LOADED = False
-
-
-def _load_entry_points() -> None:
-    global _ENTRY_POINTS_LOADED
-    if _ENTRY_POINTS_LOADED:
-        return
-    _ENTRY_POINTS_LOADED = True
-    from importlib.metadata import entry_points
-
-    for ep in entry_points(group="fiden.llm"):
-        if ep.name not in _PROVIDERS:
-            _PROVIDERS[ep.name] = ep.load()
 
 
 def _adapter(obj: Any, spec: str) -> ChatModel:
@@ -665,12 +677,13 @@ def make_llm(spec: str | None) -> ChatModel | None:
     """The adapter a spec string names (see the module docstring), or None for an empty spec."""
     if not spec:
         return None
+    from fiden.plugins import MODELS
+
     provider, sep, rest = spec.partition(":")
-    if provider not in _PROVIDERS:
-        _load_entry_points()
-    if provider in _PROVIDERS:
-        return _adapter(_PROVIDERS[provider](rest), spec)
+    factory = MODELS.find(provider)
+    if factory is not None:
+        return _adapter(factory(rest), spec)
     if sep and (provider.endswith(".py") or "." in provider or rest[:1].isupper()):
         return _load_reference(spec)
-    known = ", ".join(f"{p}:<model>" for p in sorted(_PROVIDERS))
+    known = ", ".join(f"{p}:<model>" for p in sorted(MODELS.names()))
     raise ValueError(f"unknown LLM {spec!r}: use {known}, or your adapter as module:Class or file.py:factory")

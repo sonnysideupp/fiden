@@ -33,13 +33,11 @@ from typing import Any
 from fiden.evals.stats import wilson
 from fiden.onboard import platforms as registry
 from fiden.onboard.platforms import Platform, Window
+from fiden.text import clip
 from fiden.tracing.span import Trace
 from fiden.tracing.store import TraceStore
 
 DEMO = Path(__file__).with_name("demo") / "traces.jsonl"
-FORMATS = {"fiden": "fiden traces", "otlp": "OTLP", "langfuse": "a Langfuse export", "langsmith": "a LangSmith export",
-           "phoenix": "a Phoenix export", "braintrust": "a Braintrust export",
-           "openinference": "OpenInference spans"}  # fmt: skip
 GENERIC_CRITERIA = (
     "The reply does what the request asked, completely and correctly.",
     "Every specific fact in the reply (numbers, names, dates, settings, policies) is supported by the "
@@ -106,7 +104,8 @@ def _load(opts: Options, say: Callable[[str], None]) -> tuple[str, list[Trace], 
     if opts.demo:
         return "the bundled demo (a support agent's traces)", TraceStore(DEMO).load(), None, []
     if opts.traces:
-        from fiden.tracing.importers import import_file
+        from fiden.plugins import SOURCES
+        from fiden.tracing.sources import import_file
 
         path = Path(opts.traces)
         if not path.exists():
@@ -116,7 +115,8 @@ def _load(opts: Options, say: Callable[[str], None]) -> tuple[str, list[Trace], 
         except ValueError as exc:
             raise StartError(f"{path}: {exc}") from None
         traces = sorted(traces, key=lambda t: t.start)[-opts.limit :]
-        return f"{path} ({FORMATS.get(fmt, fmt)})", traces, None, []
+        source = SOURCES.find(fmt)
+        return f"{path} ({source.title if source else fmt})", traces, None, []
     if opts.platform:
         platform = registry.get(opts.platform)
         if platform is None:
@@ -402,7 +402,7 @@ def _label(c) -> str:
     label = c.label.removeprefix("labelled: ")
     if label.startswith("wrong: ") and c.example:
         label = "wrong: " + c.example
-    return label if len(label) <= 110 else label[:109] + "…"
+    return clip(label, 110, one_line=False)
 
 
 def render(r: Report) -> str:

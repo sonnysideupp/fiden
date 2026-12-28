@@ -78,6 +78,7 @@ nav:
       - Trace platforms: integrations/platforms.md
       - LangGraph: integrations/langgraph.md
       - DeepEval: integrations/deepeval.md
+      - Writing a plugin: integrations/plugins.md
   - Reference:
       - CLI: reference/cli.md
       - Exit codes: reference/exit-codes.md

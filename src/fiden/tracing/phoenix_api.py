@@ -47,8 +47,8 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
 from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso, paginate
-from fiden.tracing.importers import otel_session
 from fiden.tracing.own import FIDEN_RUN_KEY
+from fiden.tracing.sources.otlp import otel_session
 
 DEFAULT_URL = "http://localhost:6006"
 ENV_KEY = "PHOENIX_API_KEY"

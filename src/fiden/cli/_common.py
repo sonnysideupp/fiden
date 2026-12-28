@@ -207,7 +207,7 @@ def _sanity(traces) -> list[str]:
 def _when(text: str, now: float) -> float:
     """`7d`, `36h` (that long ago) or an ISO date/time, as a Unix time."""
     from fiden.limits import parse_duration
-    from fiden.tracing.importers import parse_time
+    from fiden.tracing.sources._common import parse_time
 
     try:
         return now - parse_duration(text)

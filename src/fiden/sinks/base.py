@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from fiden.redact import Redactor
+from fiden.text import clip
 
 # uuid5 namespace for fiden's score ids: the same subject and name give the same id on every machine
 _NS = uuid.UUID("6b1d0c3e-8f2a-5c47-9e1b-f1de0a7c2b10")
@@ -158,14 +159,14 @@ class Scrub:
         text = " ".join(text.split())
         if self._redactor is not None:
             text = self._redactor.redact(text)
-        return text if len(text) <= limit else text[: limit - 1] + "…"
+        return clip(text, limit, one_line=False)
 
     def value(self, value: Any, limit: int = 2000) -> str:
         """A whole value (an input, an output) as scrubbed JSON text, for `--include-content`."""
         text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
         if self._redactor is not None:
             text = self._redactor.redact(text)
-        return text if len(text) <= limit else text[: limit - 1] + "…"
+        return clip(text, limit, one_line=False)
 
     @property
     def found(self) -> dict[str, int]:
@@ -215,7 +216,7 @@ def _seconds(value: Any) -> float | None:
     try:
         return float(value)
     except (TypeError, ValueError):
-        from fiden.tracing.importers import parse_time
+        from fiden.tracing.sources._common import parse_time
 
         return parse_time(value) or None
 
