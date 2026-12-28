@@ -7,21 +7,8 @@ fiden optimize  app.py:project --proposers sweep,reflect --llm anthropic:claude-
 fiden gate      app.py:project --candidate .fiden/latest/config.json   # exit 1 rejected, 3 no power
 ```
 
-Exit codes, for CI (`fiden.exit_codes`):
-
-| code | meaning |
-|------|---------|
-| 0 | ACCEPTED, or the command succeeded |
-| 1 | REJECTED (`fiden checks ci`: new failures) |
-| 2 | INCONCLUSIVE: no verdict either way (unscored runs, over `--max-runs`) |
-| 3 | INSUFFICIENT_EVIDENCE: the test split could not show any change to be better |
-| 4 | `fiden optimize` stopped before searching: no change could pass the gate |
-| 64 | usage error: a bad flag or value, a mistake in fiden.toml, a project that isn't there |
-| 70 | internal error: fiden or the project's code crashed (the traceback is on stderr) |
-| 130 | interrupted (Ctrl-C) |
-
-64 and 70 are never a verdict, so a crash can't read as REJECTED or a typo as INCONCLUSIVE. A CI
-step that reads the code should also check gate.json's `verdict` agrees (the workflow template does).
+Exit codes are in the [exit-code reference](../reference/exit-codes.md): 64 (usage) and 70 (a crash)
+are never a verdict.
 
 Each outcome records the version of the scorer that gave it (`outcome["scorer"]`, a hash of its code
 and data). After a scorer fix, `fiden rescore traces.jsonl` scores the recorded outputs again,

@@ -547,3 +547,14 @@ def test_http_client_module_is_the_one_transport():
         assert mod.safe_urlopen is safe_urlopen
     assert http.client  # imported for the raw-socket helpers' sake
     assert urllib.error
+
+
+def test_the_exit_code_reference_page_lists_every_code():
+    import re
+
+    from fiden import exit_codes
+
+    page = (Path(__file__).parents[1] / "docs" / "reference" / "exit-codes.md").read_text()
+    listed = {int(c) for c in re.findall(r"^\| (\d+) \|", page, flags=re.M)}
+    codes = {v for k, v in vars(exit_codes).items() if k.isupper() and isinstance(v, int)}
+    assert codes | {4} == listed

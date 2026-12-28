@@ -7,6 +7,7 @@
     3     INSUFFICIENT_EVIDENCE: the test split could not show any change to be better
           (`fiden power`: no change could be accepted here)
     4     `fiden optimize` stopped before searching: no change could pass the gate
+          (`fiden verify`: could not read a side)
     64    usage error: a bad flag or value, a mistake in fiden.toml, a missing input (EX_USAGE)
     70    internal error: fiden or the project's code crashed; the traceback is on stderr (EX_SOFTWARE)
     130   interrupted (Ctrl-C)

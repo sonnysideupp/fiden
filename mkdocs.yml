@@ -78,5 +78,6 @@ nav:
       - DeepEval: integrations/deepeval.md
   - Reference:
       - CLI: reference/cli.md
+      - Exit codes: reference/exit-codes.md
       - Worker protocol: worker-protocol.md
   - Example and development: development.md
