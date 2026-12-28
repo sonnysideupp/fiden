@@ -135,8 +135,9 @@ def test_the_budget_stops_the_loop(tmp_path):
         _improver(p, traces, max_runs=50).run(
             blame(p, [t for t in traces if t.case_id in {c.id for c in p.splits().train}], stronger=STRONGER)
         )
-    res = _improver(p, traces, max_runs=200).run()
-    assert res.runs["total"] <= 200
+    # 150 binds: after the first step the new config needs up to train + val (40) before blame can rank again
+    res = _improver(p, traces, max_runs=150).run()
+    assert res.runs["total"] <= 150
     assert res.stop.startswith("budget") and len(res.steps) >= 1
 
 
