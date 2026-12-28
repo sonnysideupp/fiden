@@ -63,7 +63,8 @@ def cmd_start(a) -> int:
         print(json.dumps(start.to_dict(report), indent=1, default=str))
     else:
         print(start.render(report))
-        print(f"(the full report: {path})", file=sys.stderr)
+        if not a.quiet:
+            print(f"(the full report: {path})", file=sys.stderr)
     return 0
 
 
@@ -116,7 +117,8 @@ def add_parsers(sub) -> None:
         help="a first verdict on traces you already have: failure types, judge trust, power, replay coverage",
         description="Read a recent window of traces (from a platform the environment configures, a local "
         "file, or the bundled demo) and report failure types, judge trust, power and replay coverage. "
-        "Needs no agent code; nothing is sent anywhere.",
+        "Needs no agent code. Nothing leaves this machine except calls to a --judge model you name, "
+        "through the [privacy] filter.",
     )
     p.add_argument(
         "platform", nargs="?", help=f"where the traces are ({names}; default: the first configured)"

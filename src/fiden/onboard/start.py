@@ -350,7 +350,7 @@ def run(opts: Options, say: Callable[[str], None] = lambda m: None) -> Report:
         from fiden.judge.scorer import LLMJudge
 
         view = _view_of(LLMJudge(_NoModel(), criteria=GENERIC_CRITERIA, policy=""))
-        view_name = "fd.llm_judge's default view (the traces were judged by it)"
+        view_name = "fd.llm_judge's default view, which judged these traces"
     if view is not None:
         rep = audit(traces, view)
         if rep.traces:
@@ -471,7 +471,9 @@ def render(r: Report) -> str:
         lines.append("  no judged runs: nothing to size a gate from")
     else:
         need = p["needed_all"]
-        lines.append(f"  {p['groups']} case groups, {p['failing']} failing ({_pct(p['fail_share'])})")
+        lines.append(
+            f"  {p['groups']} case groups, {p['failing']} with a failing run ({_pct(p['fail_share'])})"
+        )
         if p["detectable_all"] is not None:
             lines.append(f"  as one test set: a change must fix at least {need} of them; it could certify a fix of "
                          f"{p['detectable_all']:.1%} or more, breaking none (80% power)")  # fmt: skip
