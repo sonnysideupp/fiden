@@ -20,6 +20,7 @@ none worse (p = 1/32), at any number of test groups.
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import dataclass
 
@@ -186,3 +187,149 @@ def best_case(base_scores: dict[str, float], groups: dict[str, str], policy, top
         best_p=r.p_better if n else None,
         confidence=policy.confidence,
     )
+
+
+# -- how many cases: power for a change of a given size -------------------------------------------------
+#
+# `needed_groups` says how many groups must improve. The functions below turn that into the question a
+# team asks before building a test set: if a change makes `win` of the groups better and `loss` of them
+# worse (each group independently), how likely is the gate's rule to accept it on `n` groups, and how
+# many groups would it take to be likely? With no regressions the answer is exact (the gate's own
+# rule, through `needed_groups`). With regressions both of the rule's tests must pass: the exact
+# one-sided sign test (its power is summed over the number of groups that changed) and the paired
+# bootstrap CI (approximated by a normal interval on the mean difference). Their power is combined as
+# the smaller of the two, slightly optimistic because they mostly fail together.
+
+_EXACT_UP_TO = 400  # groups that changed: exact binomial sums up to here, normal approximations above
+
+
+def _norm_cdf(x: float) -> float:
+    return 0.5 * math.erfc(-x / math.sqrt(2))
+
+
+def _z(confidence: float) -> float:
+    from statistics import NormalDist
+
+    return NormalDist().inv_cdf(1 - (1 - confidence) / 2)
+
+
+@functools.lru_cache(maxsize=8192)
+def _sign_critical(d: int, alpha: float) -> int | None:
+    """The fewest wins of `d` disagreeing groups that make the one-sided sign test significant."""
+    if d <= 0:
+        return None
+    if d <= _EXACT_UP_TO:
+        tail = 0.0
+        for k in range(d, -1, -1):  # P(at least k wins), growing as k falls
+            tail += _binom_pmf(k, d, 0.5)
+            if tail > alpha + 1e-12:
+                return k + 1 if k + 1 <= d else None
+        return 0
+    from statistics import NormalDist
+
+    return math.ceil(d / 2 + NormalDist().inv_cdf(1 - alpha) * math.sqrt(d) / 2 + 0.5)
+
+
+def _tail(k: int, n: int, p: float) -> float:
+    """P(Binomial(n, p) >= k), normal-approximated for large n."""
+    if n <= _EXACT_UP_TO:
+        return _at_least(k, n, p)
+    sd = math.sqrt(n * p * (1 - p))
+    if sd == 0:
+        return 1.0 if n * p >= k else 0.0
+    return 1 - _norm_cdf((k - 0.5 - n * p) / sd)
+
+
+def sign_power(n: int, win: float, loss: float, alpha: float = 0.05) -> float:
+    """P(the exact one-sided sign test on `n` groups is significant at `alpha`) when each group is
+    better with probability `win` and worse with probability `loss`."""
+    changed = win + loss
+    if n <= 0 or changed <= 0 or win <= 0:
+        return 0.0
+    q = win / changed
+    mean, sd = n * changed, math.sqrt(n * changed * (1 - changed))
+    lo, hi = max(0, int(mean - 8 * sd) - 1), min(n, int(mean + 8 * sd) + 1)
+    total = 0.0
+    for d in range(lo, hi + 1):
+        k = _sign_critical(d, alpha)
+        if k is not None:
+            total += _binom_pmf(d, n, changed) * _tail(k, d, q)
+    return min(1.0, total)
+
+
+def paired_power(
+    n: int,
+    win: float,
+    loss: float = 0.0,
+    *,
+    confidence: float = 0.95,
+    min_delta: float = 0.0,
+    mean: float | None = None,
+    sd: float | None = None,
+) -> float:
+    """P(the gate's improvement rule, `fiden.evals.stats.shows_improvement`, accepts a change on `n`
+    paired groups) when each group comes out better with probability `win` and worse with probability
+    `loss`. For pass/fail scores the per-group difference is +1, -1 or 0, so its mean and spread
+    follow from `win` and `loss`; for partial-credit scores pass the differences' `mean` and `sd`."""
+    if n <= 0 or win <= 0:
+        return 0.0
+    if loss <= 0 and mean is None:  # no regressions: the gate's exact rule
+        need = needed_groups(n, _Policy(min_delta, confidence))
+        return 0.0 if need is None else _at_least(need, n, win)
+    mu = win - loss if mean is None else mean
+    spread = math.sqrt(max(win + loss - mu * mu, 0.0)) if sd is None else sd
+    if mu <= min_delta:
+        return 0.0
+    ci = 1.0 if spread == 0 else _norm_cdf(math.sqrt(n) * (mu - min_delta) / spread - _z(confidence))
+    return min(ci, sign_power(n, win, loss, sign_alpha(confidence)))
+
+
+def cases_needed(
+    win: float,
+    loss: float = 0.0,
+    *,
+    power: float = 0.8,
+    confidence: float = 0.95,
+    min_delta: float = 0.0,
+    mean: float | None = None,
+    sd: float | None = None,
+    max_n: int = 1_000_000,
+) -> int | None:
+    """The fewest paired groups on which `paired_power` reaches `power`, or None when no number up to
+    `max_n` does (the change is no improvement, or too small)."""
+    kw = dict(confidence=confidence, min_delta=min_delta, mean=mean, sd=sd)
+
+    def ok(n: int) -> bool:
+        return paired_power(n, win, loss, **kw) >= power
+
+    hi = 8
+    while not ok(hi):
+        if hi >= max_n:
+            return None
+        hi = min(max_n, hi * 2)
+    lo = max(1, hi // 2)
+    while lo < hi:  # power is close enough to monotone in n for a bisection
+        mid = (lo + hi) // 2
+        if ok(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def detectable_lift(
+    n: int, *, power: float = 0.8, confidence: float = 0.95, min_delta: float = 0.0
+) -> float | None:
+    """The smallest share of `n` pass/fail groups a change must fix (none breaking) for the gate to
+    accept it with probability `power`: the smallest improvement this many groups can certify. None
+    when even fixing every group would not do (fewer than 5 groups at the default policy)."""
+    if paired_power(n, 1.0, confidence=confidence, min_delta=min_delta) < power:
+        return None
+    lo, hi = 0.0, 1.0
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        if paired_power(n, mid, confidence=confidence, min_delta=min_delta) >= power:
+            hi = mid
+        else:
+            lo = mid
+    return hi
