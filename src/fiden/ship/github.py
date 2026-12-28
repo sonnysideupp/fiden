@@ -18,7 +18,8 @@ _ICON = {"ACCEPTED": "✅", "REJECTED": "❌", "INCONCLUSIVE": "⚠️", "INSUFF
 _WHY = {
     "ACCEPTED": "better on held-out test cases, with no guard regressions.",
     "REJECTED": "not shown to be better on held-out test cases, or a check failed. Don't merge on this evidence.",
-    "INCONCLUSIVE": "some test cases could not be scored (model budget, outage). Re-run the gate.",
+    "INCONCLUSIVE": "no verdict: some test cases could not be scored (model budget, outage), or too many "
+    "tool calls ran live instead of replaying. Re-run the gate once that is fixed.",
     "INSUFFICIENT_EVIDENCE": "the test split could not have shown any change to be better (too few test "
     "cases the base config fails). Add test cases; this is not evidence against the change.",
 }
@@ -52,6 +53,8 @@ def gate_comment(project: str, base: dict, candidate: dict, result, details_url:
     for metric, r in (getattr(result, "costs", None) or {}).items():
         lines.append(f"| {LABELS[metric]} per run | {r.baseline:,.2f} | {r.candidate:,.2f} | "
                      f"{r.delta:+,.2f} ({r.ci_low:+,.2f} to {r.ci_high:+,.2f}) | |")  # fmt: skip
+    if getattr(result, "reason", None):
+        lines += ["", f"⚠️ {_val(result.reason, 400)}"]
     if getattr(result, "power", None) is not None and result.power.possible is False:
         lines += ["", f"⚠️ {result.power.summary()}"]
     moved = [c for c in getattr(result, "cases", None) or [] if c.get("change")]

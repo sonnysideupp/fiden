@@ -536,7 +536,7 @@ def cmd_gate(a) -> int:
         print(f"CASE  ... {len(moved) - 10} more changed cases in gate.json")
     for w in _sanity(base_run.traces + cand_run.traces):
         print(f"WARN  {w}")
-    print(result.verdict)
+    print(f"{result.verdict}: {result.reason}" if result.reason else result.verdict)
     history.record(
         project.workdir,
         "gate",

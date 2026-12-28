@@ -196,13 +196,40 @@ def test_gate_rejects_regressions_guards_and_tampering():
     assert not res.accepted and not next(c for c in res.checks if c.name == "tests untouched").passed
 
 
-def test_gate_rejects_runs_that_mostly_ran_live():
+def _replayed(run: RunResult, hits: int, misses: int) -> RunResult:
+    for t in run.traces:
+        t.meta["replay"] = {"hits": hits, "misses": misses}
+    return run
+
+
+def test_runs_that_ran_live_leave_the_gate_without_a_verdict():
+    """Replay fidelity must be at least 90%: a run where more calls ran live measured something other
+    than the recorded cases, so the gate gives no verdict (not a rejection, not an acceptance)."""
     cases = [Case(f"c{i}", {}) for i in range(30)]
-    base, better = _run({c.id: 0.0 for c in cases}), _run({c.id: 1.0 for c in cases})
-    for t in better.traces:
-        t.meta["replay"] = {"hits": 1, "misses": 3}
-    assert not gate(base, better, cases).accepted
-    assert gate(base, better, cases, GatePolicy(max_replay_miss_rate=0.8)).accepted
+    base = _run({c.id: 0.0 for c in cases})
+    assert GatePolicy().max_replay_miss_rate == 0.1
+
+    clean = gate(base, _replayed(_run({c.id: 1.0 for c in cases}), 19, 1), cases)  # 5% ran live
+    assert clean.verdict == "ACCEPTED" and clean.reason is None
+
+    # 30% ran live: the old 50% floor accepted this; the gate is now INCONCLUSIVE, with the measured rate
+    leaky = gate(base, _replayed(_run({c.id: 1.0 for c in cases}), 7, 3), cases)
+    assert leaky.verdict == "INCONCLUSIVE" and leaky.inconclusive and not leaky.accepted
+    fidelity = next(c for c in leaky.checks if c.name == "replay fidelity")
+    assert not fidelity.passed and "candidate 30% (90 of 300)" in fidelity.detail
+    assert (
+        "replay fidelity must be at least 90%" in fidelity.detail
+        and "30% replay miss rate" in fidelity.detail
+    )
+    assert leaky.reason.startswith("replay fidelity: ") and leaky.to_dict()["reason"] == leaky.reason
+
+    worse = _run({c.id: 0.0 for c in cases})  # not better either: still no verdict, not REJECTED
+    assert gate(base, _replayed(worse, 1, 3), cases).verdict == "INCONCLUSIVE"
+    # a baseline that ran live is as untrustworthy as a candidate that did
+    both = gate(_replayed(_run({c.id: 0.0 for c in cases}), 1, 1), _run({c.id: 1.0 for c in cases}), cases)
+    assert both.verdict == "INCONCLUSIVE" and "base 50% (30 of 60)" in both.reason
+    assert gate(base, _replayed(_run({c.id: 1.0 for c in cases}), 1, 3), cases,
+                GatePolicy(max_replay_miss_rate=0.8)).accepted  # fmt: skip
 
 
 def test_evaluate_records_scored_traces_and_crashes():

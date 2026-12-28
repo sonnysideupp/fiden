@@ -104,7 +104,11 @@ evidence-backed change, and the evidence is built to be hard to fool:
   the gate fails until the test set is refreshed (pick the best of enough candidates on a fixed test
   set and one passes by chance).
 - **Paired statistics.** A cluster bootstrap CI and an exact sign test are computed on per-case
-  differences. Variants count as one unit, not as independent evidence.
+  differences. Variants count as one unit, not as independent evidence. The gate needs both: the
+  CI's lower bound above the margin, and the exact one-sided sign test on groups better vs worse at
+  1 − confidence (0.05 by default). A bootstrap alone is lenient on few groups (4 better and 0 worse
+  can clear it, while the sign test gives p = 1/16), so at the default policy at least 5 test groups
+  must improve with none worse (p = 1/32), however many groups the split has.
 - **Guard suites.** Other components, end-to-end tasks and safety cases must stay non-inferior.
 - **Tamper check.** The test cases, the scorer (its source and the plain data and helpers it reads),
   and every guard suite are fingerprinted before optimizing and checked again at the gate. In CI,
@@ -113,8 +117,11 @@ evidence-backed change, and the evidence is built to be hard to fool:
   base branch so the check itself cannot be edited away). Data behind a connection, such as a
   database the scorer queries, is not covered: pin it with a version the scorer reads. Candidates
   may only change declared parameters.
-- **Replay fidelity.** Tool calls replay from recordings. The gate rejects runs where too many calls
-  had to fall back to live execution.
+- **Replay fidelity.** Tool calls replay from recordings. When more than 10% of replayable calls on
+  either side had to fall back to live execution (`GatePolicy.max_replay_miss_rate = 0.1`: replay
+  fidelity must be at least 90%), the runs measured live tools rather than the recorded cases, and
+  the verdict is INCONCLUSIVE (exit 2), with the measured miss rate: "candidate 30% (90 of 300) of
+  replayable calls ran live". That is no verdict either way; record the missing calls and re-run.
 
 ## 1. Trace
 
@@ -339,9 +346,21 @@ Proposers:
   model each component uses.
 - **`reflect`** shows an LLM the failing *training* traces, grouped by failure type, and asks for
   targeted edits to text and knobs: one reflective mutation of the current best per round.
-  Proposals outside the search space are dropped.
+  Proposals outside the search space are dropped. A text parameter is edited, not retyped: the
+  model returns `{"append": ...}` or `{"replace": <exact span>, "with": ...}` and fiden applies the
+  edits to the current text, so a 15k-char prompt stays intact around a one-line change. An edit
+  whose span is not in the text exactly once is rejected; the model may still write a short text
+  out in full.
 - **`gepa`** is full GEPA (below): a pool of prompts evolved on training minibatches.
 - **`fewshot`** is MIPROv2's demos plus instruction proposal (below), searched together.
+
+Every proposed text (reflect and its rules, GEPA rewrites, few-shot instruction variants) is checked
+before it is raced. It is rejected, with the reason in the log, when it holds a placeholder instead of
+the text (`<EXISTING system_prompt verbatim, with this bullet added>`, "rest unchanged", "... same as
+before") that the original does not contain, or when it cuts a text over 1,000 chars to under half
+its length and its rationale (for a few-shot variant, the prompting tip it was written under) does
+not say it means to shorten it: "reflect: rejected proposal: system_prompt shrinks the text from
+15,400 to 991 chars (6%) without saying it means to shorten it".
 
 Proposers only see training data. Each gets a view of the search with every validation result
 removed, and the searching ones (`gepa`, `fewshot`) run candidates through `state.train`, which
@@ -472,13 +491,16 @@ writes the simplified `config.json`, which then goes through `fiden gate` like a
 ### Power before spending
 
 A gate can only accept a change if the test split has room to show it. With 10 test groups of which
-8 already pass, even a perfect fix gives per-group gains of `[1, 1, 0 x 8]`, and the 95% lower bound
-stays at 0: no change can pass, however long the search runs. fiden checks this before runs are
-spent:
+8 already pass, even a perfect fix gives per-group gains of `[1, 1, 0 x 8]`: the 95% lower bound
+stays at 0 and 2 better / 0 worse has sign-test p = 0.25, so no change can pass, however long the
+search runs. At the default policy the gate needs at least 5 groups to improve with none worse, at
+any split size (a split with fewer than 5 groups can never accept). The power checks below use the
+gate's own rule, so "needs N of M groups to improve" is exactly what the gate will accept. fiden
+checks this before runs are spent:
 
 - **Before the search**, from the base config's failure rate on train and validation (the test
   outcomes are not read), `fiden optimize` estimates how many test groups will have room to improve
-  and the chance that this reaches the gate's bar (about 4 improved groups at the default policy).
+  and the chance that this reaches the gate's bar (5 improved groups at the default policy).
   When that chance is under 5% it stops and says what to change (more test cases, other
   fractions); `--anyway` searches regardless.
 - **From an earlier gate on the same tests.** Every gate saves the base config's per-case test
@@ -487,7 +509,7 @@ spent:
   the estimate and computes what a perfect candidate would get. If that can't clear the margin, it
   stops before even the base config runs, with exit code 4: "the gate can't accept any change (based
   on the earlier gate run on 2026-12-20: the base config fails 2 of 13 test groups, and the gate
-  needs at least 4 to improve)". `--anyway` searches regardless. A changed base config or test set
+  needs at least 5 to improve)". `--anyway` searches regardless. A changed base config or test set
   makes the saved scores stale, so they are ignored. A change to the agent's code is not part of
   the key, but the message says so when the code differs.
 

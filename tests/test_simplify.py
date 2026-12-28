@@ -23,7 +23,7 @@ class Propose:
 def _project(tmp_path, demos_fix_b=False, fractions=(0.6, 0.2, 0.2)):
     """`a` fixes cases with i % 4 == 1, `b` those with i % 4 == 3; `notes` does nothing (or, with
     `demos_fix_b`, a few-shot demo block in it does what `b` does)."""
-    cases = [fd.Case(f"c{i}", {"i": i, "q": f"case {i} " + "w" * i}, expected=i) for i in range(80)]
+    cases = [fd.Case(f"c{i}", {"i": i, "q": f"case {i} " + "w" * i}, expected=i) for i in range(120)]
 
     def build(cfg):
         def run(i, q):
