@@ -39,7 +39,23 @@ class Unavailable(RuntimeError):
             del _events[:-1000]
 
 
-class SplitsNotRecorded(RuntimeError):
+class Refused(RuntimeError):
+    """fiden refused to run, for a reason the message states with what to do about it: not a crash of
+    fiden or of the project's code. The command line prints the message and exits 64
+    (`fiden.exit_codes.USAGE`), never a verdict's code."""
+
+
+class StoreCorrupt(Refused):
+    """A SQLite file in the work dir (`verdicts.sqlite`, `cache/runs.sqlite`) is not SQLite or is
+    damaged. The message names it and how to recover; fiden never moves or rewrites it on its own
+    (see `fiden.dbfile`)."""
+
+    def __init__(self, message: str, path=None):
+        super().__init__(message)
+        self.path = path
+
+
+class SplitsNotRecorded(Refused):
     """A run would be made on cases whose split assignment fiden cannot record in the work dir's
     evidence store (read-only, or not a usable SQLite file). The record is what keeps a case on its
     split as cases are added (`fiden.project.Project.keep_splits`), so fiden refuses to run rather

@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from fiden.dbfile import guard
 from fiden.evals.cases import Case
 from fiden.evals.gate import fingerprint
 from fiden.evals.runner import RunResult
@@ -138,11 +139,16 @@ class ResultCache:
             from fiden.evals.evidence import open_db
 
             db = open_db(self.root / "runs.sqlite")
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS runs (key TEXT PRIMARY KEY, case_id TEXT, trial INTEGER, "
-                "trace TEXT NOT NULL, at REAL)"
-            )
-            db.commit()
+            try:
+                with guard(self.root / "runs.sqlite"):
+                    db.execute(
+                        "CREATE TABLE IF NOT EXISTS runs (key TEXT PRIMARY KEY, case_id TEXT, trial INTEGER, "
+                        "trace TEXT NOT NULL, at REAL)"
+                    )
+                    db.commit()
+            except BaseException:
+                db.close()
+                raise
             self._db = db
         return self._db
 
@@ -153,7 +159,7 @@ class ResultCache:
         if not keys or not self._exists():
             return {}
         out: dict[str, Trace] = {}
-        with self._lock:
+        with self._lock, guard(self.root / "runs.sqlite"):
             db = self._conn()
             for i in range(0, len(keys), 500):
                 part = keys[i : i + 500]
@@ -167,7 +173,7 @@ class ResultCache:
         """How many runs are stored."""
         if not self._exists():
             return 0
-        with self._lock:
+        with self._lock, guard(self.root / "runs.sqlite"):
             return self._conn().execute("SELECT COUNT(*) FROM runs").fetchone()[0]
 
     def has_many(self, keys: list[str]) -> set[str]:
@@ -175,7 +181,7 @@ class ResultCache:
         if not keys or not self._exists():
             return set()
         out: set[str] = set()
-        with self._lock:
+        with self._lock, guard(self.root / "runs.sqlite"):
             db = self._conn()
             for i in range(0, len(keys), 500):
                 part = keys[i : i + 500]
@@ -199,7 +205,7 @@ class ResultCache:
         ]
         if not rows:
             return 0
-        with self._lock:
+        with self._lock, guard(self.root / "runs.sqlite"):
             db = self._conn()
             db.executemany("INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?, ?)", rows)
             db.commit()
