@@ -20,6 +20,9 @@ class Param:
     component: str | None = None  # the component this configures (shown in reports)
     model: bool = False  # this choice is which model a component runs on
     max_chars: int = 8000  # text params only
+    # few-shot demos may be appended to this text param: True, False, or None to let the proposer decide
+    # (by default only for instruction-length text; a short `role` or name field gets none)
+    demos: bool | None = None
 
     def check(self, value: Any) -> None:
         if self.text:

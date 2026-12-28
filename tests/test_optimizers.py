@@ -22,7 +22,14 @@ from fiden.optimize import (
     SweepProposer,
 )
 from fiden.optimize.engine import Evaluated
-from fiden.optimize.fewshot import Demo, apply_demos, bootstrap_demos, demo_half, render_demos
+from fiden.optimize.fewshot import (
+    Demo,
+    apply_demos,
+    bootstrap_demos,
+    demo_half,
+    render_demos,
+    takes_demos,
+)
 from fiden.optimize.gepa import (
     EpochSampler,
     Member,
@@ -467,6 +474,76 @@ def test_demos_come_from_passing_runs_only():
     assert bootstrap_demos(traces, {"ok1"}, excerpt=False)[0].excerpt == ""
 
 
+def test_demo_excerpts_name_a_span_kind_once():
+    t = Trace("t", "agent", {"q": 1}, "done", case_id="c1", outcome={"score": 1.0, "passed": True},
+              spans=[Span("s1", None, "llm:Senior Support Representative", "llm", output="drafted"),
+                     Span("s2", None, "search_docs", "tool", output="page")])  # fmt: skip
+    demo = bootstrap_demos([t], {"c1"})[0]
+    assert demo.excerpt == "llm:Senior Support Representative -> drafted | tool:search_docs -> page"
+    assert "llm:llm:" not in demo.excerpt
+
+
+def test_demos_go_only_into_instruction_like_params():
+    space = SearchSpace(
+        [
+            Param("support_role", text=True),  # "You are {role}": an identity, never demos
+            Param("support_goal", text=True),  # short, but a goal: instruction-like
+            Param("qa_backstory", text=True),  # no telling word: by length
+            Param("notes", text=True),
+            Param("agentName", text=True, demos=True),  # declared: allowed whatever its name
+            Param("task_description", text=True, demos=False),  # declared: never
+            Param("reviewer_role", text=True),
+            Param("reviewer_role__examples", text=True),  # a holder: the agent placed them
+        ]
+    )
+    base = {"support_role": "Senior Support Representative", "support_goal": "Help.", "qa_backstory": "x" * 250,
+            "notes": "short", "agentName": "Bob", "task_description": "y" * 500, "reviewer_role": "QA"}  # fmt: skip
+    targets = [p for p in space.params if not p.name.endswith("__examples")]  # a holder is no target
+    allowed = {p.name for p in targets if takes_demos(space, p, base, 200)}
+    assert allowed == {"support_goal", "qa_backstory", "agentName", "reviewer_role"}
+    assert not takes_demos(space, space["notes"], base, 200)
+    assert takes_demos(space, space["notes"], base, 5)  # the threshold is the proposer's min_demo_chars
+
+
+def test_fewshot_never_puts_demos_in_a_role():
+    space = SearchSpace([Param("a", text=True, demos=True), Param("writer_role", text=True)])
+    tr = FakeTrain(space, kinds=("x", "y"), per=6)
+    state = _state(space, {"a": "RULE_x", "b": "", "writer_role": "SQL writer"}, tr)
+    built: list[dict] = []
+    real = tr.run
+
+    def spy(config, ids):
+        built.append(config)
+        return real(config, ids)
+
+    tr.run = spy
+    FewShotProposer(None, n_demo_sets=3).propose(state)
+    assert any("[fiden:examples]" in c["a"] for c in built), "demos still go into `a`"
+    assert all(c["writer_role"] == "SQL writer" for c in built)
+    assert any("no demos in writer_role" in m for m in state.messages)
+
+
+def test_fewshot_keeps_back_the_runs_to_finish_and_validate_every_finalist():
+    """The search keeps back, for each finalist, its runs on the rest of train and its validation: so
+    both finalists are run on all of train and leave their validation runs in budget."""
+    space = SearchSpace([Param("a", text=True, demos=True), Param("b", text=True, demos=True)])
+
+    def variants(prompt):
+        return json.dumps(["RULE_x RULE_y", "RULE_y", "RULE_z RULE_x"])
+
+    for limit in (60, 80, 100, 140):
+        tr = FakeTrain(space, kinds=("x", "y", "z"), per=4, limit=limit, val_runs=6)
+        state = _state(space, {"a": "", "b": ""}, tr)
+        out = FewShotProposer(ScriptedChat(variants), n_instructions=3, minibatch=2, finalists=2).propose(
+            state
+        )
+        assert tr.used + len(out) * tr.val_runs <= limit
+        for c in out:  # each finalist was run on every training case: the engine won't race it again
+            key = json.dumps(c.config, sort_keys=True)
+            assert all((key, i) in tr._seen for i in tr.ids), limit
+    assert len(out) == 2
+
+
 def test_demos_are_inserted_reversibly():
     p = Param("instructions", text=True, max_chars=400)
     space = SearchSpace([p])
@@ -516,6 +593,18 @@ def test_fewshot_end_to_end(tiny):
     assert report.history[1].candidate.origin == "fewshot"
     assert report.cost["by_proposer"]["fewshot"]["search"] > 0
     assert report.proposers["fewshot"]["searches"]
+    assert "Each must be at most 8000 characters long (the current one is 44)" in seen[0]
+    search = report.proposers["fewshot"]["searches"][0]
+    # every scored combination is recorded with what it changed and its score on each rung
+    assert len(search["scored"]) == search["tried"]
+    assert {"instructions", "demos", "scores", "finalist"} <= set(search["scored"][0])
+    kinds = {x["kind"] for x in search["ingredients"]}
+    assert "neither" in kinds and kinds & {"instructions only", "both"}  # the reference always runs
+    from fiden.ship import render_report
+
+    text = render_report(report)
+    assert "## Few-shot search" in text and "| neither |" in text and "Every combination scored" in text
+    assert "(finalist)" in text
     held = {c.inputs["question"] for c in tiny.cases if c.id in report.val_ids + report.test_ids}
     train = {c.inputs["question"] for c in tiny.cases if c.id in report.train_ids}
     assert not any(q in p for p in seen for q in held - train)

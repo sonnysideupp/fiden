@@ -114,6 +114,53 @@ def _text_diff(a, b, name: str) -> list[str]:
     ]
 
 
+def _fewshot_search(r: OptimizationReport) -> list[str]:
+    """What the few-shot search scored, combination by combination, and by kind of change: whether
+    demos or new instructions did the work, as far as the search itself can tell."""
+    searches = (r.proposers.get("fewshot") or {}).get("searches") or []
+    out: list[str] = []
+    for n, s in enumerate(searches, 1):
+        scored = s.get("scored") or []
+        if not scored:
+            continue
+        rungs = [x["cases"] for x in s["rungs"]]
+        tried = ", ".join(f"{x['evaluated']} on {x['cases']} cases" for x in s["rungs"])
+        out += [
+            "",
+            "## Few-shot search" + (f" {n}" if len(searches) > 1 else ""),
+            "",
+            f"{s['tried']} of {s['combinations']:,} combinations scored on training minibatches ({tried}).",
+        ]
+        if s.get("ingredients"):
+            out += [
+                "",
+                f"By kind of change, on the first rung ({s['ingredients'][0]['cases']} cases, the same for each "
+                "combination; suggestive only, the combinations differ in more than this):",
+                "",
+                "| combinations with | how many | mean |",
+                "|---|---|---|",
+                *[f"| {x['kind']} | {x['combinations']} | {x['mean']:.1%} |" for x in s["ingredients"]],
+            ]
+        out += [
+            "",
+            "<details><summary>Every combination scored</summary>",
+            "",
+            "| # | new instructions (variant) | demos (count) | "
+            + " | ".join(f"{c} cases" for c in rungs)
+            + " |",
+            "|" + "---|" * (3 + len(rungs)),
+        ]
+        for i, row in enumerate(scored, 1):
+            at = {x["cases"]: x["mean"] for x in row["scores"]}
+            instr = ", ".join(f"`{k}` v{v}" for k, v in row["instructions"].items()) or "–"
+            demos = ", ".join(f"`{k}` {v}" for k, v in row["demos"].items()) or "–"
+            cells = " | ".join(f"{at[c]:.1%}" if c in at else "" for c in rungs)
+            mark = " (finalist)" if row.get("finalist") else ""
+            out.append(f"| {i}{mark} | {instr} | {demos} | {cells} |")
+        out += ["", "</details>"]
+    return out
+
+
 def render_report(r: OptimizationReport) -> str:
     out = [f"# fiden: {r.project}", ""]
     if r.stopped:
@@ -226,6 +273,7 @@ def render_report(r: OptimizationReport) -> str:
         out.append(
             f"| {i} | {e.candidate.origin} | {_fmt(change, 50)} | {e.result.mean:.1%} | {v} | {status} |"
         )
+    out += _fewshot_search(r)
     out += [
         "",
         f"{len(r.train_ids)} train / {len(r.val_ids)} val / {len(r.test_ids)} test cases · "

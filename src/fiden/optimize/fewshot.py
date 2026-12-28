@@ -19,6 +19,16 @@
 5. The finalists are scored on every training case and handed to the engine, which validates them
    and gates the winner like any other candidate.
 
+Which parameters get demos: instruction-like ones, not identity fields. A parameter with a declared
+`<param>__examples` holder, or declared with `Param(demos=True)`, always may; one declared
+`demos=False` never does. Otherwise:
+- a name with an identity word (`role`, `name`, `title`, `persona`, `label`) gets none: an agent may
+  render it as "You are {role}" or use it as a coworker's name;
+- a name with an instruction word (`instruction(s)`, `prompt`, `system`, `description`, `goal`,
+  `task`) gets them;
+- any other text parameter gets them when its base text is at least `min_demo_chars` long (200).
+Every text parameter still gets instruction variants.
+
 Where demos go (reversible). If the space declares a text parameter `<param>__examples`, the demos
 are written there and the instruction is left alone; the agent decides where they go in its
 prompt. Otherwise they are appended to the instruction as a delimited block:
@@ -45,6 +55,7 @@ import itertools
 import json
 import math
 import random
+import re
 from dataclasses import dataclass
 
 from fiden.behavior import section
@@ -84,7 +95,8 @@ Write {n} different new instructions for `{param}`, each following its tip:
 {tips}
 
 Each must work for inputs not shown here: never mention a specific input, entity or expected answer \
-from the sample. Reply with JSON only: ["<instruction 1>", "<instruction 2>", ...]"""
+from the sample. Each must be at most {max_chars} characters long (the current one is {length}): a \
+longer one is discarded. Reply with JSON only: ["<instruction 1>", "<instruction 2>", ...]"""
 
 
 @dataclass
@@ -109,11 +121,16 @@ def _short(value, n: int) -> str:
     return text if len(text) <= n else text[: n - 3] + "..."
 
 
+def _label(span) -> str:
+    """ "llm:generate", or the name alone when it already starts with its kind ("llm:Support Rep")."""
+    return span.name if span.name.startswith(f"{span.kind}:") else f"{span.kind}:{span.name}"
+
+
 def _excerpt(t: Trace, param: Param | None, n: int) -> str:
     comp = (param.component or "").lower() if param else ""
     spans = [s for s in t.spans if comp and (comp in s.name.lower() or s.name.lower() in comp)]
     spans = spans or [s for s in t.spans if s.kind in ("llm", "tool")]
-    parts = [f"{s.kind}:{s.name} -> {_short(s.output, 200)}" for s in spans if not s.error]
+    parts = [f"{_label(s)} -> {_short(s.output, 200)}" for s in spans if not s.error]
     return _short(" | ".join(parts), n) if parts else ""
 
 
@@ -173,6 +190,31 @@ def apply_demos(config: dict, param: Param, instruction: str, demos: list[Demo],
     return cfg
 
 
+IDENTITY_WORDS = frozenset({"role", "name", "title", "persona", "label"})
+INSTRUCTION_WORDS = frozenset(
+    {"instruction", "instructions", "prompt", "system", "description", "goal", "task"}
+)
+
+
+def _words(name: str) -> set[str]:
+    return {w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Za-z][a-z]*", name)}
+
+
+def takes_demos(space: SearchSpace, param: Param, base_config: dict, min_chars: int) -> bool:
+    """Whether demos may go into `param` (see the module doc)."""
+    holder = f"{param.name}__examples"
+    if holder in space.names and space[holder].text:
+        return True
+    if param.demos is not None:
+        return param.demos
+    words = _words(param.name)
+    if words & IDENTITY_WORDS:
+        return False
+    if words & INSTRUCTION_WORDS:
+        return True
+    return len(strip_block(str(base_config.get(param.name) or ""), EXAMPLES)) >= min_chars
+
+
 def demo_half(cases, share: float = 0.5) -> tuple[set[str], list[str]]:
     """Training cases split by group: (ids whose runs may be demos, ids to search on). A group is never
     in both, so a near-duplicate of a demo is not scored either."""
@@ -205,6 +247,7 @@ class FewShotProposer:
         params: list[str] | None = None,
         sample: int = 8,
         seed: int = 0,
+        min_demo_chars: int = 200,
     ):
         self.llm = llm
         self.n_instructions = n_instructions if llm is not None else 0
@@ -218,6 +261,7 @@ class FewShotProposer:
         self.demo_share = demo_share
         self.params = params
         self.sample = sample
+        self.min_demo_chars = min_demo_chars
         self.rng = random.Random(seed)
         self._done: set[str] = set()
         self.runs: list[dict] = []  # one entry per search, for the report
@@ -249,7 +293,7 @@ class FewShotProposer:
             f"input: {_short(t.inputs, 300)}\noutput: {_short(t.output, 300)}\nfeedback: {feedback(t)}"
             for t in failing + passing
         )
-        shape = " -> ".join(dict.fromkeys(f"{s.kind}:{s.name}" for s in (traces[0].spans if traces else [])))
+        shape = " -> ".join(dict.fromkeys(_label(s) for s in (traces[0].spans if traces else [])))
         tips = [TIPS[i % len(TIPS)] for i in range(self.n_instructions)]
         about = f", for its {param.component}" if param.component else ""
         prompt = PROPOSE_PROMPT.format(
@@ -260,6 +304,8 @@ class FewShotProposer:
             param=param.name,
             about=about,
             text=current,
+            max_chars=param.max_chars,
+            length=len(current),
             n=self.n_instructions,
             tips="\n".join(f"{i}. {t}" for i, t in enumerate(tips, 1)),
         )
@@ -290,8 +336,18 @@ class FewShotProposer:
             return []
         demo_ids, search_ids = demo_half(tr.cases, self.demo_share)
         dims: list[tuple[Param, list[str], list[list[Demo]]]] = []
+        no_demos = [
+            p.name for p in params if not takes_demos(state.space, p, state.base_config, self.min_demo_chars)
+        ]
+        if no_demos:
+            state.log(f"fewshot: no demos in {', '.join(no_demos)} (an identity field, or base text under "
+                      f"{self.min_demo_chars} chars; Param(demos=True) allows them): instruction variants only")  # fmt: skip
         for p in params:
-            demos = bootstrap_demos(state.best.result.traces, demo_ids & tr.ids, p, self.excerpt)
+            demos = (
+                []
+                if p.name in no_demos
+                else bootstrap_demos(state.best.result.traces, demo_ids & tr.ids, p, self.excerpt)
+            )
             current = strip_block(str(state.best.config.get(p.name) or ""), EXAMPLES)
             dims.append((p, self._instructions(state, p, current), self._demo_sets(demos)))
             state.log(f"fewshot: {p.name}: {len(demos)} demos from passing training runs, "
@@ -309,14 +365,24 @@ class FewShotProposer:
         if not order:
             state.log("fewshot: too few training case groups to search apart from the demos")
             return []
-        keep = self.finalists * tr.val_runs
+
+        def keep(done: int, finalists: int | None = None) -> int:
+            """Runs kept back so `finalists` combinations already run on `done` training cases can still be
+            run on every training case and then validated (MIPROv2's search must not eat its finalists'
+            validation)."""
+            n = self.finalists if finalists is None else finalists
+            return n * (tr.val_runs + tr.runs(len(tr.ids) - done))
+
         alive = list(dict.fromkeys(trials))
         results: dict[tuple, dict[str, float]] = {}
+        trail: dict[tuple, list[tuple[int, float]]] = {}  # combination -> (cases, mean) per rung
         size = min(self.minibatch, len(order))
         stopped = False
         rungs = []
+        done_ids: list[str] = []  # the cases of the last rung that scored anything
         while alive and order:
             ids = order[:size]
+            hold = keep(len(ids))
             evaluated = []
             for combo in alive:
                 cfg = config(combo)
@@ -324,23 +390,26 @@ class FewShotProposer:
                     state.space.validate(cfg, state.base_config)
                 except ValueError:
                     continue
-                if not tr.affordable(tr.runs(len(ids)), keep):
+                if not tr.affordable(tr.runs(len(ids)), hold):
                     stopped = True
                     break
                 results[combo] = tr.run(cfg, ids).scores()
                 evaluated.append(combo)
             if stopped and not evaluated:
                 break
+            done_ids = ids
             suggested = self._suggest(dims, evaluated, results, ids)
             if suggested is not None and suggested not in evaluated and not stopped:
                 cfg = config(suggested)
                 try:
                     state.space.validate(cfg, state.base_config)
-                    if tr.affordable(tr.runs(len(ids)), keep):
+                    if tr.affordable(tr.runs(len(ids)), hold):
                         results[suggested] = tr.run(cfg, ids).scores()
                         evaluated.append(suggested)
                 except ValueError:
                     pass
+            for c in evaluated:
+                trail.setdefault(c, []).append((len(ids), _mean(results[c], ids)))
             ranked = sorted(evaluated, key=lambda c: -_mean(results[c], ids))
             rungs.append({"cases": len(ids), "evaluated": len(evaluated),
                           "best": round(_mean(results[ranked[0]], ids), 4) if ranked else None})  # fmt: skip
@@ -352,10 +421,11 @@ class FewShotProposer:
             alive = ranked[: max(self.finalists, math.ceil(len(ranked) / self.eta))]
             size = min(len(order), size * self.eta)
         alive = [c for c in alive if c in results]
+        ids = done_ids  # what the survivors were last scored on
         identity = config_key(state.best.config)
         # the current best on the same cases (its training runs are known): a finalist must beat it
         floor = _mean(tr.run(state.best.config, ids).scores(), ids) if alive and tr.affordable(
-            tr.runs(len(ids)), keep
+            tr.runs(len(ids)), keep(len(ids))
         ) else None  # fmt: skip
         out = []
         for combo in alive:
@@ -367,12 +437,17 @@ class FewShotProposer:
             if floor is not None and _mean(results[combo], ids) <= floor:
                 continue
             missing = len(tr.ids) - len(ids)
-            if tr.affordable(tr.runs(missing), keep):
+            # this one's validation, and the full run and validation of each finalist still to come
+            later = keep(len(ids), self.finalists - len(out) - 1) + tr.val_runs
+            if tr.affordable(tr.runs(missing), later):
                 tr.full(cfg)  # the engine reuses this instead of racing it again
             parts = []
             meta = {}
             for (p, _variants, sets), (i, j) in zip(dims, combo, strict=True):
-                parts.append(f"{p.name}: instruction variant {i}, {len(sets[j])} demos")
+                holder = f"{p.name}__examples"
+                changed = any(cfg.get(k) != state.best.config.get(k) for k in (p.name, holder))
+                if changed:  # name only what this finalist changes
+                    parts.append(f"{p.name}: instruction variant {i}, {len(sets[j])} demos")
                 meta[p.name] = {
                     "instruction_variant": i,
                     "demo_set": j,
@@ -387,25 +462,54 @@ class FewShotProposer:
                     {"combination": meta},
                 )
             )
+        finalist_keys = {c.key for c in out}
         self.runs.append({"best": state.best.key, "combinations": n_grid, "tried": len(results),
-                          "rungs": rungs, "finalists": [c.meta for c in out]})  # fmt: skip
+                          "rungs": rungs, "finalists": [c.meta for c in out],
+                          "scored": self._scored(dims, trail, config, finalist_keys),
+                          "ingredients": _ingredients(dims, trail)})  # fmt: skip
         state.log(f"fewshot: {len(results)} of {n_grid} combinations tried; {len(out)} finalists")
         return out
 
     def _sample(self, dims) -> tuple[int, list[tuple]]:
         """(size of the grid, up to max_trials distinct combinations drawn from it). A combination is a
         tuple of (instruction variant, demo set) per parameter; the first is always the current
-        instructions with no demos changed, the reference every other is measured against."""
+        instructions with no demos, the reference every other is measured against (and the "neither"
+        row of the report's ingredient table)."""
         per = [[(i, j) for i in range(len(v)) for j in range(len(s))] for _, v, s in dims]
         total = math.prod(len(x) for x in per)
+        reference = tuple((0, 0) for _ in dims)
+        picked: dict[tuple, None] = {reference: None}
         if total <= 4 * self.max_trials:
-            grid = list(itertools.product(*per))
+            grid = [c for c in itertools.product(*per) if c != reference]
             self.rng.shuffle(grid)
-            return total, grid[: self.max_trials]
-        picked: dict[tuple, None] = {}
-        while len(picked) < self.max_trials:
+            picked.update(dict.fromkeys(grid))
+            return total, list(picked)[: self.max_trials]
+        while len(picked) < min(self.max_trials, total):
             picked[tuple(self.rng.choice(x) for x in per)] = None
         return total, list(picked)
+
+    @staticmethod
+    def _scored(dims, trail, config, finalist_keys) -> list[dict]:
+        """Every combination the search scored: what it changes and its mean on each rung, best last
+        rung first. What the report's combination table shows."""
+        rows = []
+        for combo, marks in trail.items():
+            rows.append(
+                {
+                    "instructions": {
+                        p.name: i for (p, _v, _s), (i, _j) in zip(dims, combo, strict=True) if i
+                    },
+                    "demos": {
+                        p.name: len(sets[j])
+                        for (p, _v, sets), (_i, j) in zip(dims, combo, strict=True)
+                        if sets[j]
+                    },
+                    "scores": [{"cases": n, "mean": round(m, 4)} for n, m in marks],
+                    "finalist": config_key(config(combo)) in finalist_keys,
+                }
+            )
+        rows.sort(key=lambda r: (-r["scores"][-1]["cases"], -r["scores"][-1]["mean"]))
+        return rows
 
     @staticmethod
     def _suggest(dims, evaluated, results, ids):
@@ -425,6 +529,33 @@ class FewShotProposer:
 
     def summary(self) -> dict:
         return {"searches": self.runs}
+
+
+def _ingredients(dims, trail) -> list[dict]:
+    """Mean first-rung score (every combination ran on those same cases) of the combinations with
+    neither new instructions nor demos, instructions only, demos only, and both: the search's own
+    evidence on whether demos or instructions did the work. Suggestive only: the combinations differ
+    in more than this, and the first rung is small."""
+    groups: dict[str, list[float]] = {}
+    first = min((m[0][0] for m in trail.values()), default=0)
+    for combo, marks in trail.items():
+        if marks[0][0] != first:  # first scored on a later rung (a suggested combination): other cases
+            continue
+        new_text = any(i for i, _j in combo)
+        demos = any(sets[j] for (_p, _v, sets), (_i, j) in zip(dims, combo, strict=True))
+        kind = {(False, False): "neither", (True, False): "instructions only",
+                (False, True): "demos only", (True, True): "both"}[(new_text, demos)]  # fmt: skip
+        groups.setdefault(kind, []).append(marks[0][1])
+    return [
+        {
+            "kind": k,
+            "combinations": len(groups[k]),
+            "cases": first,
+            "mean": round(sum(groups[k]) / len(groups[k]), 4),
+        }
+        for k in ("neither", "instructions only", "demos only", "both")
+        if k in groups
+    ]
 
 
 def _mean(scores: dict[str, float], ids) -> float:

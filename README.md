@@ -384,7 +384,21 @@ of a run) and BEHAVIOR.md, each under a different tip (concise, descriptive, per
 one, only demos are searched. The search runs successive halving over (instruction variant × demo
 set) per text parameter on growing training minibatches, adding after each rung the combination
 of each dimension's best value so far (a factored model like the univariate TPE MIPROv2 uses). The
-finalists must beat the current best on the search half, and are then scored on all of train.
+finalists must beat the current best on the search half, and are then scored on all of train. The
+search keeps back, from the start, what its finalists need afterwards (their runs on the rest of
+train and their validation), so every finalist it returns gets validated.
+
+The report's "Few-shot search" section lists every combination scored, with the instruction
+variants and demos it used and its score on each rung, and a summary by kind of change (neither,
+instructions only, demos only, both) on the first rung, where every combination ran on the same
+cases: the search's own evidence on whether demos or instructions did the work.
+
+Which parameters get demos: instruction-like ones. A name with `role`, `name`, `title`, `persona` or
+`label` in it gets none (agents render a role as "You are {role}" or use it as a coworker's name); a
+name with `instruction(s)`, `prompt`, `system`, `description`, `goal` or `task` gets them; any other
+text parameter gets them when its base text is at least 200 characters
+(`FewShotProposer(min_demo_chars=)`). `Param(..., demos=True)` or `demos=False` decides it for one
+parameter. Every text parameter still gets instruction variants.
 
 Where demos go: if the space declares a text parameter `<param>__examples`, demos are written there
 and the instruction is left alone (your agent decides where they go in its prompt). Otherwise they
