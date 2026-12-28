@@ -60,7 +60,8 @@ class LangfuseAPI(JSONAPI):
             raise LangfuseError(f"set {ENV_PUBLIC} and {ENV_SECRET}")
         auth = "Basic " + base64.b64encode(f"{public_key}:{secret_key}".encode()).decode()
         # Langfuse's SDKs also send the public key on its own, to route the request
-        super().__init__(host, {"Authorization": auth, "X-Langfuse-Public-Key": public_key}, **kw)
+        headers = {"Authorization": auth, "X-Langfuse-Public-Key": public_key}
+        super().__init__(host, headers, secrets=(secret_key, auth), **kw)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None, **kw: Any) -> LangfuseAPI:
