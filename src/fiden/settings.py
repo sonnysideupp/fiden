@@ -25,6 +25,7 @@
     [worker]
     examples = false                   # send short redacted failure examples to fiden cloud
     annotation = false                 # send the annotation queue's outputs (redacted) to fiden cloud
+    jobs_per_day = 200                 # the most jobs fiden worker runs per UTC day
 
     [monitor]                          # fiden monitor: online scoring, drift, the annotation queue
     sample_rate = 0.1                  # share of new traces the judges score
@@ -109,6 +110,7 @@ by = "{by}"
 [worker]
 # examples = false                     # send up to 2 short, redacted failure examples per type to fiden cloud
 # annotation = false                   # send the annotation queue's outputs (redacted) to fiden cloud, to label there
+# jobs_per_day = 200                   # the most jobs this worker runs per UTC day (each within [budget])
 
 [monitor]
 # fiden monitor / fiden worker (job kind "monitor"): score a random sample of new traces, test for drift,
@@ -177,7 +179,7 @@ class Settings:
     review_supabase: dict = field(default_factory=dict)  # url, anon_key, provider
     loop: dict = field(default_factory=dict)  # [loop]: policy, schedule, where changes go
     judge: dict = field(default_factory=dict)  # [judge]: model, agent_model, view
-    worker: dict = field(default_factory=dict)  # [worker]: examples, annotation
+    worker: dict = field(default_factory=dict)  # [worker]: examples, annotation, jobs_per_day
     monitor: dict = field(default_factory=dict)  # [monitor]: online scoring, drift, the annotation queue
     redact: tuple[str, ...] = ()  # output keys people and drafters must not see (e.g. a grader's answer key)
     pii: tuple[str, ...] = (
@@ -300,11 +302,14 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         if target.endswith(".py"):
             judge["view"] = str((root / target).resolve()) + sep + attr
     worker = data.get("worker", {})
-    if not isinstance(worker, dict) or set(worker) - {"examples", "annotation"}:
-        raise ValueError(f"{file}: [worker] has examples and annotation")
+    if not isinstance(worker, dict) or set(worker) - {"examples", "annotation", "jobs_per_day"}:
+        raise ValueError(f"{file}: [worker] has examples, annotation and jobs_per_day")
     for k in ("examples", "annotation"):
         if not isinstance(worker.get(k, False), bool):
             raise ValueError(f"{file}: worker.{k} is true or false")
+    jpd = worker.get("jobs_per_day", 1)
+    if isinstance(jpd, bool) or not isinstance(jpd, int) or jpd < 1:
+        raise ValueError(f"{file}: worker.jobs_per_day is a whole number of at least 1")
     monitor = dict(data.get("monitor", {}))
     if not isinstance(monitor, dict) or set(monitor) - MONITOR_KEYS:
         raise ValueError(f"{file}: unknown [monitor] keys {sorted(set(monitor) - MONITOR_KEYS)}")
