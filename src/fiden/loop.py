@@ -140,6 +140,14 @@ def read_new(path, offset: int, file_id: list | None) -> tuple[list[Trace], int,
     return out, pos, file_id
 
 
+def _next_line(gate_run, gate_dir) -> str | None:
+    """A gate without a verdict: the single cheapest next step (`GateRun.next_step`), for its gate dir."""
+    step = getattr(gate_run, "next_step", None)
+    if gate_run is None or gate_run.verdict not in ("INSUFFICIENT_EVIDENCE", "INCONCLUSIVE") or not step:
+        return None
+    return step["line"].replace("{gate}", str(gate_dir))
+
+
 def _readable(key: str) -> str:
     """A failure signature as a label: the judge's or the trace's own words for a labelled failure."""
     if key.startswith("labelled: "):
@@ -509,6 +517,7 @@ class Loop:
                 return None
 
         report["judge"] = measure("checking the judge", lambda: monitor.judge_health(self.s, new, project))
+        report["graph"] = measure("mapping the system graph", lambda: self._graph(new, types, state, project))
         report["labeling"] = measure("counting the label queue", lambda: monitor.labeling(self.s))
         report["duration_s"] = round(time.time() - started, 2)
         calls1, usd1 = _spend(self.llm)
@@ -518,6 +527,35 @@ class Loop:
                        types=[{k: t[k] for k in ("key", "label", "count", "rate", "status")} for t in report["types"]],
                        verdict=(report["optimize"] or {}).get("verdict"))  # fmt: skip
         return report
+
+    def _graph(self, traces: list[Trace], types: dict[str, str], state: LoopState, project) -> dict | None:
+        """The system graph of this run's new traffic (`fiden.graph`), as the worker may send it: per
+        node its traffic, pass rate, latency, tokens, the failure types of the failing runs through it,
+        what tunes it and its accepted changes, and blame from the latest `fiden blame` if there is one."""
+        from fiden.cluster import Cluster
+        from fiden.graph import SystemGraph, summary
+
+        g = SystemGraph.from_traces(traces)
+        if not g.nodes:
+            return None
+        if project is not None:
+            g.attach_project(project)
+            g.attach_changes(history.load(self.s.workdir), project)
+        blamed = Path(self.s.workdir) / "blame.json"
+        if blamed.exists():
+            from fiden.blame import Blame
+
+            with contextlib.suppress(Exception):  # an unreadable blame file only leaves the badge out
+                g.attach_blame(Blame.load(blamed))
+                g.attached["blame"]["at"] = blamed.stat().st_mtime
+        by_type: dict[str, list[Trace]] = {}
+        for t in traces:
+            key = types.get(t.trace_id)
+            if key:
+                by_type.setdefault(key, []).append(t)
+        g.attach_clusters([Cluster(k, state.types.get(k, {}).get("label") or k, v, keys=[k])
+                           for k, v in by_type.items()])  # fmt: skip
+        return summary(g)
 
     # -- 5. drafting -------------------------------------------------------------------------------
     def _draft(self, traces: list[Trace], project, report: dict, state: LoopState) -> None:
@@ -572,7 +610,7 @@ class Loop:
                         verbose=False)  # fmt: skip
         rep = opt.run()
         out = self.dir / "candidates" / time.strftime("%Y%m%d-%H%M%S")
-        paths = write_outputs(rep, out)
+        paths = write_outputs(rep, out, opt.gate_run)
         g = rep.gate
         change = {k: v for k, v in rep.best_config.items() if rep.base_config.get(k) != v}
         result = {
@@ -584,6 +622,8 @@ class Loop:
             "change": change,
             "runs": (rep.cost or {}).get("runs", 0),
             "report": str(paths["report"]),
+            "gate_dir": str(out) if "gate" in paths else None,
+            "next_step": _next_line(opt.gate_run, out),
         }
         history.record(project.workdir, "optimize", project=project.name, verdict=result["verdict"],
                        base_mean=result["base"], cand_mean=result["candidate"], delta=result["delta"],

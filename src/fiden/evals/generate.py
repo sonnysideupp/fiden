@@ -135,11 +135,15 @@ class CaseGenerator:
         max_similarity: float = 0.5,
         describe: Callable[[Case], str] | None = None,
         id_prefix: str = "gen",
+        mark: Callable[[Case, dict, int], Case] | None = None,
     ):
+        """`mark(case, spec, index)` replaces the default marking (a "generated" tag, the spec in
+        meta, pinned to train): `fiden tests generate --to-power` marks held-out cases its own way."""
         self.llm, self.brief, self.schema, self.to_case = llm, brief, schema, to_case
         self.critic, self.batch, self.max_similarity = critic, batch, max_similarity
         self.describe = describe or (lambda c: json.dumps(c.inputs, default=str)[:600])
         self.id_prefix = id_prefix
+        self.mark = mark
 
     def generate(self, specs: list[dict], existing: list[Case] = (), log=print) -> Generated:
         out = Generated()
@@ -157,9 +161,12 @@ class CaseGenerator:
                 except (ValueError, KeyError, TypeError) as exc:
                     out.rejected.append((raw, f"structure: {exc}"))
                     continue
-                case.id = case.id or f"{self.id_prefix}-{start + i:03d}"
-                case.tags = [*case.tags, "generated"]
-                case.meta = {**case.meta, "generated": True, "spec": spec, "split": "train"}
+                if self.mark is not None:
+                    case = self.mark(case, spec, start + i)
+                else:
+                    case.id = case.id or f"{self.id_prefix}-{start + i:03d}"
+                    case.tags = [*case.tags, "generated"]
+                    case.meta = {**case.meta, "generated": True, "spec": spec, "split": "train"}
                 built.append((raw, case))
             for raw, case in self._critique(built, out):
                 text = self.describe(case)

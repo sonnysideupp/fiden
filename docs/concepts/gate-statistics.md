@@ -1,0 +1,75 @@
+# Gate statistics
+
+A gate accepts a change only when two tests agree, both computed on **case groups**: a case and its
+variants and near-duplicates count as one unit, so copies are not independent evidence.
+
+- **A paired, cluster bootstrap CI** on the per-group difference (candidate − base). Its lower bound
+  must clear the margin (`GatePolicy.min_delta`, 0 by default).
+- **An exact one-sided sign test** on groups better vs worse, at 1 − confidence (0.05 by default).
+  The bootstrap alone is lenient on few groups: 4 better and 0 worse can clear it, while the sign
+  test gives p = 1/16. So at the default policy at least 5 test groups must improve with none worse
+  (p = 1/32), however many groups the split has.
+
+Both live in `fiden.evals.stats` (`paired_compare`, `shows_improvement`, `sign_test_greater`), and
+`fiden verify` applies the same rule to experiments run elsewhere: "shown to help" is exactly what
+the gate would accept. A change that is shown to help on neither test is "not shown to help", which
+is not evidence that it does nothing; the power line says how many cases would tell.
+
+## How many cases a gate needs
+
+`fiden.evals.power` answers "how many paired cases to show a change of this size, 80% of the time".
+The answer is an exact sum over the numbers of better and worse groups (`fiden.evals.plan`, the
+engine of `fiden power --plan`), with the gate's whole rule: the sign test, the CI's lower bound, and
+at most `GatePolicy.max_loss_share` (10%) of the groups worse.
+
+- **A change that breaks nothing.** +5 pts needs about 134 groups at the default policy.
+- **A change that also breaks cases** (it fixes a share `win` and breaks `loss`; net lift
+  `win − loss`). The churn costs power: +5 pts from fixing 7.5% and breaking 2.5% needs about 291
+  groups; +6 pts from 14% better and 8% worse (the `fiden verify --demo` case), about 480.
+- **A change that breaks 10% of groups or more** never reaches 80% power, however many cases: as the
+  test set grows, the share of worse groups lands over the gate's limit at least half the time.
+  `fiden verify` says so instead of printing a number.
+
+`cases_needed(win, loss)` and `detectable_lift(n)` are the two directions; `fiden start` prints both
+for your traces, and `fiden verify` prints the cases needed when a result is not shown.
+
+## Power before spending
+
+A gate can only accept a change if the test split has room to show it. With 10 test groups of which
+8 already pass, even a perfect fix gives per-group gains of `[1, 1, 0 x 8]`: the 95% lower bound
+stays at 0 and 2 better / 0 worse has sign-test p = 0.25, so no change can pass, however long the
+search runs. At the default policy the gate needs at least 5 groups to improve with none worse, at
+any split size (a split with fewer than 5 groups can never accept). The power checks below use the
+gate's own rule, so "needs N of M groups to improve" is exactly what the gate will accept. fiden
+checks this before runs are spent:
+
+- **Before the search**, from the base config's failure rate on train and validation (the test
+  outcomes are not read), `fiden optimize` estimates how many test groups will have room to improve
+  and the chance that this reaches the gate's bar (5 improved groups at the default policy).
+  When that chance is under 5% it stops and says what to change (more test cases, other
+  fractions); `--anyway` searches regardless.
+- **From an earlier gate on the same tests.** Every gate saves the base config's per-case test
+  scores in `.fiden/gate_base.json`, keyed on the project fingerprint (test cases, scorer, guards)
+  and a hash of the base config. When both match, `fiden optimize` uses those outcomes instead of
+  the estimate and computes what a perfect candidate would get. If that can't clear the margin, it
+  stops before even the base config runs, with exit code 4: "the gate can't accept any change (based
+  on the earlier gate run on 2026-12-20: the base config fails 2 of 13 test groups, and the gate
+  needs at least 5 to improve)". `--anyway` searches regardless. A changed base config or test set
+  makes the saved scores stale, so they are ignored. A change to the agent's code is not part of
+  the key, but the message says so when the code differs.
+
+  This doesn't leak the test set into the search. What is read is the base config's outcomes, which
+  the gate runs again anyway, and nothing about any candidate. They decide one thing before the
+  search starts: whether to search at all. The proposers, the race and validation still never see
+  a test case or a test score, and the gate still judges the one config the search picks.
+- **At the gate**, once the base config has run on the test cases, it computes the interval a
+  perfect candidate would get. If even that cannot clear the margin, the verdict is
+  **INSUFFICIENT_EVIDENCE** (exit 3), not REJECTED: the split could not show anything, which says
+  nothing against the change. `fiden gate` then skips the candidate's runs (`--run-anyway` runs
+  them).
+- **Tampering is checked first.** `fiden gate` compares the fingerprint before any run; a gate on
+  changed tests can only fail, so it fails at once.
+- **Split sizes.** `fiden splits` (and the optimize log) warns when val or test has under 10 case
+  groups or far fewer than its share (hash assignment is lumpy on small sets) and suggests
+  fractions; `fiden splits --list` shows every group and its split. Choose fractions or a salt from
+  sizes alone, before any run.

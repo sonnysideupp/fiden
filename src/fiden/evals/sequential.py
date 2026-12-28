@@ -113,12 +113,17 @@ def sign_boundaries(increments: list[int], times: list[float], alpha: float) -> 
 
 
 def fixed_rule(
-    baseline: dict[str, float], candidate: dict[str, float], groups: dict[str, str], policy
+    baseline: dict[str, float],
+    candidate: dict[str, float],
+    groups: dict[str, str],
+    policy,
+    strata: dict[str, str] | None = None,
 ) -> bool:
     """The fixed gate's test checks ("test improvement" and "few regressions"), computed the same way
     as `fiden.evals.gate.gate` computes them (the same bootstrap, seed and sign test), with the cheap
-    checks first."""
-    _, diffs, _, _ = paired_diffs(baseline, candidate, groups)
+    checks first. `strata` (group -> stratum) makes the bootstrap stratified, as the gate does on a
+    test-set version (`fiden.evals.testsets.design_strata`)."""
+    keys, diffs, _, _ = paired_diffs(baseline, candidate, groups)
     n = len(diffs)
     if not n:
         return False
@@ -128,7 +133,8 @@ def fixed_rule(
         return False
     if sign_test_greater(wins, losses) > sign_alpha(policy.confidence) + 1e-12:
         return False
-    return bootstrap_interval(diffs, confidence=policy.confidence)[0] > policy.min_delta
+    labels = [strata.get(k, "") for k in keys] if strata else None
+    return bootstrap_interval(diffs, confidence=policy.confidence, strata=labels)[0] > policy.min_delta
 
 
 @dataclass
@@ -182,6 +188,7 @@ class EarlyStop:
             "final_decision": self.final_decision,
             "reason": self.reason,
             "alpha_spent": self.alpha_spent,
+            "order": list(self.order),  # the groups in run order: the first groups_run of them ran
             "looks": [x.to_dict() for x in self.looks],
             "summary": self.summary(),
         }

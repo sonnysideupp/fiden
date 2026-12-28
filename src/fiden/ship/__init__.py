@@ -289,12 +289,16 @@ def render_report(r: OptimizationReport) -> str:
                 f"- cost per run: {bc['mean_latency_s']:.2f}s → {cc['mean_latency_s']:.2f}s, "
                 f"LLM calls {bc['llm_calls_per_run']:.2f} → {cc['llm_calls_per_run']:.2f}"
             )
-        moved = [c for c in r.gate.cases if c["change"]]
-        if moved:
-            out += ["", "| case | before | after |", "|---|---|---|"]
-            out += [f"| {c['case']} | {c['base']:.2f} | {c['candidate']:.2f} |" for c in moved[:15]]
-            if len(moved) > 15:
-                out.append(f"| … {len(moved) - 15} more in run.json | | |")
+        comp = comparison(r)
+        if comp is not None and comp.cases:  # case by case, regressions first (fiden.compare)
+            from fiden.compare.markdown import case_table
+
+            out += [
+                "",
+                f"Cases: {comp.counts_phrase()}.",
+                "",
+                *case_table(comp, limit=25, more="in report.html"),
+            ]
         warn = scorer_warnings(r.baseline_test.traces + r.best_test.traces)
         out += [f"- ⚠️ {w}" for w in warn]
         tags = _tag_rows(r.baseline_test, r.best_test)
@@ -377,11 +381,43 @@ def render_report(r: OptimizationReport) -> str:
     return "\n".join(out) + "\n"
 
 
-def write_outputs(r: OptimizationReport, outdir: str | Path) -> dict[str, Path]:
+def comparison(r: OptimizationReport):
+    """The gate's baseline vs candidate comparison (`fiden.compare`), from the test runs it judged."""
+    if r.gate is None:
+        return None
+    from fiden.compare import build
+    from fiden.sinks.records import run_row
+
+    runs = {side: [run_row(t) for t in res.traces] for side, res in (("baseline", r.baseline_test),
+                                                                     ("candidate", r.best_test)) if res is not None}  # fmt: skip
+    changed = diff(r.base_config, r.best_config)
+    record = {"project": r.project, "runs": runs, "change": {k: b for k, (_, b) in changed.items()},
+              "base_values": {k: a for k, (a, _) in changed.items()}, "fingerprint": r.fingerprint}  # fmt: skip
+    gate = r.gate.to_dict()
+    if r.gate.early is not None:
+        gate["early_stop"] = r.gate.early.to_dict()
+    return build(gate, record, project=r.project)
+
+
+def write_outputs(r: OptimizationReport, outdir: str | Path, gate_run=None) -> dict[str, Path]:
+    """report.md, config.json, run.json (and report.html); with the final gate's `gate_run`
+    (`Optimizer.gate_run`), gate.json as `fiden gate --out` writes it, so a gate without a verdict can
+    be continued on added evidence (`fiden gate --continue DIR`)."""
+    from fiden.graph import fingerprint_of
+
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     paths = {"report": outdir / "report.md", "config": outdir / "config.json", "run": outdir / "run.json"}
+    if gate_run is not None:
+        paths["gate"] = outdir / "gate.json"
+        paths["gate"].write_text(json.dumps(gate_run.report(), indent=2, default=str))
     paths["report"].write_text(render_report(r))
+    comp = comparison(r)
+    if comp is not None:  # local: it holds each test case's input and outputs
+        from fiden.compare.html import render
+
+        paths["html"] = outdir / "report.html"
+        paths["html"].write_text(render(comp))
     paths["config"].write_text(json.dumps(r.best_config, indent=2) + "\n")
     paths["run"].write_text(
         json.dumps(
@@ -396,6 +432,8 @@ def write_outputs(r: OptimizationReport, outdir: str | Path) -> dict[str, Path]:
                 "test_ids": r.test_ids,
                 "splits": r.split_summary,
                 "fingerprint": r.fingerprint,
+                # the system graph's topology in the base config's runs (fiden.graph)
+                "graph": fingerprint_of([t for e in r.history[:1] for t in e.result.traces]),
                 "power": r.power.to_dict() if r.power is not None else None,
                 "stopped": r.stopped,
                 "cost": r.cost,  # cost["by_proposer"]: agent runs per proposer and phase

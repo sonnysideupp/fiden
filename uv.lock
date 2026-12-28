@@ -632,15 +632,25 @@ wheels = [
 
 [[package]]
 name = "fiden"
-version = "0.1.0"
 source = { editable = "." }
 
 [package.optional-dependencies]
+all = [
+    { name = "langchain-core" },
+    { name = "langgraph" },
+    { name = "mcp" },
+    { name = "opentelemetry-proto" },
+    { name = "pyyaml" },
+]
 deepeval = [
     { name = "deepeval" },
 ]
 langchain = [
     { name = "langchain-core" },
+]
+langgraph = [
+    { name = "langchain-core" },
+    { name = "langgraph" },
 ]
 mcp = [
     { name = "mcp" },
@@ -666,12 +676,19 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "deepeval", marker = "extra == 'deepeval'", specifier = ">=4.0" },
+    { name = "langchain-core", marker = "extra == 'all'", specifier = ">=0.3" },
     { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=0.3" },
+    { name = "langchain-core", marker = "extra == 'langgraph'", specifier = ">=0.3" },
+    { name = "langgraph", marker = "extra == 'all'", specifier = ">=1.0" },
+    { name = "langgraph", marker = "extra == 'langgraph'", specifier = ">=1.0" },
+    { name = "mcp", marker = "extra == 'all'", specifier = ">=2.4,<3" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.4,<3" },
+    { name = "opentelemetry-proto", marker = "extra == 'all'", specifier = ">=1.20" },
     { name = "opentelemetry-proto", marker = "extra == 'otlp'", specifier = ">=1.20" },
+    { name = "pyyaml", marker = "extra == 'all'", specifier = ">=6" },
     { name = "pyyaml", marker = "extra == 'yaml'", specifier = ">=6" },
 ]
-provides-extras = ["yaml", "langchain", "otlp", "mcp", "deepeval"]
+provides-extras = ["all", "deepeval", "langchain", "langgraph", "mcp", "otlp", "yaml"]
 
 [package.metadata.requires-dev]
 dev = [

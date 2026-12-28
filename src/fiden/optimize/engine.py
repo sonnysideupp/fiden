@@ -245,6 +245,9 @@ class Optimizer:
         self.verbose = verbose
         self.on_trace = on_trace
         self.evaluations = 0  # target runs actually executed (cache hits excluded)
+        self.gate_run = (
+            None  # the final gate's GateRun (fiden.actions), for gate.json and `fiden gate --continue`
+        )
         self.reused = 0  # runs read from the result cache: charged to max_runs like fresh ones
         self._charged_keys: set[str] = set()  # cache entries already charged in this optimization
         self.judged = 0  # scorer calls that ran (cache_verdicts scorers only)
@@ -831,6 +834,7 @@ class Optimizer:
             # report shows the candidate's test runs; the fingerprint is re-taken against `fp`
             g = run_gate(p, best_cfg, expected_fingerprint=fp, run_anyway=True, policy=self.policy,
                          early_stop=self.early_stop, seed=self.seed, optimizer=self, record=False)  # fmt: skip
+            self.gate_run = g
             base_test, best_test, gate_result = g.base_run, g.candidate_run, g.result
             guard_runs = dict(g.guard_runs)
             verdict = gate_result.verdict

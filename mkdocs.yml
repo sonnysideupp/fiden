@@ -1,0 +1,82 @@
+# The docs site: `pip install mkdocs-material && mkdocs serve` (not a fiden dependency). The pages are
+# plain Markdown and read fine on GitHub too. tests/test_docs.py checks that every page is in `nav`
+# and every link resolves.
+site_name: fiden
+site_description: Improve production AI agents with fixes that are proven on replayed traces before they merge.
+site_url: https://fiden.ai/docs/
+repo_url: https://github.com/sonnysideupp/fiden
+repo_name: sonnysideupp/fiden
+edit_uri: edit/main/docs/
+copyright: Apache-2.0
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - search.suggest
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: { icon: material/brightness-7, name: Dark mode }
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: { icon: material/brightness-4, name: Light mode }
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.superfences
+  - pymdownx.highlight
+
+nav:
+  - Home: index.md
+  - First verdict: guides/first-verdict.md
+  - Quickstarts:
+      - Langfuse: quickstart/langfuse.md
+      - LangSmith: quickstart/langsmith.md
+      - Phoenix: quickstart/phoenix.md
+      - Braintrust: quickstart/braintrust.md
+      - LangGraph: quickstart/langgraph.md
+      - Plain Python: quickstart/python.md
+  - Concepts:
+      - Why the evidence holds: concepts/why.md
+      - Gate statistics: concepts/gate-statistics.md
+      - The test-set ledger: concepts/test-set-ledger.md
+      - Replay fidelity: concepts/replay-fidelity.md
+      - Judge audit: concepts/judge-audit.md
+      - Blame: concepts/blame.md
+      - Privacy: concepts/privacy.md
+  - Guides:
+      - The full workflow: guides/workflow.md
+      - Your own agent: guides/your-agent.md
+      - Tracing: guides/tracing.md
+      - Describing the project: guides/project.md
+      - Optimize and gate: guides/optimize.md
+      - Fast gates: guides/fast-gates.md
+      - Comparing base and candidate: guides/compare.md
+      - "From \"can't tell\" to a verdict": guides/to-a-verdict.md
+      - Certify any PR: guides/certify-a-pr.md
+      - Ground truth: guides/ground-truth.md
+      - The system graph and fiden improve: guides/system-graph.md
+      - An LLM judge: guides/llm-judge.md
+      - Deterministic checks in CI: guides/checks.md
+      - pytest: guides/pytest.md
+      - "On its own: fiden loop": guides/loop.md
+      - "Production monitoring: fiden monitor": guides/monitoring.md
+      - "From a coding agent: fiden mcp": guides/mcp.md
+      - Writing results back: guides/writing-back.md
+      - Cost: guides/cost.md
+      - One system for a team: guides/team.md
+  - Integrations:
+      - Trace platforms: integrations/platforms.md
+      - LangGraph: integrations/langgraph.md
+      - DeepEval: integrations/deepeval.md
+  - Reference:
+      - CLI: reference/cli.md
+      - Worker protocol: worker-protocol.md
+  - Example and development: development.md
