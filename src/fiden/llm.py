@@ -623,19 +623,9 @@ def _adapter(obj: Any, spec: str) -> ChatModel:
 
 
 def _load_reference(spec: str) -> ChatModel:
-    import importlib
-    import sys
-    from pathlib import Path
+    from fiden.project import load_attr  # the file named wins over a same-named module loaded before
 
-    target, _, attr = spec.partition(":")
-    if target.endswith(".py"):
-        path = Path(target).resolve()
-        sys.path.insert(0, str(path.parent))
-        module = importlib.import_module(path.stem)
-    else:
-        sys.path.insert(0, str(Path.cwd()))
-        module = importlib.import_module(target)
-    return _adapter(getattr(module, attr), spec)
+    return _adapter(load_attr(spec, spec.partition(":")[2]), spec)
 
 
 def make_llm(spec: str | None) -> ChatModel | None:
