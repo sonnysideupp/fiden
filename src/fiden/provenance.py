@@ -27,7 +27,8 @@
 - `fiden`: fiden's version.
 
 A config's own values are part of every run's key; `config_identity` adds what a value names but
-does not show: a `local:<name>` model is keyed on the digest of the weights registered now.
+does not show: a `local:<name>` model is keyed on the digest of the weights registered now. A
+`local:<name>@<url>` model's weights are not visible (`unseen_models`): its runs are not cached.
 
 The run cache keys a run on `code`, the run's recording, `fiden`, the scorer's fingerprint, the error
 rules' version and the case
@@ -107,6 +108,19 @@ def config_identity(config: Any) -> Any:
     if isinstance(config, (list, tuple)):
         return [config_identity(v) for v in config]
     return config
+
+
+def unseen_models(config: Any) -> list[str]:
+    """The `local:` specs in `config` (at any depth) that name a server by URL
+    (`local:<name>@http://127.0.0.1:PORT/v1`): fiden can't see the weights behind one, so their runs
+    are never cached, and each counts as fresh evidence."""
+    if isinstance(config, str):
+        return [config] if config.startswith("local:") and "://" in config else []
+    if isinstance(config, dict):
+        return [s for v in config.values() for s in unseen_models(v)]
+    if isinstance(config, (list, tuple)):
+        return [s for v in config for s in unseen_models(v)]
+    return []
 
 
 def error_rules_version(project) -> str | None:

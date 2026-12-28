@@ -691,6 +691,10 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
 
     comp = from_run(run, name, component=getattr(a, "component", None))
     comment = _gate_comment(a, comp)
+    from fiden.train.report import unseen_note
+
+    if note := unseen_note(run.models):
+        print(f"NOTE  {note}")
     result = run.result
     if result is None:  # decided before (all) runs: changed tests, a budget too small, no power
         if run.stopped == "training data":

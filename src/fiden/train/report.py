@@ -7,7 +7,22 @@ from __future__ import annotations
 from typing import Any
 
 from fiden.evals.gate import Check
-from fiden.train.local import is_local, resolve
+from fiden.train.local import is_local, load_model, resolve
+
+UNSEEN = (
+    "fiden can't see the weights behind a server URL, so its runs are never cached and every one "
+    "counts as fresh evidence"
+)
+
+
+def unseen_note(models: list[dict]) -> str | None:
+    """One line for a gate whose change names a local model by its server's URL, else None."""
+    specs = [m["spec"] for m in models if m.get("cached") is False]
+    if not specs:
+        return None
+    return (
+        f"{', '.join(specs)}: {UNSEEN}; register the model (fiden train register) to key runs on its weights"
+    )
 
 
 def models_in(change: dict, where=None) -> list[dict]:
@@ -17,14 +32,19 @@ def models_in(change: dict, where=None) -> list[dict]:
         if not is_local(value):
             continue
         row: dict[str, Any] = {"param": param, "spec": value}
+        if "://" in value:  # a server started by hand: nothing known about its weights
+            name = value[len("local:") :].partition("@")[0]
+            try:
+                base = load_model(name, where).base_model
+            except (ValueError, OSError):
+                base = "an unregistered model"
+            row.update(name=name, base_model=base, cached=False)
+            out.append(row)
+            continue
         try:
             m = resolve(value, where)
         except ValueError as exc:
             row["error"] = str(exc)
-            out.append(row)
-            continue
-        if "://" in value:  # a server started by hand: nothing known about its weights
-            row.update(name=m.name, base_model=m.base_model)
             out.append(row)
             continue
         row.update(name=m.name, base_model=m.base_model, adapter=m.adapter_path, digest=m.digest,
@@ -54,6 +74,9 @@ def held_out_check(models: list[dict], project) -> Check | None:
         if "error" in m:
             problems.append(f"{m['spec']}: {m['error']}")
             continue
+        if m.get("cached") is False:
+            notes.append(f"{m['spec']}: served at a URL, so its training data can't be checked")
+            continue
         data = (m.get("training") or {}).get("data")
         if not data:
             notes.append(f"{m['spec']}: no training record (a base model)")
@@ -80,6 +103,8 @@ def describe(m: dict) -> str:
     if "error" in m:
         return f"{m['param']} = {m['spec']}: {m['error']}"
     head = f"{m['param']} = {m['spec']}: {m.get('base_model')}"
+    if m.get("cached") is False:
+        return f"{head} (served at a URL: {UNSEEN})"
     t = m.get("training")
     if not t:
         return head + (" (no adapter)" if not m.get("adapter") else " + adapter")

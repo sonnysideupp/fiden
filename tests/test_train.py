@@ -305,6 +305,44 @@ def test_a_retrained_adapter_never_reuses_cached_runs(crew, tmp_path):
     assert config_identity("local:m@http://127.0.0.1:9/v1") == "local:m@http://127.0.0.1:9/v1"
 
 
+def test_a_model_named_by_its_server_url_is_never_cached(crew, tmp_path, capsys):
+    """fiden can't see the weights behind local:NAME@URL: its runs are neither stored nor read, the
+    gate says so in one line, and each of its test runs is fresh evidence in the evidence store."""
+    import sqlite3
+
+    from fiden.evals.evidence import EvidenceStore
+
+    p, server = crew
+    spec = f"local:handmade@{server.url}"
+    (tmp_path / "cand.json").write_text(json.dumps({"reviewer_model": spec}))
+    gate = ["gate", "proj.py:project", "--candidate", "cand.json", *COMPONENT, "--quiet", "--out", "gate"]
+    db = tmp_path / ".fiden" / "cache" / "runs.sqlite"
+
+    def stored() -> int:
+        with sqlite3.connect(db) as conn:
+            return conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
+    assert main(gate) == 0
+    out = capsys.readouterr().out
+    assert (
+        f"NOTE  {spec}: fiden can't see the weights behind a server URL, so its runs are never cached" in out
+    )
+    assert f"training data held out: {spec}: served at a URL, so its training data can't be checked" in out
+    first, after_first = len(server.requests), stored()
+    assert first > 0
+    fp = json.loads((tmp_path / "gate" / "gate.json").read_text())["evidence"]["fingerprint"]
+    looks = EvidenceStore(tmp_path / ".fiden").looks(fp)
+    assert looks[-1]["detail"]["made"] > 0 and looks[-1]["detail"]["read"] == 0
+
+    # again: the candidate's runs are made again (the base config's are reused), and nothing is stored
+    main([*gate[:-2], "--out", "gate2"])
+    capsys.readouterr()
+    assert len(server.requests) >= 2 * first and stored() == after_first
+    again = EvidenceStore(tmp_path / ".fiden").looks(fp)
+    assert len(again) == len(looks) + 1 and again[-1]["detail"]["made"] == looks[-1]["detail"]["made"]
+    assert again[-1]["runs"] == looks[-1]["runs"]  # every run new to the store: none counted before
+
+
 def test_serve_command_turns_thinking_off_and_binds_loopback(tmp_path):
     m = local.register_model("m", "mlx-community/Qwen3-8B-4bit", where=tmp_path)
     cmd = local.serve_command(m, 8123, python="/py")

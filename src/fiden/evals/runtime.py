@@ -188,7 +188,8 @@ class EvalRuntime:
         jobs = [(c, k) for c in cases for k in range(trials)]
         scoring = self.scoring_suite(suite)
         hits, keys = {}, {}
-        if self.cache is not None and jobs:
+        store = self.cache is not None and self.cache.cacheable(config)  # unseen weights: never cached
+        if store and jobs:
             hits, keys = self.cache.lookup(self.project, scoring, config, cases, trials)
         elif jobs and any(c.id in ids for _, ids in self.test_sets(suite) for c in cases):
             keys = self._keying.keys(self.project, scoring, config, cases, trials)
@@ -196,9 +197,8 @@ class EvalRuntime:
         todo = [(c, k) for c, k in jobs if (c.id, k) not in hits]
         made = RunResult(config)
         if todo:
-            made = self._evaluate(
-                suite, config, cases, name or suite.name, jobs=todo, keys=keys, progress=progress
-            )
+            made = self._evaluate(suite, config, cases, name or suite.name, jobs=todo, keys=keys,
+                                  progress=progress, store=store)  # fmt: skip
         if progress is not None and hits:
             progress.skip(len(hits))
         by_job = dict(hits)
@@ -216,7 +216,7 @@ class EvalRuntime:
         """Called with every suite result (the optimizer learns which cases are settled)."""
 
     def all_cached(self, suite: Suite, config: dict, cases: list[Case]) -> bool:
-        if self.cache is None or not cases:
+        if self.cache is None or not cases or not self.cache.cacheable(config):
             return False
         trials = suite.trials or self.project.trials
         return self.cache.missing(self.project, self.scoring_suite(suite), config, cases, trials) == 0
@@ -224,7 +224,7 @@ class EvalRuntime:
     def cached(self, suite: Suite, config: dict, cases: list[Case]) -> RunResult | None:
         """The cached result of `config` on `cases`, if every run in it was made and scored; never
         runs anything and charges nothing."""
-        if self.cache is None or not cases:
+        if self.cache is None or not cases or not self.cache.cacheable(config):
             return None
         return self.cache.cached_result(self.project, self.scoring_suite(suite), config, cases)
 
@@ -258,16 +258,17 @@ class EvalRuntime:
         jobs: list[tuple[Case, int]] | None = None,
         keys: dict | None = None,
         progress: Progress | None = None,
+        store: bool = True,
     ) -> RunResult:
-        """Make these runs (all of `cases`' trials, or `jobs`), never from the cache; with `keys`, each
-        run is stored in the result cache as it finishes."""
+        """Make these runs (all of `cases`' trials, or `jobs`), never from the cache; with `keys` (and
+        `store`), each run is stored in the result cache as it finishes."""
         trials = suite.trials or self.project.trials
         total = len(jobs) if jobs is not None else len(cases) * trials
         own = progress is None and self.progress and total
         if own:
             progress = Progress(name, total, wait=self.usage_wait)
         on_trace = self._on_trace(progress)
-        if keys and self.cache is not None:
+        if keys and store and self.cache is not None:
             cache, inner = self.cache, on_trace
 
             def on_trace(t: Trace, inner=inner) -> None:
