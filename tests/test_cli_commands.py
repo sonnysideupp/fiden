@@ -1,0 +1,247 @@
+"""The wiring of every `fiden` command: each leaf of the parser has a named, module-level handler
+that takes the parsed arguments, its `--help` works through `fiden.cli.run`, and every command that
+can run without a model, a server or the network runs for real against a copy of the example
+project (examples/tiny_sql_agent, whose agent is deterministic).
+
+A handler that is never called in a test can be wired wrong without anyone noticing: bug N12 was a
+worker job factory (a lambda) called with keyword arguments it did not take, on every real run."""
+
+from __future__ import annotations
+
+import argparse
+import inspect
+import json
+import shutil
+import socket
+import sys
+from pathlib import Path
+
+import pytest
+
+from fiden.cli import run
+from fiden.cli._parser import build
+
+
+def _leaves(parser: argparse.ArgumentParser, path: tuple[str, ...] = ()):
+    subs = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+    if not subs:
+        yield path, parser
+        return
+    for name, sp in subs[0].choices.items():
+        yield from _leaves(sp, (*path, name))
+
+
+LEAVES = dict(_leaves(build()))
+IDS = [" ".join(p) for p in LEAVES]
+
+
+# -- every leaf: a named handler that takes the arguments -------------------------------------------
+@pytest.mark.parametrize("path", LEAVES, ids=IDS)
+def test_every_command_has_a_named_module_level_handler(path):
+    fn = LEAVES[path].get_default("fn")
+    assert inspect.isfunction(fn), f"fiden {' '.join(path)}: no handler"
+    assert fn.__name__.startswith("cmd_") and fn.__name__ != "<lambda>", fn.__qualname__
+    assert fn.__qualname__ == fn.__name__, f"{fn.__qualname__}: a nested function"
+    assert getattr(sys.modules[fn.__module__], fn.__name__) is fn  # what a test can patch
+    inspect.signature(fn).bind(argparse.Namespace())  # called as fn(a): no other required argument
+
+
+def test_every_cmd_function_handles_a_command():
+    import fiden.cli as pkg
+    from fiden.onboard import cli as onboard_cli
+
+    modules = [sys.modules[f"fiden.cli.{p.stem}"] for p in Path(pkg.__file__).parent.glob("*.py")
+               if p.stem not in ("__init__", "__main__")]  # fmt: skip
+    defined = {
+        (m.__name__, name)
+        for m in [*modules, onboard_cli]
+        for name, obj in vars(m).items()
+        if name.startswith("cmd_") and inspect.isfunction(obj) and obj.__module__ == m.__name__
+    }
+    wired = {(fn.__module__, fn.__name__) for fn in (p.get_default("fn") for p in LEAVES.values())}
+    assert defined == wired
+
+
+# -- every leaf: --help through the console script's entry point ------------------------------------
+@pytest.mark.parametrize("path", LEAVES, ids=IDS)
+def test_every_command_prints_its_help(path, capsys):
+    assert run([*path, "--help"]) == 0
+    assert capsys.readouterr().out.startswith(f"usage: fiden {' '.join(path)} ")
+
+
+# -- the commands that run with no model, server or network: for real --------------------------------
+# Each runs in its own empty directory (its .fiden work dir there), on the example project and the
+# traces, candidate and gate the `ran` fixture made once. {spec} {traces} {otlp} {candidate} {gate}
+# {tmp} are filled in. Some end in a refusal from the handler itself (it needs labels, a key, a
+# model): that still runs the handler, which is what this checks; the expected text is the handler's.
+REAL = {
+    "start": (["start", "--demo", "--quiet"], 0, "no model calls"),
+    "doctor": (["doctor", "--project", "{spec}"], 0, "passed"),
+    "verify": (["verify", "--demo", "--quiet"], 2, "no model calls"),
+    "init": (["init", "--list"], 0, "langgraph"),
+    "eval": (["eval", "{spec}", "--split", "val", "--quiet"], 0, "[quality]"),
+    "optimize": (
+        ["optimize", "{spec}", "--rounds", "1", "--proposers", "sweep", "--out", "{tmp}/opt", "--quiet"],
+        0,
+        "config: {tmp}/opt/config.json",
+    ),  # fmt: skip
+    "simplify": (["simplify", "{spec}", "--candidate", "{candidate}", "--max-runs", "20"], 0, "simplified:"),
+    "gate": (["gate", "{spec}", "--candidate", "{candidate}", "--out", "{tmp}/g", "--quiet"], 0, "gate run"),
+    "compare": (["compare", "{gate}"], 0, "latency counts past"),
+    "fingerprint": (["fingerprint", "{spec}"], 0, ""),
+    "power": (["power", "{spec}", "--plan", "--gate", "{gate}"], 0, "assumes:"),
+    "splits": (["splits", "{spec}"], 0, "near-duplicate groups merged"),
+    "checks ci": (["checks", "ci", "{spec}", "--limit", "3"], 64, "no checks in"),
+    "judge label": (["judge", "label", "--traces", "{traces}", "-n", "0"], 0, "0 outputs to label"),
+    "judge calibrate": (["judge", "calibrate", "--traces", "{traces}"], 1, "run `fiden judge label` first"),
+    "judge audit": (["judge", "audit", "--traces", "{traces}", "--project", "{spec}"], 2, "no judge view"),
+    "judge reference": (
+        ["judge", "reference", "--traces", "{traces}", "--grader", "{tmp}/grader.py:grade", "--samples", "1"],
+        0,
+        "graded",
+    ),  # fmt: skip
+    "judge plan": (["judge", "plan", "--traces", "{traces}"], 1, "run `fiden judge reference` first"),
+    "judge queue": (["judge", "queue", "--show"], 1, "no annotation queue yet"),
+    "judge agreement": (["judge", "agreement", "--traces", "{traces}"], 1, "run `fiden judge plan` first"),
+    "tests draft": (["tests", "draft", "--traces", "{traces}"], 64, "tests draft needs --llm"),
+    "tests spec": (["tests", "spec", "{tmp}/intents.txt", "--project", "{spec}"], 64, "needs --llm"),
+    "tests generate": (["tests", "generate", "-n", "1", "--project", "{spec}"], 64, "needs --llm"),
+    "tests list": (["tests", "list"], 0, ""),
+    "tests corrections": (["tests", "corrections", "--out", "{tmp}/c.jsonl"], 0, "wrote 0 reviewed drafts"),
+    "tests stats": (["tests", "stats"], 0, "0 confirmed, 0 waiting"),
+    "comment": (["comment", "{gate}/report.md", "--optional"], 0, "not a pull-request run"),
+    "loop": (["loop", "{spec}", "--once"], 0, "0 new traces"),
+    "monitor": (["monitor", "{spec}", "--once"], 0, "0 new traces"),
+    "worker": (
+        ["worker", "--server", "http://127.0.0.1:1", "--project", "{spec}"],
+        64,
+        "$FIDEN_WORKER_TOKEN is not set",
+    ),  # fmt: skip
+    "reviewers add": (["reviewers", "add", "alice"], 0, "revoke with: fiden reviewers remove"),
+    "reviewers remove": (["reviewers", "remove", "alice"], 0, "alice can no longer sign in"),  # added first
+    "reviewers list": (["reviewers", "list"], 0, "no reviewers yet"),
+    "clusters": (["clusters", "{traces}"], 0, "failure types"),
+    "blame": (["blame", "{spec}", "--traces", "{traces}", "--plan"], 0, "swap runs planned"),
+    "graph": (["graph", "{traces}"], 0, "data flow"),
+    "improve": (["improve", "{spec}", "--traces", "{traces}", "--plan"], 0, "plan only: nothing was run"),
+    "train export": (
+        [
+            "train",
+            "export",
+            "{spec}",
+            "--component",
+            "writer",
+            "--component-traces",
+            "{traces}",
+            "--format",
+            "sft",
+            "--out",
+            "{tmp}/rows",
+        ],
+        64,
+        "no model to draft it",
+    ),  # fmt: skip
+    "train run": (
+        ["train", "run", "--data", "{tmp}/rows", "--base", "b", "--name", "n"],
+        64,
+        "no manifest.json",
+    ),  # fmt: skip
+    "train register": (["train", "register", "tiny", "--base", "{tmp}/base"], 0, "model: local:tiny@"),
+    "train models": (["train", "models"], 0, "no local models"),
+    "rescore": (["rescore", "{spec}", "{traces}", "--out", "{tmp}/r.jsonl"], 0, "0 verdicts changed"),
+    "show": (["show", "{traces}", "--limit", "1"], 0, "tool:TinySQLAgent.execute"),
+    "import": (["import", "{otlp}", "--out", "{tmp}/imp.jsonl"], 0, "imported 14 traces from otlp"),
+    "push": (["push", "langfuse", "--run", "{gate}", "--dry-run"], 0, "fiden.verdict"),
+    "otlp": (["otlp", "{traces}", "{tmp}/o.json"], 0, "wrote 42 spans from 14 traces"),
+}
+# the rest serve until stopped, or need a model or training dependencies to get past their arguments
+NOT_RUN = {
+    "mcp": "serves MCP until stopped",
+    "review": "serves the review page until stopped",
+    "collect": "serves OTLP/HTTP until stopped",
+    "train serve": "serves a local model until stopped",
+    "checks synth": "--llm is required: every run calls a model",
+}
+
+
+def test_every_command_is_run_or_says_why_not():
+    assert set(REAL) | set(NOT_RUN) == set(IDS)
+    assert not set(REAL) & set(NOT_RUN)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _offline():
+    """No network and no model keys, for the whole module (the `ran` fixture too): a command that
+    tried either fails here."""
+
+    def refuse(self, address):
+        raise OSError(f"test_cli_commands: no network ({address!r})")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(socket.socket, "connect", refuse)
+        mp.setattr(socket.socket, "connect_ex", refuse)
+        for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FIDEN_WORKER_TOKEN", "GITHUB_TOKEN",
+                     "GITHUB_REPOSITORY", "GITHUB_EVENT_PATH", "GITHUB_EVENT_NAME", "FIDEN_MODELS"):  # fmt: skip
+            mp.delenv(name, raising=False)
+        yield
+
+
+@pytest.fixture(scope="module")
+def ran(tmp_path_factory):
+    """The example's validation traces (and as OTLP/JSON), an optimized candidate and its gate, made
+    once for the module from a copy of the example."""
+    from example_support import fresh_copy
+
+    root = tmp_path_factory.mktemp("cli_commands")
+    with fresh_copy(root) as ex, pytest.MonkeyPatch.context() as mp:
+        mp.chdir(root)
+        spec, traces = ex.spec, root / "t.jsonl"
+        assert run(["eval", spec, "--split", "val", "--traces", str(traces), "--quiet"]) == 0
+        assert run(["otlp", str(traces), str(root / "o.json")]) == 0
+        opt = [
+            "optimize",
+            spec,
+            "--rounds",
+            "1",
+            "--proposers",
+            "sweep",
+            "--out",
+            str(root / "opt"),
+            "--quiet",
+        ]
+        assert run(opt) == 0
+        candidate = root / "opt" / "config.json"
+        assert run(["gate", spec, "--candidate", str(candidate), "--out", str(root / "g"), "--quiet"]) == 0
+        yield {"spec": spec, "traces": str(traces), "otlp": str(root / "o.json"), "candidate": str(candidate),
+               "gate": str(root / "g")}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", sorted(REAL))
+def test_command_runs(name, ran, tmp_path, monkeypatch, capsys):
+    from example_support import SHARED_NAMES
+
+    argv, code, expected = REAL[name]
+    monkeypatch.chdir(tmp_path)
+    shutil.copytree(ran["gate"], tmp_path / "gate")  # a command that writes into it writes into its own
+    (tmp_path / "intents.txt").write_text("a headcount\n")
+    (tmp_path / "grader.py").write_text(
+        "def grade(t):\n    return bool((t.outcome or {}).get('passed')), 'the recorded verdict'\n"
+    )
+    if name == "reviewers remove":
+        assert run(["reviewers", "add", "alice"]) == 0
+    values = {**ran, "gate": str(tmp_path / "gate"), "tmp": str(tmp_path)}
+    argv = [arg.format(**values) for arg in argv]
+    path, shared = list(sys.path), {m: sys.modules[m] for m in SHARED_NAMES if m in sys.modules}
+    capsys.readouterr()
+    try:
+        got = run(argv)
+    finally:  # what loading the project adds to sys.path and sys.modules, taken back
+        sys.path[:] = path
+        for m in SHARED_NAMES:
+            sys.modules.pop(m, None)
+        sys.modules.update(shared)
+    out, err = capsys.readouterr()
+    assert got == code, f"fiden {' '.join(argv)}: exit {got}\n{out}\n{err}"
+    assert expected.format(**values) in out + err
+    if name == "otlp":
+        assert json.loads((tmp_path / "o.json").read_text())["resourceSpans"]
