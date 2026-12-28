@@ -143,4 +143,4 @@ progress line on stderr (`--quiet` turns it off).
 - `run.json`: everything, machine-readable.
 
 `fiden.ship.commit_branch` commits the config on a new **local** branch. Pushing is left to you.
-`templates/github/fiden-gate.yml` is a CI template (copy it into your agent repo's `.github/workflows/`) that runs the gate on pull requests that change the config file.
+`templates/github/fiden-gate.yml` is a CI template (copy it into your agent repo's `.github/workflows/`) that runs the gate on pull requests that change the config file. It has `fiden-certify.yml`'s trust model: fiden is pinned from the base commit's `uv.lock`, the job that runs the pull request's code has a read-only token and no persisted credentials, and a second job on the base commit posts the comment and sets the check from `gate.json`.
