@@ -585,7 +585,7 @@ def test_cli_runs_each_optimizer_alone_under_one_budget(tmp_path, monkeypatch):
         assert run["cost"]["runs"] <= 300
         assert {h["origin"] for h in run["history"]} <= {"base", name, "simplify"}
         assert name in run["cost"]["by_proposer"]
-        assert "runs by proposer:" in (out / "report.md").read_text()
+        assert "runs charged by proposer:" in (out / "report.md").read_text()
 
 
 def test_cli_estimate_names_the_searching_proposers(tmp_path, monkeypatch, capsys):

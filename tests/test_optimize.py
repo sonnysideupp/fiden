@@ -78,6 +78,37 @@ def test_results_are_cached(tiny):
     assert first.evaluations > 0 and second.evaluations == 0
 
 
+def test_cached_runs_count_against_the_budget_like_fresh_ones(tiny):
+    """Optimizers run one after another on one cache get the same budget: the base config's runs (and
+    the gate's base runs) are charged to each, made or reused, so the second does not search longer."""
+    est = Optimizer(tiny, [SweepProposer()], verbose=False).estimate()
+    cap = est["base"] + est["gate"] + 3 * est["per_candidate"]
+    first = Optimizer(tiny, [SweepProposer()], rounds=3, verbose=False, max_runs=cap)
+    a = first.run()
+    second = Optimizer(tiny, [SweepProposer()], rounds=3, verbose=False, max_runs=cap)
+    b = second.run()
+    assert a.cost["cached"] == 0 and a.cost["charged"] == a.cost["runs"] == first.evaluations
+    assert b.cost["runs"] == 0 and b.cost["cached"] == b.cost["charged"] == a.cost["charged"]
+    assert b.cost["by_proposer"] == a.cost["by_proposer"]  # charged runs: the same, phase by phase
+    assert b.cost["cached_by_proposer"]["base"] == est["base"]
+    assert [e.key for e in b.history] == [e.key for e in a.history]  # the same search, not a longer one
+    assert a.cost["charged"] <= cap and b.cost["charged"] <= cap
+    for r in (a, b):  # the budget, not the rounds, is what stopped both
+        assert any(m.startswith("budget: stopping the search") for m in r.messages)
+    # a cache entry read twice in one optimization is charged once
+    third = Optimizer(tiny, [], verbose=False)
+    train = tiny.splits().train
+    third.run_suite(tiny.primary, tiny.base_config, train)
+    third.run_suite(tiny.primary, tiny.base_config, train)
+    assert third.reused == len(train) * tiny.trials and third.evaluations == 0
+
+
+def test_the_report_says_what_was_made_and_what_was_reused(tiny):
+    Optimizer(tiny, [SweepProposer()], rounds=1, verbose=False).run()
+    text = render_report(Optimizer(tiny, [SweepProposer()], rounds=1, verbose=False, max_runs=5000).run())
+    assert "runs charged (0 made now," in text and "of 5000 runs charged" in text
+
+
 def test_no_improvement_means_no_proposal(tiny):
     tiny.space = SearchSpace([Param("instructions", text=True)])
     report = Optimizer(tiny, [SweepProposer()], verbose=False).run()

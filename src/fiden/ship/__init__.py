@@ -239,6 +239,13 @@ def render_report(r: OptimizationReport) -> str:
             f"stopping clear losers and winners early, skipping {c['settled_skipped']} settled training runs, "
             "and reusing cached results)",
         ]
+        if "charged" in c:
+            cap = f" of {c['max_runs']}" if c.get("max_runs") else ""
+            out.append(
+                f"- budget: {c['charged']}{cap} runs charged ({c['runs']} made now, {c['cached']} reused from "
+                "the cache; cached runs count against --max-runs too, so the search does not depend on "
+                "what the cache held)"
+            )
         spent = c.get("by_proposer") or {}
         if spent:
             parts = []
@@ -246,7 +253,7 @@ def render_report(r: OptimizationReport) -> str:
                 total = sum(phases.values())
                 detail = ", ".join(f"{k} {v}" for k, v in phases.items()) if len(phases) > 1 else ""
                 parts.append(f"{who} {total}" + (f" ({detail})" if detail else ""))
-            out.append("- runs by proposer: " + "; ".join(parts))
+            out.append("- runs charged by proposer: " + "; ".join(parts))
         if c["judged"] or c["verdicts_reused"]:
             out.append(
                 f"- judge calls: {c['judged']}; {c['verdicts_reused']} verdicts reused for outputs already judged"

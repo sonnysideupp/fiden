@@ -17,6 +17,12 @@
 Every evaluation is cached on disk by (config, cases, scorer, code version), so a re-run, or the gate
 in CI, does not pay for the baseline again.
 
+The run budget (`max_runs`) counts every run the search uses, whether it was made now or read from the
+cache: what the search may do does not depend on what an earlier command left in the cache. Two
+optimizers run one after the other on the same budget therefore get the same search, though the second
+one pays for less (the base config's runs, the gate's base runs). `cost` reports both: `runs` were
+made, `cached` were reused, and `charged` (their sum) is what counted against `max_runs`.
+
 What a proposer sees. `propose(state)` gets a training-only view of the search: the current best and
 the history with every validation result removed, and `state.train`, a `TrainAccess` that runs a config
 on training cases (and only those) charged to the run budget. A proposer that only reads (sweep,
@@ -147,7 +153,7 @@ class TrainAccess:
         self.val_runs = val_runs  # runs one candidate's validation takes (a count, nothing about val)
         self.trials = opt.project.primary.trials or opt.project.trials
         self._traces: dict[str, dict[str, list[Trace]]] = {}  # config key -> case id -> traces
-        self.used = 0  # agent runs made through this access (cache hits excluded)
+        self.used = 0  # agent runs charged through this access (made, or reused from the cache)
 
     @property
     def space(self) -> SearchSpace:
@@ -163,7 +169,7 @@ class TrainAccess:
     def remaining(self, keep: int = 0) -> int | None:
         if self._opt.max_runs is None:
             return None
-        return max(0, self._opt.max_runs - self._opt.evaluations - self._reserve - keep)
+        return max(0, self._opt.max_runs - self._opt.charged - self._reserve - keep)
 
     def run(self, config: dict, cases: list[Case] | list[str]) -> RunResult:
         """`config` on these training cases (Case objects or ids)."""
@@ -175,9 +181,9 @@ class TrainAccess:
         have = self._traces.setdefault(config_key(config), {})
         missing = [self._by_id[i] for i in dict.fromkeys(ids) if i not in have]
         if missing:
-            before = self._opt.evaluations
+            before = self._opt.charged
             fresh = self._opt.run_suite(self._opt.project.primary, config, missing)
-            self.used += self._opt.evaluations - before
+            self.used += self._opt.charged - before
             for t in fresh.traces:
                 have.setdefault(t.case_id, []).append(t)
         traces = [t for i in dict.fromkeys(ids) for t in have.get(i, [])]
@@ -255,6 +261,8 @@ class Optimizer:
         self.verbose = verbose
         self.on_trace = on_trace
         self.evaluations = 0  # target runs actually executed (cache hits excluded)
+        self.reused = 0  # runs read from the result cache: charged to max_runs like fresh ones
+        self._charged_keys: set[str] = set()  # cache entries already charged in this optimization
         self.judged = 0  # scorer calls that ran (cache_verdicts scorers only)
         self.verdict_hits = 0  # verdicts reused from the verdict cache
         self.skipped = 0  # training runs skipped because the case was settled
@@ -268,7 +276,8 @@ class Optimizer:
         self.preflight = preflight
         self.progress = verbose if progress is None else progress
         self.usage_wait = usage_wait
-        self.by_proposer: dict[str, dict[str, int]] = {}  # origin -> phase -> agent runs
+        self.by_proposer: dict[str, dict[str, int]] = {}  # origin -> phase -> agent runs charged
+        self.cached_by_proposer: dict[str, int] = {}  # origin -> runs of those reused from the cache
         self._charge: tuple[str, str] = ("base", "base")
         self._full_train: dict[str, RunResult] = {}  # config key -> result on every training case
 
@@ -287,18 +296,41 @@ class Optimizer:
                     if t.outcome.get("unavailable") or t.outcome.get("scorer_error")
                 }
                 if not redo:
+                    self._reuse(key, len(hit.traces))
                     self._observe(hit)
                     return hit
+                kept = [t for t in hit.traces if t.case_id not in redo]
+                self._reuse(key, len(kept))
                 fresh = self._evaluate(suite, config, [c for c in cases if c.id in redo], suite.name)
-                result = RunResult(config, [t for t in hit.traces if t.case_id not in redo] + fresh.traces)
+                result = RunResult(config, kept + fresh.traces)
                 self._observe(result)
-                self.cache.put(key, result)
+                self._put(key, result)
                 return result
         result = self._evaluate(suite, config, cases, suite.name)
         self._observe(result)
         if key is not None:
-            self.cache.put(key, result)
+            self._put(key, result)
         return result
+
+    @property
+    def charged(self) -> int:
+        """Runs counted against `max_runs`: made now, or reused from the cache (see the module doc)."""
+        return self.evaluations + self.reused
+
+    def _put(self, key: str, result: RunResult) -> None:
+        self.cache.put(key, result)
+        self._charged_keys.add(key)  # its runs were charged as they were made
+
+    def _reuse(self, key: str, n: int) -> None:
+        """Charge `n` runs read from the cache, once per cache entry per optimization."""
+        if key in self._charged_keys or not n:
+            return
+        self._charged_keys.add(key)
+        self.reused += n
+        who, phase = self._charge
+        spent = self.by_proposer.setdefault(who, {})
+        spent[phase] = spent.get(phase, 0) + n
+        self.cached_by_proposer[who] = self.cached_by_proposer.get(who, 0) + n
 
     def _cost(self, state: OptState, train, val, test, gated: bool) -> dict:
         """What this search ran, against an exhaustive search that runs every candidate on every
@@ -311,12 +343,16 @@ class Optimizer:
         if gated:
             exhaustive += 2 * t * len(test) + 2 * sum((g.trials or t) * len(g.cases) for g in p.guards)
         return {
-            "runs": self.evaluations,
+            "runs": self.evaluations,  # made in this optimization
+            "cached": self.reused,  # reused from the result cache
+            "charged": self.charged,  # both: what counted against max_runs
+            "max_runs": self.max_runs,
             "exhaustive_runs": exhaustive,
             "judged": self.judged,
             "verdicts_reused": self.verdict_hits,
             "settled_skipped": self.skipped,
-            "by_proposer": {k: dict(v) for k, v in self.by_proposer.items()},
+            "by_proposer": {k: dict(v) for k, v in self.by_proposer.items()},  # charged runs
+            "cached_by_proposer": dict(self.cached_by_proposer),
         }
 
     # -- spending less ---------------------------------------------------------------------------
@@ -440,8 +476,10 @@ class Optimizer:
         imputed = {c.id: settled[c.id] for c in cases if c not in run_cases}
         self.skipped += len(imputed) * (suite.trials or self.project.trials)
         if self.cache is not None:
-            hit = self.cache.get(self.cache.key(self.project, suite, cand.config, run_cases))
+            key = self.cache.key(self.project, suite, cand.config, run_cases)
+            hit = self.cache.get(key)
             if hit is not None:
+                self._reuse(key, len(hit.traces))
                 hit.imputed = imputed
                 return hit, False
         result, decision = self.sequential(cand, run_cases, incumbent, "race", stop_on_win=False)
@@ -449,7 +487,7 @@ class Optimizer:
         if decision == "loss":
             return result, True
         if self.cache is not None:
-            self.cache.put(self.cache.key(self.project, suite, cand.config, run_cases), result)
+            self._put(self.cache.key(self.project, suite, cand.config, run_cases), result)
         return result, False
 
     def validate(
@@ -458,12 +496,14 @@ class Optimizer:
         """Score `cand` on validation, stopping early once the outcome is clear either way."""
         suite = self.project.primary
         if self.cache is not None:
-            hit = self.cache.get(self.cache.key(self.project, suite, cand.config, val))
+            key = self.cache.key(self.project, suite, cand.config, val)
+            hit = self.cache.get(key)
             if hit is not None:
+                self._reuse(key, len(hit.traces))
                 return hit, None
         result, decision = self.sequential(cand, val, incumbent, "val", stop_on_win=True)
         if decision is None and self.cache is not None:
-            self.cache.put(self.cache.key(self.project, suite, cand.config, val), result)
+            self._put(self.cache.key(self.project, suite, cand.config, val), result)
         return result, decision
 
     def complete(self, cand: Evaluated, val: list[Case]) -> None:
@@ -478,7 +518,7 @@ class Optimizer:
         )
         cand.val = RunResult(cand.config, cand.val.traces + extra.traces)
         if self.cache is not None:
-            self.cache.put(self.cache.key(self.project, self.project.primary, cand.config, val), cand.val)
+            self._put(self.cache.key(self.project, self.project.primary, cand.config, val), cand.val)
 
     def _simplify(self, state: OptState, train, val, tgroups, vgroups) -> None:
         """Revert changed params one at a time (text first, then discrete, in declaration order) and
@@ -538,7 +578,7 @@ class Optimizer:
         }
 
     def _affordable(self, runs: int, reserve: int) -> bool:
-        return self.max_runs is None or self.evaluations + runs + reserve <= self.max_runs
+        return self.max_runs is None or self.charged + runs + reserve <= self.max_runs
 
     # -- the loop ---------------------------------------------------------------------------------
     def run(self) -> OptimizationReport:
@@ -642,7 +682,7 @@ class Optimizer:
                 need = trials * len(val) if c.key in self._full_train else 2 * est["per_candidate"]
                 if not self._affordable(need, reserve):
                     state.log(
-                        f"budget: stopping the search after {self.evaluations} of {self.max_runs} agent runs; "
+                        f"budget: stopping the search after {self.charged} of {self.max_runs} agent runs; "
                         f"{reserve} are kept for the gate"
                     )
                     out_of_budget = True

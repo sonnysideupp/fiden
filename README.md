@@ -411,9 +411,13 @@ done
 ```
 
 `--max-runs` caps all agent runs, the gate's included (they are set aside first), so every run
-ends with a verdict. `gepa` and `fewshot` spend most of it in their own search in the first round;
+ends with a verdict. Runs read from the result cache count against it like runs made now, so the loop
+is fair as written: the first optimizer makes the base config's runs and the gate's base runs, the
+next ones reuse them, and every one is charged the same for them and searches with the same budget.
+Each report's Cost section says how many runs were charged, how many were made, and how many reused.
+Warming the cache before a head-to-head saves time, not budget. `gepa` and `fewshot` spend most of it in their own search in the first round;
 `sweep` and `reflect` spend it over rounds, so give enough `--rounds` that the budget, not the round
-count, is what stops them. The "runs by proposer" line in each report says what was actually used.
+count, is what stops them. The "runs charged by proposer" line in each report says what was actually used.
 
 **Stronger search overfits more.** GEPA and the few-shot search try many more candidates than one
 reflective edit, and the more you try, the likelier one of them looks better on a small validation
@@ -425,7 +429,8 @@ is the fix then.
 
 Candidates are raced on the training cases and abandoned early once their paired CI against the
 incumbent is entirely below zero. Every evaluation is cached by config, cases, scorer and code
-version, so the baseline is never paid for twice.
+version, so the baseline is never paid for twice. A cached run is free in time and money but not in
+budget: `--max-runs` charges it, so how far a search gets never depends on what the cache held.
 
 Before the gate, the winner is simplified: each changed parameter is reverted to its base value in
 turn, and a revert that scores no lower on train and validation is kept. A proposal that changed four
