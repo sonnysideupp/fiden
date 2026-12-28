@@ -259,7 +259,7 @@ def render_report(r: OptimizationReport) -> str:
         out += ["", "## Checks", "", "| check | result | detail |", "|---|---|---|"]
         for c in r.gate.checks:
             out.append(
-                f"| {md_text(c.name, 60)} | {'pass' if c.passed else '**FAIL**'} | {md_text(c.detail, 400)} |"
+                f"| {md_text(c.name, 60)} | { {'UNVERIFIED': '**unverified**', 'TRUSTED': 'trusted, not verified'}.get(c.label, 'pass' if c.passed else '**FAIL**') } | {md_text(c.detail, 400)} |"
             )
         out += [
             "",

@@ -183,6 +183,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--expect-fingerprint FP` | `fiden fingerprint` on the base branch: fail if the tests, scorer or guards changed (default: the fingerprint in run.json next to the candidate, if any) |
 | `--trials TRIALS` | runs per test case (default: the project's trials) |
 | `--run-anyway` | run every test case even when the verdict is decided before (changed tests, no power) |
+| `--trust-unverified-model` | pass the training-data check for a local model served at a URL (whose training data can't be checked) as trusted, not verified; without it such a gate is never ACCEPTED |
 | `--quiet` | no progress lines |
 | `--continue DIR` | continue the INSUFFICIENT_EVIDENCE / INCONCLUSIVE gate in DIR on added evidence: its looks share one alpha (an e-process; see docs/guides/to-a-verdict.md) |
 | `--test-set VERSION` | judge on a test-set version from `fiden tests generate --to-power` |

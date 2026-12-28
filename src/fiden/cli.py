@@ -584,7 +584,8 @@ def cmd_gate(a) -> int:
     try:
         run = run_gate(project, candidate, expected_fingerprint=expected, run_anyway=a.run_anyway, policy=policy,
                        max_runs=a.max_runs, usage_wait=_usage_wait(a), progress=not a.quiet,
-                       early_stop=_early_stop(a), **extra)  # fmt: skip
+                       early_stop=_early_stop(a), trust_unverified_model=a.trust_unverified_model,
+                       **extra)  # fmt: skip
     except ValueError as exc:  # the candidate changes something the search space doesn't declare
         raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
     code = _report_gate(a, project.name, project.base_config, run, policy, expected)
@@ -622,7 +623,8 @@ def _gate_continue(a) -> int:
     try:
         run = continue_gate(project, gate_dir, version=a.test_set, trials=a.trials, target_effect=a.effect,
                             policy=policy, max_runs=a.max_runs, usage_wait=_usage_wait(a),
-                            progress=not a.quiet)  # fmt: skip
+                            progress=not a.quiet,
+                            trust_unverified_model=a.trust_unverified_model)  # fmt: skip
     except ValueError as exc:
         raise SystemExit(f"fiden: {exc}") from None
     k = len(list(gate_dir.glob("gate.look*.json"))) + 1
@@ -720,7 +722,7 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
         _write_gate(a, run.report(), comment, comp)
         return run.exit_code
     for c in result.checks:
-        print(f"{'PASS' if c.passed else 'FAIL'}  {c.name}: {c.detail}")
+        print(f"{c.label:<5} {c.name}: {c.detail}")
     if expected is None:
         print(
             f"NOTE  tests untouched: not checked (fingerprint {run.fingerprint}); pass --expect-fingerprint from the base branch"
@@ -2631,6 +2633,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--trials", type=int, help="runs per test case (default: the project's trials)")
     p.add_argument("--run-anyway", action="store_true",
                    help="run every test case even when the verdict is decided before (changed tests, no power)")  # fmt: skip
+    p.add_argument("--trust-unverified-model", action="store_true",
+                   help="pass the training-data check for a local model served at a URL (whose training data "
+                        "can't be checked) as trusted, not verified; without it such a gate is never ACCEPTED")  # fmt: skip
     p.add_argument("--quiet", action="store_true", help="no progress lines")
     p.add_argument("--continue", dest="continue_dir", metavar="DIR",
                    help="continue the INSUFFICIENT_EVIDENCE / INCONCLUSIVE gate in DIR on added evidence: its "

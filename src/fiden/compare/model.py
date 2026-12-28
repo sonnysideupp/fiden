@@ -332,6 +332,14 @@ class Comparison:
             out[c.klass] += 1
         return out
 
+    @property
+    def checks_phrase(self) -> str:
+        """'all passed', or '1 failed · 1 unverified' (a check that could not be checked)."""
+        unverified = sum(c.get("status") == "unverified" for c in self.checks)
+        failed = sum(not c.get("passed") for c in self.checks) - unverified
+        parts = [f"{failed} failed"] * bool(failed) + [f"{unverified} unverified"] * bool(unverified)
+        return " · ".join(parts) or "all passed"
+
     def counts_phrase(self) -> str:
         """1 regression · 11 tradeoffs · 18 improvements · 10 not run."""
         many = {"regression": "regressions", "tradeoff": "tradeoffs", "improvement": "improvements", "tie": "ties",

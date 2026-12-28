@@ -63,19 +63,25 @@ def _held_out(project) -> tuple[set[str], set[str]]:
     return ids - {None}, {c.group for c in held}
 
 
-def held_out_check(models: list[dict], project) -> Check | None:
+TRUST_FLAG = "--trust-unverified-model"
+
+
+def held_out_check(models: list[dict], project, trust_unverified: bool = False) -> Check | None:
     """Fails when a model in the change was trained on a validation or test case (or one of their
-    groups), or when its record can't be read. None when the change holds no local model."""
+    groups), or when its record can't be read. A model served at a URL can't be checked: the check
+    is then UNVERIFIED (the gate can't accept the change), or, with `trust_unverified`, TRUSTED
+    (passed, and recorded as trusted rather than verified). None when the change holds no local model."""
     if not models:
         return None
     ids, groups = _held_out(project)
-    problems, notes = [], []
+    problems, notes, unseen = [], [], []
     for m in models:
         if "error" in m:
             problems.append(f"{m['spec']}: {m['error']}")
             continue
         if m.get("cached") is False:
-            notes.append(f"{m['spec']}: served at a URL, so its training data can't be checked")
+            unseen.append(m["spec"])
+            m["verified"], m["trusted"] = False, trust_unverified
             continue
         data = (m.get("training") or {}).get("data")
         if not data:
@@ -94,7 +100,20 @@ def held_out_check(models: list[dict], project) -> Check | None:
                 f"{len(data.get('cases', []))} train-split calls ({len(data.get('source_cases', []))} cases), "
                 f"split {data.get('split_fingerprint')}; none is a validation or test case"
             )
-    return Check("training data held out", not problems, "; ".join(problems or notes))
+    name = "training data held out"
+    if problems:
+        return Check(name, False, "; ".join(problems))
+    if unseen:
+        specs = ", ".join(unseen)
+        if trust_unverified:
+            detail = (f"{specs}: served at a URL, so its training data can't be checked; trusted, not "
+                      f"verified ({TRUST_FLAG})")  # fmt: skip
+            return Check(name, True, "; ".join([detail, *notes]), status="trusted")
+        detail = (f"{specs}: served at a URL, so its training data can't be checked; register the model "
+                  f"(fiden train register NAME --base MODEL [--adapter DIR]) so fiden can check it, or pass "
+                  f"{TRUST_FLAG} to accept it anyway")  # fmt: skip
+        return Check(name, False, "; ".join([detail, *notes]), status="unverified")
+    return Check(name, True, "; ".join(notes))
 
 
 def describe(m: dict) -> str:
@@ -104,7 +123,8 @@ def describe(m: dict) -> str:
         return f"{m['param']} = {m['spec']}: {m['error']}"
     head = f"{m['param']} = {m['spec']}: {m.get('base_model')}"
     if m.get("cached") is False:
-        return f"{head} (served at a URL: {UNSEEN})"
+        trust = "; trusted, not verified" if m.get("trusted") else ""
+        return f"{head} (served at a URL: {UNSEEN}{trust})"
     t = m.get("training")
     if not t:
         return head + (" (no adapter)" if not m.get("adapter") else " + adapter")

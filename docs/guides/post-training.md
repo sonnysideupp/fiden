@@ -57,7 +57,11 @@ fiden gate app.py:project --component qa --component-traces runs.jsonl --judge c
   `fiden train serve NAME` serves one in the foreground (`local:NAME@http://127.0.0.1:PORT/v1`), and
   `fiden train models` lists them. fiden can't see the weights behind a URL, so runs of a
   `local:NAME@URL` model are never cached and each counts as fresh evidence; the gate says so in a
-  `NOTE` line, and its training-data check can only note that it couldn't check. Only loopback URLs
+  `NOTE` line. Its training data can't be checked either, so the gate's **training data held out**
+  check is UNVERIFIED: such a gate is never ACCEPTED (INCONCLUSIVE when nothing else fails; REJECTED
+  and INSUFFICIENT_EVIDENCE as usual). Register the model so fiden can check it, or pass
+  `--trust-unverified-model`: the check then passes as TRUSTED, and gate.json records it as trusted,
+  not verified (the check's `status`, and the model's `verified: false, trusted: true`). Only loopback URLs
   are accepted, no redirect is followed (a server that answers with one fails the call), and no API
   key is sent. Hugging Face
   is offline for the server and the trainer (`HF_HUB_OFFLINE=1` unless you set it), so a model missing
