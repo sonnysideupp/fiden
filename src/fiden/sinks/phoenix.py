@@ -84,7 +84,12 @@ def example_id(dataset: str, item: str) -> str:
 def run_output(it: ExperimentItem, include_content: bool) -> Any:
     if include_content and it.output is not None:
         return it.output
-    return {"score": it.score, "passed": it.passed, **({"detail": it.detail} if it.detail else {})}
+    return {
+        "score": it.score,
+        "passed": it.passed,
+        **({"detail": it.detail} if it.detail else {}),
+        **({"error_class": it.error_class} if it.error_class else {}),
+    }
 
 
 def template_of(v: PromptVersion) -> dict:

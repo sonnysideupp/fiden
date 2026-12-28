@@ -48,6 +48,7 @@ nav:
       - Gate statistics: concepts/gate-statistics.md
       - The test-set ledger: concepts/test-set-ledger.md
       - Replay fidelity: concepts/replay-fidelity.md
+      - Where errors come from: concepts/errors.md
       - Judge audit: concepts/judge-audit.md
       - Blame: concepts/blame.md
       - Privacy: concepts/privacy.md

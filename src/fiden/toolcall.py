@@ -568,7 +568,7 @@ def protocol_report(traces) -> list[str]:
             counts = plain((s.attrs or {}).get("tool_protocol"))
             if s.kind != "llm" or not isinstance(counts, dict):
                 continue
-            model = str(plain((s.attrs or {}).get("model")) or s.name)
+            model = s.model or s.name
             row = rows.setdefault(model, dict.fromkeys(ProtocolStats.KEYS, 0))
             row["replies"] += 1
             for k, v in counts.items():

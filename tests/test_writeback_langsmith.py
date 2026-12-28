@@ -368,7 +368,9 @@ def test_push_scores_files_feedback_on_each_run_and_replaces_it_on_a_repush(
     assert v["comment"].startswith("a person's label (ana)") and "<email_1>" in v["comment"]
     assert v["feedback_source"] == {"type": "api", "metadata": {"writer": "fiden"}}
     assert got[(t.trace_id, "fiden.judge_disagrees")]["score"] is True
-    assert got[(t.trace_id, "fiden.failure_type")]["value"]
+    # its failure is a provider rate limit: infra, so no failure type of the agent's, but its error class
+    assert (t.trace_id, "fiden.failure_type") not in got
+    assert got[(t.trace_id, "fiden.error_class")]["value"] == "infra/rate_limit"
     first = copy.deepcopy(ls.feedback)
     assert cli.main(args) == 0  # again: 409 for each id, replaced in place, nothing added
     assert ls.feedback == first and not ls.invalid

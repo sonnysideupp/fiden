@@ -35,6 +35,8 @@ fiden verify A B          # recheck an A/B you already ran: is that +6 pts real?
   looks.
 - [Replay fidelity](concepts/replay-fidelity.md): runs replay recorded tool calls, and a gate with
   too many live calls gives no verdict.
+- [Where errors come from](concepts/errors.md): each run's error is a tool's, the model's, the
+  harness's or infra's; rate limits and outages are never counted as evidence.
 - [Judge audit](concepts/judge-audit.md): whether the judge saw what the agent saw, with or without
   labels.
 - [Blame](concepts/blame.md): which agent in a crew caused a failure, by swapping in known-good

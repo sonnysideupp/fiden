@@ -15,6 +15,16 @@ Both live in `fiden.evals.stats` (`paired_compare`, `shows_improvement`, `sign_t
 the gate would accept. A change that is shown to help on neither test is "not shown to help", which
 is not evidence that it does nothing; the power line says how many cases would tell.
 
+## Infra noise
+
+A run that a provider rate limit, an overload, a network or auth error, a replay miss, a worker crash
+or a failing judge stopped says nothing about the agent: it is not run, not a failure
+([Where errors come from](errors.md)). Transient ones are retried (twice by default, with backoff) and
+reported; the rest are left out of the scores, and a case whose every run hit one is dropped from both
+sides, so noise can neither penalize nor reward a candidate. Past `GatePolicy.max_infra_rate = 0.1` of
+runs on either side the verdict is **INCONCLUSIVE**. The same holds on every look of `fiden gate
+--continue`, and the power plan counts only runs that ran.
+
 ## How many cases a gate needs
 
 `fiden.evals.power` answers "how many paired cases to show a change of this size, 80% of the time".

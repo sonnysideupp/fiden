@@ -104,7 +104,12 @@ def item_row(exp: Experiment, it: ExperimentItem, include_content: bool) -> dict
         scores[score_key("fiden.score")] = float(it.score)
     if it.passed is not None:
         scores[score_key("fiden.verdict")] = 1 if it.passed else 0
-    plain_out = {"score": it.score, "passed": it.passed, **({"detail": it.detail} if it.detail else {})}
+    plain_out = {
+        "score": it.score,
+        "passed": it.passed,
+        **({"detail": it.detail} if it.detail else {}),
+        **({"error_class": it.error_class} if it.error_class else {}),
+    }
     row: dict[str, Any] = {
         "id": stable_uuid("braintrust-row", exp.id, it.item),
         "span_id": it.trace_id,

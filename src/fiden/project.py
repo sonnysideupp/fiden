@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fiden.attribution import ErrorRules
 from fiden.evals.cases import Case, Splits, case_text, split
 from fiden.evals.gate import fingerprint
 from fiden.evals.scoring import Scorer
@@ -59,6 +60,9 @@ class Project:
     code_version: str | None = None  # part of the result-cache key; defaults to the git HEAD of cwd
     workdir: str = ".fiden"
     groundtruth: Any = None  # a fiden.groundtruth.GroundTruthSpec: drafting brief, extra keys, verify
+    # What counts as a tool error, and how infra errors are retried (fiden.attribution.ErrorRules);
+    # None: `[errors]` in fiden.toml, else the defaults
+    errors: ErrorRules | None = None
     testgen: Any = None  # a fiden.evals.testsets.CaseSpec: how `tests generate --to-power` writes a case
     behavior: str | None = None  # intended behavior; default: BEHAVIOR.md (see fiden.behavior)
     # Where the agent runs: None runs it in this process; a `fiden.certify.WorktreeRunner` runs each
