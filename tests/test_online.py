@@ -491,3 +491,41 @@ def test_confidence_levels_are_written_with_the_digits_that_matter():
     from fiden.online import _level
 
     assert [_level(x) for x in (0.9625, 0.981, 0.99875, 0.5)] == ["96.2%", "98.1%", "99.88%", "50%"]
+
+
+# -- fiden worker: the lease ---------------------------------------------------------------------------
+def test_a_worker_run_counts_its_traffic_as_read_only_once_committed_and_a_lost_lease_keeps_what_was_paid(
+    tmp_path,
+):
+    from fiden.loop import LeaseLost
+
+    st = make_settings(tmp_path)
+    now = [T0]
+    j = Counting()
+    add(st, 40, T0, lambda i: True, "a")
+    m = monitor(st, now, j)
+    r = m.run(commit=False)
+    assert r["scoring"]["scored"] == 40
+    held = MonitorState.load(m.state_path)
+    assert held.offset == 0 and held.day["seen"] == 0 and held.day["calls"] == 40  # spend is kept at once
+    again = monitor(st, now, j).run(commit=False)  # the report never arrived: made again, nothing rejudged
+    assert again["traces_new"] == 40 and again["scoring"]["duplicates"] == 40 and j.calls == 40
+    m2 = monitor(st, now, j)
+    m2.run(commit=False)
+    m2.commit()
+    done = MonitorState.load(m2.state_path)
+    assert done.offset > 0 and done.day["seen"] == 40  # counted once
+    # the lease goes mid-scoring: what was judged is stored and its spend counted, the traffic read again
+    add(st, 20, T0 + DAY / 2, lambda i: True, "b")
+
+    def stop():
+        return j.calls - 40 >= 5
+
+    lost = Monitor(st, None, None, MonitorPolicy(sample_rate=1.0), judge=j, clock=lambda: now[0],
+                   should_stop=stop)  # fmt: skip
+    with pytest.raises(LeaseLost):
+        lost.run(commit=False)
+    after = MonitorState.load(lost.state_path)
+    assert after.offset == done.offset and after.day["calls"] == 45 and after.day["seen"] == 40
+    r = monitor(st, now, j).run()
+    assert r["scoring"]["scored"] == 15 and r["scoring"]["duplicates"] == 5 and j.calls == 60

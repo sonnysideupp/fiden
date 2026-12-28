@@ -232,6 +232,13 @@ def summary(comp: Comparison, color: bool = False, width: int | None = None) -> 
         if total:
             row(f"replay {side}", f"{r['misses']} of {total} replayable calls ran live ({r['misses'] / total:.0%})",
                 "warn" if r["misses"] else None)  # fmt: skip
+    errors = comp.error_rows
+    for i, (cls, b, c, note) in enumerate(errors):  # where failures came from, runs per side
+        row(
+            "errors" if i == 0 else "",
+            f"{cls:<10} {b:>4} → {c:<4} {note}",
+            "warn" if cls == "infra" else None,
+        )
     if comp.cases:
         row("cases", comp.counts_phrase())
     for w in comp.why:

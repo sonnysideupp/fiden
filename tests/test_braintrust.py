@@ -184,10 +184,8 @@ def test_rows_rebuild_each_trace_with_kinds_usage_and_errors(bt):
     ]  # the task root is the run itself; the scorer's span is not the agent's
     llm, tool = spans["a1"], spans["a2"]
     assert (llm.kind, llm.name, llm.parent_id) == ("llm", "chat", None)  # the newest version of a1
-    assert (
-        llm.attrs["model"] == "claude-x" and llm.attrs["cost_usd"] == 0.0021 and llm.attrs["ttft_s"] == 0.25
-    )
-    usage = plain(llm.attrs["usage"])
+    assert llm.model == "claude-x" and llm.attrs["cost_usd"] == 0.0021 and llm.attrs["ttft_s"] == 0.25
+    usage = plain(llm.usage)
     assert usage == {
         "input_tokens": 120,
         "output_tokens": 30,

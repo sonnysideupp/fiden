@@ -420,6 +420,7 @@ class Optimizer:
                 jobs=jobs,
                 score_workers=self.score_workers,
                 on_ran=progress.ran if progress is not None else None,
+                errors=self.project.errors,
             )
         if own:
             progress.done()

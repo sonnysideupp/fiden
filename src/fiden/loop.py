@@ -41,8 +41,15 @@ from fiden.evals.cases import Case
 from fiden.evals.scoring import as_score
 from fiden.llm import ChatModel, extract_json
 from fiden.tracing.codec import plain
+from fiden.tracing.http_api import safe_urlopen
 from fiden.tracing.span import Trace
 from fiden.tracing.store import TraceStore
+
+
+class LeaseLost(Exception):  # noqa: N818 - a state, not a failure of fiden's
+    """The job this tick runs for is no longer this worker's (fiden cloud gave it to another, or it
+    was cancelled): stop at the next step, ship nothing, and keep nothing but a change already shipped."""
+
 
 ALERT_KINDS = {"new_failure_type", "growing_failure_type", "change_shipped", "change_rejected", "error"}
 
@@ -270,9 +277,15 @@ class Loop:
         shipper=None,
         on_event: Callable[[dict], None] | None = None,
         webhook: str | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        confirm_lease: Callable[[], bool] | None = None,
     ):
         """`project` is a fiden Project or a function returning a fresh one (so tests confirmed
-        between ticks are picked up); without it the loop only monitors and drafts."""
+        between ticks are picked up); without it the loop only monitors and drafts.
+
+        For `fiden worker`: `should_stop()` says the job's lease is gone (checked between steps: the
+        tick raises LeaseLost); `confirm_lease()` checks it with the server right before shipping
+        (a pull request cannot be taken back), and nothing is shipped unless it says True."""
         self.s = settings
         self._project = project
         self.llm = llm
@@ -283,6 +296,8 @@ class Loop:
         self.dir = Path(settings.workdir) / "loop"
         self.state_path = self.dir / "state.json"
         self.events_path = self.dir / "events.jsonl"
+        self.should_stop, self.confirm_lease = should_stop, confirm_lease
+        self._pending: LoopState | None = None  # a tick's state, held until `commit` (commit=False)
 
     # -- events ------------------------------------------------------------------------------------
     def emit(self, kind: str, message: str, /, **data: Any) -> dict:
@@ -293,9 +308,9 @@ class Loop:
                 self.on_event(ev)
         if self.webhook and kind in ALERT_KINDS:
             with contextlib.suppress(Exception):
-                req = urllib.request.Request(self.webhook, json.dumps({"text": f"fiden: {message}"}).encode(),
+                req = urllib.request.Request(self.webhook, json.dumps({"text": f"fiden: {message}"}).encode(),  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
                                              {"Content-Type": "application/json"})  # fmt: skip
-                urllib.request.urlopen(req, timeout=10).close()  # noqa: S310 - the user's own URL
+                safe_urlopen(req, timeout=10).close()
         return ev
 
     def events(self, n: int = 50) -> list[dict]:
@@ -401,10 +416,45 @@ class Loop:
         return sorted(out, key=lambda x: -x["count"])
 
     # -- the tick ----------------------------------------------------------------------------------
-    def tick(self, force_optimize: bool = False) -> dict:
+    def _check(self, where: str) -> None:
+        if self.should_stop is not None and self.should_stop():
+            raise LeaseLost(f"the job's lease was lost {where}")
+
+    def commit(self) -> None:
+        """Save the state a `tick(commit=False)` held back: the traces it read count as read."""
+        if self._pending is not None:
+            self._pending.save(self.state_path)
+            self._pending = None
+
+    def tick(self, force_optimize: bool = False, commit: bool = True) -> dict:
+        """One run of the loop; returns its report. With `commit=False` (fiden worker), the read
+        position in the trace file and the window advance only on `commit()`, once the report has
+        reached the server: a report that never arrived is made again from the same traffic. What
+        else the tick changed (failure types, a shipped change) is saved at once."""
+        loaded = LoopState.load(self.state_path)
+        held = (loaded.offset, loaded.file_id, list(loaded.window))
+        state = LoopState.load(self.state_path)
+        self._pending = None
+
+        def unread() -> LoopState:  # the tick's state, the traffic it read not counted yet
+            return LoopState(**{**asdict(state), "offset": held[0], "file_id": held[1], "window": held[2]})
+
+        try:
+            report = self._tick(state, force_optimize)
+        except LeaseLost:
+            if state.change != loaded.change:  # shipped before the lease went: never forget it
+                unread().save(self.state_path)
+            raise
+        if commit:
+            state.save(self.state_path)
+        else:
+            unread().save(self.state_path)
+            self._pending = state
+        return report
+
+    def _tick(self, state: LoopState, force_optimize: bool) -> dict:
         started = time.time()
         calls0, usd0 = _spend(self.llm)
-        state = LoopState.load(self.state_path)
         report: dict[str, Any] = {"project": None, "traces_new": 0, "scored": 0, "types": [],
                                   "tests": None, "optimize": None, "change": state.change}  # fmt: skip
         stopped = False
@@ -415,6 +465,8 @@ class Loop:
                 return None
             try:
                 return fn()
+            except LeaseLost:
+                raise
             except Exception as exc:
                 cause = unavailable_cause(exc)
                 if cause is not None:
@@ -442,6 +494,7 @@ class Loop:
                 "pass" if t.outcome.get("passed") else "unscored")  # fmt: skip
             recent.append([t.trace_id, status, types.get(t.trace_id)])
         state.window = (state.window + recent)[-self.policy.window :]
+        self._check("after sorting failures")
 
         stats = self._type_stats(state, recent)
         active = set()
@@ -467,6 +520,7 @@ class Loop:
         )
         if to_draft:
             guard("drafting tests", lambda: self._draft(to_draft, project, report, state))
+            self._check("after drafting tests")
         report["tests"] = self._test_counts(report)
 
         # 7a. the open change: merged or closed since?
@@ -480,6 +534,7 @@ class Loop:
         waiting = bool(state.change and state.change.get("state") == "open")
         if project is not None and not waiting and (force_optimize or need <= 0):
             report["optimize"] = guard("optimizing", lambda: self._optimize(project, state))
+            self._check("after the search")
             # counted even when it failed: a broken search is not retried every tick at full cost
             # (the next one waits for more confirmed tests, or `--optimize-now`)
             state.confirmed_at_search = confirmed
@@ -491,7 +546,6 @@ class Loop:
 
         state.ticks += 1
         state.last_tick = time.time()
-        state.save(self.state_path)
         scored = [w for w in state.window if w[1] != "unscored"]
         report["window"] = {
             "total": len(state.window),
@@ -639,6 +693,12 @@ class Loop:
         self.emit("change_accepted", f"The gate accepted a change: {result['base']:.1%} -> {result['candidate']:.1%} "
                   f"on unseen cases", base=result["base"], candidate=result["candidate"], change=change)  # fmt: skip
         if self.shipper is not None:
+            self._check("before shipping")
+            if self.confirm_lease is not None and not self.confirm_lease():
+                self._check("before shipping")  # the server said it is gone: LeaseLost
+                self.emit("error", "Not shipped: the job's lease could not be confirmed with the server "
+                          "(the network?), so nothing was shipped", step="shipping")  # fmt: skip
+                return result
             shipped = self.shipper.ship(rep, paths)
             state.change = {**shipped, "config": rep.best_config, "at": time.time()}
             where = shipped.get("url") or shipped.get("branch")

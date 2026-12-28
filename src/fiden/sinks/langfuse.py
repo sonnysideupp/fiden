@@ -21,12 +21,14 @@ LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_HOST, and a dry run reads 
   `langfuse.experiment.item.{id,root_observation_id}`. Both sides share a dataset id, so Langfuse
   can compare them item by item. Item scores go on the root observation, as the docs say. The
   traces are in the `fiden` environment, which `fiden import langfuse` skips. Before sending,
-  `GET /api/public/experiments?id=...` checks whether the experiment is already there.
+  `GET /api/public/experiments?id=...` is not consulted: every item is sent on every push, under
+  its deterministic trace and span ids, so a push that failed part-way is repaired by pushing again.
 - **Prompts**: `POST /api/public/v2/prompts` adds a version with `labels: ["fiden-certified"]`, a
   commit message naming the gate run, and `config.fiden` holding the evidence; the rest of `config`
   is carried over from the current version (`GET /api/public/v2/prompts/{name}`), so a version keeps
   its model settings. Labels are unique across versions: the label moves to the newest certified
-  one. fiden never sets `production` (or the reserved `latest`): promotion stays a human step.
+  one, and never back: a version certified by a later gate run (`config.fiden.at`) keeps it, and a
+  version this run already made is not made again. fiden never sets `production` (or the reserved `latest`): promotion stays a human step.
 """
 
 from __future__ import annotations
@@ -43,7 +45,6 @@ from fiden.tracing.langfuse_api import FIDEN_ENVIRONMENT, LangfuseAPI, LangfuseE
 
 SCORES = "/api/public/scores"
 OTEL = "/api/public/otel/v1/traces"
-EXPERIMENTS = "/api/public/experiments"
 PROMPTS = "/api/public/v2/prompts"
 
 DATA_TYPE = {"boolean": "BOOLEAN", "numeric": "NUMERIC", "categorical": "CATEGORICAL"}
@@ -99,7 +100,12 @@ def otel_payload(exp: Experiment, items: list | None = None) -> dict:
             it.output
             if it.output is not None
             else json.dumps(
-                {"score": it.score, "passed": it.passed, **({"detail": it.detail} if it.detail else {})}
+                {
+                    "score": it.score,
+                    "passed": it.passed,
+                    **({"detail": it.detail} if it.detail else {}),
+                    **({"error_class": it.error_class} if it.error_class else {}),
+                }
             )
         )
         attrs = [
@@ -166,6 +172,32 @@ def describe_score(body: dict) -> str:
     return f"  {body['id']}  {body['name']} {body['dataType']} = {body['value']}  {where}{extra}"
 
 
+def _run_of(prompt: Mapping) -> str | None:
+    """The gate run that certified a prompt version (its `config.fiden.run`), if fiden made it."""
+    cfg = prompt.get("config") if isinstance(prompt.get("config"), Mapping) else {}
+    ev = cfg.get("fiden") if isinstance(cfg.get("fiden"), Mapping) else {}
+    return str(ev["run"]) if ev.get("run") else None
+
+
+def _newer(certified: Mapping, version: PromptVersion) -> bool:
+    """Whether the version holding `fiden-certified` comes from a gate run after `version`'s: its
+    `config.fiden.at`, else (a version from before fiden recorded it) when Langfuse created it, which
+    is never earlier than the run behind it. The same time counts as newer (the label stays put);
+    unknown either way: not newer."""
+    from fiden.tracing.importers import parse_time
+
+    ours = version.evidence.get("at")
+    if not ours:
+        return False
+    cfg = certified.get("config") if isinstance(certified.get("config"), Mapping) else {}
+    ev = cfg.get("fiden") if isinstance(cfg.get("fiden"), Mapping) else {}
+    theirs = ev.get("at")
+    if theirs:
+        return float(theirs) >= float(ours)  # a tie is not a reason to move it
+    made = parse_time(certified.get("createdAt") or certified.get("updatedAt"))
+    return bool(made) and made >= float(ours)
+
+
 # -- the sink -------------------------------------------------------------------------------------------
 class LangfuseSink:
     name = "langfuse"
@@ -213,18 +245,6 @@ class LangfuseSink:
         return res
 
     # -- experiments --------------------------------------------------------------------------------------
-    def _exists(self, exp: Experiment) -> bool:
-        since = min((it.start for it in exp.items), default=0) - 86400
-        try:
-            page = self.api.get(
-                EXPERIMENTS, {"id": exp.id, "fromStartTime": iso(max(0.0, since)), "limit": 1}
-            )
-        except LangfuseError as exc:
-            if exc.status in (404, 405):  # an older Langfuse without the experiments API: send anyway
-                return False
-            raise
-        return any(e.get("id") == exp.id for e in page.get("data") or [])
-
     def post_experiment(self, record: dict, *, include_content: bool = False) -> PushResult:
         """The gate run's two experiments (baseline, candidate), their items' scores, and the verdict."""
         res = PushResult()
@@ -232,18 +252,11 @@ class LangfuseSink:
         if not exps:
             res.notes.append("no runs to write: the gate decided before running a test case")
         for exp in exps:
+            # Every item is sent, every time: the trace and span ids are fiden's own (deterministic), so
+            # Langfuse updates an item it has instead of adding a second one, and a push that failed
+            # part-way is repaired by pushing again. (Checking that the experiment exists and skipping it
+            # would leave the items a failed batch lost missing for good.)
             failed = False
-            if not self.dry_run:
-                try:
-                    if self._exists(exp):
-                        res.skipped += 1
-                        res.notes.append(
-                            f"experiment {exp.id} is already in Langfuse: its traces were not sent again"
-                        )
-                        continue
-                except LangfuseError as exc:
-                    res.errors.append(str(exc))
-                    continue
             for chunk in [exp.items[i : i + SPAN_BATCH] for i in range(0, len(exp.items), SPAN_BATCH)]:
                 summary = (
                     f"experiment {exp.id} ({exp.side}, dataset {exp.dataset_id}): {len(chunk)} item traces, "
@@ -287,15 +300,24 @@ class LangfuseSink:
             return res
         try:
             certified = self._prompt(version.name, CERTIFIED_LABEL)
-            if (
-                certified
-                and ((certified.get("config") or {}).get("fiden") or {}).get("run") == version.run_id
-            ):
+            if certified and _run_of(certified) == version.run_id:
                 res.skipped += 1
                 res.notes.append(f"prompt {version.name}: version {certified.get('version')} is already "
                                  f"certified by run {version.run_id}")  # fmt: skip
                 return res
-            current = self._prompt(version.name, "production") or self._prompt(version.name, "latest")
+            if certified and _newer(certified, version):
+                res.skipped += 1
+                res.notes.append(f"prompt {version.name}: not certified, version {certified.get('version')} is "
+                                 f"certified by gate run {_run_of(certified) or '(unknown)'}, which is not older than this one; "
+                                 "the label never moves back to an older run's prompt")  # fmt: skip
+                return res
+            latest = self._prompt(version.name, "latest")
+            if latest and _run_of(latest) == version.run_id:  # made by an earlier push of this run
+                res.skipped += 1
+                res.notes.append(f"prompt {version.name}: version {latest.get('version')} already holds run "
+                                 f"{version.run_id}'s prompt; not added again")  # fmt: skip
+                return res
+            current = self._prompt(version.name, "production") or latest
             if current is None:
                 res.errors.append(f"prompt {version.name} is not in Langfuse: create it there first "
                                   "(fiden only adds versions to a prompt you manage)")  # fmt: skip

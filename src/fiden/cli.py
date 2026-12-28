@@ -57,6 +57,10 @@
 eval, optimize and gate wait out a usage limit that says when it resets, then rerun what it left
 unscored (--no-wait leaves it unscored; --max-wait caps a wait, default 6h).
 
+Exit codes (fiden.exit_codes): 0 accepted or done, 1 rejected, 2 inconclusive, 3 insufficient
+evidence, 4 optimize stopped (no change could pass); never a verdict: 64 a usage or configuration
+error, 70 an internal error (traceback on stderr), 130 interrupted.
+
 PROJECT is `module:attr` or `file.py:attr` naming a fiden Project; it, and every path, defaults
 from the nearest fiden.toml (see `fiden init`). An LLM SPEC is `anthropic:<model>`,
 `claude-code:<model>` or `openai:<model>[@<base_url>]`."""
@@ -72,6 +76,7 @@ from pathlib import Path
 
 from fiden import history
 from fiden import settings as settings_mod
+from fiden.attribution import CLASSES as ERROR_CLASSES
 from fiden.cluster import cluster_failures
 from fiden.evals.gate import project_fingerprint
 from fiden.evals.stats import wilson
@@ -147,10 +152,18 @@ def _settings(a) -> settings_mod.Settings:
 def _project(a):
     from fiden.actions import configured_project
 
+    st = _settings(a)
+    spec = getattr(a, "project", None)
     try:
-        project = configured_project(_settings(a), getattr(a, "project", None))
+        project = configured_project(st, spec)
     except ValueError as exc:  # no project named anywhere
         raise SystemExit(str(exc)) from None
+    except (FileNotFoundError, ModuleNotFoundError) as exc:  # the name is wrong, not the project's code
+        named = (spec or st.project or "").partition(":")[0]
+        missing = getattr(exc, "name", None) or getattr(exc, "filename", None) or ""
+        if not named or (missing and missing not in (named, named.removesuffix(".py"), str(Path(named)))):
+            raise  # something the project imports is missing: its own error, with the traceback
+        raise SystemExit(f"fiden: no project at {named!r}: {exc}") from None
     if getattr(a, "concurrency", None):
         if a.concurrency < 1:
             raise SystemExit("fiden: --concurrency must be at least 1")
@@ -254,6 +267,7 @@ def cmd_eval(a) -> int:
             else ""
         )
         + (f"; {result.unavailable} not run" if result.unavailable else "")
+        + (f"; {infra} infra" if (infra := result.infra - result.unavailable) > 0 else "")
     )
     from fiden.evals.sanity import is_binary
 
@@ -261,6 +275,10 @@ def cmd_eval(a) -> int:
         print(f"  mean score {sum(result.scores().values()) / max(len(result.scores()), 1):.1%} "
               "(scores are partial credit: the optimizer compares this, not the pass rate)")  # fmt: skip
     print("  " + _cost_line(result.traces))
+    from fiden.attribution import lines as error_lines
+
+    for line in error_lines(run.errors):
+        print(f"  errors  {line}")
     from fiden.toolcall import protocol_report
 
     for line in protocol_report(result.traces):
@@ -276,7 +294,7 @@ def cmd_eval(a) -> int:
         print("  failure types that repeat:" if clusters else "  no failure repeats")
     for c in clusters[:10]:
         print(
-            f"  {c.size:4d}  {c.label}"
+            f"  {c.size:4d}  [{c.error_class}] {c.label}"
             + (f"  (fails {c.fail_rate:.0%} of runs)" if c.fail_rate is not None else "")
         )
     return 0
@@ -513,6 +531,10 @@ def cmd_gate(a) -> int:
         return _gate_continue(a)
     if a.base or a.head:
         return _gate_change(a)
+    if a.copy_ignored:
+        raise SystemExit(
+            "fiden gate: --copy-ignored is for --base/--head, whose sides are fresh git worktrees"
+        )
     if not a.candidate:
         raise SystemExit("fiden gate: pass --candidate CONFIG (a config change), or --base REF [--head REF] "
                          "(any change between two commits)")  # fmt: skip
@@ -616,7 +638,8 @@ def _gate_change(a) -> int:
                       workdir=st.workdir if from_settings else None, expected_fingerprint=a.expect_fingerprint,
                       run_anyway=a.run_anyway, policy=policy, trials=a.trials, max_runs=a.max_runs,
                       usage_wait=_usage_wait(a), progress=not a.quiet, early_stop=_early_stop(a),
-                      concurrency=a.concurrency)  # fmt: skip
+                      concurrency=a.concurrency or int((st.concurrency or {}).get("runs") or 0) or None,
+                      limits=st.concurrency, copy_ignored=a.copy_ignored or ())  # fmt: skip
     except (ChangeError, ValueError) as exc:
         raise SystemExit(f"fiden: {exc}") from None
     for line in change_lines(run.diff):
@@ -1420,7 +1443,7 @@ def cmd_review(a) -> int:
             raise
         server = make_server(app, 0, **opts)  # busy: any free port, and say which
         print(f"port {port} is in use; using {server.server_address[1]} instead", flush=True)
-    shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host  # noqa: S104 - compares a host name, binds nothing
     url = f"http://{shown}:{server.server_address[1]}/"
     ways = []
     if auth is not None:
@@ -1483,12 +1506,24 @@ def _shipper(st):
     return BranchShipper(repo, cfg["config_file"], cfg.get("base"))
 
 
-_LOOP_PARAMS = {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
-                "max_runs", "max_llm_calls", "max_llm_usd"}  # fmt: skip
+# A job's params (from fiden cloud) are requests, not orders: the worker spends this machine's model
+# keys, so its own [loop] and [budget] settings are bounds a job can only tighten.
+_AT_MOST = ("window", "judge_sample", "draft_per_tick", "rounds", "max_runs", "max_llm_calls", "max_llm_usd")
+_AT_LEAST = ("min_cases", "growth", "min_confirmed")
 
 
-def _loop(a, params: dict | None = None, on_event=None):
-    """A Loop for this command: settings, project (re-imported each tick), model, policy, shipper."""
+def _job_number(key: str, value) -> float:
+    import math
+
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"job param {key}={value!r}: not a non-negative number")
+    return value
+
+
+def _loop(a, params: dict | None = None, on_event=None, should_stop=None, confirm_lease=None):
+    """A Loop for this command: settings, project (re-imported each tick), model, policy, shipper.
+    `params` are a fiden cloud job's: each may only tighten this machine's own setting (`_AT_MOST`
+    take the smaller value, `_AT_LEAST` the larger); `should_stop`/`confirm_lease` are the job's lease."""
     from fiden.loop import Loop, LoopPolicy
     from fiden.project import load_project
 
@@ -1496,27 +1531,50 @@ def _loop(a, params: dict | None = None, on_event=None):
     spec = getattr(a, "project", None) or st.project
     policy_keys = {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
                    "max_runs"}  # fmt: skip
-    params = {
-        k: v for k, v in (params or {}).items() if k in _LOOP_PARAMS
-    }  # a job's monitor settings are not the loop's
-    caps = {k: params.pop(k) for k in ("max_llm_calls", "max_llm_usd", "max_runs") if k in params}
-    policy = LoopPolicy().updated({k: v for k, v in st.loop.items() if k in policy_keys}).updated(params)
+    params = dict(params or {})
+    unknown = set(params) - set(_AT_MOST) - set(_AT_LEAST)
+    if unknown:
+        raise ValueError(f"unknown loop settings {sorted(unknown)}")
+    job = {k: _job_number(k, v) for k, v in params.items()}
+    local = LoopPolicy().updated({k: v for k, v in st.loop.items() if k in policy_keys})
+    tight = {}
+    for k, v in job.items():
+        if k in policy_keys and k != "max_runs":
+            mine = getattr(local, k)
+            v = min(mine, v) if k in _AT_MOST else max(mine, v)
+            tight[k] = int(v) if isinstance(mine, int) and not isinstance(mine, bool) else v
+    policy = local.updated(tight)
     a._budget = None  # a fresh budget per tick
     budget = _budget(a)
-    # a job's limits (from fiden cloud) can only tighten the ones set here, never loosen them
     tighter = lambda mine, job: job if mine is None else min(mine, job)  # noqa: E731
-    if "max_llm_calls" in caps:
-        budget.llm_calls = tighter(budget.llm_calls, int(caps["max_llm_calls"]))
-    if "max_llm_usd" in caps:
-        budget.llm_usd = tighter(budget.llm_usd, float(caps["max_llm_usd"]))
+    if "max_llm_calls" in job:
+        budget.llm_calls = tighter(budget.llm_calls, int(job["max_llm_calls"]))
+    if "max_llm_usd" in job:
+        budget.llm_usd = tighter(budget.llm_usd, float(job["max_llm_usd"]))
     llm = _private(make_llm(getattr(a, "llm", None) or st.draft_llm), a)
     runs = budget.agent_runs
-    if "max_runs" in caps:
-        runs = tighter(runs, int(caps["max_runs"]))
+    if "max_runs" in job:
+        runs = tighter(runs, int(job["max_runs"]))
     if runs:
         policy.max_runs = tighter(policy.max_runs, runs)
     return Loop(st, (lambda: load_project(spec, fresh=True)) if spec else None, llm, policy, _shipper(st),
-                on_event=on_event, webhook=st.loop.get("webhook"))  # fmt: skip
+                on_event=on_event, webhook=st.loop.get("webhook"), should_stop=should_stop,
+                confirm_lease=confirm_lease)  # fmt: skip
+
+
+def _worker_budget(a, st, spec) -> None:
+    """fiden worker runs what a remote server asks for, with this machine's keys: it needs a local
+    ceiling on model spend (and, with a project to optimize, on agent runs) before it takes a job."""
+    budget = _budget(a)
+    a._budget = None
+    missing = []
+    if not (budget.llm_calls or budget.llm_usd):
+        missing.append("model calls ([budget] llm_calls or llm_usd, or --max-llm-calls/--max-llm-usd)")
+    if spec and not (budget.agent_runs or st.loop.get("max_runs")):
+        missing.append("agent runs ([budget] agent_runs or [loop] max_runs, or --max-runs)")
+    if missing:
+        raise SystemExit("fiden worker needs a local budget, the most a job from the server may spend: set "
+                         + " and ".join(missing))  # fmt: skip
 
 
 def _print_tick(r: dict) -> None:
@@ -1586,6 +1644,7 @@ def cmd_worker(a) -> int:
     token = os.environ.get(a.token_env)
     if not token:
         raise SystemExit(f"${a.token_env} is not set: make a worker token on the cloud's Workers page")
+    _worker_budget(a, st, spec)
     name = load_project(spec).name if spec else st.name
     redact = lambda text: text  # noqa: E731
     if st.pii or st.pii_patterns:
@@ -1594,25 +1653,42 @@ def cmd_worker(a) -> int:
         redact = Redactor(st.pii, st.pii_patterns).redact
     annotation = bool(st.worker.get("annotation"))
 
-    def monitor_job(project, params, on_event):
+    def monitor_job(project, params, on_event, should_stop=None, confirm_lease=None):
+        from types import SimpleNamespace
+
         from fiden.online import item_view, queued_traces
 
-        report = _monitor(a, params, on_event).run()
-        if annotation and isinstance(report.get("queue"), dict):  # opted in: the queued outputs, readable
-            traces = queued_traces(st)
-            for it in report["queue"].get("items") or []:
-                if (t := traces.get(it.get("trace_id"))) is not None:
-                    it["view"] = item_view(t, st.redact)
-        return report
+        mon = _monitor(a, params, on_event, should_stop=should_stop)
 
-    def improve_job(project, params, on_event):
+        def run(commit: bool = False) -> dict:
+            report = mon.run(commit=commit)
+            if annotation and isinstance(report.get("queue"), dict):  # opted in: the queued outputs, readable
+                traces = queued_traces(st)
+                for it in report["queue"].get("items") or []:
+                    if (t := traces.get(it.get("trace_id"))) is not None:
+                        it["view"] = item_view(t, st.redact)
+            return report
+
+        return SimpleNamespace(run=run, commit=mon.commit)
+
+    def improve_job(project, params, on_event, should_stop=None, confirm_lease=None):
+        from types import SimpleNamespace
+
         from fiden.drift_improve import improve
 
-        metric = params.get("metric") if isinstance(params.get("metric"), str) else None
-        loop_params = {k: v for k, v in params.items() if k in _LOOP_PARAMS}
-        return improve(_monitor(a, params, on_event), _loop(a, loop_params, on_event), metric or None,
-                       min_new_cases=int(params.get("min_new_cases") or 3),
-                       new_cases=int(params.get("new_cases") or 12))  # fmt: skip
+        params = dict(params)
+        metric = params.pop("metric", None)
+        if metric is not None and not isinstance(metric, str):
+            raise ValueError(f"job param metric={metric!r}: not a drift metric key")
+        cases = _improve_cases(params.pop("min_new_cases", None), params.pop("new_cases", None))
+        # the loop's budget is the job's: the monitor's judges (its component judges) draw on it too
+        loop = _loop(a, params, on_event, should_stop=should_stop, confirm_lease=confirm_lease)
+        mon = _monitor(a, None, on_event, should_stop=should_stop, fresh_budget=False)
+        return SimpleNamespace(
+            run=lambda commit=False: improve(
+                mon, loop, metric or None, min_new_cases=cases[0], new_cases=cases[1]
+            )
+        )
 
     def labels(project, items):
         from fiden.online import apply_labels
@@ -1635,23 +1711,70 @@ def cmd_worker(a) -> int:
 
 
 # -- fiden monitor ----------------------------------------------------------------------------------
-def _monitor(a, params: dict | None = None, on_event=None):
-    """A Monitor for this command: settings, project, judges ([monitor] in fiden.toml), policy, budget."""
+# A monitor job's params, like a loop job's, may only tighten this machine's [monitor] settings: less
+# sampling and spend, more evidence before an alarm. The `_MONITOR_SHAPE` ones change what is looked at,
+# not how much is spent or how sure an alarm is, and are taken as they come.
+_MONITOR_AT_MOST = ("sample_rate", "daily_budget", "component_calls", "queue_size", "horizon_days", "alpha",
+                    "max_llm_calls", "max_llm_usd")  # fmt: skip
+_MONITOR_AT_LEAST = ("min_failures", "min_samples", "min_effect", "slot_after", "epoch_days")
+_MONITOR_SHAPE = ("session_idle_minutes", "coverage_similarity", "random_share", "rebuild_queue_at",
+                  "reference_days")  # fmt: skip
+IMPROVE_MIN_NEW_CASES, IMPROVE_NEW_CASES = 3, 12  # the defaults of --min-new-cases and --new-cases
+
+
+def _improve_cases(min_new: object = None, new: object = None) -> tuple[int, int]:
+    """An improve job's (min_new_cases, new_cases): it may ask for more confirmed cases, or fewer drafted
+    ones (each drafted case is a model call), never the other way."""
+    lo, hi = IMPROVE_MIN_NEW_CASES, IMPROVE_NEW_CASES
+    if min_new is not None:
+        lo = max(lo, int(_job_number("min_new_cases", min_new)))
+    if new is not None:
+        hi = min(hi, int(_job_number("new_cases", new)))
+    if lo > hi:
+        raise ValueError(f"min_new_cases={lo} confirmed cases cannot come from new_cases={hi} drafted ones")
+    return lo, hi
+
+
+def _monitor_policy(cfg: dict, params: dict | None):
+    """[monitor] in fiden.toml, then a job's `params` (each may only tighten it, see `_MONITOR_AT_MOST`)."""
     from fiden.drift import DriftPolicy
-    from fiden.online import Monitor, MonitorPolicy
+    from fiden.online import MonitorPolicy
+
+    keys = set(MonitorPolicy.KEYS) | set(DriftPolicy().__dict__)
+    try:
+        local = MonitorPolicy().updated({k: v for k, v in cfg.items() if k in keys})
+    except (ValueError, TypeError) as exc:
+        raise SystemExit(f"fiden: [monitor] {exc}") from None
+    params = {k: v for k, v in (params or {}).items() if k not in ("max_llm_calls", "max_llm_usd")}
+    unknown = set(params) - set(_MONITOR_AT_MOST) - set(_MONITOR_AT_LEAST) - set(_MONITOR_SHAPE)
+    if unknown:
+        raise ValueError(f"unknown monitor settings {sorted(unknown)}")
+    tight = {}
+    for k, v in params.items():
+        v = _job_number(k, v)
+        mine = getattr(local.drift if k in local.drift.__dict__ else local, k)
+        if k in _MONITOR_AT_MOST and mine is not None:
+            v = min(mine, v)
+        elif k in _MONITOR_AT_LEAST:
+            v = max(mine, v)
+        whole = isinstance(mine, int) and not isinstance(mine, bool) or k == "daily_budget"
+        tight[k] = int(v) if whole else float(v)
+    return local.updated(tight)
+
+
+def _monitor(a, params: dict | None = None, on_event=None, should_stop=None, fresh_budget: bool = True):
+    """A Monitor for this command: settings, project, judges ([monitor] in fiden.toml), policy, budget.
+    `params` are a fiden cloud job's (see `_monitor_policy`), `should_stop` the job's lease. With
+    `fresh_budget=False` its models draw on the command's budget as it stands (an improve job's)."""
+    from fiden.online import Monitor
     from fiden.project import load_project
 
     st = _settings(a)
     cfg = dict(st.monitor)
-    params = dict(params or {})
-    caps = {k: params.pop(k) for k in ("max_llm_calls", "max_llm_usd") if k in params}
-    keys = set(MonitorPolicy.KEYS) | set(DriftPolicy().__dict__)
-    try:
-        policy = MonitorPolicy().updated({k: v for k, v in cfg.items() if k in keys})
-        policy = policy.updated({k: v for k, v in params.items() if k in keys})
-    except (ValueError, TypeError) as exc:
-        raise SystemExit(f"fiden: [monitor] {exc}") from None
-    a._budget = None  # a fresh budget per run
+    caps = {k: _job_number(k, v) for k, v in (params or {}).items() if k in ("max_llm_calls", "max_llm_usd")}
+    policy = _monitor_policy(cfg, params)
+    if fresh_budget:
+        a._budget = None  # a fresh budget per run
     budget = _budget(a)
     tighter = lambda mine, job: job if mine is None else min(mine, job)  # noqa: E731
     if "max_llm_calls" in caps:
@@ -1701,7 +1824,7 @@ def _monitor(a, params: dict | None = None, on_event=None):
         sj = session_judge(model, policy=getattr(project, "behavior", None))
         sj.bind_workdir(st.workdir)
     return Monitor(st, (lambda: load_project(spec, fresh=True)) if spec else None, llm, policy, judge, comps, sj,
-                   on_event=on_event, webhook=st.loop.get("webhook"))  # fmt: skip
+                   on_event=on_event, webhook=st.loop.get("webhook"), should_stop=should_stop)  # fmt: skip
 
 
 def _print_monitor(r: dict) -> None:
@@ -1766,10 +1889,9 @@ def cmd_monitor(a) -> int:
     if a.improve is not None:
         from fiden.drift_improve import improve
 
-        mon = _monitor(a)
-        report = improve(
-            mon, _loop(a), a.improve or None, min_new_cases=a.min_new_cases, new_cases=a.new_cases
-        )
+        loop = _loop(a)
+        mon = _monitor(a, fresh_budget=False)  # one budget for the loop and the monitor's judges
+        report = improve(mon, loop, a.improve or None, min_new_cases=a.min_new_cases, new_cases=a.new_cases)
         if a.json:
             print(json.dumps(report, default=str, indent=1))
             return 0
@@ -1929,16 +2051,18 @@ def cmd_comment(a) -> int:
 
 def cmd_clusters(a) -> int:
     traces = TraceStore(a.traces).load()
-    from fiden import behavior
+    from fiden import attribution, behavior
 
     llm = _private(make_llm(a.llm), a)
     intended = behavior.text(settings=_settings(a)) if llm is not None else None
+    rules = _settings(a).errors
     blamed = None
     if a.blame:
         from fiden.blame import Blame
 
         blamed = Blame.load(a.blame)
-    clusters = cluster_failures(traces, llm, min_fail_rate=a.min_fail_rate, behavior=intended, blame=blamed)
+    clusters = cluster_failures(traces, llm, min_fail_rate=a.min_fail_rate, behavior=intended, blame=blamed,
+                                errors=rules)  # fmt: skip
     failed = sum(c.size for c in clusters)
     what = (
         f"cases failing at least {a.min_fail_rate:.0%} of their runs"
@@ -1946,11 +2070,16 @@ def cmd_clusters(a) -> int:
         else "failed"
     )
     print(f"{failed} {what} of {len(traces)} traces, {len(clusters)} failure types")
+    infra = [t for t in traces if attribution.of(t, rules).infra]
+    if infra:
+        print(f"  left out: {len(infra)} run{'s' * (len(infra) != 1)} an infra error spoiled "
+              f"({attribution.infra_kinds(infra)})")  # fmt: skip
     for c in clusters:
         rate = f"  (fails {c.fail_rate:.0%} of runs)" if c.fail_rate is not None else ""
         cause = f"  [{c.cause}]" if c.cause else ""
         print(
-            f"\n{c.size:4d}  {c.label}{rate}{cause}" + (f"\n      {c.description}" if c.description else "")
+            f"\n{c.size:4d}  [{c.error_class}] {c.label}{rate}{cause}"
+            + (f"\n      {c.description}" if c.description else "")
         )
         if c.case_ids:  # production traces have none
             print("      cases: " + ", ".join(c.case_ids[:8]) + (" …" if len(c.case_ids) > 8 else ""))
@@ -2005,7 +2134,7 @@ def cmd_blame(a) -> int:
     kw = dict(
         components=a.component, sources=tuple(x.strip() for x in a.sources.split(",") if x.strip()),
         stronger=_stronger(project, a), fixtures=fixtures, match=a.match, max_runs=a.max_runs,
-        trials=a.trials, control=a.control,
+        trials=a.trials, control=a.control, classes=set(a.error_class) if a.error_class else None,
     )  # fmt: skip
     try:
         planned = blame(project, traces, **kw, dry_run=True)
@@ -2227,11 +2356,20 @@ def cmd_rescore(a) -> int:
 
 
 def cmd_show(a) -> int:
+    from fiden import attribution
+
     traces = TraceStore(a.traces).load()
+    rules = _settings(a).errors
     if a.failed:
         traces = [t for t in traces if t.error or t.passed is False]
+    if a.error_class:
+        traces = [t for t in traces if (attribution.of(t, rules).cls or "ok") in a.error_class]
     for t in traces[: a.limit]:
-        print(t.summary(4000), end="\n\n")
+        found = attribution.of(t, rules)
+        notes = [f"error: {found.line()}"]
+        notes += [f"  also: {f.line()}" + (" (recovered)" if f.recovered else "")
+                  for f in found.findings if f != found.evidence][:5]  # fmt: skip
+        print(t.summary(4000, notes=notes), end="\n\n")
     return 0
 
 
@@ -2245,7 +2383,13 @@ def cmd_mcp(a) -> int:
         raise SystemExit(
             "fiden mcp needs the MCP SDK: pip install 'fiden[mcp] @ git+https://github.com/sonnysideupp/fiden'"
         ) from None
-    serve(a.settings, a.transport, a.host, a.port)
+    token = os.environ.get(a.token_env) if a.token_env else None
+    if a.token_env and not token:
+        raise SystemExit(f"fiden mcp: ${a.token_env} is not set")
+    try:
+        serve(a.settings, a.transport, a.host, a.port, token=token)
+    except ValueError as exc:
+        raise SystemExit(f"fiden mcp: {exc}") from None
     return 0
 
 
@@ -2484,10 +2628,18 @@ def cmd_collect(a) -> int:
     return 0
 
 
+class _Parser(argparse.ArgumentParser):
+    """argparse, with a usage error exiting 64 (EX_USAGE) instead of 2, which is INCONCLUSIVE."""
+
+    def error(self, message: str):
+        from fiden.exit_codes import USAGE
+
+        self.print_usage(sys.stderr)
+        self.exit(USAGE, f"{self.prog}: error: {message}\n")
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(
-        prog="fiden", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = _Parser(prog="fiden", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--settings", help="fiden.toml to use (default: the nearest one)")
     from fiden import __version__
 
@@ -2574,6 +2726,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="certify any change: the commit (or a checkout's directory) it is judged against")  # fmt: skip
     p.add_argument("--head", metavar="REF",
                    help="with --base: the change, as a commit or a checkout's directory (default HEAD)")  # fmt: skip
+    p.add_argument("--copy-ignored", metavar="PATH", action="append",
+                   help="with --base: a git-ignored file or directory both sides need (.env, a local database), "
+                        "copied from this checkout into each worktree; repeat for more")  # fmt: skip
     p.add_argument("--max-runs", type=int,
                    help="agent runs the gate may make (cached ones are free); more needed: INCONCLUSIVE, nothing run")  # fmt: skip
     p.add_argument("--out")
@@ -2636,7 +2791,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("mcp", help="serve fiden's tools to coding agents over MCP (needs fiden[mcp])")
     p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
-    p.add_argument("--host", default="127.0.0.1", help="streamable-http only")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="streamable-http only; an address other than loopback needs --token-env")  # fmt: skip
+    p.add_argument("--token-env", metavar="NAME",
+                   help="streamable-http: the environment variable holding a bearer token every request must send")  # fmt: skip
     p.add_argument("--port", type=int, default=8000, help="streamable-http only")
     p.set_defaults(fn=cmd_mcp)
 
@@ -2874,9 +3032,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="the suggested improvement for a confirmed drift (default: the largest open alarm): "
                         "held-out cases aimed at it (as tests generate --to-power writes them), then, once "
                         "enough are confirmed, fiden improve (components) or the loop's optimizer, gated on them")  # fmt: skip
-    p.add_argument("--min-new-cases", type=int, default=3,
+    p.add_argument("--min-new-cases", type=int, default=IMPROVE_MIN_NEW_CASES,
                    help="with --improve: confirmed held-out cases aimed at the drift before a search (default 3)")  # fmt: skip
-    p.add_argument("--new-cases", type=int, default=12,
+    p.add_argument("--new-cases", type=int, default=IMPROVE_NEW_CASES,
                    help="with --improve: held-out cases to write aimed at the drift, once per alarm (default 12)")  # fmt: skip
     p.add_argument("--json", action="store_true", help="print the full report as JSON")
     p.add_argument("--max-llm-calls", type=int)
@@ -2942,6 +3100,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="swapped calls get outputs by order per caller (default) or by exact inputs")  # fmt: skip
     p.add_argument("--max-runs", type=int, help="swap runs to make at most (cached ones are free)")
     p.add_argument("--trials", type=int, default=1, help="runs per swap")
+    p.add_argument("--error-class", action="append", choices=[c for c in ERROR_CLASSES if c != "infra"],
+                   metavar="CLASS", help="only failing runs of this error class (repeat): "
+                   + ", ".join(c for c in ERROR_CLASSES if c != "infra"))  # fmt: skip
     p.add_argument("--control", action="store_true",
                    help="also re-run each component as is, upstream held: the chance a failure goes away")  # fmt: skip
     p.add_argument("--plan", action="store_true", help="say what it would run, then stop")
@@ -3028,6 +3189,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("traces")
     p.add_argument("--failed", action="store_true")
     p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--error-class", action="append", choices=("ok", *ERROR_CLASSES), metavar="CLASS",
+                   help="only runs of this error class (repeat): ok, " + ", ".join(ERROR_CLASSES))  # fmt: skip
     p.set_defaults(fn=cmd_show)
 
     p = sub.add_parser(
@@ -3137,5 +3300,29 @@ def main(argv: list[str] | None = None) -> int:
             print(b.summary(), file=sys.stderr)
 
 
+def run(argv: list[str] | None = None) -> int:
+    """The `fiden` command: `main`, with every way out mapped to an exit code that cannot be read as
+    a verdict (`fiden.exit_codes`): a usage or configuration error is 64, a crash 70 (with its
+    traceback), Ctrl-C 130. Only a finished verdict exits 0 to 3."""
+    from fiden import exit_codes
+
+    try:
+        return main(argv)
+    except SystemExit as exc:
+        if exc.code is None or isinstance(exc.code, int):
+            return exc.code or 0
+        print(exc.code, file=sys.stderr)  # a message: fiden refused to run or to finish
+        return exit_codes.USAGE
+    except KeyboardInterrupt:
+        print("fiden: interrupted", file=sys.stderr)
+        return exit_codes.INTERRUPTED
+    except Exception:  # noqa: BLE001 - any crash: never 1 (REJECTED) or 2 (INCONCLUSIVE)
+        import traceback
+
+        traceback.print_exc()
+        print(f"fiden: internal error (exit {exit_codes.INTERNAL}); the traceback is above", file=sys.stderr)
+        return exit_codes.INTERNAL
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

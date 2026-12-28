@@ -72,7 +72,7 @@ def encode(value: Any, _depth: int = 0) -> Any:
     if callable(dump) and not isinstance(value, type):
         try:
             return {"__pydantic__": _type_path(value), "fields": encode(dump(mode="json"), _depth + 1)}
-        except Exception:  # noqa: BLE001 - a model that can't dump is kept as its repr
+        except Exception:  # noqa: BLE001, S110 - a model that can't dump is kept as its repr, below
             pass
     return {OPAQUE: repr(value)[:2000], "type": _type_path(value)}
 

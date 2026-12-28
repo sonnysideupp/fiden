@@ -82,6 +82,11 @@ answers 404, and the worker stops asking.
 while the job runs. `409` means the job is no longer this
 worker's (it expired and was re-queued, or was cancelled): stop it.
 
+The heartbeat is also the worker's lease check. The fiden worker sends one right before it ships a
+change (opens a pull request or makes a branch: the server cannot take that back) and ships only on
+`200`. A `409` or `404` from a heartbeat, events or finish means the lease is gone: the worker stops
+the tick at its next step, ships nothing, sends nothing more, and drops the result.
+
 ### `POST /api/v1/worker/jobs/{id}/events`
 
 Events as they happen, batched: `{"events": [Event, ...]}` → `{"ok": true}`.
@@ -93,6 +98,12 @@ Events as they happen, batched: `{"events": [Event, ...]}` → `{"ok": true}`.
 ```
 
 or `{"ok": false, "report": Report | null, "error": "RuntimeError: ..."}`. → `{"ok": true}`.
+
+A finish answered `5xx` (or lost to the network) is sent again, the same body, with backoff (1 s,
+doubling, at most 30 s), heartbeats continuing meanwhile, until it is accepted, a `409`/`404` says the
+job is gone, or the lease would end first. The server counts the same body once. The traces a job
+read count as read on the worker only once its finish is accepted: a report the server never got is
+made again, from the same traffic, by the next job.
 
 ## Event
 
@@ -176,6 +187,8 @@ or `{"ok": false, "report": Report | null, "error": "RuntimeError: ..."}`. → `
 
 `window` counts the last `window` traces (a rolling view); `recent` counts only the traces this run
 read. Plot `recent` over time: after a fix, the window still holds the traffic from before it.
+
+Only the fields listed here are sent; anything else the loop records stays on the worker.
 
 `status` is `new`, `growing`, `steady` or `fading`. `optimize` and `change` are `null` when there
 was none. Text fields from traces (labels, descriptions) pass through the worker's privacy redaction
@@ -294,8 +307,26 @@ Per-job overrides of `[loop]` settings (`tick`, `optimize`, and the search an `i
 `window`, `min_cases`, `growth`, `judge_sample`, `draft_per_tick`, `min_confirmed`, `rounds`,
 `max_runs`, `max_llm_calls`, `max_llm_usd`.
 
-Per-job overrides of `[monitor]` settings (`monitor`, `improve`): `sample_rate`, `daily_budget`,
-`components`, `component_calls`, `sessions`, `session_idle_minutes`, `min_failures`,
-`coverage_similarity`, `queue_size`, `random_share`, `rebuild_queue_at`, `horizon_days`, `alpha`,
-`min_samples`, `min_effect`, `reference_days`, `epoch_days`, `slot_after`, and for `improve`, `metric` and
-`min_new_cases`. Unknown keys are ignored.
+They are requests, not orders: the worker spends its own machine's model keys, so its fiden.toml
+settings are bounds a job can only tighten. `window`, `judge_sample`, `draft_per_tick`, `rounds`,
+`max_runs`, `max_llm_calls` and `max_llm_usd` take the smaller of the job's and the local value;
+`min_cases`, `growth` and `min_confirmed` the larger. A value that is not a finite, non-negative
+number fails the job. `fiden worker` refuses to start without a local budget: `[budget] llm_calls`
+or `llm_usd`, and (with a project to optimize) `agent_runs` or `[loop] max_runs`.
+
+Per-job overrides of `[monitor]` settings (`monitor`), bounded the same way: `sample_rate`,
+`daily_budget`, `component_calls`, `queue_size`, `horizon_days`, `alpha`, `max_llm_calls` and
+`max_llm_usd` take the smaller value (a `daily_budget` the worker does not set is the job's);
+`min_failures`, `min_samples`, `min_effect`, `slot_after` and `epoch_days` the larger (more evidence
+before an alarm, fewer epochs to spend `alpha` on). `session_idle_minutes`, `coverage_similarity`,
+`random_share`, `rebuild_queue_at` and `reference_days` change what is looked at, not what is spent or
+how sure an alarm is, and are taken as they come. Which components and whether sessions are judged
+stay the worker's (`[monitor] components`, `sessions`).
+
+An `improve` job takes the `[loop]` keys for its search, `metric` (the drift to improve), and
+`min_new_cases` (at least 3: confirmed cases the gate needs) and `new_cases` (at most 12: cases
+drafted per alarm, each a model call). Unknown keys fail the job.
+
+A `monitor` or `improve` job is held to the lease like a `tick`: the monitor checks it before each
+judge call and between steps, an `improve` job between steps and with the server right before it
+opens a pull request, and the trace file's read position advances only once the finish is accepted.

@@ -8,6 +8,7 @@ import json
 import re
 import time
 
+import pytest
 from loop_support import loop_for, model, production
 
 from fiden.drift import DriftPolicy
@@ -233,3 +234,18 @@ def test_a_system_of_components_is_improved_by_fiden_improve_gated_on_the_drift_
     assert rep["status"] == "accepted", rep
     assert rep["change"]["kind"] == "branch" and rep["change"]["state"] == "open"
     assert improve(mon(), loop, "pass_rate")["status"] == "change_open"
+
+
+def test_a_suggested_improvement_ships_only_with_the_workers_lease_confirmed(tmp_path):
+    from fiden import settings
+    from fiden.drift_improve import _lease_holds
+    from fiden.loop import LeaseLost, Loop
+
+    st = settings.Settings(root=tmp_path, traces=tmp_path / "t.jsonl", workdir=tmp_path / ".fiden")
+    assert _lease_holds(Loop(st))  # fiden monitor --improve: no lease to hold
+    assert _lease_holds(Loop(st, should_stop=lambda: False, confirm_lease=lambda: True))
+    events = []
+    net_down = Loop(st, should_stop=lambda: False, confirm_lease=lambda: False, on_event=events.append)
+    assert not _lease_holds(net_down) and events[-1]["kind"] == "error"  # not shipped, and said so
+    with pytest.raises(LeaseLost):
+        _lease_holds(Loop(st, should_stop=lambda: True, confirm_lease=lambda: True))

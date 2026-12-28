@@ -16,6 +16,20 @@ from fiden.tracing.codec import plain
 
 KINDS = ("agent", "llm", "tool", "retriever", "component")
 
+# Typed span fields. Writers set them through `Span.set` (or the constructor's `attrs`), which routes these
+# keys out of the free-form `attrs`; traces stored before the fields existed carry them in `attrs` and are
+# lifted the same way when read.
+TYPED = ("status", "error_type", "finish_reason", "model", "usage")
+_STATUS = {"success": "ok", "completed": "ok", "ok": "ok", "error": "error", "canceled": "cancelled"}
+
+
+def error_type(exc: BaseException) -> str:
+    """An exception's type as `Span.error_type` keeps it: `KeyError`, `anthropic.RateLimitError` (the
+    top-level package and the class, as providers document their errors)."""
+    cls = type(exc)
+    top = cls.__module__.split(".", 1)[0]
+    return cls.__qualname__ if top in ("builtins", "__main__") else f"{top}.{cls.__qualname__}"
+
 
 @dataclass
 class Span:
@@ -32,13 +46,51 @@ class Span:
     replay: str | None = (
         None  # None (ran live), "hit" (served from recording), "live" (miss, ran live), "swap" (known-good output)
     )
+    # how the step ended, where its source says: ok, error, cancelled, interrupted, pending
+    status: str | None = None
+    # the exception's type, module-qualified where the source kept it (`anthropic.RateLimitError`)
+    error_type: str | None = None
+    # why a model call stopped, as the provider put it: stop, end_turn, length, max_tokens, refusal, ...
+    finish_reason: str | None = None
+    model: str | None = None  # the model a model call used
+    usage: Any = (
+        None  # a model call's token counts (encoded): {"input_tokens", "output_tokens"} or the provider's
+    )
+
+    def __post_init__(self) -> None:
+        if self.attrs is None:
+            self.attrs = {}
+        elif any(k in self.attrs for k in TYPED):
+            attrs, self.attrs = self.attrs, {}
+            self.set(attrs)
+
+    def set(self, attrs: dict) -> None:
+        """Record these (encoded) attributes: the typed ones (`TYPED`) into their fields, unless already
+        set there, the rest into `attrs`."""
+        for k, v in attrs.items():
+            if k not in TYPED:
+                self.attrs[k] = v
+                continue
+            if v is None or getattr(self, k) is not None:
+                continue
+            if k == "usage":
+                self.usage = v
+            elif isinstance(v := plain(v), (str, int, float)) and str(v):
+                v = str(v)
+                setattr(self, k, _STATUS.get(v.lower(), v.lower()) if k == "status" else v)
+            else:
+                self.attrs[k] = v  # not a value this field holds: kept as it came
 
     @property
     def duration_s(self) -> float:
         return max(0.0, self.end - self.start)
 
     def to_dict(self) -> dict:
-        return dataclasses.asdict(self)
+        d = dataclasses.asdict(self)
+        for k in TYPED:  # unset typed fields are left out: records stay as small as before they existed
+            if d[k] is None:
+                del d[k]
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> Span:
@@ -101,8 +153,9 @@ class Trace:
         spans = [Span.from_dict(_expand(s, blobs) if blobs else s) for s in d.get("spans", [])]
         return cls(spans=spans, **kwargs)
 
-    def summary(self, max_chars: int = 3000) -> str:
-        """A compact, readable account of the run for humans and LLM proposers."""
+    def summary(self, max_chars: int = 3000, notes: list[str] | tuple[str, ...] = ()) -> str:
+        """A compact, readable account of the run for humans and LLM proposers. `notes` are lines
+        shown after the verdict (`fiden show` adds the run's error class)."""
         lines = [f"trace {self.trace_id} ({self.name})" + (f" case={self.case_id}" if self.case_id else "")]
         lines.append(f"input: {_short(plain(self.inputs), 600)}")
         if self.error:
@@ -119,10 +172,11 @@ class Trace:
             )  # fmt: skip
             detail = self.outcome.get("detail")
             lines.append(f"verdict: {verdict}" + (f" ({detail})" if detail else ""))
+        lines.extend(notes)
         for s, depth in _tree_order(self.spans):
             out = f"ERROR {s.error}" if s.error else _short(plain(s.output), 300)
-            if not s.error and s.attrs.get("status") in ("cancelled", "interrupted", "pending"):
-                out = s.attrs["status"].upper() + ("" if s.output is None else f" {out}")  # did not finish
+            if not s.error and s.status in ("cancelled", "interrupted", "pending"):
+                out = s.status.upper() + ("" if s.output is None else f" {out}")  # did not finish
             lines.append(f"{'  ' * depth}- {s.kind}:{s.name} -> {out}")
         text = "\n".join(lines)
         return text if len(text) <= max_chars else text[:max_chars] + "\n... [trace cut]"

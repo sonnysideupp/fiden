@@ -203,18 +203,25 @@ def gate_sink(a, settings):
 
 
 def gate_writeback(a, project: str, run, sink) -> None:
-    """After a gate: DIR/gate_run.json with --out, and the push with --push. A failed push is
-    reported, and never changes the gate's exit code: the verdict stands."""
+    """After a gate: DIR/gate_run.json with --out, and the push with --push. A failed write or push
+    is reported, and never changes the gate's exit code: the verdict stands. Nothing but an interrupt
+    (Ctrl-C) leaves this function."""
     if not (a.out or sink):
         return
-    record = gate_record(run, project)
-    if a.out:
-        path = save_gate_record(record, a.out)
-        print(f"gate run {record['run_id']}: {path}" + ("" if sink else f" (fiden push SINK --run {a.out})"))
+    try:
+        record = gate_record(run, project)
+        if a.out:
+            path = save_gate_record(record, a.out)
+            print(
+                f"gate run {record['run_id']}: {path}" + ("" if sink else f" (fiden push SINK --run {a.out})")
+            )
+    except Exception as exc:  # noqa: BLE001 - the verdict is already written; this is extra
+        print(f"WRITE error: gate_run.json not written: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return
     if sink is not None:
         try:
             res = push_gate(sink, record, prompts=_prompts(a.push_prompt), report_url=a.report_url)
-        except ValueError as exc:
-            print(f"PUSH  error: {exc}", file=sys.stderr)
-            return
-        report(res, False, prefix="PUSH  ")
+            report(res, False, prefix="PUSH  ")
+        except Exception as exc:  # noqa: BLE001 - a sink's failure, whatever it is, is not the gate's
+            print(f"PUSH  error: {type(exc).__name__}: {exc}; the verdict stands. Push again with "
+                  f"`fiden push {getattr(sink, 'name', 'SINK')} --run DIR`", file=sys.stderr)  # fmt: skip

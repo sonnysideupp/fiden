@@ -32,7 +32,7 @@ from typing import Any
 
 from fiden.tracing import state as _state
 from fiden.tracing.codec import OpaqueValue, decode, encode
-from fiden.tracing.span import Span, Trace
+from fiden.tracing.span import Span, Trace, error_type
 from fiden.tracing.store import TraceStore
 
 REPLAYABLE_BY_DEFAULT = {"tool", "retriever"}
@@ -412,7 +412,7 @@ def start_span(
         return None
     pid = _parent.get() if parent is _CURRENT else parent
     span = Span(new_id(), pid, name, kind, encode(inputs), start=start or time.time())
-    span.attrs = {"replayable": False, "observed": True, **{k: encode(v) for k, v in (attrs or {}).items()}}
+    span.set({"replayable": False, "observed": True, **{k: encode(v) for k, v in (attrs or {}).items()}})
     t.spans.append(span)
     return span
 
@@ -426,9 +426,11 @@ def end_span(
     span.end = time.time()
     if error is not None:
         span.error = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
+        if not isinstance(error, str):
+            span.error_type = error_type(error)
     if output is not _NOTHING:
         span.output = encode(output)
-    span.attrs.update({k: encode(v) for k, v in attrs.items() if v is not None})
+    span.set({k: encode(v) for k, v in attrs.items() if v is not None})
 
 
 def set_attrs(**attrs: Any) -> None:
@@ -438,7 +440,7 @@ def set_attrs(**attrs: Any) -> None:
         return
     for span in reversed(s.trace.spans):
         if span.span_id == parent:
-            span.attrs.update({k: encode(v) for k, v in attrs.items()})
+            span.set({k: encode(v) for k, v in attrs.items()})
             return
 
 
@@ -461,7 +463,7 @@ def record(
     now = time.time()
     span = Span(new_id(), _parent.get(), name, kind, encode(inputs), start=start or now)
     span.output, span.error, span.end = encode(output), error, end or now
-    span.attrs = {"replayable": False, "observed": True, **{k: encode(v) for k, v in (attrs or {}).items()}}
+    span.set({"replayable": False, "observed": True, **{k: encode(v) for k, v in (attrs or {}).items()}})
     s.trace.spans.append(span)
     return span
 
@@ -536,7 +538,7 @@ def _wrap(
         span = Span(
             new_id(), _parent.get(), name, kind, _capture(fn, args, kwargs, skip_first), start=time.time()
         )
-        span.attrs = {"replayable": replayable, **{k: encode(v) for k, v in (attrs or {}).items()}}
+        span.set({"replayable": replayable, **{k: encode(v) for k, v in (attrs or {}).items()}})
         s.trace.spans.append(span)
         s.spans[span.span_id] = span
         s.started(name)
@@ -597,6 +599,7 @@ def _wrap(
         span.end = time.time()
         if exc is not None:
             span.error = f"{type(exc).__name__}: {exc}"
+            span.error_type = error_type(exc)
         else:
             span.output = encode(value)
 

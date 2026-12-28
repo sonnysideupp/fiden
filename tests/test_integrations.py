@@ -115,7 +115,7 @@ def test_live_otel_spans_join_the_active_trace_with_kinds_io_and_tokens():
     assert by["lookup"].parent_id == by["support"].span_id  # children of skipped spans move up
     assert plain(by["lookup"].inputs) == {"id": 7} and plain(by["lookup"].output) == "delivered"
     llm_span = by["chat haiku"]
-    assert plain(llm_span.attrs["usage"]) == {"input_tokens": 120, "output_tokens": 9}
+    assert plain(llm_span.usage) == {"input_tokens": 120, "output_tokens": 9}
     assert plain(llm_span.output) == "the exact reply" and llm_span.error == "rate limited"
     assert plain(llm_span.attrs["tool_protocol"]) == {"repaired": 1}
 
@@ -142,7 +142,7 @@ def test_otlp_import_keeps_token_counts():
     ]}]}]}  # fmt: skip
     (trace,) = from_otlp(doc)
     llm = trace.find(kind="llm")[0]
-    assert plain(llm.attrs["usage"]) == {"input_tokens": 50, "output_tokens": 7}
+    assert plain(llm.usage) == {"input_tokens": 50, "output_tokens": 7}
 
 
 # -- with the frameworks installed ---------------------------------------------------------------

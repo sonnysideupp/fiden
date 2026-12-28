@@ -18,12 +18,12 @@ from fiden.evals.stats import wilson
 from fiden.optimize.engine import Evaluated, OptimizationReport, not_run
 from fiden.optimize.space import diff
 from fiden.ship.claims import new_claims
+from fiden.text import html_text, md_code, md_fence, md_text
 
 
 def _fmt(v, n: int = 70) -> str:
-    text = json.dumps(v) if not isinstance(v, str) else v
-    text = " ".join(text.split())
-    return text if len(text) <= n else text[:n] + "…"
+    """A value as escaped markdown text, one line, cut to `n` (`fiden.text.md_text`)."""
+    return md_text(v, n)
 
 
 def _rate(run) -> str:
@@ -54,7 +54,7 @@ def _tag_rows(base_run, best_run) -> list[str]:
                     tot[tag] += 1
                 ok[tag] += bool(t.passed)
     return [
-        f"| {tag} | {tot[tag]} | {b_ok[tag] / tot[tag]:.0%} | {c_ok[tag] / tot[tag]:.0%} |"
+        f"| {md_text(tag, 60)} | {tot[tag]} | {b_ok[tag] / tot[tag]:.0%} | {c_ok[tag] / tot[tag]:.0%} |"
         for tag in sorted(tot)
         if b_ok[tag] != c_ok[tag]
     ]
@@ -111,11 +111,9 @@ def _text_diff(a, b, name: str) -> list[str]:
     )
     return [
         "",
-        f"<details><summary><code>{name}</code> diff</summary>",
+        f"<details><summary><code>{html_text(name)}</code> diff</summary>",
         "",
-        "```diff",
-        *lines,
-        "```",
+        *md_fence("\n".join(lines), "diff"),  # a fence longer than any ``` in the prompts
         "",
         "</details>",
     ]
@@ -191,8 +189,8 @@ def _claims(r: OptimizationReport, limit: int = 40) -> list[str]:
         "",
     ]
     for c in claims[:limit]:
-        what = ", ".join(m if m.startswith("`") else f"`{m}`" for m in c.markers)
-        out.append(f"- `{c.param}`: “{_fmt(c.sentence, 300)}” ({what})")
+        what = ", ".join(md_code(m.strip("`"), 80, table=False) for m in c.markers)
+        out.append(f"- {md_code(c.param, 80, table=False)}: “{_fmt(c.sentence, 300)}” ({what})")
     if len(claims) > limit:
         out.append(f"- … {len(claims) - limit} more in run.json (`claims`)")
     return out
@@ -244,7 +242,7 @@ def render_report(r: OptimizationReport) -> str:
         ]
         diffs = []
         for k, (a, b) in diff(r.base_config, r.best_config).items():
-            out.append(f"| `{k}` | {_fmt(a)} | {_fmt(b)} |")
+            out.append(f"| {md_code(k, 80)} | {_fmt(a)} | {_fmt(b)} |")
             diffs += _text_diff(a, b, k)
         out += diffs
         out += _claims(r)
@@ -252,13 +250,17 @@ def render_report(r: OptimizationReport) -> str:
         if steps:
             out += ["", "How it was found:", ""]
             for i, e in enumerate(steps, 1):
-                out.append(f"{i}. [{e.candidate.origin}] {e.candidate.rationale}")
+                out.append(
+                    f"{i}. \\[{md_text(e.candidate.origin, 40)}\\] {md_text(e.candidate.rationale, 600)}"
+                )
                 inner = e.candidate.meta.get("lineage") or []  # a searching proposer's own steps (GEPA)
                 if len(inner) > 1:
                     out += [f"   - {_fmt(step, 300)}" for step in inner]
         out += ["", "## Checks", "", "| check | result | detail |", "|---|---|---|"]
         for c in r.gate.checks:
-            out.append(f"| {c.name} | {'pass' if c.passed else '**FAIL**'} | {c.detail} |")
+            out.append(
+                f"| {md_text(c.name, 60)} | {'pass' if c.passed else '**FAIL**'} | {md_text(c.detail, 400)} |"
+            )
         out += [
             "",
             "## Test results",
@@ -315,7 +317,13 @@ def render_report(r: OptimizationReport) -> str:
                 *rows,
             ]
         for name, (gb, gc) in r.guards.items():
-            out += ["", f"### Guard: {name}", "", f"- before: {_rate(gb)}", f"- after: {_rate(gc)}"]
+            out += [
+                "",
+                f"### Guard: {md_text(name, 80)}",
+                "",
+                f"- before: {_rate(gb)}",
+                f"- after: {_rate(gc)}",
+            ]
     if r.history:
         out += [
             "",
@@ -334,7 +342,7 @@ def render_report(r: OptimizationReport) -> str:
         elif not status and e.vs_parent_val and e.vs_parent_val["delta"] <= 0:
             status = "train only"
         out.append(
-            f"| {i} | {e.candidate.origin} | {_fmt(change, 50)} | {_mean_or_dash(e.result)} | "
+            f"| {i} | {md_text(e.candidate.origin, 40)} | {_fmt(change, 50)} | {_mean_or_dash(e.result)} | "
             f"{_mean_or_dash(e.val)} | {status} |"
         )
     out += _fewshot_search(r)
@@ -465,26 +473,47 @@ def write_outputs(r: OptimizationReport, outdir: str | Path, gate_run=None) -> d
 
 
 def commit_branch(repo: str | Path, branch: str, files: dict[str, str], message: str) -> str:
-    """Write `files` (repo-relative path -> content) on a new local branch and commit. Never pushes.
-    Refuses to run on a dirty tree, so unrelated work is never swept into the commit."""
+    """Commit `files` (repo-relative path -> content) on top of HEAD as a new local branch, and
+    return the commit. Never pushes.
+
+    The working tree, the index and HEAD are never touched: the commit is built with git plumbing
+    (`hash-object`, a temporary index, `write-tree`, `commit-tree`) and the branch is created last,
+    in one step that fails if it already exists. So it works on a detached HEAD (a CI checkout), never
+    sweeps uncommitted work into the commit, and a failure at any point (no identity, a bad path)
+    leaves nothing behind but unreferenced objects git collects itself. No hooks run: nothing is
+    checked out to run them on."""
+    import os
+    import tempfile
+
     repo = Path(repo)
 
-    def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", *args], cwd=repo, capture_output=True, text=True, check=True
-        ).stdout.strip()
+    def git(*args: str, input: str | None = None, env: dict | None = None) -> str:
+        out = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, input=input,  # noqa: S603, S607 - argument list, no shell; the program is fiden's own choice; git/claude from PATH, as the user's shell finds them
+                             env={**os.environ, **(env or {})})  # fmt: skip
+        if out.returncode != 0:
+            raise RuntimeError(f"git {args[0]}: {(out.stderr or out.stdout).strip()[:500]}")
+        return out.stdout.strip()
 
-    if git("status", "--porcelain", "--untracked-files=no"):
-        raise RuntimeError(f"{repo} has uncommitted changes; commit or stash them first")
-    start = git("rev-parse", "--abbrev-ref", "HEAD")
-    git("switch", "-c", branch)
-    try:
+    ref = f"refs/heads/{branch}"
+    git("check-ref-format", ref)
+    probe = ["git", "rev-parse", "--verify", "--quiet", ref]
+    if subprocess.run(probe, cwd=repo, capture_output=True).returncode == 0:  # noqa: S603 - no shell
+        raise RuntimeError(f"branch {branch} already exists in {repo}")
+    head = git("rev-parse", "--verify", "HEAD^{commit}")
+    top = Path(git("rev-parse", "--show-toplevel")).resolve()
+    with tempfile.TemporaryDirectory(prefix="fiden-index-") as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        git("read-tree", head, env=env)
         for rel, content in files.items():
-            path = repo / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content)
-            git("add", "--", rel)
-        git("commit", "-m", message)
-        return git("rev-parse", "HEAD")
-    finally:
-        git("switch", start)
+            path = (repo / rel).resolve()
+            if not path.is_relative_to(top):
+                raise RuntimeError(f"{rel} is outside the repository {top}")
+            name = path.relative_to(top).as_posix()
+            blob = git("hash-object", "-w", "--stdin", f"--path={name}", input=content)
+            mode = (git("ls-tree", head, "--", name).split(" ", 1) or [""])[0]
+            git("update-index", "--add", "--cacheinfo", f"{mode if mode in ('100644', '100755') else '100644'},{blob},{name}",
+                env=env)  # fmt: skip
+        tree = git("write-tree", env=env)
+    commit = git("commit-tree", tree, "-p", head, "-F", "-", input=message)
+    git("update-ref", "-m", "fiden: commit_branch", ref, commit, "")  # "": only if it does not exist yet
+    return commit

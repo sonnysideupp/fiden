@@ -38,8 +38,12 @@ def to_otlp(trace: Trace, service: str = "agent") -> dict:
         ]
         if s.kind == "tool":
             attrs.append(_attr("gen_ai.tool.name", s.name))
-        if "model" in s.attrs:
-            attrs.append(_attr("gen_ai.request.model", plain(s.attrs["model"])))
+        if s.model:
+            attrs.append(_attr("gen_ai.request.model", s.model))
+        if s.error_type:
+            attrs.append(_attr("error.type", s.error_type))
+        if s.finish_reason:
+            attrs.append(_attr("gen_ai.response.finish_reasons", [s.finish_reason]))
         if s.replay:
             attrs.append(_attr("fiden.replay", s.replay))
         spans.append(

@@ -8,6 +8,15 @@ Each tool is a thin wrapper over a library function (`fiden.actions`, `fiden.clu
   they could make, and both run in the background: they return a run id at once, and
   `show_report(run_id, wait_seconds=...)` reads the result. Nothing here calls a model to cluster,
   draft or propose.
+- **Project code runs only when asked, and only the project's.** Loading a project, a judge view or
+  a code check imports Python, which runs it. The tools that do (`show_project`, `power_check`,
+  `optimize_dry_run`, `judge_audit`, `judge_agreement` with `check`) are not marked read-only and
+  refuse without `confirm=true`. What they may load is the project fiden.toml names, or a
+  `file.py:attr` inside the project root; a module by name only when it is the configured project.
+  Every path a tool takes (traces, labels, candidate files, reports) must be inside the root (or
+  the work dir), so a client cannot read or run files elsewhere on the machine.
+- **Over HTTP**, the server listens on loopback unless told otherwise, and any other address needs a
+  bearer token (`fiden mcp --transport streamable-http --host 0.0.0.0 --token-env FIDEN_MCP_TOKEN`).
 - **Summaries and ids, not raw traces.** Trace contents may hold customer data. Tools return counts,
   ids and short excerpts; `show_trace(raw=true)` returns a whole trace only when asked. Every excerpt
   goes through the same filter as fiden's model calls (`[privacy]` in fiden.toml), since the agent
@@ -44,9 +53,16 @@ fails, and why), show_project (the base config and the parameters a candidate ma
 write a candidate as changes to the base config, evaluate it on validation, and gate it once.
 Only a gate verdict of ACCEPTED is evidence of an improvement; REJECTED, INCONCLUSIVE and
 INSUFFICIENT_EVIDENCE all mean no. evaluate and gate run the agent: they need confirm=true and a
-max_runs budget, start in the background, and return a run id for show_report."""
+max_runs budget, start in the background, and return a run id for show_report. show_project,
+power_check, optimize_dry_run and judge_audit import the project's Python code to read it: they need
+confirm=true too (they run nothing else), and load only the project fiden.toml names or a file inside
+the project root."""
 
 READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+# imports the project's Python (or a view or check file): it runs that code, so it is not read-only
+LOADS_CODE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
 SPEND = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
 )
@@ -74,6 +90,13 @@ CandidateFileArg = Annotated[
 ConfirmArg = Annotated[
     bool,
     Field(description="Must be true: this runs the agent, which spends its model calls (and a judge's)."),
+]
+LoadConfirmArg = Annotated[
+    bool,
+    Field(
+        description="Must be true: this imports the project's Python code (and any view or check file), "
+        "which runs it. Only the project fiden.toml names, or a file inside the project root, is loaded."
+    ),
 ]
 MaxRunsArg = Annotated[
     int | None,
@@ -118,6 +141,9 @@ class ClusterOut(BaseModel):
     trace_ids: list[str] = Field(description="Example traces: read one with show_trace.")
     evidence: list[str] = Field(description="Span patterns these failures share, against passing runs.")
     example: str = Field(description="One failure's error or scorer detail, shortened and redacted.")
+    error_class: str | None = Field(
+        None, description="Where these failures came from: tool, tool_args, model, harness or quality."
+    )
 
 
 class ClustersOut(BaseModel):
@@ -277,6 +303,7 @@ def _clusters(clusters, scrub: _Scrub, examples: int, cases: int = 20) -> list[C
             trace_ids=[t.trace_id for t in c.traces[:examples]],
             evidence=[scrub(_short(e, 200)) for e in c.evidence],
             example=scrub(_short(c.example, 200)),
+            error_class=c.error_class,
         )
         for c in clusters
     ]
@@ -339,25 +366,50 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         except ValueError as exc:
             raise ToolError(f"fiden.toml: {exc}") from None
 
-    def resolve(p: str | Path) -> Path:
+    def allowed_roots(st=None) -> list[Path]:
+        roots = [root]
+        if st is not None and getattr(st, "workdir", None):
+            roots.append(Path(st.workdir).resolve())
+        return roots
+
+    def resolve(p: str | Path, st=None) -> Path:
+        """A path a client named, inside the project root (or the work dir), symlinks resolved."""
         p = Path(p).expanduser()
-        return p if p.is_absolute() else (root / p).resolve()
+        full = (p if p.is_absolute() else root / p).resolve()
+        if not any(full.is_relative_to(r) for r in allowed_roots(st)):
+            raise ToolError(
+                f"{p} is outside the project root {root}: only files inside it are read or loaded"
+            )
+        return full
+
+    def code_spec(st, spec: str, what: str) -> str:
+        """`spec` if it may be imported: a `file.py:attr` inside the root, or the module spec fiden.toml
+        names itself. A module named by a client is refused: importing it would run it."""
+        target, sep, attr = spec.partition(":")
+        if target.endswith(".py"):
+            return f"{resolve(target)}{sep}{attr}"
+        if spec == st.project:
+            return spec
+        raise ToolError(f"{what} {spec!r}: name a file inside the project root (path/file.py:attr); a module "
+                        "is loaded only when it is the project fiden.toml names")  # fmt: skip
+
+    def need_confirm(confirm: bool, what: str) -> None:
+        if not confirm:
+            raise ToolError(f"{what} imports and runs Python code (the project, or the file named). "
+                            "Call again with confirm=true to load it.")  # fmt: skip
 
     def open_project(st, spec: str | None):
-        if spec and ":" in spec and spec.split(":", 1)[0].endswith(".py"):
-            target, _, attr = spec.partition(":")
-            spec = f"{resolve(target)}:{attr}"
+        if spec:
+            spec = code_spec(st, spec, "project")
         try:
             return actions.configured_project(st, spec, fresh=True)
         except (ValueError, TypeError, ImportError, AttributeError, OSError, SyntaxError) as exc:
             raise ToolError(f"could not load the project: {type(exc).__name__}: {exc}") from None
 
-    def load_attr(spec: str, default: str):
+    def load_attr(st, spec: str, default: str):
         from fiden.project import load_attr as load
 
-        target, sep, attr = spec.partition(":")
-        if target.endswith(".py"):
-            spec = f"{resolve(target)}{sep}{attr}"
+        spec = code_spec(st, spec, default)
         try:
             return load(spec, default, fresh=True)
         except (ImportError, AttributeError, OSError, SyntaxError) as exc:
@@ -373,17 +425,17 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         else:
             if not (traces or st.traces):
                 raise ToolError("no traces file: pass traces, or set `traces` in fiden.toml")
-            file = resolve(traces) if traces else Path(st.traces)
+            file = resolve(traces, st) if traces else Path(st.traces)
             if not file.is_file():
                 raise ToolError(f"no traces file at {file}")
         return TraceStore(file).load(), file
 
-    def candidate_of(candidate: dict | None, candidate_file: str | None) -> dict:
+    def candidate_of(candidate: dict | None, candidate_file: str | None, st=None) -> dict:
         if candidate is not None and candidate_file:
             raise ToolError("pass candidate or candidate_file, not both")
         if candidate_file:
             try:
-                data = json.loads(resolve(candidate_file).read_text())
+                data = json.loads(resolve(candidate_file, st).read_text())
             except (OSError, json.JSONDecodeError) as exc:
                 raise ToolError(f"could not read {candidate_file}: {exc}") from None
             if not isinstance(data, dict):
@@ -396,6 +448,15 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
             return actions.full_config(p, changes)
         except ValueError as exc:
             raise ToolError(f"the candidate is outside the search space: {exc}") from None
+
+    def spend_first(what: str, confirm: bool) -> None:
+        """Before the project is even loaded (that runs its code): confirm=true or nothing."""
+        if not confirm:
+            raise ToolError(
+                f"{what} loads the project and runs the agent, spending its model calls (and an LLM judge's). "
+                "Call again with confirm=true (and max_runs: with confirm=true alone, it says how many runs "
+                "it needs, and runs nothing)."
+            )
 
     def spend_check(what: str, needed: int, confirm: bool, max_runs: int | None) -> None:
         if not confirm or max_runs is None:
@@ -515,7 +576,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                             kind=rec.get("kind"), status=DONE, verdict=rec.get("verdict"), details=details,
                             markdown=markdown, files=files)  # fmt: skip
             return _result(out)
-        target = resolve(path)
+        target = resolve(path, st)
         if not target.exists():
             raise ToolError(f"nothing at {target}")
         folder = target if target.is_dir() else target.parent
@@ -620,7 +681,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         return _result(out)
 
     # -- the judge -------------------------------------------------------------------------------
-    @server.tool(annotations=READ)
+    @server.tool(annotations=LOADS_CODE)
     def judge_audit(
         traces: TracesArg = None,
         project: ProjectArg = None,
@@ -634,6 +695,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         limit: Annotated[int | None, Field(ge=1, description="Only the last N traces.")] = None,
         threshold: Annotated[float, Field(gt=0, le=1, description="Share of facts a view must carry.")] = 0.9,
         examples: Annotated[int, Field(ge=0, le=50)] = 5,
+        confirm: LoadConfirmArg = False,
     ) -> Annotated[CallToolResult, AuditOut]:
         """Does the judge see what the agent saw? For each judged trace, compares the facts (numbers,
         ids) in the tool results and the output with the text the judge was given, and counts failed
@@ -642,13 +704,14 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         from fiden.monitor import judge_view
 
         st = settings()
+        need_confirm(confirm, "judge_audit")
         loaded, _ = traces_of(st, traces, None)
         if failed_only:
             loaded = [t for t in loaded if t.outcome.get("passed") is False]
         if limit:
             loaded = loaded[-limit:]
         if view:
-            fn = load_attr(view, "view")
+            fn = load_attr(st, view, "view")
         else:
             p = project_or_none(st, project)
             fn, _ = judge_view(st, p)
@@ -675,7 +738,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                        text=scrub(report.render(examples)))  # fmt: skip
         return _result(out)
 
-    @server.tool(annotations=READ)
+    @server.tool(annotations=LOADS_CODE)
     def judge_agreement(
         traces: TracesArg = None,
         labels: Annotated[
@@ -684,6 +747,9 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         check: Annotated[
             str | None, Field(description="file.py:fn, the code check the label plan used, if any.")
         ] = None,
+        confirm: Annotated[
+            bool, Field(description="Must be true with `check`: loading the check file runs it.")
+        ] = False,
     ) -> Annotated[CallToolResult, AgreementOut]:
         """How often the production judge, the reference judge (and a code check) agree with people,
         estimated over all outputs from the weighted labels of the label plan (`fiden judge plan`).
@@ -697,13 +763,15 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
             raise ToolError("no label plan: run `fiden judge reference` and `fiden judge plan`, then label in "
                             "`fiden review`")  # fmt: skip
         loaded, _ = traces_of(st, traces, None)
-        label_file = resolve(labels) if labels else Path(st.labels)
+        if check:
+            need_confirm(confirm, "judge_agreement with check")
+        label_file = resolve(labels, st) if labels else Path(st.labels)
         report = agreement_report(
             plan,
             {t.trace_id: t for t in loaded},
             LabelStore(label_file).load(),
             load_votes(Path(st.workdir) / "reference.jsonl"),
-            load_attr(check, "check") if check else None,
+            load_attr(st, check, "check") if check else None,
         )
         d = report.to_dict()
         parts = [f"{report.labeled} of {report.planned} planned outputs labeled"]
@@ -714,13 +782,16 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         return _result(AgreementOut(summary="; ".join(parts), **d))
 
     # -- before spending -------------------------------------------------------------------------
-    @server.tool(annotations=READ)
-    def show_project(project: ProjectArg = None) -> Annotated[CallToolResult, ProjectOut]:
+    @server.tool(annotations=LOADS_CODE)
+    def show_project(
+        project: ProjectArg = None, confirm: LoadConfirmArg = False
+    ) -> Annotated[CallToolResult, ProjectOut]:
         """The project's base config and its search space: the parameters a candidate may change, with
         their allowed values. A candidate for evaluate or gate is a dict of changes to the base config."""
         from fiden.evals.gate import project_fingerprint
 
         st = settings()
+        need_confirm(confirm, "show_project")
         p = open_project(st, project)
         params = [
             _jsonable({k: v for k, v in dataclasses.asdict(x).items() if v is not None and v != ""})
@@ -735,16 +806,19 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                          fingerprint=project_fingerprint(p), gate_runs=actions.gate_runs(p))  # fmt: skip
         return _result(out)
 
-    @server.tool(annotations=READ)
-    def power_check(project: ProjectArg = None) -> Annotated[CallToolResult, PowerOut]:
+    @server.tool(annotations=LOADS_CODE)
+    def power_check(
+        project: ProjectArg = None, confirm: LoadConfirmArg = False
+    ) -> Annotated[CallToolResult, PowerOut]:
         """Will a gate on this project be able to decide? From an earlier gate's base results, else the
         cached base-config runs on train and validation, else the split sizes. can_decide "no" or
         "unlikely" means no change can be certified here: add test cases instead of gating. Runs nothing."""
         st = settings()
+        need_confirm(confirm, "power_check")
         check = actions.power_check(open_project(st, project))
         return _result(PowerOut(**check.to_dict()))
 
-    @server.tool(annotations=READ)
+    @server.tool(annotations=LOADS_CODE)
     def optimize_dry_run(
         project: ProjectArg = None,
         rounds: Annotated[int, Field(ge=1, le=100)] = 3,
@@ -754,11 +828,13 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
             Field(min_length=1, description="The proposers to plan for; default: sweep."),
         ] = None,
         max_runs: Annotated[int | None, Field(ge=1, description="The agent-run budget to plan with.")] = None,
+        confirm: LoadConfirmArg = False,
     ) -> Annotated[CallToolResult, DryRunOut]:
         """What `fiden optimize` would cost with these settings: the most agent runs by phase, the cap the
         budget sets, per-run tokens and cost from cached runs, and whether the gate could decide at the
         end. Runs nothing and calls no model."""
         st = settings()
+        need_confirm(confirm, "optimize_dry_run")
         p = open_project(st, project)
         est = actions.optimize_estimate(p, rounds=rounds, max_candidates=max_candidates, proposers=list(proposers or ["sweep"]),
                                         max_runs=max_runs, settings=st)  # fmt: skip
@@ -798,8 +874,9 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         failure_clusters / show_trace read its traces by run_id. Use it to try ideas before the gate:
         each gate on a new candidate uses up one of the test set's limited judgments."""
         st = settings()
+        spend_first("evaluate", confirm)
         p = open_project(st, project)
-        changes = candidate_of(candidate, candidate_file)
+        changes = candidate_of(candidate, candidate_file, st)
         config = full(p, changes)
         cases = p.splits()[split]
         needed = len(cases) * p.trials * (1 + repeat_failures)
@@ -838,6 +915,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                 "runs": run.runs,
                 "cached": run.cached,
                 "failure_types": clusters,
+                "errors": run.errors,
                 "flaky": run.flaky,
                 "repeating": run.repeating,
                 "traces": str(store.path),
@@ -879,14 +957,15 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         INSUFFICIENT_EVIDENCE (the test split cannot show any change; not run further). Gate a
         candidate once, after evaluating it on validation."""
         st = settings()
+        spend_first("the gate", confirm)
         p = open_project(st, project)
-        changes = candidate_of(candidate, candidate_file)
+        changes = candidate_of(candidate, candidate_file, st)
         config = full(p, changes)
         change = actions.change_of(p, config)
         if not change:
             raise ToolError("the candidate changes nothing in the base config: there is nothing to gate")
         expected = expected_fingerprint or (
-            actions.fingerprint_beside(resolve(candidate_file)) if candidate_file else None
+            actions.fingerprint_beside(resolve(candidate_file, st)) if candidate_file else None
         )
         needed = actions.gate_runs(p)
         spend_check("the gate", needed, confirm, max_runs)
@@ -916,11 +995,48 @@ def _version() -> str:
     return __version__
 
 
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
 def serve(settings_path: str | None = None, transport: str = "stdio", host: str = "127.0.0.1",
-          port: int = 8000) -> None:  # fmt: skip
-    """Run the server: stdio for a local coding agent (the default), or streamable HTTP."""
+          port: int = 8000, token: str | None = None) -> None:  # fmt: skip
+    """Run the server: stdio for a local coding agent (the default), or streamable HTTP. Over HTTP
+    it listens on loopback by default; any other address needs `token`, a bearer token every request
+    must carry (`Authorization: Bearer <token>`). A token on loopback is checked too."""
     server = build_server(settings_path)
     if transport == "stdio":
         server.run()
-    else:
+        return
+    if host not in LOOPBACK and not token:
+        raise ValueError(
+            f"fiden mcp on {host} would let anyone who can reach it run the project's code: pass a bearer "
+            "token (--token-env NAME, a variable holding a long random secret), or listen on 127.0.0.1"
+        )
+    if not token:
         server.run(transport="streamable-http", host=host, port=port)
+        return
+    import uvicorn
+
+    app = bearer_auth(server.streamable_http_app(host=host), token)
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+def bearer_auth(app, token: str):
+    """An ASGI app that answers 401 to any HTTP request without `Authorization: Bearer <token>`."""
+    import hmac
+
+    expected = f"Bearer {token}".encode()
+
+    async def guarded(scope, receive, send):
+        if scope["type"] == "http":
+            got = dict(scope.get("headers") or []).get(b"authorization", b"")
+            if not hmac.compare_digest(got, expected):
+                body = b'{"error": "missing or wrong bearer token"}'
+                await send({"type": "http.response.start", "status": 401,
+                            "headers": [(b"content-type", b"application/json"), (b"www-authenticate", b"Bearer"),
+                                        (b"content-length", str(len(body)).encode())]})  # fmt: skip
+                await send({"type": "http.response.body", "body": body})
+                return
+        await app(scope, receive, send)
+
+    return guarded

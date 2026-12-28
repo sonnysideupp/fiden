@@ -41,7 +41,12 @@ Job = tuple[str, int]  # (case id, trial)
 
 
 def _usable(t: Trace) -> bool:
-    return not (t.outcome.get("unavailable") or t.outcome.get("scorer_error"))
+    """Worth keeping: made and scored, or spoiled by an infra error a rerun would hit again (a replay
+    miss). Runs a usage limit, a scorer failure or a transient infra error left unscored are made
+    again next time."""
+    from fiden.attribution import rerun_worthy
+
+    return not rerun_worthy(t)
 
 
 class ResultCache:
@@ -77,6 +82,9 @@ class ResultCache:
         h.update(
             f"|{project.code_version}|{self.suite_name(suite)}|{self.scorer_fingerprint(suite)}".encode()
         )
+        rules = getattr(project, "errors", None)
+        if rules is not None and rules.version:  # failing ungrounded passes changes scores
+            h.update(f"|{rules.version}".encode())
         return h.hexdigest()
 
     @staticmethod
@@ -123,9 +131,9 @@ class ResultCache:
             db = self._conn()
             for i in range(0, len(keys), 500):
                 part = keys[i : i + 500]
-                rows = db.execute(
-                    f"SELECT key, trace FROM runs WHERE key IN ({','.join('?' * len(part))})", part
-                ).fetchall()
+                marks = ",".join("?" * len(part))
+                sql = f"SELECT key, trace FROM runs WHERE key IN ({marks})"  # noqa: S608 - ? placeholders only
+                rows = db.execute(sql, part).fetchall()
                 out.update({k: Trace.from_dict(json.loads(body)) for k, body in rows})
         return out
 

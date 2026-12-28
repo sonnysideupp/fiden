@@ -54,9 +54,10 @@ from fiden.errors import unavailable_cause
 from fiden.evals.cases import Case, similarity
 from fiden.evals.scoring import as_score
 from fiden.judge.session import group_sessions, session_of, session_trace, turns_key
-from fiden.loop import FailureTypes, read_new
+from fiden.loop import FailureTypes, LeaseLost, read_new
 from fiden.monitor import cancelled
 from fiden.tracing.codec import plain
+from fiden.tracing.http_api import safe_urlopen
 from fiden.tracing.span import Trace
 from fiden.tracing.store import TraceIndex, TraceStore
 
@@ -198,12 +199,15 @@ class Monitor:
         on_event: Callable[[dict], None] | None = None,
         webhook: str | None = None,
         clock: Callable[[], float] = time.time,
+        should_stop: Callable[[], bool] | None = None,
     ):
         """`project` is a fiden Project or a function returning one (its scorer is the run judge and its
         test split the coverage check's reference); `judge` replaces its scorer (a monitoring-only setup);
         `llm` sorts failures into types (without one they keep their mechanical signatures);
         `component_judges` maps a component to its scorer (`fiden.components.component_judge`),
-        `session_judge` is a `fiden.judge.session.SessionJudge`."""
+        `session_judge` is a `fiden.judge.session.SessionJudge`. For `fiden worker`, `should_stop()` says
+        the job's lease is gone: checked before each judge call and between steps, the run then raises
+        `fiden.loop.LeaseLost`."""
         self.s = settings
         self._project = project
         self.llm = llm
@@ -217,6 +221,8 @@ class Monitor:
         self.events_path = self.dir / "events.jsonl"
         self.store_path = store_path(settings)
         self.plan_path = Path(settings.workdir) / "label_plan.json"
+        self.should_stop = should_stop
+        self._pending: MonitorState | None = None  # a run's state, held until `commit` (commit=False)
 
     # -- events ------------------------------------------------------------------------------------
     def emit(self, kind: str, message: str, /, **data: Any) -> dict:
@@ -227,9 +233,9 @@ class Monitor:
                 self.on_event(ev)
         if self.webhook and kind in ALERT_KINDS:
             with contextlib.suppress(Exception):
-                req = urllib.request.Request(self.webhook, json.dumps({"text": f"fiden: {message}"}).encode(),
+                req = urllib.request.Request(self.webhook, json.dumps({"text": f"fiden: {message}"}).encode(),  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
                                              {"Content-Type": "application/json"})  # fmt: skip
-                urllib.request.urlopen(req, timeout=10).close()  # noqa: S310 - the user's own URL
+                safe_urlopen(req, timeout=10).close()
         return ev
 
     def events(self, n: int = 50) -> list[dict]:
@@ -340,17 +346,63 @@ class Monitor:
         return copy
 
     # -- the run -----------------------------------------------------------------------------------
-    def run(self, rebaseline: bool = False) -> dict:
-        started = self.clock()
+    def _check(self, where: str) -> None:
+        if self.should_stop is not None and self.should_stop():
+            raise LeaseLost(f"the job's lease was lost {where}")
+
+    def commit(self) -> None:
+        """Save the state a `run(commit=False)` held back: the traffic it read counts as read."""
+        if self._pending is not None:
+            self._pending.save(self.state_path)
+            self._pending = None
+
+    def run(self, rebaseline: bool = False, commit: bool = True) -> dict:
+        """One monitoring run; returns its report. With `commit=False` (fiden worker), the read position
+        in the trace file advances only on `commit()`, once the report has reached the server, so a
+        report that never arrived is made again from the same traffic. What the judges spent and what
+        they scored (the store, the failure types, the epoch) is saved at once: traffic read again is
+        not judged again, and not counted twice in the day's volume."""
+        self._pending = None
         state = MonitorState.load(self.state_path)
+        start = (state.offset, state.file_id, dict(state.day))
+        scored: list[Trace] = []
+
+        def unread() -> MonitorState:  # the run's state, the traffic it read not counted as read yet
+            held = MonitorState(**asdict(state))
+            held.offset, held.file_id = start[0], start[1]
+            before = start[2] if start[2].get("date") == held.day.get("date") else {}  # a new day: none yet
+            for k in ("seen", "sampled", "skipped_budget"):  # the day's traffic counts, as before the run
+                if k in held.day:
+                    held.day[k] = before.get(k, 0)
+            return held
+
+        try:
+            report = self._run(state, rebaseline, scored)
+        except LeaseLost:
+            TraceStore(self.store_path).save_all([t for t in scored if t.trace_id not in self._saved])
+            unread().save(self.state_path)  # what the judges spent stays spent
+            raise
+        if commit:
+            state.save(self.state_path)
+        else:
+            unread().save(self.state_path)
+            self._pending = state
+        return report
+
+    def _run(self, state: MonitorState, rebaseline: bool, scored: list[Trace]) -> dict:
+        started = self.clock()
         report: dict[str, Any] = {"kind": "monitor", "project": None, "traces_new": 0}
         stopped: list[str] = []
+        self._saved: set[str] = set()
 
         def guard(step: str, fn: Callable[[], Any]) -> Any:
             if stopped:
                 return None
+            self._check(f"before {step}")
             try:
                 return fn()
+            except LeaseLost:
+                raise
             except Exception as exc:
                 cause = unavailable_cause(exc)
                 if cause is not None:
@@ -377,7 +429,6 @@ class Monitor:
         calls0 = day["calls"]
         scorer = self._scorer(project)
         counts = {"duplicates": 0, "cancelled": 0, "not_sampled": 0, "unscorable": 0}
-        scored: list[Trace] = []
         exhausted_now = False
 
         def score_all() -> None:
@@ -402,6 +453,7 @@ class Monitor:
                     continue
                 day["sampled"] += 1
                 need = 0 if content_key(t) in seen or t.error else 1 + len(self.component_judges)
+                self._check("while scoring")
                 if not self._affordable(day, need):
                     day["skipped_budget"] += 1
                     if day["exhausted_at"] is None:
@@ -432,6 +484,7 @@ class Monitor:
                 t.outcome.setdefault("labels", {})["failure_type"] = key
         # 6. the store (whatever was scored is kept, even if a later step stopped)
         TraceStore(self.store_path).save_all(scored)
+        self._saved = {t.trace_id for t in scored}
         stored += scored
 
         # 4b. sessions that finished
@@ -462,9 +515,9 @@ class Monitor:
             "filling the annotation queue", lambda: self._queue(state, stored, report["clusters"])
         )
 
+        self._check("before reporting")
         state.runs += 1
         state.last_run = self.clock()
-        state.save(self.state_path)
         report["period"] = ({"start": round(min(_when(t) for t in new), 3), "end": round(max(_when(t) for t in new), 3)}
                             if new else None)  # fmt: skip
         report["duration_s"] = round(self.clock() - started, 2)
@@ -489,6 +542,10 @@ class Monitor:
             turns = group_sessions(turns).get(sid) or turns
             if not turns:
                 continue
+            if self.should_stop is not None and self.should_stop():
+                state.pending[sid] = p  # judged by the next run
+                TraceStore(self.store_path).save_all(units)  # what was judged is kept: it was paid for
+                self._check("while judging sessions")
             if not self._affordable(day, 1):
                 state.pending[sid] = p  # waits for tomorrow's budget
                 skipped += 1

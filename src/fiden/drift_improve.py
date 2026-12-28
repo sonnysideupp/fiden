@@ -167,6 +167,7 @@ def improve(
         ledger_file.write_text(json.dumps(made, indent=1))
         emit("drafted_tests", f"Wrote {len(gen.kept)} held-out test cases aimed at {label} into test set {vid}; "
              "they wait for review", count=len(gen.kept), testset=vid)  # fmt: skip
+    loop._check("after drafting test cases")
     version = testsets.get_version(project.workdir, vid)
     confirmed = version.confirmed()
     review = f"fiden review --tests {_relative(Path(version.tests_file), getattr(loop.s, 'root', None))}"
@@ -208,7 +209,10 @@ def improve(
     if result.get("refused"):
         lstate.save(loop.state_path)
         return done("refused", result["refused"], "needs_review")
-    if result.get("verdict") == "ACCEPTED" and report["loop"] == "fiden improve" and loop.shipper is not None:
+    ship = (
+        result.get("verdict") == "ACCEPTED" and report["loop"] == "fiden improve" and loop.shipper is not None
+    )
+    if ship and _lease_holds(loop):  # a pull request cannot be taken back: only with the lease confirmed
         shipped = loop.shipper.ship(SimpleNamespace(gate=None, base_config=view.base_config,
                                                     best_config=result["config"]), {"report": Path(root or ".") / result["report"]})  # fmt: skip
         lstate.change = {**shipped, "config": result["config"], "at": time.time()}
@@ -225,6 +229,18 @@ def improve(
     return done("rejected", result.get("stop"))
 
 
+def _lease_holds(loop) -> bool:
+    """For `fiden worker`, as `fiden loop` checks it before shipping: LeaseLost if the job is gone, False
+    (nothing shipped, said so) if the server could not be asked, True otherwise."""
+    loop._check("before shipping")
+    if loop.confirm_lease is not None and not loop.confirm_lease():
+        loop._check("before shipping")  # the server said it is gone: LeaseLost
+        loop.emit("error", "Not shipped: the job's lease could not be confirmed with the server (the network?), "
+                  "so nothing was shipped", step="shipping")  # fmt: skip
+        return False
+    return True
+
+
 def _improve_components(view, loop, out: Path, max_steps: int | None, emit, judges: dict,
                         blame_kw: dict | None) -> dict:  # fmt: skip
     """`fiden improve` on the version's view: blame-ordered component steps, each gated. A component's
@@ -239,7 +255,7 @@ def _improve_components(view, loop, out: Path, max_steps: int | None, emit, judg
     imp = Improver(view, traces, lambda node: judges.get(node) or own(node),
                    lambda: [SweepProposer(), ReflectiveProposer(loop.llm)], max_runs=loop.policy.max_runs,
                    max_steps=max_steps, rounds=loop.policy.rounds, out=out, blame_kw=dict(blame_kw or {}),
-                   log=lambda s: None)  # fmt: skip
+                   log=lambda s: None, check_stop=lambda: loop._check("between improvement steps"))  # fmt: skip
     try:
         res = imp.run()
     except ImproveRefused as exc:

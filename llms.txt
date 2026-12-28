@@ -24,6 +24,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Gate statistics](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/gate-statistics.md): A gate accepts a change only when two tests agree, both computed on case groups.
 - [The test-set ledger](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/test-set-ledger.md): Every candidate judged on a test set is a look at it.
 - [Replay fidelity](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/replay-fidelity.md): A gate compares two configs on the same cases.
+- [Where errors come from](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/errors.md): Every run gets an error class (tool, tool_args, model, harness, infra, quality) naming the span the error started in.
 - [Judge audit](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/judge-audit.md): An LLM judge measures everything else, so its mistakes become the optimizer's target.
 - [Blame](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/blame.md): In a crew, an end-to-end failure says something went wrong, not which agent did it.
 - [Privacy](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/privacy.md): Traces hold customer data, and drafting, clustering, proposing and judging send parts of them to a model.
@@ -60,6 +61,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 ## Reference
 
 - [CLI](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/reference/cli.md): Every command reads fiden.toml from the nearest parent directory (--settings FILE names another).
+- [Exit codes](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/reference/exit-codes.md): 0 accepted, 1 rejected, 2 inconclusive, 3 insufficient evidence; 64 usage and 70 internal errors are never a verdict.
 - [Worker protocol](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/worker-protocol.md): fiden worker runs inside your infrastructure, next to your agent.
 
 ## Optional
