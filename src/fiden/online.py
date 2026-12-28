@@ -5,9 +5,12 @@ Each run:
    appending to the traces file);
 2. **samples** them: a trace is scored when a hash of its id falls under the day's sampling rate, so the
    sample is uniform and independent of anything in the trace. A **daily budget** of judge calls caps
-   the spend: when it is set, each day's rate is lowered (before the day starts, from the day before's
-   volume) so the budget lasts the whole day; a day that still runs out is flagged, with the time it ran
-   out, since the rest of that day is then unsampled;
+   the spend: when it is set, each day's rate is lowered (before the day starts, from the last full
+   traffic day's volume) so the budget lasts the whole day, and each run may spend its share of what is
+   left (by how long ago the last run was). A run whose sample is still more than that scores the part
+   with the smallest hashes (again uniform) and is flagged; every sampled trace is costed in full there,
+   free or not, so the choice never depends on the outcome. Times are normalized (`traffic_time`), and
+   implausible ones quarantined;
 3. **dedupes**: a trace already scored is never scored again, and an output identical to one already
    judged (same input, same output) reuses that verdict without a call;
 4. scores each sampled trace with the project's judge (its scorer, or `[monitor] judge`) and the
@@ -31,7 +34,8 @@ Each run:
    cloud's Annotation page; the labels feed the judge's calibration.
 
 State lives in `<workdir>/monitor/` (state.json, events.jsonl, the store), so a run can come from cron,
-`fiden monitor --every`, or `fiden worker` (job kind `monitor`) and pick up where the last one stopped."""
+`fiden monitor --every`, or `fiden worker` (job kind `monitor`) and pick up where the last one stopped.
+Runs on one work dir take turns (a lock, `run.lock`): two at once would judge the same traces twice."""
 
 from __future__ import annotations
 
@@ -141,10 +145,15 @@ def store_path(settings) -> Path:
     return Path(store) if store else Path(settings.workdir) / "monitor" / "scored.jsonl"
 
 
+def _hash(key: str) -> float:
+    """`key`'s place in [0, 1]: uniform over ids, fixed for each id."""
+    return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
+
+
 def sampled(key: str, rate: float) -> bool:
     """Whether `key` (a trace or session id) is in a `rate` sample: a hash, so the same id always gets the
     same answer and nothing about the trace's content can move it."""
-    return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF < rate
+    return _hash(key) < rate
 
 
 def content_key(t: Trace) -> str:
@@ -161,20 +170,74 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "failure"
 
 
+# Traffic time. Traces come from many SDKs and importers: seconds, milliseconds, microseconds or
+# nanoseconds since the epoch, or ISO 8601 strings. Every time the monitor uses goes through
+# `traffic_time`; one that is still implausible (before 2000, or later than the clock allows) is
+# quarantined: reported and set aside, never scored, so it cannot move the drift epoch.
+EARLIEST = 946684800.0  # 2000-01-01T00:00:00Z
+CLOCK_SKEW = 6 * 3600.0  # how far ahead of this machine's clock a trace's time may be
+
+
+def traffic_time(value: Any) -> float | None:
+    """`value` as seconds since the epoch: a number in seconds, milliseconds, microseconds or
+    nanoseconds (told apart by size), or an ISO 8601 string (UTC when it names no zone). None when it
+    is missing (0, empty) or not a time."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return traffic_time(float(text))
+        except ValueError:
+            pass
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
+        except ValueError:
+            return None
+        return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)).timestamp()
+    if not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
+        return None
+    v = float(value)
+    for scale in (1.0, 1e3, 1e6, 1e9):  # s, ms, us, ns: the first reading before year 5138
+        if v / scale < 1e11:
+            return v / scale
+    return None
+
+
 def _when(t: Trace) -> float:
-    return float(t.end or t.start or 0.0)
+    """When `t` happened, in seconds: the time the monitor stamped on its scored copy, else the trace's
+    end (or start) read by `traffic_time`; 0.0 when it has none."""
+    at = ((t.meta or {}).get("monitor") or {}).get("at")
+    if isinstance(at, int | float) and not isinstance(at, bool) and at > 0:
+        return float(at)
+    return traffic_time(t.end) or traffic_time(t.start) or 0.0
+
+
+def plausible(at: float, now: float) -> bool:
+    """A traffic time the monitor may use: after 2000 and not later than `now` plus the clock skew."""
+    return EARLIEST <= at <= now + CLOCK_SKEW
 
 
 def observation(t: Trace) -> Observation | None:
-    """A stored, randomly sampled verdict as the drift test sees it; None for anything else."""
+    """A stored, randomly sampled verdict as the drift test sees it; None for anything else (a verdict
+    without a usable time included)."""
     mon = (t.meta or {}).get("monitor") or {}
     if mon.get("sampled") != "random" or t.outcome.get("passed") is None:
+        return None
+    at = _when(t)
+    if at < EARLIEST:
         return None
     comps = {name: bool(c["passed"]) for name, c in (t.outcome.get("components") or {}).items()
              if isinstance(c, dict) and c.get("passed") is not None}  # fmt: skip
     ft = (t.outcome.get("labels") or {}).get("failure_type")
     unit = "session" if (t.meta or {}).get("unit") == "session" else "trace"
-    return Observation(_when(t), unit, bool(t.outcome["passed"]), ft if isinstance(ft, str) else None, comps)
+    rate = mon.get("rate")
+    weight = 1.0 / rate if isinstance(rate, int | float) and not isinstance(rate, bool) and rate > 0 else 1.0
+    return Observation(
+        at, unit, bool(t.outcome["passed"]), ft if isinstance(ft, str) else None, comps, weight
+    )
 
 
 def _text_of(inputs: Any) -> str:
@@ -255,32 +318,59 @@ class Monitor:
 
     # -- 2. the day's rate and budget ----------------------------------------------------------------
     def _day(self, state: MonitorState) -> dict:
-        today = _utc_date(self.clock())
+        """This UTC day's sampling rate and spend (wall-clock day: the budget is what may be spent today).
+        The rate is lowered before the day starts when the last full traffic day's volume would not fit
+        the budget; what still does not fit is thinned uniformly within each run (`_admit`)."""
+        now = self.clock()
+        today = _utc_date(now)
         if state.day.get("date") == today:
             return state.day
         prev = state.day
-        if prev.get("date"):
-            state.volume[prev["date"]] = int(prev.get("seen", 0))
-            state.volume = dict(sorted(state.volume.items())[-14:])
         rate, why = self.policy.sample_rate, None
         budget = self.policy.daily_budget
-        if budget is not None and prev.get("seen"):
+        # the last full traffic day's volume (by the traces' own times: a backlog read at once is spread
+        # over the days it came from), else what the previous run day read
+        seen = state.volume.get(_utc_date(now - DAY)) or prev.get("seen")
+        if budget is not None and seen:
             per = (
                 (prev.get("calls", 0) / prev["scored"])
                 if prev.get("scored")
                 else 1 + len(self.component_judges)
             )
-            expect = prev["seen"] * rate * max(per, 1.0)
+            expect = seen * rate * max(per, 1.0)
             if expect > budget:
-                rate = max(0.0, budget / (prev["seen"] * max(per, 1.0)))
+                rate = max(0.0, budget / (seen * max(per, 1.0)))
                 why = f"lowered from {self.policy.sample_rate:.1%} so {budget} judge calls last the day"
         state.day = {"date": today, "rate": rate, "rate_note": why, "calls": 0, "seen": 0, "sampled": 0, "scored": 0,
-                     "reused": 0, "skipped_budget": 0, "exhausted_at": None}  # fmt: skip
+                     "reused": 0, "skipped_budget": 0, "exhausted_at": None, "granted": 0.0}  # fmt: skip
         return state.day
 
+    def _grant(self, state: MonitorState, day: dict, first_at: float | None) -> None:
+        """Add this run's share of what is left of today's budget to `day["granted"]`: the share of the
+        rest of the day this run stands for, judged by how long ago the last run was (a run once a day
+        gets all of it, a run every hour about 1/24th; a first run by how far back its traffic goes,
+        `first_at`). So a burst of traffic early in the day cannot spend the budget meant for the hours
+        after it: the sample is spread over the day."""
+        budget = self.policy.daily_budget
+        if budget is None:
+            return
+        now = self.clock()
+        left = DAY - now % DAY  # seconds to the next UTC midnight
+        since = now - (state.last_run or first_at or now)
+        # this run stands for `since` of the time this budget covers, the runs still to come today for
+        # `left`; one whose interval is longer than the rest of the day is the day's last
+        share = 1.0 if since <= 0 or since >= left else since / (since + left)
+        granted = float(day.get("granted") or 0.0)
+        day["granted"] = granted + max(0.0, budget - granted) * share
+
+    def _room(self, day: dict) -> float:
+        """Judge calls this run may still commit to (inf without a budget)."""
+        if self.policy.daily_budget is None:
+            return math.inf
+        return float(day.get("granted") or 0.0) - max(day["calls"], day.get("held", 0))
+
     def _affordable(self, day: dict, calls: int) -> bool:
-        b = self.policy.daily_budget
-        return b is None or day["calls"] + calls <= b
+        return self._room(day) >= calls
 
     # -- 4. scoring --------------------------------------------------------------------------------
     def _scorer(self, project):
@@ -311,8 +401,11 @@ class Monitor:
                 out[name] = {"passed": all(c["passed"] for c in calls), "calls": calls}
         return out
 
-    def _score(self, t: Trace, scorer, day: dict, seen: dict[str, dict]) -> Trace | None:
-        """A scored copy of `t`, or None when it could not be scored."""
+    def _score(
+        self, t: Trace, scorer, day: dict, seen: dict[str, dict], at: float, rate: float
+    ) -> Trace | None:
+        """A scored copy of `t`, or None when it could not be scored. `at` is its traffic time, `rate`
+        its chance of having been scored (both kept on the copy, for the drift test)."""
         copy = Trace.from_dict(t.to_dict())
         key = content_key(t)
         reused = False
@@ -341,7 +434,7 @@ class Monitor:
                     copy.outcome["components"] = comps
             seen[key] = copy.outcome
         copy.meta = {**(copy.meta or {}), "sample_reason": "random",
-                     "monitor": {"sampled": "random", "rate": round(day["rate"], 6), "day": day["date"],
+                     "monitor": {"sampled": "random", "rate": round(rate, 6), "day": day["date"], "at": round(at, 3),
                                  "reused": reused, "scored_at": round(self.clock(), 3), "content": key}}  # fmt: skip
         return copy
 
@@ -350,21 +443,44 @@ class Monitor:
         if self.should_stop is not None and self.should_stop():
             raise LeaseLost(f"the job's lease was lost {where}")
 
+    def _locked(self):
+        """One run (or commit) at a time per monitor directory, across threads and processes: two runs
+        that overlap (cron's and `--every`'s) would judge the same traces twice and count them twice."""
+        return jsonl.locked(self.dir / "run.lock")
+
     def commit(self) -> None:
-        """Save the state a `run(commit=False)` held back: the traffic it read counts as read."""
-        if self._pending is not None:
-            self._pending.save(self.state_path)
-            self._pending = None
+        """Save what a `run(commit=False)` held back: the traffic it read counts as read. Applied to the
+        state as it is on disk now (another run may have saved since): the read position only moves
+        forward, and the run's traffic counts are added to the day it read them on."""
+        if self._pending is None:
+            return
+        pending, held = self._pending, self._held
+        self._pending = self._held = None
+        with self._locked():
+            disk = MonitorState.load(self.state_path)
+            if not (disk.file_id == pending.file_id and disk.offset >= pending.offset):
+                disk.offset, disk.file_id = pending.offset, pending.file_id
+                if disk.day.get("date") == held["date"]:
+                    for k, v in held["day"].items():
+                        disk.day[k] = disk.day.get(k, 0) + v
+                for d, v in held["volume"].items():
+                    disk.volume[d] = disk.volume.get(d, 0) + v
+                disk.volume = dict(sorted(disk.volume.items())[-14:])
+            disk.save(self.state_path)
 
     def run(self, rebaseline: bool = False, commit: bool = True) -> dict:
         """One monitoring run; returns its report. With `commit=False` (fiden worker), the read position
         in the trace file advances only on `commit()`, once the report has reached the server, so a
         report that never arrived is made again from the same traffic. What the judges spent and what
         they scored (the store, the failure types, the epoch) is saved at once: traffic read again is
-        not judged again, and not counted twice in the day's volume."""
-        self._pending = None
+        not judged again, and not counted twice in the day's volume. Runs on one work dir take turns."""
+        with self._locked():
+            return self._run_locked(rebaseline, commit)
+
+    def _run_locked(self, rebaseline: bool, commit: bool) -> dict:
+        self._pending = self._held = None
         state = MonitorState.load(self.state_path)
-        start = (state.offset, state.file_id, dict(state.day))
+        start = (state.offset, state.file_id, dict(state.day), dict(state.volume))
         scored: list[Trace] = []
 
         def unread() -> MonitorState:  # the run's state, the traffic it read not counted as read yet
@@ -374,7 +490,14 @@ class Monitor:
             for k in ("seen", "sampled", "skipped_budget"):  # the day's traffic counts, as before the run
                 if k in held.day:
                     held.day[k] = before.get(k, 0)
+            held.volume = dict(start[3])
             return held
+
+        def deltas() -> dict:
+            before = start[2] if start[2].get("date") == state.day.get("date") else {}
+            vol = {d: v - start[3].get(d, 0) for d, v in state.volume.items() if v != start[3].get(d, 0)}
+            return {"date": state.day.get("date"), "volume": vol,
+                    "day": {k: state.day.get(k, 0) - before.get(k, 0) for k in ("seen", "sampled", "skipped_budget")}}  # fmt: skip
 
         try:
             report = self._run(state, rebaseline, scored)
@@ -385,7 +508,8 @@ class Monitor:
         if commit:
             state.save(self.state_path)
         else:
-            unread().save(self.state_path)
+            held, self._held = unread(), deltas()
+            held.save(self.state_path)
             self._pending = state
         return report
 
@@ -425,23 +549,49 @@ class Monitor:
             k = ((t.meta or {}).get("monitor") or {}).get("content")
             if k and t.outcome.get("passed") is not None and (t.meta or {}).get("unit") != "session":
                 seen[k] = t.outcome
+        self._repair(state)
         day = self._day(state)
+        read_at = self.clock()
+        stamped = [at for t in new if (at := _when(t)) and plausible(at, read_at)]
+        self._grant(state, day, min(stamped, default=read_at))
+        day["held"] = day["calls"]
         calls0 = day["calls"]
         scorer = self._scorer(project)
-        counts = {"duplicates": 0, "cancelled": 0, "not_sampled": 0, "unscorable": 0}
+        counts = {"duplicates": 0, "cancelled": 0, "not_sampled": 0, "unscorable": 0, "over_budget": 0,
+                  "unstamped": 0, "quarantined": 0}  # fmt: skip
         exhausted_now = False
+        times: dict[str, float] = {}  # trace id -> its traffic time, as the monitor uses it
+        rate_now = [day["rate"]]
+        quarantined: list[Trace] = []
 
-        def score_all() -> None:
+        def admit() -> list[Trace]:
+            """The new traces to score: the day's hash sample, then, when that is more than the budget
+            allows this run, the part of it with the smallest hashes, which is again a uniform sample
+            (at a lower rate) whatever the traffic's order or outcomes. A trace costs its full judge
+            calls here even when it will turn out free (a crash, a repeated output): which traces are
+            scored never depends on how they turn out."""
             nonlocal exhausted_now
+            want: list[Trace] = []
             for t in new:
                 day["seen"] += 1
-                state.traffic_at = max(state.traffic_at, _when(t))
+                at = _when(t)
+                if not at:
+                    at = read_at  # no time recorded: when it was read
+                    counts["unstamped"] += 1
+                elif not plausible(at, read_at):
+                    counts["quarantined"] += 1
+                    quarantined.append(t)
+                    continue
+                times[t.trace_id] = at
+                state.traffic_at = max(state.traffic_at, at)
+                date = _utc_date(at)
+                state.volume[date] = state.volume.get(date, 0) + 1
                 sid = session_of(t)
                 if sid is not None and self.session_judge is not None and sid not in state.judged_sessions:
                     p = state.pending.setdefault(sid, {"turns": [], "last": 0.0})
                     if t.trace_id not in p["turns"]:
                         p["turns"].append(t.trace_id)
-                    p["last"] = max(p["last"], _when(t))
+                    p["last"] = max(p["last"], at)
                 if t.trace_id in ids:
                     counts["duplicates"] += 1
                     continue
@@ -451,28 +601,46 @@ class Monitor:
                 if scorer is None or not sampled(t.trace_id, day["rate"]):
                     counts["not_sampled"] += 1
                     continue
-                day["sampled"] += 1
-                need = 0 if content_key(t) in seen or t.error else 1 + len(self.component_judges)
+                ids.add(t.trace_id)  # a trace id twice in this read is one trace
+                want.append(t)
+            state.volume = dict(sorted(state.volume.items())[-14:])
+            day["sampled"] += len(want)
+            asked = len(want)
+            cost = 1 + len(self.component_judges)
+            room = self._room(day)
+            keep = len(want) if room == math.inf else max(0, min(len(want), int(room // cost)))
+            if keep < len(want):
+                want.sort(key=lambda t: _hash(t.trace_id))
+                over = want[keep:]
+                want = want[:keep]
+                counts["over_budget"] += len(over)
+                day["skipped_budget"] += len(over)
+                if day["exhausted_at"] is None:
+                    day["exhausted_at"] = round(read_at, 3)
+                    exhausted_now = True
+                want.sort(key=lambda t: times[t.trace_id])
+            day["held"] = day["calls"] + cost * len(want)
+            # each scored trace's chance of being scored: the day's rate, thinned by this run's budget
+            rate_now[0] = day["rate"] * (len(want) / asked if asked else 1.0)
+            return want
+
+        def score_all() -> None:
+            for t in admit():
                 self._check("while scoring")
-                if not self._affordable(day, need):
-                    day["skipped_budget"] += 1
-                    if day["exhausted_at"] is None:
-                        day["exhausted_at"] = _when(t) or self.clock()
-                        exhausted_now = True
-                    continue
-                got = self._score(t, scorer, day, seen)
+                got = self._score(t, scorer, day, seen, times[t.trace_id], rate_now[0])
                 if got is None:
                     counts["unscorable"] += 1
                     continue
-                ids.add(t.trace_id)
                 day["scored"] += 1
                 scored.append(got)
 
         guard("scoring", score_all)
         if exhausted_now:
-            self.emit("budget_exhausted", f"The daily budget of {self.policy.daily_budget} judge calls ran out; "
-                      "the rest of today's traffic is not sampled (today's rates cover the traffic before then)",
-                      budget=self.policy.daily_budget, at=day["exhausted_at"])  # fmt: skip
+            self.emit("budget_exhausted", f"The daily budget of {self.policy.daily_budget} judge calls does not "
+                      "cover today's sample: each run now scores a uniform part of its new traffic, spread over "
+                      "the rest of the day", budget=self.policy.daily_budget, at=day["exhausted_at"])  # fmt: skip
+        if quarantined:
+            self._quarantine(quarantined, read_at)
 
         # 5. failure types
         failed = [t for t in scored if t.outcome.get("passed") is False]
@@ -499,7 +667,8 @@ class Monitor:
             "sampled_today": day["sampled"], "scored": len(scored), "reused": sum(
                 ((t.meta.get("monitor") or {}).get("reused") is True) for t in scored),
             **counts, "budget": {"daily": self.policy.daily_budget, "used_today": day["calls"],
-                                 "skipped_today": day["skipped_budget"], "exhausted_at": day["exhausted_at"]},
+                                 "skipped_today": day["skipped_budget"], "exhausted_at": day["exhausted_at"],
+                                 "allowance": None if self.policy.daily_budget is None else round(day["granted"], 2)},
         }  # fmt: skip
         report["sessions"] = sessions
 
@@ -518,13 +687,41 @@ class Monitor:
         self._check("before reporting")
         state.runs += 1
         state.last_run = self.clock()
-        report["period"] = ({"start": round(min(_when(t) for t in new), 3), "end": round(max(_when(t) for t in new), 3)}
-                            if new else None)  # fmt: skip
+        day.pop("held", None)
+        report["period"] = ({"start": round(min(times.values()), 3), "end": round(max(times.values()), 3)}
+                            if times else None)  # fmt: skip
         report["duration_s"] = round(self.clock() - started, 2)
         report["cost"] = {"judge_calls": day["calls"] - calls0}
         history.record(self.s.workdir, "monitor", traces_new=len(new), scored=len(scored),
                        alarms=[a["key"] for a in report.get("alarms") or []])  # fmt: skip
         return report
+
+    # -- traffic time ------------------------------------------------------------------------------
+    def _repair(self, state: MonitorState) -> None:
+        """Undo what a trace with an impossible time did to the state before times were checked: a
+        traffic time, or an epoch, later than the clock allows (one trace stamped in milliseconds read
+        as seconds) would otherwise keep the recent window empty for good."""
+        limit = self.clock() + CLOCK_SKEW
+        if state.traffic_at > limit:
+            state.traffic_at = 0.0
+        ep = state.epoch
+        if ep is not None and float(ep.get("start") or 0) > limit:
+            self.emit("epoch_reset", "The drift epoch started in the future (a trace with a wrong time); "
+                      "drift monitoring starts again from the scored traffic", number=ep.get("number"))  # fmt: skip
+            state.epoch = None
+        for p in state.pending.values():
+            if p.get("last", 0) > limit:
+                p["last"] = 0.0
+
+    def _quarantine(self, traces: list[Trace], now: float) -> None:
+        """Set traces with implausible times aside (`monitor/quarantine.jsonl`) and say so once a run."""
+        jsonl.append(self.dir / "quarantine.jsonl", *[{"trace_id": t.trace_id, "start": t.start, "end": t.end,
+                     "read_at": round(now, 3)} for t in traces[:1000]])  # fmt: skip
+        ex = traces[0]
+        self.emit("timestamps_quarantined", f"{len(traces)} new traces have a time that cannot be right (before "
+                  f"2000 or after this machine's clock; e.g. {ex.trace_id}: end={str(ex.end)[:40]}); they are not "
+                  f"scored. See {_relative(self.dir / 'quarantine.jsonl', getattr(self.s, 'root', None))}",
+                  count=len(traces))  # fmt: skip
 
     # -- 4b. sessions ------------------------------------------------------------------------------
     def _sessions(self, state: MonitorState, day: dict, typer: FailureTypes, stored: list[Trace]) -> dict:
@@ -552,11 +749,13 @@ class Monitor:
                 continue
             s = as_score(self.session_judge.grade(sid, turns))
             day["calls"] += 1
+            day["held"] = day.get("held", 0) + 1
             unit = session_trace(sid, turns)
             unit.outcome = {"score": s.value, "passed": s.passed, "detail": s.detail,
                             **({"labels": dict(s.labels)} if s.labels else {})}  # fmt: skip
             unit.meta["sample_reason"] = "random"
             unit.meta["monitor"] = {"sampled": "random", "rate": round(day["rate"], 6), "day": day["date"],
+                                    "at": round(max(p["last"], max((_when(x) for x in turns), default=0.0)), 3),
                                     "reused": False, "scored_at": round(self.clock(), 3)}  # fmt: skip
             state.judged_sessions[sid] = turns_key(turns)
             units.append(unit)
@@ -578,12 +777,19 @@ class Monitor:
     # -- 7. drift ----------------------------------------------------------------------------------
     def _drift(self, state: MonitorState, obs: list[Observation], rebaseline: bool) -> dict:
         pol = self.policy.drift
-        now = max([o.at for o in obs], default=0.0)
+        # traffic time, never later than the clock allows (an implausible time never gets this far)
+        now = min(max([o.at for o in obs], default=0.0), self.clock() + CLOCK_SKEW)
         comps = list(self.component_judges) or list(self.policy.components)
         sessions = self.session_judge is not None
         ep = state.epoch
-        if ep is not None and (rebaseline or now - float(ep["start"]) >= pol.epoch_days * DAY):
-            keep = ep["reference"] if (ep.get("alarms") and not rebaseline) else None
+        labels = {k: v.get("label") or k for k, v in state.types.items()}
+        due = ep is not None and now - float(ep["start"]) >= pol.epoch_days * DAY
+        if ep is not None and (rebaseline or due):
+            # An open alarm stays open into the next epoch, against the same reference, until the metric
+            # tests ok again (resolved) or someone accepts the new level (`--rebaseline`): regressed
+            # traffic never becomes the reference while an alarm is open.
+            open_alarms = {} if rebaseline else dict(ep.get("alarms") or {})
+            keep = ep["reference"] if open_alarms else None
             reason = (
                 "rebaseline"
                 if rebaseline
@@ -591,8 +797,12 @@ class Monitor:
             )
             nxt = new_epoch(obs, now, pol, comps, sessions, int(ep["number"]) + 1, reason, keep)
             if nxt is not None:
-                if keep:
-                    nxt["carried_alarms"] = sorted(ep["alarms"])
+                if open_alarms:
+                    nxt["alarms"] = {k: {**v, "carried": True} for k, v in open_alarms.items()}
+                    nxt["carried_alarms"] = sorted(open_alarms)
+                if rebaseline and ep.get("alarms"):
+                    self.emit("drift_accepted", f"Accepted the new level of {', '.join(sorted(ep['alarms']))} "
+                              "(--rebaseline): the reference is now the latest traffic", keys=sorted(ep["alarms"]))  # fmt: skip
                 ep = nxt
                 self.emit(
                     "epoch_started", f"Drift epoch {ep['number']} started ({reason})", number=ep["number"]
@@ -605,9 +815,8 @@ class Monitor:
         state.epoch = ep
         if ep is None:
             have = sum(o.unit == "trace" for o in obs)
-            return {"epoch": None, "drift": [], "alarms": [], "open_alarms": [],
+            return {"epoch": None, "drift": [], "alarms": [], "resolved": [], "open_alarms": [],
                     "drift_note": f"collecting the reference window: {have} of {pol.min_samples} scored runs"}  # fmt: skip
-        labels = {k: v.get("label") or k for k, v in state.types.items()}
         comparisons = evaluate(ep, obs, pol, labels)
         new_alarms = []
         for c in comparisons:
@@ -622,6 +831,29 @@ class Monitor:
                           **c.to_dict())  # fmt: skip
             if c.status == "improved" and c.key not in ep.setdefault("improved", {}):
                 ep["improved"][c.key] = {"at": round(now, 3), "delta": c.delta}
+        # An open alarm is resolved only on evidence of recovery, not on a lack of evidence: its
+        # confidence sequence (anytime-valid, so looking every run costs nothing) must rule out half
+        # the change that raised it. While the regression persists, that happens with probability at
+        # most the sequence's alpha; a real recovery gets there as its runs accumulate.
+        resolved = []
+        for c in comparisons:
+            raised = ep["alarms"].get(c.key)
+            if raised is None or c.status == "alarm" or c.n < pol.min_samples or c.ref_rate is None:
+                continue
+            d = raised.get("delta")
+            d = (
+                float(d)
+                if isinstance(d, int | float) and d
+                else (-1 if c.bad == "down" else 1) * pol.min_effect
+            )
+            back = c.cs[0] >= c.ref_rate + d / 2 if c.bad == "down" else c.cs[1] <= c.ref_rate + d / 2
+            if back:
+                ep["alarms"].pop(c.key)
+                ep.setdefault("resolved", {})[c.key] = {"at": round(now, 3), "raised_at": raised.get("at"),
+                                                        "delta": c.delta}  # fmt: skip
+                resolved.append(c)
+                self.emit("drift_resolved", f"Drift resolved: {c.label} is back to {c.rate:.1%} "
+                          f"(reference {c.ref_rate:.1%}; {c.n} runs)", **c.to_dict())  # fmt: skip
         order = {"alarm": 0, "watch": 1, "improved": 2, "ok": 3, "insufficient": 4}
         head = [c for c in comparisons if c.kind != "failure_type"]
         tail = sorted(
@@ -635,8 +867,10 @@ class Monitor:
                       "reference": {"from": ep["reference"]["from"], "to": ep["reference"]["to"], "runs": ref_runs},
                       "min_samples": pol.min_samples, "min_effect": pol.min_effect,
                       "carried_alarms": ep.get("carried_alarms") or []},
-            "drift": [c.to_dict() for c in shown],
+            "drift": [c.to_dict() | ({"traffic_rate": _traffic_rates(ep, obs)} if c.key == "pass_rate" else {})
+                      for c in shown],
             "alarms": [c.to_dict() for c in new_alarms],
+            "resolved": [c.to_dict() for c in resolved],
             # each open alarm as it stands now (with when it was raised), or as raised if no longer tested
             "open_alarms": [now_.to_dict() | {"raised_at": v["at"]} if (now_ := current.get(k)) else {"key": k, **v}
                             for k, v in ep["alarms"].items()],
@@ -753,7 +987,7 @@ class Monitor:
             new = build_queue(pool, labels, flagged, QueuePolicy(n=self.policy.queue_size,
                                                                  random_share=self.policy.random_share), history=stored)  # fmt: skip
             if new.items:
-                new.save(self.plan_path)
+                new.save(self.plan_path)  # the old queue's items are kept: labels may still come for them
                 plan = new
         if plan is None:
             return {
@@ -770,6 +1004,23 @@ class Monitor:
         view["items"] = [{"key": i.key, "trace_id": i.trace_id, "stratum": i.stratum, "random": i.random,
                           "reasons": list(i.reasons), "unit": i.unit} for i in plan.items if i.key not in labels]  # fmt: skip
         return view
+
+
+def _traffic_rates(ep: dict, obs: list[Observation]) -> dict:
+    """The pass rate of the traffic itself in the reference and recent windows: each scored run weighted
+    by 1 / its chance of being scored (a Hajek estimate), so a day sampled at a lower rate (a spike, a
+    budget) counts for the traffic it stands for. The alarm test counts runs unweighted, which holds
+    whatever the weights: a false alarm needs some sampled stretch of traffic to be worse than the
+    reference; this is the estimate to read."""
+
+    def rate(window: list[Observation]) -> float | None:
+        w = sum(o.weight for o in window)
+        return round(sum(o.weight for o in window if o.passed) / w, 5) if w else None
+
+    ref, start = ep["reference"], float(ep["start"])
+    traces = [o for o in obs if o.unit == "trace"]
+    return {"reference": rate([o for o in traces if float(ref["from"]) < o.at <= float(ref["to"])]),
+            "recent": rate([o for o in traces if o.at > start])}  # fmt: skip
 
 
 def _relative(path: Path, root: Path | str | None) -> str:
@@ -820,15 +1071,21 @@ def rate_text(x: float | None) -> str:
     return "n/a" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.1%}"
 
 
-def queued_traces(settings) -> dict[str, Trace]:
-    """The traces the annotation queue points at, by trace id: the monitor's scored copies, else the raw
-    production traces."""
-    from fiden.judge.triage import Plan
+def _queue_items(settings) -> dict[str, Any]:
+    """Every queued item a label may name, by key: the current queue's, then (where it has no such key)
+    those of the queues it replaced, newest first (`fiden.judge.triage.replaced_items`)."""
+    from fiden.judge.triage import Plan, replaced_items
 
-    plan = Plan.load(Path(settings.workdir) / "label_plan.json")
-    if plan is None:
-        return {}
-    want = {i.trace_id for i in plan.items}
+    path = Path(settings.workdir) / "label_plan.json"
+    plan = Plan.load(path)
+    out: dict[str, Any] = {i.key: i for i in plan.items} if plan is not None else {}
+    for i in replaced_items(path):
+        out.setdefault(i.key, i)
+    return out
+
+
+def _traces_by_id(settings, want: set[str]) -> dict[str, Trace]:
+    """The traces with these ids: the monitor's scored copies, else the raw production traces."""
     path = store_path(settings)
     out = {t.trace_id: t for t in (TraceStore(path).load() if path.exists() else []) if t.trace_id in want}
     if getattr(settings, "traces", None) and Path(settings.traces).exists():
@@ -839,29 +1096,45 @@ def queued_traces(settings) -> dict[str, Trace]:
     return out
 
 
-def apply_labels(settings, labels: list[dict]) -> list[str]:
-    """Store labels people gave elsewhere (fiden cloud's annotation queue): each names a queued output by
-    its key. Written to the label store as if given in `fiden review`, as a random-sample label when the
-    output was in the queue's random slice. Returns the ids of the labels stored; a label whose output is
-    no longer queued here is skipped."""
-    from fiden.judge import Label, LabelStore
+def queued_traces(settings) -> dict[str, Trace]:
+    """The traces the annotation queue points at, by trace id: the monitor's scored copies, else the raw
+    production traces."""
     from fiden.judge.triage import Plan
 
     plan = Plan.load(Path(settings.workdir) / "label_plan.json")
     if plan is None:
-        return []
-    by_key = {i.key: i for i in plan.items}
-    traces = queued_traces(settings)
+        return {}
+    return _traces_by_id(settings, {i.trace_id for i in plan.items})
+
+
+def apply_labels(settings, labels: list[dict]) -> dict[str, list[str]]:
+    """Store labels people gave elsewhere (fiden cloud's annotation queue): each names a queued output by
+    its key, in the current queue or one it replaced. Written to the label store as
+    if given in `fiden review`, as a random-sample label when the output was in its queue's random slice.
+
+    Returns `{"stored": ids, "dropped": ids}`: dropped are labels that can never be stored (no pass/fail
+    verdict, or an output this machine no longer has). A label whose key matches nothing here is in
+    neither, so it is not acknowledged and comes again."""
+    from fiden.judge import Label, LabelStore
+
+    items = _queue_items(settings)
+    named = [items.get(str(lab.get("key"))) for lab in labels]
+    traces = _traces_by_id(settings, {i.trace_id for i in named if i is not None})
     store = LabelStore(settings.labels)
-    done = []
-    for lab in labels:
-        item = by_key.get(str(lab.get("key")))
-        t = traces.get(item.trace_id) if item is not None else None
-        if t is None or not isinstance(lab.get("passed"), bool):
+    stored, dropped = [], []
+    for lab, item in zip(labels, named, strict=True):
+        if not isinstance(lab.get("passed"), bool):
+            dropped.append(str(lab.get("id")))
+            continue
+        if item is None:
+            continue  # not known here (yet): left on the server
+        t = traces.get(item.trace_id)
+        if t is None:
+            dropped.append(str(lab.get("id")))  # its output is gone from this machine
             continue
         at = lab.get("at")
         store.add(Label(t.case_id or t.trace_id, t.output, lab["passed"], by=str(lab.get("by") or "cloud")[:120],
                         sampled=item.sampled(), note=str(lab.get("note") or "")[:2000],
                         at=float(at) if isinstance(at, int | float) and not isinstance(at, bool) else time.time()))  # fmt: skip
-        done.append(str(lab.get("id")))
-    return done
+        stored.append(str(lab.get("id")))
+    return {"stored": stored, "dropped": dropped}

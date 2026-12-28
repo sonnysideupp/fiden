@@ -226,7 +226,8 @@ jobs:
           verdict=""
           summary=""
           if [ -f .fiden/gate/gate.json ]; then
-            verdict=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("verdict") or "")' .fiden/gate/gate.json)
+            # one word or nothing: a verdict with a newline in it would be read as a workflow command below
+            verdict=$(python3 -c 'import json, re, sys; v = str(json.load(open(sys.argv[1])).get("verdict") or ""); print(v if re.fullmatch("[A-Z_]{1,40}", v) else "MALFORMED")' .fiden/gate/gate.json)
             summary=$(python3 -c 'import json, sys; print(" ".join(str(json.load(open(sys.argv[1])).get("summary") or "").split()))' .fiden/gate/gate.json)
           fi
           if [ -f .fiden/gate/comment.md ] && [ -n "$GITHUB_STEP_SUMMARY" ]; then

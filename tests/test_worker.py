@@ -237,6 +237,14 @@ def test_a_jobs_limits_only_tighten_the_workers_own(tmp_path, monkeypatch):
                 {"temperature": 2}):  # fmt: skip
         with pytest.raises(ValueError):
             cli._loop(a, bad)
+    # a cap of 0 or null asks for nothing: this machine's cap holds (0 never means "no limit")
+    for zero in (0, 0.0, None, 0.4):
+        lp = cli._loop(a, {"max_runs": zero, "window": zero, "max_llm_calls": zero, "rounds": zero})
+        assert lp.policy.max_runs == 40 and lp.policy.window == 500 and lp.policy.rounds == 2
+        assert a._budget.llm_calls == 10
+    p = cli._monitor_policy(cli._settings(a).monitor, {"alpha": 0, "sample_rate": 0, "daily_budget": 0})
+    assert p.drift.alpha == 0.05 and p.sample_rate == 0.1 and p.daily_budget is None
+    assert cli._improve_cases(0, 0) == (3, 12)
 
 
 def test_a_monitor_job_runs_its_runner_and_queue_outputs_leave_only_when_opted_in(app, cloud):
@@ -285,17 +293,22 @@ def test_labels_from_the_cloud_are_stored_and_acknowledged_and_an_old_server_is_
 
     def on_labels(project, labels):
         stored.extend(labels)
-        return [x["id"] for x in labels if x["key"] != "gone"]
+        return {"stored": [x["id"] for x in labels if x["key"] == "abc" and x.get("passed") is not None],
+                "dropped": [x["id"] for x in labels if x.get("passed") is None]}  # fmt: skip
 
     w = worker_for(cloud, st, root, on_labels=on_labels)
     w.hello()
     assert w.sync_labels("tiny-sql") == 0 and w.labels_supported is False  # 404: an older control plane
     cloud.no_labels = False
-    cloud.labels = [{"id": "l1", "key": "abc", "passed": True}, {"id": "l2", "key": "gone", "passed": False}]
+    cloud.labels = [{"id": "l1", "key": "abc", "passed": True}, {"id": "l2", "key": "unknown", "passed": False},
+                    {"id": "l3", "key": "abc"}]  # fmt: skip
     w = worker_for(cloud, st, root, on_labels=on_labels)
     w.hello()
     assert w.sync_labels("tiny-sql") == 1
-    assert cloud.acked[-1]["ack"] == ["l1"] and cloud.acked[-1]["dropped"] == ["l2"] and cloud.labels == []
+    # stored: acknowledged; never storable (no verdict): dropped; matched nothing here: not acknowledged,
+    # so the server sends it again (the output may be in a later queue, or the queue was rebuilt)
+    assert cloud.acked[-1]["ack"] == ["l1"] and cloud.acked[-1]["dropped"] == ["l3"]
+    assert [x["id"] for x in cloud.labels] == ["l2"]
 
 
 def test_a_worker_without_a_local_budget_refuses_to_start(tmp_path, monkeypatch):
@@ -496,3 +509,192 @@ def test_a_monitor_or_improve_jobs_settings_only_tighten_the_workers_own(tmp_pat
     assert cli._improve_cases(1, 500) == (3, 12) and cli._improve_cases(5, 6) == (5, 6)
     with pytest.raises(ValueError):
         cli._improve_cases(10, 6)
+
+
+# -- the real command: every job kind through `fiden worker`, as a user runs it --------------------
+def _worker_toml(root, extra=""):
+    (root / "fiden.toml").write_text(
+        'project = "app.py:project"\ntraces = "traces.jsonl"\ntests = "fiden/tests.jsonl"\n'
+        'labels = "fiden/labels.jsonl"\nworkdir = ".fiden"\n'
+        "[budget]\nllm_calls = 50\nagent_runs = 400\n[loop]\nmin_confirmed = 6\n" + extra
+    )
+
+
+@pytest.mark.parametrize("kind", ["tick", "optimize", "monitor", "improve"])
+def test_every_job_kind_runs_through_the_fiden_command(app, cloud, monkeypatch, kind):
+    """`fiden worker --once` (`fiden.cli:run`, the console entry point) with the factories `cmd_worker`
+    builds: each kind gets the job's lease and reports ok. (A factory that did not take the lease made
+    every tick and optimize job fail with a TypeError.)"""
+    from fiden import cli
+
+    root, st = app
+    production(st)
+    _worker_toml(root)
+    monkeypatch.setenv("FIDEN_WORKER_TOKEN", TOKEN)
+    cloud.jobs.append({"id": "job_1", "kind": kind, "project": "tiny-sql", "params": {}, "lease_s": 600})
+    assert cli.run(["worker", "--server", cloud.url, "--once", "--name", "w1"]) == 0
+    done = cloud.finished["job_1"]
+    assert done["ok"] is True and done["error"] is None, done
+    report = done["report"]
+    if kind in ("tick", "optimize"):
+        assert report["traces_new"] == 48 and report["window"]["total"] == 48
+    else:
+        assert report["kind"] == kind
+    if kind == "improve":
+        assert report["status"] == "no_alarm"  # nothing drifted: nothing to improve, and it says so
+    beats = [p for p, _ in cloud.calls if p.endswith("/heartbeat")]
+    assert beats, "the job was confirmed with a heartbeat"
+
+
+def test_the_fiden_command_stops_claiming_at_the_daily_job_cap(app, cloud, monkeypatch, capsys):
+    from fiden import cli
+
+    root, st = app
+    _worker_toml(root, "[worker]\njobs_per_day = 2\n")
+    monkeypatch.setenv("FIDEN_WORKER_TOKEN", TOKEN)
+    for n in range(3):
+        cloud.jobs.append({"id": f"job_{n}", "kind": "monitor", "project": "tiny-sql", "params": {},
+                           "lease_s": 600})  # fmt: skip
+    for _ in range(3):
+        assert cli.run(["worker", "--server", cloud.url, "--once"]) == 0
+    assert sorted(cloud.finished) == ["job_0", "job_1"] and len(cloud.jobs) == 1  # the third is not claimed
+    assert "jobs_per_day" in capsys.readouterr().out
+    claims = [p for p, _ in cloud.calls if p.endswith("/claim")]
+    assert len(claims) == 2
+
+
+# -- replies the protocol does not allow, and what an error may say ---------------------------------
+class Odd(FakeCloud):
+    """A control plane (or a proxy in front of it) whose 200 replies to some calls are not JSON."""
+
+    def __init__(self, bad):
+        super().__init__()
+        self.bad = bad  # path suffix -> raw reply ("truncated": a Content-Length longer than the body)
+        cloud, handler = self, self.server.RequestHandlerClass
+        do_post = handler.do_POST
+
+        def odd_post(h):  # noqa: N802
+            for suffix, raw in cloud.bad.items():
+                if h.path.endswith(suffix):
+                    h.rfile.read(int(h.headers["Content-Length"]))
+                    cloud.calls.append((h.path, None))
+                    body = b'{"ok"' if raw == "truncated" else raw
+                    h.send_response(200)
+                    h.send_header("Content-Length", str(len(body) + (50 if raw == "truncated" else 0)))
+                    h.end_headers()
+                    h.wfile.write(body)
+                    h.close_connection = True
+                    return None
+            return do_post(h)
+
+        handler.do_POST = odd_post
+
+
+@pytest.mark.parametrize("raw", [b"<html>OK</html>", "truncated", b"[1, 2]"])
+def test_a_finish_answered_with_an_unreadable_200_is_retried_then_the_job_fails_cleanly(
+    app, monkeypatch, raw
+):
+    import fiden.worker as wk
+
+    monkeypatch.setattr(wk, "FINISH_BACKOFF_MAX", 0.01)
+    root, st = app
+    production(st, n=6)
+    cloud = Odd({"/finish": raw})
+    try:
+        cloud.jobs.append(
+            {"id": "job_1", "kind": "tick", "project": "tiny-sql", "params": {}, "lease_s": 600}
+        )
+        w = worker_for(cloud, st, root)
+        w.hello()
+        assert w.run_job(w.claim()) is False  # never counted as done: its traffic is read again
+        assert sum(p.endswith("/finish") for p, _ in cloud.calls) == wk.FINISH_ATTEMPTS
+        # and the worker itself goes on: run_forever survives the same reply
+        cloud.jobs.append(
+            {"id": "job_2", "kind": "tick", "project": "tiny-sql", "params": {}, "lease_s": 600}
+        )
+        stop = threading.Event()
+        t = threading.Thread(target=w.run_forever, args=(stop,), daemon=True)
+        t.start()
+        for _ in range(200):
+            if sum(p.endswith("job_2/finish") for p, _ in cloud.calls) >= wk.FINISH_ATTEMPTS:
+                break
+            stop.wait(0.05)
+        assert t.is_alive()
+        stop.set()
+        t.join(5)
+    finally:
+        cloud.server.shutdown()
+
+
+def test_a_heartbeat_answered_with_html_keeps_the_lease_thread_alive(app):
+    root, st = app
+    production(st, n=6)
+    cloud = Odd({})
+    try:
+        cloud.jobs.append(
+            {"id": "job_1", "kind": "tick", "project": "tiny-sql", "params": {}, "lease_s": 600}
+        )
+        w = worker_for(cloud, st, root, heartbeat_s=0.02)
+        w.hello()
+        job = w.claim()
+        cloud.bad["/heartbeat"] = b"<html>busy</html>"  # after the first (confirming) beat
+        real = w.client.call
+        beats = []
+
+        def call(path, body=None, timeout=None):
+            if path.endswith("/heartbeat") and not beats:
+                beats.append(path)
+                cloud.bad.pop("/heartbeat")  # the confirmation is read fine...
+                try:
+                    return real(path, body, timeout)
+                finally:
+                    cloud.bad["/heartbeat"] = b"<html>busy</html>"  # ...the beats after it are not
+            return real(path, body, timeout)
+
+        w.client.call = call
+        assert w.run_job(job) is True and cloud.finished["job_1"]["ok"]
+    finally:
+        cloud.server.shutdown()
+
+
+def test_nested_fields_and_error_text_are_shaped_and_scrubbed_before_they_leave(app, cloud):
+    from fiden.worker import error_text
+
+    raw = "RAW customer text ana@example.com"
+    report = {"traces_new": 1, "types": [{"key": "k", "label": "L", "examples": [raw], "trace": raw}],
+              "window": {"total": 1, "examples": [raw]}, "tests": {"draft": 1, "last_input": raw},
+              "sample": {"note": raw, "random": {"total": 1, "rows": [raw]}},
+              "graph": {"runs": 1, "nodes": [{"id": "n", "prompt": raw, "clusters": [{"key": "c", "text": raw}],
+                                              "params": ["temperature"], "replay": {"hits": 1, "raw": raw}}],
+                        "attached": {"project": "shop", "blame": {"raw": raw}}},
+              "optimize": {"verdict": "ACCEPTED", "change": {"prompt": "be brief", "nested": {"raw": raw}},
+                           "next_step": "fiden gate --continue /Users/ana/work/.fiden/gate"},
+              "labeling": {"queue": 3, "strata": {"uncertain": 2, "deep": {"raw": raw}}},
+              "latency": {"n": 2, "buckets": [["<1s", 2]]}}  # fmt: skip
+    out = summary(report, Redactor().redact)
+    text = json.dumps(out)
+    assert "RAW" not in text and "examples" not in text and "/Users/ana" not in text
+    assert out["graph"]["nodes"][0] == {"id": "n", "clusters": [{"key": "c"}], "params": ["temperature"],
+                                        "replay": {"hits": 1}}  # fmt: skip
+    assert out["optimize"]["change"] == {"prompt": "be brief", "nested": None}
+    assert out["labeling"]["strata"] == {"uncertain": 2, "deep": None}
+    assert out["latency"]["buckets"] == [["<1s", 2]] and out["window"] == {"total": 1}
+    # the error channel: redacted, its paths cut, one line, short; the full text stays in the log
+    try:
+        raise ValueError(
+            "could not parse customer message: 'my SSN is 078-05-1120'\n in /Users/me/proj/agent.py"
+        )
+    except ValueError as exc:
+        err = error_text(exc, Redactor().redact)
+    assert err == "ValueError: could not parse customer message: 'my SSN is <ssn_1>' in …/agent.py"
+    # and with the Worker's defaults (no redactor given), through a job
+    root, st = app
+
+    def boom(project, params, on_event, **lease):
+        raise ValueError("bad row for ana@example.com at C:\\Users\\ana\\agent.py")
+
+    cloud.jobs.append({"id": "job_1", "kind": "tick", "project": "tiny-sql", "params": {}, "lease_s": 600})
+    w = Worker(Client(cloud.url, TOKEN), "w1", {"tiny-sql": st.project}, boom, log=lambda m: None)
+    w.hello()
+    assert w.run_job(w.claim())
+    assert cloud.finished["job_1"]["error"] == "ValueError: bad row for <email_1> at …/agent.py"

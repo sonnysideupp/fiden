@@ -511,6 +511,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--max-llm-calls MAX_LLM_CALLS` |  |
 | `--max-llm-usd MAX_LLM_USD` |  |
 | `--max-runs MAX_RUNS` |  |
+| `--max-jobs-per-day N` | the most jobs to run per UTC day (default: [worker] jobs_per_day, else 200) |
 
 ## fiden reviewers
 
