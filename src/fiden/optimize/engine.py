@@ -251,6 +251,9 @@ class Optimizer(EvalRuntime):
         self.max_candidates = max_candidates
         self.policy = policy or GatePolicy()
         self.verbose = verbose
+        self.gate_run = (
+            None  # the final gate's GateRun (fiden.actions), for gate.json and `fiden gate --continue`
+        )
         self.skipped = 0  # training runs skipped because the case was settled
         self.settle_after = settle_after  # configs that must agree before a training case is skipped
         self.audit_share = audit_share  # share of settled cases still run, to catch a candidate breaking them
@@ -693,6 +696,7 @@ class Optimizer(EvalRuntime):
             # report shows the candidate's test runs; the fingerprint is re-taken against `fp`
             g = run_gate(p, best_cfg, expected_fingerprint=fp, run_anyway=True, policy=self.policy,
                          early_stop=self.early_stop, seed=self.seed, optimizer=self, record=False)  # fmt: skip
+            self.gate_run = g
             base_test, best_test, gate_result = g.base_run, g.candidate_run, g.result
             guard_runs = dict(g.guard_runs)
             verdict = gate_result.verdict

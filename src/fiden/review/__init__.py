@@ -41,6 +41,7 @@ from fiden.review.supabase import SignInError, SupabaseAuth
 from fiden.settings import Settings
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
+from fiden.tracing.store import TraceIndex
 
 APP = Path(__file__).with_name("app.html")
 LOGIN = Path(__file__).with_name("login.html")
@@ -140,71 +141,6 @@ class Sessions:
         with self._lock:
             if self._s.pop(self._key(sid), None) is not None:
                 self._save()
-
-
-_ID = re.compile(r'^\{"trace_id": "([^"]+)"')
-
-
-class TraceIndex:
-    """Trace lookup by id in a JSONL store without loading it: an offset index, rebuilt when the
-    file changes. Loading every trace (for label sampling) is done once per file version."""
-
-    def __init__(self, path: Path | None):
-        self.path = path
-        self._lock = threading.Lock()
-        self._stamp: tuple | None = None
-        self._offsets: dict[str, int] = {}
-        self._all: list[Trace] | None = None
-
-    def _fresh(self) -> None:
-        if self.path is None or not self.path.exists():
-            self._offsets, self._all, self._stamp = {}, [], None
-            return
-        st = self.path.stat()
-        stamp = (st.st_size, st.st_mtime_ns)
-        if stamp == self._stamp:
-            return
-        offsets: dict[str, int] = {}
-        with self.path.open("rb") as f:
-            pos = 0
-            for line in f:
-                m = _ID.match(line[:120].decode("utf-8", "replace"))
-                if m:
-                    offsets[m.group(1)] = pos
-                elif line.strip():
-                    with contextlib.suppress(json.JSONDecodeError, KeyError):
-                        offsets[json.loads(line)["trace_id"]] = pos
-                pos += len(line)
-        self._offsets, self._all, self._stamp = offsets, None, stamp
-
-    def get(self, trace_id: str | None) -> Trace | None:
-        if not trace_id:
-            return None
-        with self._lock:
-            self._fresh()
-            pos = self._offsets.get(trace_id)
-            if pos is None:
-                return None
-            with self.path.open("rb") as f:  # type: ignore[union-attr]
-                f.seek(pos)
-                return Trace.from_dict(json.loads(f.readline()))
-
-    def ids(self) -> list[str]:
-        """Every trace id, in file order, without loading the traces."""
-        with self._lock:
-            self._fresh()
-            return list(self._offsets)
-
-    def all(self) -> list[Trace]:
-        with self._lock:
-            self._fresh()
-            if self._all is None:
-                self._all = []
-                if self.path is not None and self.path.exists():
-                    from fiden.tracing.store import TraceStore
-
-                    self._all = TraceStore(self.path).load()
-            return self._all
 
 
 def _short(value: Any, n: int = 4000) -> Any:
@@ -336,6 +272,10 @@ class App:
         self.tests = ExpectationStore(settings.tests)
         self.labels = LabelStore(settings.labels)
         self.traces = TraceIndex(settings.traces)
+        # the monitor's scored traces (and its session units), which the annotation queue draws from
+        from fiden.online import store_path
+
+        self.scored = TraceIndex(store_path(settings))
         self.extra_keys = list(extra_keys or [])
         # the top-level `name` (what fiden cloud calls the project) when set
         self.project_name = project_name or settings.name or settings.project or settings.root.name
@@ -396,7 +336,7 @@ class App:
         plan, done = self._plan(), self.labels.load()
         if plan is not None:  # a triaged plan (fiden judge plan): its unlabeled items, in its order
             todo = [
-                t for i in plan.items if i.key not in done and (t := self.traces.get(i.trace_id))
+                t for i in plan.items if i.key not in done and (t := self._trace(i.trace_id))
             ]  # all of it: the plan sized itself
         else:
             todo = self._random_unlabeled(n, seed, done)
@@ -433,8 +373,11 @@ class App:
                 break
         return out
 
+    def _trace(self, trace_id: str | None) -> Trace | None:
+        return self.scored.get(trace_id) or self.traces.get(trace_id)
+
     def add_label(self, body: dict) -> dict:
-        t = self.traces.get(str(body.get("trace_id")))
+        t = self._trace(str(body.get("trace_id")))
         if t is None:
             raise KeyError(body.get("trace_id"))
         if not isinstance(body.get("passed"), bool):
@@ -449,7 +392,9 @@ class App:
         plan = self._plan()
         item = next((i for i in plan.items if i.trace_id == t.trace_id), None) if plan else None
         if item is not None:
-            lab.sampled = f"triage:{item.stratum}"  # weighted, so it never feeds the random-sample estimates
+            # a stratum's label is weighted, so it never feeds the random-sample estimates; the queue's random
+            # slice is a random sample
+            lab.sampled = item.sampled()
         self.labels.add(lab)
         return {"key": lab.key}
 

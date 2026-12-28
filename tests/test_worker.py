@@ -4,6 +4,7 @@ heartbeat, events, finish; only summaries leave (redacted); lost leases and revo
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 from loop_support import loop_for, model, production
@@ -21,6 +22,7 @@ class FakeCloud:
     def __init__(self):
         self.jobs, self.calls, self.events, self.finished = [], [], [], {}
         self.lease_lost = False
+        self.labels, self.acked, self.no_labels = [], [], True
         self.fail_finish = 0  # answer this many finishes with 503 first
         self.lose_after_heartbeats = None  # 409 from the n-th heartbeat on
         cloud = self
@@ -43,6 +45,16 @@ class FakeCloud:
                     return self._send(401, {"error": "unknown token"})
                 if self.path == "/api/v1/worker/hello":
                     return self._send(200, {"worker_id": "wkr_1", "poll_s": 1})
+                if self.path == "/api/v1/worker/labels":
+                    if cloud.no_labels:
+                        return self._send(404, {"error": "no such endpoint"})
+                    if "ack" in body:
+                        cloud.acked.append(body)
+                        cloud.labels = [
+                            x for x in cloud.labels if x["id"] not in body["ack"] + body["dropped"]
+                        ]
+                        return self._send(200, {"ok": True})
+                    return self._send(200, {"labels": cloud.labels})
                 if self.path == "/api/v1/worker/jobs/claim":
                     return self._send(200, {"job": cloud.jobs.pop(0)}) if cloud.jobs else self._send(204)
                 jid = self.path.split("/")[5]
@@ -209,6 +221,7 @@ def test_a_jobs_limits_only_tighten_the_workers_own(tmp_path, monkeypatch):
     assert lp.policy.min_cases == 5  # a lower bar than this machine's is not taken
     cli._loop(a, {"max_llm_calls": 50, "max_llm_usd": 1.5})
     assert a._budget.llm_calls == 10 and a._budget.llm_usd == 1.5
+
     # every setting, each way: more work is refused, less is taken
     loose = {"rounds": 50, "judge_sample": 1.0, "draft_per_tick": 500, "window": 10**6, "min_cases": 0,
              "growth": 1.0, "min_confirmed": 0}  # fmt: skip
@@ -224,6 +237,65 @@ def test_a_jobs_limits_only_tighten_the_workers_own(tmp_path, monkeypatch):
                 {"temperature": 2}):  # fmt: skip
         with pytest.raises(ValueError):
             cli._loop(a, bad)
+
+
+def test_a_monitor_job_runs_its_runner_and_queue_outputs_leave_only_when_opted_in(app, cloud):
+    root, st = app
+    report = {"kind": "monitor", "traces_new": 3, "types": [],
+              "clusters": [{"key": "k", "label": "L", "suggested_file": "/home/me/x.jsonl"}],
+              "queue": {"queue": 1, "items": [{"key": "abc", "trace_id": "secret-trace", "stratum": "uncertain",
+                                               "random": False, "reasons": ["mail ana@example.com"], "unit": "trace",
+                                               "view": {"input": "from ana@example.com"}}]}}  # fmt: skip
+    got, commits = [], []
+
+    def monitor(project, params, on_event, should_stop, confirm_lease):
+        got.append(params)
+        return SimpleNamespace(run=lambda commit: json.loads(json.dumps(report)) if commit is False else None,
+                               commit=lambda: commits.append(project))  # fmt: skip
+
+    runners = {"monitor": monitor}
+    for annotation, job in ((False, "job_1"), (True, "job_2")):
+        cloud.jobs.append({"id": job, "kind": "monitor", "project": "tiny-sql", "params": {"sample_rate": 0.5},
+                           "lease_s": 600})  # fmt: skip
+        w = worker_for(cloud, st, root, runners=runners, annotation=annotation)
+        w.hello()
+        assert cloud.calls[-1][1]["kinds"] == ["tick", "optimize", "monitor"]
+        assert w.run_job(w.claim())
+    assert got == [{"sample_rate": 0.5}] * 2 and commits == ["tiny-sql"] * 2  # read once the server has it
+    off, on = cloud.finished["job_1"]["report"], cloud.finished["job_2"]["report"]
+    text = json.dumps(off)
+    assert "secret-trace" not in text and "/home/me" not in text and "ana@example.com" not in text
+    assert off["queue"]["items"][0]["key"] == "abc" and "view" not in off["queue"]["items"][0]
+    assert on["queue"]["items"][0]["view"]["input"] != "from ana@example.com"  # redacted
+    assert "from" in on["queue"]["items"][0]["view"]["input"]
+
+
+def test_a_worker_refuses_a_kind_it_does_not_run(app, cloud):
+    root, st = app
+    cloud.jobs.append({"id": "job_1", "kind": "improve", "project": "tiny-sql", "params": {}, "lease_s": 600})
+    w = worker_for(cloud, st, root)
+    w.hello()
+    w.run_job(w.claim())
+    assert cloud.finished["job_1"]["ok"] is False and "improve" in cloud.finished["job_1"]["error"]
+
+
+def test_labels_from_the_cloud_are_stored_and_acknowledged_and_an_old_server_is_left_alone(app, cloud):
+    root, st = app
+    stored = []
+
+    def on_labels(project, labels):
+        stored.extend(labels)
+        return [x["id"] for x in labels if x["key"] != "gone"]
+
+    w = worker_for(cloud, st, root, on_labels=on_labels)
+    w.hello()
+    assert w.sync_labels("tiny-sql") == 0 and w.labels_supported is False  # 404: an older control plane
+    cloud.no_labels = False
+    cloud.labels = [{"id": "l1", "key": "abc", "passed": True}, {"id": "l2", "key": "gone", "passed": False}]
+    w = worker_for(cloud, st, root, on_labels=on_labels)
+    w.hello()
+    assert w.sync_labels("tiny-sql") == 1
+    assert cloud.acked[-1]["ack"] == ["l1"] and cloud.acked[-1]["dropped"] == ["l2"] and cloud.labels == []
 
 
 def test_a_worker_without_a_local_budget_refuses_to_start(tmp_path, monkeypatch):
@@ -370,3 +442,57 @@ def test_summary_sends_only_the_protocols_fields_and_redacts_the_agents_model():
     assert "secret_debug" not in out and "drafted_now" not in out
     assert out["judge"]["model"] == "judge-model" and "ana@acme.com" not in out["judge"]["agent_model"]
     assert "extra" not in out["judge"] and set(out["optimize"]) == {"verdict"}
+
+
+def test_monitor_and_improve_reports_send_only_the_protocols_fields():
+    from fiden.worker import summary
+
+    cmp_ = {"key": "pass_rate", "kind": "pass_rate", "label": "Pass rate", "status": "alarm", "delta": -0.1,
+            "reference": {"x": 9, "n": 10, "rate": 0.9, "ci": [0.6, 1.0], "traces": ["t1"]}}  # fmt: skip
+    mon = {"kind": "monitor", "traces_new": 3, "secret": "x", "drift": [cmp_], "open_alarms": [cmp_ | {"raised_at": 1.0}],
+           "scoring": {"scored": 2, "budget": {"daily": 5, "keys": "k"}, "trace_ids": ["t1"]},
+           "clusters": [{"key": "k", "label": "L", "suggested_file": "/home/me/x.jsonl",
+                         "covered": {"test": False, "nearest_case": "case-7", "similarity": 0.2}}],
+           "queue": {"queue": 1, "path": "/home/me/plan.json", "items": [{"key": "a", "trace_id": "t1"}]}}  # fmt: skip
+    out = summary(mon, lambda s: s)
+    text = json.dumps(out)
+    assert "secret" not in out and "/home/me" not in text and "t1" not in text and "case-7" not in text
+    assert out["drift"][0]["reference"] == {"x": 9, "n": 10, "rate": 0.9, "ci": [0.6, 1.0]}
+    assert out["open_alarms"][0]["raised_at"] == 1.0 and out["scoring"]["budget"] == {"daily": 5}
+    assert out["queue"]["items"] == [
+        {"key": "a", "stratum": None, "random": None, "unit": None, "reasons": []}
+    ]
+    imp = {"kind": "improve", "status": "accepted", "local": "/home/me", "ledger": {"used": 1, "path": "/home/me"},
+           "optimize": {"verdict": "ACCEPTED", "report": "r.md", "config": {"p": 1}, "gate_dir": "g",
+                        "steps": [{"n": 1, "node": "qa", "verdict": "ACCEPTED", "report": "/home/me/s.md"}]},
+           "change": {"kind": "branch", "branch": "fiden/1", "config": {"p": 1}}}  # fmt: skip
+    out = summary(imp, lambda s: s)
+    assert "/home/me" not in json.dumps(out) and "local" not in out and out["ledger"] == {"used": 1}
+    assert set(out["optimize"]) == {"verdict", "steps"} and out["change"] == {
+        "kind": "branch",
+        "branch": "fiden/1",
+    }
+
+
+def test_a_monitor_or_improve_jobs_settings_only_tighten_the_workers_own(tmp_path, monkeypatch):
+    from fiden import cli
+
+    (tmp_path / "fiden.toml").write_text("name = \"m\"\n[budget]\nllm_calls = 10\n"
+                                         "[monitor]\nsample_rate = 0.2\nmin_samples = 80\n")  # fmt: skip
+    monkeypatch.chdir(tmp_path)
+    got = {}
+    monkeypatch.setattr(cli, "cmd_worker", lambda a: got.setdefault("a", a) and 0)
+    cli.main(["worker", "--server", "http://127.0.0.1:1"])
+    st = cli._settings(got["a"])
+    p = cli._monitor_policy(st.monitor, {"sample_rate": 0.9, "min_samples": 10, "daily_budget": 50,
+                                         "alpha": 0.5, "random_share": 0.5})  # fmt: skip
+    assert p.sample_rate == 0.2 and p.drift.min_samples == 80 and p.daily_budget == 50
+    assert p.drift.alpha == 0.05 and p.random_share == 0.5
+    p = cli._monitor_policy(st.monitor, {"sample_rate": 0.05, "min_samples": 200, "alpha": 0.01})
+    assert p.sample_rate == 0.05 and p.drift.min_samples == 200 and p.drift.alpha == 0.01
+    for bad in ({"components": ["qa"]}, {"sessions": True}, {"sample_rate": -1}, {"alpha": float("nan")}):
+        with pytest.raises(ValueError):
+            cli._monitor_policy(st.monitor, bad)
+    assert cli._improve_cases(1, 500) == (3, 12) and cli._improve_cases(5, 6) == (5, 6)
+    with pytest.raises(ValueError):
+        cli._improve_cases(10, 6)

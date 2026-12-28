@@ -2,7 +2,7 @@
 
 `fiden worker` runs inside your infrastructure, next to your agent. It asks a control plane (fiden
 cloud, or anything that speaks this protocol) for jobs, runs them with the same engine as
-`fiden loop`, and reports back. Your code, traces and model keys stay with the worker: what leaves
+`fiden loop` and `fiden monitor`, and reports back. Your code, traces and model keys stay with the worker: what leaves
 is listed under [What is sent](#what-is-sent).
 
 All requests are JSON over HTTPS with `Authorization: Bearer <worker token>` (tokens start with
@@ -17,11 +17,14 @@ Sent at start-up and again after any 401/5xx recovery.
 
 ```json
 {"name": "prod-worker-1", "fiden_version": "0.1.0", "protocol": 1,
- "projects": [{"name": "support-agent", "spec": "app/fiden_project.py:project"}]}
+ "projects": [{"name": "support-agent", "spec": "app/fiden_project.py:project"}],
+ "kinds": ["tick", "optimize", "monitor", "improve"]}
 ```
 
 Response: `{"worker_id": "wkr_...", "poll_s": 25}`. The server records the projects this worker
-can run (a job names a project; only a worker that announced it may claim the job).
+can run (a job names a project; only a worker that announced it may claim the job) and the job
+kinds it runs. A hello without `kinds` (an older worker) runs `tick` and `optimize` only; a server
+must not hand a worker a kind it did not announce.
 
 ### `POST /api/v1/worker/jobs/claim`
 
@@ -34,14 +37,44 @@ Long poll: the server holds the request up to `wait_s` seconds for a job.
 - `200 {"job": {"id": "job_...", "kind": "tick", "project": "support-agent", "params": {}, "lease_s": 600, "ack_s": 30}}`
 - `204` (no body): nothing to do; claim again.
 
-`kind` is `tick` (one loop iteration) or `optimize` (search now even below the usual threshold).
-`params` may override [loop settings](#params) for this job only.
+`kind` is one of:
+
+| kind | what the worker runs | report |
+|---|---|---|
+| `tick` | one loop iteration (`fiden loop --once`) | [Report](#report) |
+| `optimize` | the same, searching now even below the usual threshold | [Report](#report) |
+| `monitor` | one online-scoring run (`fiden monitor --once`): judge a sample of new traces, test for drift, keep the annotation queue | [Monitor report](#monitor-report) |
+| `improve` | the suggested improvement for a confirmed drift (`fiden monitor --improve`); `params.metric` names the drift metric, `params.min_new_cases` and `params.new_cases` size its held-out cases | [Improve report](#improve-report) |
+
+`params` may override [settings](#params) for this job only.
 
 A claim holds the job for `ack_s` only. The worker confirms it got the job with a heartbeat right
 away, which extends the lease to `lease_s`. A claim whose reply reached no one (the worker restarted
 or crashed during the long poll; servers often cannot tell the caller is gone) is back in the queue
 after `ack_s`, not `lease_s`. Without a heartbeat before the lease ends, the server puts the job back
 in the queue (at most 3 attempts, then it is failed).
+
+### `POST /api/v1/worker/labels`
+
+Labels people gave in the server's annotation queue, on their way to the worker's label store (where
+they feed `fiden judge calibrate` and the loop's corrected pass rate like labels given in `fiden
+review`). The worker fetches them at the start of every job:
+
+```json
+{"worker_id": "wkr_...", "project": "support-agent"}
+```
+
+→ `{"labels": [{"id": "lab_...", "key": "3f9c0a...", "passed": false, "by": "ana@acme.com", "at": 1798351626.5, "note": "wrong card"}]}`
+
+`key` is the queued item's key from the monitor report (a hash of the output; the trace id never
+leaves). Then it acknowledges them, so they are not sent again:
+
+```json
+{"worker_id": "wkr_...", "project": "support-agent", "ack": ["lab_..."], "dropped": ["lab_..."]}
+```
+
+`dropped` are labels whose output is no longer queued on the worker. A server without this endpoint
+answers 404, and the worker stops asking.
 
 ### `POST /api/v1/worker/jobs/{id}/heartbeat`
 
@@ -94,6 +127,11 @@ made again, from the same traffic, by the next job.
 | `change_merged` / `change_closed` | the shipped change was merged / closed unmerged |
 | `budget_stopped` | a budget ran out; the rest waits for the next job |
 | `error` | a step failed; the others still ran |
+| `epoch_started` | (`monitor`) a drift epoch started: its reference window is frozen |
+| `drift_alarm` | (`monitor`) a metric drifted past chance: `data` is the [comparison](#monitor-report) |
+| `new_failure_cluster` | (`monitor`) a failure type in production has no similar test case (or is new since the reference) |
+| `budget_exhausted` | (`monitor`) the daily judge budget ran out; later traffic today is not sampled |
+| `improvement_started` | (`improve`) the suggested improvement started for a drift |
 
 ## Report
 
@@ -171,6 +209,78 @@ The fields after `duration_s` describe this run's new traces (the same traffic a
 | `graph` | the system graph of this run's new traces (`fiden graph`): components with their traffic, pass rate of the runs through them, errors, latency percentiles, tokens, replay fidelity, the failure types of the failing runs through each, the parameters that tune it and its accepted changes (from the worker's run history), and blame from the latest `fiden blame` (`.fiden/blame.json`, its time in `attached.blame.at`); call and data edges with how often they were used. Names, counts and rates only: no input or output. At most 60 nodes. `null` when nothing new was read. |
 | `labeling` | outputs waiting for a person: the unlabeled items of a triaged label plan (`<workdir>/label_plan.json`, `source: "plan"`, with counts per stratum) if there is one, else the random sample still short of 100 labels (`source: "random"`). `review_url` links to the worker's local review UI, where labels are given; the outputs never leave the worker. |
 
+## Monitor report
+
+```json
+{
+  "kind": "monitor", "project": "support-agent", "traces_new": 812,
+  "scoring": {"rate": 0.1, "rate_note": null, "seen": 812, "sampled_today": 80, "scored": 80, "reused": 3,
+              "duplicates": 0, "cancelled": 2, "not_sampled": 730, "unscorable": 0,
+              "budget": {"daily": 500, "used_today": 212, "skipped_today": 0, "exhausted_at": null}},
+  "sessions": {"judged": 4, "pending": 11, "waiting_for_budget": 0},
+  "epoch": {"number": 3, "start": 1798000000.0, "reason": "rolled", "alpha": 0.05,
+            "reference": {"from": 1797395200.0, "to": 1798000000.0, "runs": 640},
+            "min_samples": 50, "min_effect": 0.02, "carried_alarms": []},
+  "drift": [{"key": "pass_rate", "kind": "pass_rate", "label": "Pass rate", "bad": "down", "alpha": 0.02,
+             "status": "alarm", "reference": {"x": 560, "n": 640, "rate": 0.875, "ci": [0.846, 0.9]},
+             "recent": {"x": 210, "n": 300, "rate": 0.7, "cs": [0.61, 0.78]},
+             "delta": -0.175, "delta_ci": [-0.29, -0.066], "ci_level": 0.97}],
+  "alarms": [Comparison], "open_alarms": [Comparison], "drift_note": null,
+  "clusters": [{"key": "type:wrong-card", "label": "refund to the wrong card", "count": 14, "rate": 0.05,
+                "in_reference": 0, "covered": {"test": false, "similarity": 0.21, "drafted": 0},
+                "flags": ["new in production", "not in the test set"], "suggestion": "..."}],
+  "queue": {"kind": "queue", "queue": 24, "labeled": 6, "target": 30, "strata": {"new_cluster": 9, "uncertain": 8, "other": 7},
+            "random_waiting": 5, "rebuilt": false, "annotation": false,
+            "items": [{"key": "3f9c0a...", "stratum": "new_cluster", "random": false, "unit": "trace",
+                       "reasons": ["refund to the wrong card: not in the test set"]}]},
+  "period": {"start": 1798000000.0, "end": 1798086400.0}, "duration_s": 4.1, "cost": {"judge_calls": 80}
+}
+```
+
+`scoring`: traces are sampled by a hash of the trace id at `rate` (lowered from yesterday's volume to
+fit `daily_budget`; `rate_note` says why); a trace already scored is a `duplicate`; an identical run
+(same input, output and error) `reused` the earlier verdict without a call. `drift` holds every
+metric (`pass_rate`, `session_pass_rate`, `component:<name>`, `failure:<type key>`) with its status
+(`insufficient`, `ok`, `watch`, `improved`, `alarm`). `reference.ci` is the frozen reference window's
+exact interval, `recent.cs` the recent window's confidence sequence (valid at every look), and
+`delta_ci` an interval for the change that holds at every look with probability `ci_level`. The
+chance of any false alarm in an epoch, over every metric and look, is at most `epoch.alpha`.
+`alarms` are the ones new in this run (each also sent as a `drift_alarm` event); `open_alarms` all of
+this epoch's. A cluster's `suggestion` says how to turn its runs into test cases on the worker.
+
+`queue` is the annotation queue: outputs worth a person's label, in strata (`new_cluster`,
+`disagreement`: where people overturned the judge before, `uncertain`: the judge's confidence was low,
+components disagree, and so on, `other`) plus a uniformly random slice (`random: true`) whose labels
+feed calibration without bias. Each item carries only its `key` and why it is queued; with
+`[worker] annotation = true` it also carries `view` (input, output and, for sessions, the turns,
+redacted and cut to 4000 characters) so people can label it on the server. Without it, labels are
+given in the worker's `fiden review`.
+
+## Improve report
+
+```json
+{"kind": "improve", "metric": "pass_rate", "status": "needs_review", "alarm": Comparison,
+ "failures": 90, "clusters": [{"label": "refund to the wrong card", "description": "...", "size": 14}],
+ "tests": {"testset": "ts1-3f9c0a1b", "cases": 12, "confirmed": 1, "needed": 3,
+           "review": "fiden review --tests .fiden/testsets/ts1-3f9c0a1b/expectations.jsonl"},
+ "loop": null, "ledger": null, "optimize": null, "change": null,
+ "message": "1 of the 3 confirmed test cases the gate needs in test set ts1-3f9c0a1b: ..."}
+```
+
+`tests`: the held-out cases aimed at the drift, a test-set version written as `fiden tests generate
+--to-power` writes them (one per alarm). `loop`: which search ran, `"fiden improve"` (a system of
+components, blame-ordered steps) or `"fiden loop"` (the whole config). `ledger`: the looks of the
+version's test set, which the gate judges on.
+
+`status`: `no_alarm` (the metric is not a confirmed drift of the current epoch), `no_failures`,
+`no_project` (a monitoring-only project: nothing to improve), `needs_llm`, `needs_review` (the cases
+wait for people), `change_open` (an earlier change waits for review), `test_set_spent` (the version's
+test set has judged its limit of candidates), `refused` (`fiden improve` would not start: thin blame,
+or too few looks for its plan), `needs_evidence` (the gate could not tell; `message` has the next
+step, `fiden tests generate --to-power --gate DIR` then `fiden gate --continue DIR`), then `accepted`
+or `rejected` with `optimize` and `change`. An accepted change is shipped as a pull request or branch;
+nothing merges on its own. Local paths in the report are relative to the project.
+
 ## What is sent
 
 Counts, rates, latency percentiles and histogram, token and cost totals, failure-type labels and
@@ -183,13 +293,19 @@ outputs, test cases or keys.
 type also carries up to 2 short examples (a trace summary: question, answer, verdict), passed through
 the privacy redaction and cut to 500 characters. Leave it off unless your data policy allows it.
 
+**Annotation (opt-in, off by default).** With `[worker] annotation = true`, the monitor report's
+queued items carry the output to label (`view`, redacted, cut to 4000 characters), so people can
+label on the server. Labels come back through `/api/v1/worker/labels`. Off, only the queue's counts
+and opaque keys leave.
+
 A project that only monitors traces (no agent to run or optimize) needs no `project` in fiden.toml:
 `name = "support-agent"` is what the worker announces.
 
 ## Params
 
-Per-job overrides of `[loop]` settings: `window`, `min_cases`, `growth`, `judge_sample`,
-`draft_per_tick`, `min_confirmed`, `rounds`, `max_runs`, `max_llm_calls`, `max_llm_usd`.
+Per-job overrides of `[loop]` settings (`tick`, `optimize`, and the search an `improve` job runs):
+`window`, `min_cases`, `growth`, `judge_sample`, `draft_per_tick`, `min_confirmed`, `rounds`,
+`max_runs`, `max_llm_calls`, `max_llm_usd`.
 
 They are requests, not orders: the worker spends its own machine's model keys, so its fiden.toml
 settings are bounds a job can only tighten. `window`, `judge_sample`, `draft_per_tick`, `rounds`,
@@ -197,3 +313,20 @@ settings are bounds a job can only tighten. `window`, `judge_sample`, `draft_per
 `min_cases`, `growth` and `min_confirmed` the larger. A value that is not a finite, non-negative
 number fails the job. `fiden worker` refuses to start without a local budget: `[budget] llm_calls`
 or `llm_usd`, and (with a project to optimize) `agent_runs` or `[loop] max_runs`.
+
+Per-job overrides of `[monitor]` settings (`monitor`), bounded the same way: `sample_rate`,
+`daily_budget`, `component_calls`, `queue_size`, `horizon_days`, `alpha`, `max_llm_calls` and
+`max_llm_usd` take the smaller value (a `daily_budget` the worker does not set is the job's);
+`min_failures`, `min_samples`, `min_effect`, `slot_after` and `epoch_days` the larger (more evidence
+before an alarm, fewer epochs to spend `alpha` on). `session_idle_minutes`, `coverage_similarity`,
+`random_share`, `rebuild_queue_at` and `reference_days` change what is looked at, not what is spent or
+how sure an alarm is, and are taken as they come. Which components and whether sessions are judged
+stay the worker's (`[monitor] components`, `sessions`).
+
+An `improve` job takes the `[loop]` keys for its search, `metric` (the drift to improve), and
+`min_new_cases` (at least 3: confirmed cases the gate needs) and `new_cases` (at most 12: cases
+drafted per alarm, each a model call). Unknown keys fail the job.
+
+A `monitor` or `improve` job is held to the lease like a `tick`: the monitor checks it before each
+judge call and between steps, an `improve` job between steps and with the server right before it
+opens a pull request, and the trace file's read position advances only once the finish is accepted.

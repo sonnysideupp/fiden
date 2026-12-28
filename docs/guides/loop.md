@@ -39,4 +39,5 @@ production judge's model and its view (for the audit); a project with no agent t
 worker needs a local `[budget]` (model calls or dollars, and agent runs when it optimizes) and never
 spends past it, whatever the server asks. It checks its job's lease before opening a pull request,
 and a report the server never received is made again from the same traffic. The protocol is in
-[docs/worker-protocol.md](../worker-protocol.md).
+[docs/worker-protocol.md](../worker-protocol.md). For drift alarms with a stated false-alarm rate
+and an annotation queue, see [production monitoring](monitoring.md).

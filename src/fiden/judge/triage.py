@@ -119,18 +119,32 @@ class PlanItem:
     key: str
     stratum: str
     weight: float  # N_h / n_h: how many outputs this label stands for
+    random: bool = (
+        False  # drawn uniformly from all outputs (not only its stratum): its label is a random-sample label
+    )
+    reasons: list = field(default_factory=list)  # why it is in the queue, for the person labeling
+    unit: str = "trace"  # "trace" or "session"
+
+    def sampled(self) -> str:
+        """What a label on this item is, for `Label.sampled`: "random" (feeds calibration and the
+        prediction-powered estimates) or "triage:<stratum>" (weighted, for `agreement`)."""
+        return "random" if self.random else f"triage:{self.stratum}"
 
 
 @dataclass
 class Plan:
     items: list[PlanItem]
     strata: dict[str, int]  # N_h: outputs in each stratum
+    kind: str = "triage"  # "triage" (fiden judge plan) or "queue" (fiden judge queue / fiden monitor)
+    built_at: float | None = None
 
     def save(self, path: str | Path) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_text(
-            json.dumps({"strata": self.strata, "items": [i.__dict__ for i in self.items]}, indent=1)
-        )
+        body = {"kind": self.kind, "built_at": self.built_at, "strata": self.strata,
+                "items": [i.__dict__ for i in self.items]}  # fmt: skip
+        tmp = Path(path).with_suffix(".tmp")
+        tmp.write_text(json.dumps(body, indent=1))
+        tmp.replace(path)
 
     @classmethod
     def load(cls, path: str | Path) -> Plan | None:
@@ -138,7 +152,11 @@ class Plan:
         if not p.exists():
             return None
         d = json.loads(p.read_text())
-        return cls([PlanItem(**i) for i in d["items"]], {k: int(v) for k, v in d["strata"].items()})
+        known = set(PlanItem.__dataclass_fields__)
+        items = [PlanItem(**{k: v for k, v in i.items() if k in known}) for i in d["items"]]
+        return cls(
+            items, {k: int(v) for k, v in d["strata"].items()}, d.get("kind", "triage"), d.get("built_at")
+        )
 
 
 def stratum(t: Trace, votes: Votes | None, check: bool | None) -> str:

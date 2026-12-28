@@ -407,12 +407,18 @@ def comparison(r: OptimizationReport):
     return build(gate, record, project=r.project)
 
 
-def write_outputs(r: OptimizationReport, outdir: str | Path) -> dict[str, Path]:
+def write_outputs(r: OptimizationReport, outdir: str | Path, gate_run=None) -> dict[str, Path]:
+    """report.md, config.json, run.json (and report.html); with the final gate's `gate_run`
+    (`Optimizer.gate_run`), gate.json as `fiden gate --out` writes it, so a gate without a verdict can
+    be continued on added evidence (`fiden gate --continue DIR`)."""
     from fiden.graph import fingerprint_of
 
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     paths = {"report": outdir / "report.md", "config": outdir / "config.json", "run": outdir / "run.json"}
+    if gate_run is not None:
+        paths["gate"] = outdir / "gate.json"
+        paths["gate"].write_text(json.dumps(gate_run.report(), indent=2, default=str))
     paths["report"].write_text(render_report(r))
     comp = comparison(r)
     if comp is not None:  # local: it holds each test case's input and outputs

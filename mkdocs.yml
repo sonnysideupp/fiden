@@ -69,6 +69,7 @@ nav:
       - Deterministic checks in CI: guides/checks.md
       - pytest: guides/pytest.md
       - "On its own: fiden loop": guides/loop.md
+      - "Production monitoring: fiden monitor": guides/monitoring.md
       - "From a coding agent: fiden mcp": guides/mcp.md
       - Writing results back: guides/writing-back.md
       - Cost: guides/cost.md

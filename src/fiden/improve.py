@@ -269,6 +269,38 @@ class _Null:
 MIN_FAILING = 10
 
 
+def component_scorers(project: Project, judge, rubrics: dict | None = None,
+                      log: Callable[[str], None] = print) -> Callable[[str], Any]:  # fmt: skip
+    """component -> its judge, made once: the rubric in `rubrics[component]`, else the component's rubric
+    file (drafted by `judge` the first time, then fixed: say so, so a person reviews it)."""
+    from fiden.components import component_judge, load_rubric, rubric_file
+
+    scorers: dict[str, Any] = {}
+
+    def scorer_for(node: str):
+        if node not in scorers:
+            path = (rubrics or {}).get(node) or rubric_file(project, node)
+            try:
+                criteria, drafted = load_rubric(path, judge, project, node)
+            except ValueError as exc:
+                raise ValueError(f"{node}: {exc}") from None
+            if drafted:
+                log(
+                    f"[fiden] drafted the {node} judge's rubric in {path}; review it (it is fixed from now on):"
+                )
+                for line in criteria:
+                    log(f"[fiden]   - {line}")
+            scorers[node] = component_judge(judge, node, criteria, policy=project.behavior)
+        return scorers[node]
+
+    return scorer_for
+
+
+def tunable(project: Project) -> list[str]:
+    """The components the search space can change (`Param(component=...)`): what `fiden improve` steps over."""
+    return sorted({p.component for p in project.space.params if p.component})
+
+
 def thin(failing: int, minimum: int) -> str | None:
     """Why a blame of `failing` failing runs is too thin to rank components on, or None."""
     if 0 < failing < minimum:
@@ -300,6 +332,7 @@ class Improver:
     progress: bool = False
     out: str | Path | None = None
     log: Callable[[str], None] = print
+    check_stop: Callable[[], None] | None = None  # called before each step; may raise to stop (fiden worker)
     made: dict = field(default_factory=lambda: {"blame": 0, "measure": 0, "optimize": 0})
 
     # -- budget ---------------------------------------------------------------------------------
@@ -444,6 +477,8 @@ class Improver:
         res.graphs.append(self._graph(traces, b, "base"))
         tried: set[str] = set()
         while True:
+            if self.check_stop is not None:
+                self.check_stop()
             if res.gates >= steps_cap:
                 res.stop = f"step cap reached ({steps_cap} gates)"
                 break
@@ -493,7 +528,9 @@ class Improver:
             if self.out is not None:
                 from fiden.ship import write_outputs
 
-                step.report = str(write_outputs(report, Path(self.out) / f"step-{step.n}-{node}")["report"])
+                step.report = str(
+                    write_outputs(report, Path(self.out) / f"step-{step.n}-{node}", opt.gate_run)["report"]
+                )
             if g is None:
                 step.verdict, step.reason = "STOPPED", report.stopped or "no candidate reached the gate"
             else:

@@ -26,6 +26,7 @@ another). `fiden --version` prints the version.
 | [`fiden comment`](#fiden-comment) | post or update the gate's comment on this CI run's pull request |
 | [`fiden review`](#fiden-review) | open the local review page: tests, labels, dashboard |
 | [`fiden loop`](#fiden-loop) | watch new traces, report failure types, draft tests, ship gated fixes |
+| [`fiden monitor`](#fiden-monitor) | score new production traces online, test for drift, keep the label queue |
 | [`fiden worker`](#fiden-worker) | run loop jobs for fiden cloud, inside your infrastructure |
 | [`fiden reviewers`](#fiden-reviewers) | who may sign in to a shared review server |
 | [`fiden clusters`](#fiden-clusters) | group failed traces into failure types |
@@ -287,6 +288,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | --- | --- |
 | `--traces TRACES` |  |
 | `--labels LABELS` |  |
+| `--queue` | label the annotation queue (fiden judge queue / fiden monitor) in its order instead |
 | `-n N` |  |
 | `--seed SEED` |  |
 | `--by BY` |  |
@@ -340,6 +342,18 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--seed SEED` |  |
 | `--component NAME` | judge one component's calls: its input and output |
 | `--call CALL` | with --component: which of its calls in a run (from 0) |
+
+### fiden judge queue
+
+| Argument | |
+| --- | --- |
+| `--traces TRACES` | judged traces to queue from (default: the monitor's scored traces) |
+| `--labels LABELS` |  |
+| `-n N` |  |
+| `--random-share RANDOM_SHARE` | share drawn uniformly at random: their labels feed calibration (default 0.2) |
+| `--seed SEED` |  |
+| `--show` | only show what is waiting |
+| `--force` | replace a `fiden judge plan` that is not fully labeled |
 
 ### fiden judge agreement
 
@@ -460,6 +474,25 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--optimize-now` | search now, below the usual threshold |
 | `--status` | what the loop has seen and done |
 | `-n N` | events shown by --status |
+| `--max-llm-calls MAX_LLM_CALLS` |  |
+| `--max-llm-usd MAX_LLM_USD` |  |
+| `--max-runs MAX_RUNS` |  |
+
+## fiden monitor
+
+| Argument | |
+| --- | --- |
+| `project` (optional) | the project (default: project in fiden.toml) |
+| `--llm LLM` | the model that sorts failures into types (default: [draft] llm) |
+| `--once` | one run, even if [monitor] every is set |
+| `--every MIN` | run every MIN minutes |
+| `--status` | what the monitor has seen and raised |
+| `-n N` | events shown by --status |
+| `--rebaseline` | start a new drift epoch now: the latest traffic becomes the reference (closes open alarms) |
+| `--improve METRIC` | the suggested improvement for a confirmed drift (default: the largest open alarm): held-out cases aimed at it (as tests generate --to-power writes them), then, once enough are confirmed, fiden improve (components) or the loop's optimizer, gated on them |
+| `--min-new-cases MIN_NEW_CASES` | with --improve: confirmed held-out cases aimed at the drift before a search (default 3) |
+| `--new-cases NEW_CASES` | with --improve: held-out cases to write aimed at the drift, once per alarm (default 12) |
+| `--json` | print the full report as JSON |
 | `--max-llm-calls MAX_LLM_CALLS` |  |
 | `--max-llm-usd MAX_LLM_USD` |  |
 | `--max-runs MAX_RUNS` |  |

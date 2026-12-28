@@ -47,6 +47,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Deterministic checks in CI](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/checks.md): An LLM judge is slow, costs money and is noisy.
 - [pytest](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/pytest.md): fiden installs a pytest plugin (it loads itself, and does nothing in tests that don't use it).
 - [On its own: fiden loop](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/loop.md): fiden loop runs the whole cycle next to your production agent, with nobody running commands.
+- [Production monitoring: fiden monitor](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/monitoring.md): fiden monitor: sampled online scoring, drift alarms with a stated false-alarm rate, failure types the tests miss, an annotation queue, and a gated fix for a confirmed drift.
 - [From a coding agent: fiden mcp](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/mcp.md): fiden mcp: fiden's tools for coding agents (Claude Code, Cursor, any MCP host).
 - [Writing results back](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/writing-back.md): fiden's results can land in the tool a team already watches.
 - [Cost](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/cost.md): What costs money (agent runs, model calls), budgets, and provider usage limits.

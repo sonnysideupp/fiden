@@ -74,6 +74,10 @@ fiden improve --traces runs.jsonl --llm SPEC --plan        # a multi-agent syste
 - **A tamper check** on the test cases, the scorer and every guard suite.
 - **A judge that is checked**: against human labels, and, without labels, for whether it saw what
   the agent saw. [Judge audit](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/judge-audit.md)
+- **Drift alarms that hold under repeated looks**: production traffic sampled and judged, with
+  anytime-valid intervals; in simulation, under 0.5% false alarms per epoch where re-running a
+  z-test at every look gives about 20%.
+  [Monitoring](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/monitoring.md)
 - **Blame by swap**: which agent in a crew causes a failure.
   [Blame](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/blame.md)
 
@@ -93,6 +97,7 @@ All of it is in [`docs/`](https://github.com/sonnysideupp/fiden/tree/main/docs) 
 [the system graph](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/system-graph.md),
 [post-training a component](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/post-training.md),
 [pytest](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/pytest.md),
+[production monitoring](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/monitoring.md),
 [`fiden mcp`](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/mcp.md) for coding agents,
 and the [CLI reference](https://github.com/sonnysideupp/fiden/blob/main/docs/reference/cli.md).
 

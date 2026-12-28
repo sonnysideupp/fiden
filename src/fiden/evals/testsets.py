@@ -206,6 +206,27 @@ def test_cases(project, version: str | None) -> list[Case]:
     return parent + [c for c in v.confirmed() if c.id not in have]
 
 
+def on_version(project, version: str | None):
+    """The project as a gate on test-set `version` sees it: train and validation as they are, the test
+    split replaced by the version's test set (its parent's cases plus its confirmed ones). Its test
+    fingerprint is the version's, so the ledger counts its looks there; the version's cases are never
+    moved into train or validation. Lets a search (`Optimizer`, `fiden improve`) gate on a version."""
+    import dataclasses
+
+    from fiden.evals.cases import Splits
+    from fiden.evals.gate import fingerprint
+
+    if version is None:
+        return project
+    s = project.splits()
+    test = test_cases(project, version)
+    have = {c.id for c in project.cases}
+    view = dataclasses.replace(project, cases=[*project.cases, *(c for c in test if c.id not in have)])
+    view._splits = (fingerprint(view.cases, view.scorer),
+                    Splits(list(s.train), list(s.val), test, list(s.excluded), s.merged, s.fractions))  # fmt: skip
+    return view
+
+
 def new_version(workdir: str | Path, parent_fingerprint: str, parent_version: str | None, **info) -> Version:
     root = versions_dir(workdir)
     root.mkdir(parents=True, exist_ok=True)

@@ -43,6 +43,7 @@ from fiden.llm import ChatModel, extract_json
 from fiden.tracing.codec import plain
 from fiden.tracing.http_api import safe_urlopen
 from fiden.tracing.span import Trace
+from fiden.tracing.store import TraceStore
 
 
 class LeaseLost(Exception):  # noqa: N818 - a state, not a failure of fiden's
@@ -120,6 +121,152 @@ def _spend(llm) -> tuple[int, float]:
     return 0, 0.0
 
 
+def read_new(path, offset: int, file_id: list | None) -> tuple[list[Trace], int, list | None]:
+    """Traces appended to the JSONL file at `path` since byte `offset`: (traces, new offset, file id).
+    A file that was replaced or truncated is read from the start; a last line still being written is left
+    for the next read. Lines that are not traces are skipped."""
+    if path is None or not Path(path).exists():
+        return [], offset, file_id
+    st = os.stat(path)
+    fid = [st.st_dev, st.st_ino]
+    if file_id != fid or st.st_size < offset:  # replaced or truncated: start over
+        offset, file_id = 0, fid
+    out = []
+    with open(path, "rb") as f:
+        f.seek(offset)
+        pos = offset
+        for line in f:
+            if not line.endswith(b"\n"):  # still being written: read it next time
+                break
+            pos += len(line)
+            if line.strip():
+                with contextlib.suppress(json.JSONDecodeError, KeyError, TypeError):
+                    d = json.loads(line)
+                    if isinstance(d, dict) and "trace_id" in d:
+                        out.append(Trace.from_dict(d))
+    return out, pos, file_id
+
+
+def _next_line(gate_run, gate_dir) -> str | None:
+    """A gate without a verdict: the single cheapest next step (`GateRun.next_step`), for its gate dir."""
+    step = getattr(gate_run, "next_step", None)
+    if gate_run is None or gate_run.verdict not in ("INSUFFICIENT_EVIDENCE", "INCONCLUSIVE") or not step:
+        return None
+    return step["line"].replace("{gate}", str(gate_dir))
+
+
+def _readable(key: str) -> str:
+    """A failure signature as a label: the judge's or the trace's own words for a labelled failure."""
+    if key.startswith("labelled: "):
+        text = key.removeprefix("labelled: ").strip()
+        return text[:1].upper() + text[1:] if text else key
+    return key
+
+
+class FailureTypes:
+    """A catalog of failure types (`types`: key -> label, description, first_seen, examples, ...), and the
+    sorting of failed runs into it: crashes and tool errors by their mechanical signature, judged failures
+    (free-text reasons) by asking `llm` to place each in a known type or name a new one. Shared by
+    `fiden loop` and `fiden monitor`; the catalog is the caller's to keep."""
+
+    def __init__(self, types: dict, llm: ChatModel | None):
+        self.types, self.llm = types, llm
+
+    def _known(self, key: str) -> None:
+        self.types.setdefault(key, {"label": _readable(key), "description": "", "first_seen": time.time(),
+                                    "reported_rate": None, "examples": []})  # fmt: skip
+
+    def classify(self, failed: list[Trace]) -> dict[str, str]:
+        """trace_id -> type key."""
+        out: dict[str, str] = {}
+        judged: list[Trace] = []
+        for t in failed:
+            sig = signature(t)
+            if sig.startswith("wrong:") and self.llm is not None:
+                judged.append(t)
+            else:
+                out[t.trace_id] = sig
+                self._known(sig)
+        for i in range(0, len(judged), 20):
+            out.update(self.assign(judged[i : i + 20]))
+        for t in failed:
+            ex = self.types[out[t.trace_id]].setdefault("examples", [])
+            if len(ex) < 3:
+                ex.append(t.summary(1200))
+        return out
+
+    def assign(self, batch: list[Trace]) -> dict[str, str]:
+        known = {k: v for k, v in self.types.items() if k.startswith("type:")}
+        catalog = "\n".join(f"- {k}: {v['label']}. {v.get('description', '')}" for k, v in known.items())
+        runs = "\n\n".join(
+            f"## Run {i}\nwhy it failed: {t.outcome.get('detail') or 'wrong output'}\n{t.summary(900)}"
+            for i, t in enumerate(batch)
+        )
+        prompt = (
+            "Failed runs of an AI agent, each with the reason it was judged a failure. Put each run in "
+            "one failure type: what the agent got wrong (not the symptom), in a few words. Use a known "
+            "type when it fits; otherwise name a new one and describe it in one sentence.\n\n"
+            f"Known types:\n{catalog or '(none yet)'}\n\n{runs}\n\n"
+            'Reply with JSON only: [{"run": 0, "type": "type:<known key>"} or '
+            '{"run": 1, "new": "<label>", "description": "<one sentence>"}, ...], one entry per run.'
+        )
+        try:
+            items = extract_json(self.llm.complete([{"role": "user", "content": prompt}]))
+        except Unavailable:
+            raise
+        except (ValueError, RuntimeError):
+            items = []
+        out: dict[str, str] = {}
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict) or not isinstance(item.get("run"), int):
+                continue
+            i = item["run"]
+            if not 0 <= i < len(batch) or batch[i].trace_id in out:
+                continue
+            key = item.get("type")
+            if not (isinstance(key, str) and key in self.types):
+                # a new type, or a known-looking key the model made up: either way its name is a label
+                label = str(item.get("new") or (key if isinstance(key, str) else "") or "").strip()
+                label = label.removeprefix("type:").replace("-", " ").strip()[:80]
+                label = label[:1].upper() + label[1:]
+                if not label:
+                    continue  # nothing to go on: the run keeps its mechanical signature below
+                key = f"type:{_slug(label)}"
+                self.types.setdefault(key, {"label": label, "description": str(item.get("description") or "")[:300],
+                                            "first_seen": time.time(), "reported_rate": None, "examples": []})  # fmt: skip
+            out[batch[i].trace_id] = key
+        for t in batch:  # anything the model skipped keeps its mechanical signature
+            if t.trace_id not in out:
+                sig = signature(t)
+                out[t.trace_id] = sig
+                self._known(sig)
+        return out
+
+    def name(self, key: str) -> None:
+        """A readable label for a mechanical signature, once, when it is first reported."""
+        info = self.types[key]
+        if key.startswith("type:") or info.get("named") or self.llm is None:
+            return
+        prompt = (
+            "Failed runs of an AI agent that share one failure signature. Name the underlying failure "
+            "type in a few words (what the agent got wrong) and describe it in one sentence.\n"
+            f"Signature: {key}\n\n" + "\n\n".join(info.get("examples", [])) +
+            '\n\nReply with JSON only: {"label": "...", "description": "..."}'
+        )  # fmt: skip
+        try:
+            got = extract_json(self.llm.complete([{"role": "user", "content": prompt}]))
+        except Unavailable:
+            raise
+        except (ValueError, RuntimeError):
+            return
+        if isinstance(got, dict) and got.get("label"):
+            info["label"], info["description"] = (
+                str(got["label"])[:1].upper() + str(got["label"])[1:80],
+                str(got.get("description") or "")[:300],
+            )
+            info["named"] = True
+
+
 class Loop:
     def __init__(
         self,
@@ -181,25 +328,7 @@ class Loop:
 
     # -- 1. new traces -----------------------------------------------------------------------------
     def _read_new(self, state: LoopState) -> list[Trace]:
-        path = self.s.traces
-        if path is None or not Path(path).exists():
-            return []
-        st = os.stat(path)
-        fid = [st.st_dev, st.st_ino]
-        if state.file_id != fid or st.st_size < state.offset:  # replaced or truncated: start over
-            state.offset, state.file_id = 0, fid
-        out = []
-        with open(path, "rb") as f:
-            f.seek(state.offset)
-            pos = state.offset
-            for line in f:
-                if not line.endswith(b"\n"):  # still being written: read it next tick
-                    break
-                pos += len(line)
-                if line.strip():
-                    with contextlib.suppress(json.JSONDecodeError, KeyError, TypeError):
-                        out.append(Trace.from_dict(json.loads(line)))
-        state.offset = pos
+        out, state.offset, state.file_id = read_new(self.s.traces, state.offset, state.file_id)
         return out
 
     # -- 2. scoring --------------------------------------------------------------------------------
@@ -209,8 +338,17 @@ class Loop:
         if scorer is None:
             return 0
         n = 0
+        known = self._monitor_verdicts(traces)
         for t in traces:
             if t.outcome.get("passed") is not None or t.error:
+                continue
+            if (
+                t.trace_id in known
+            ):  # `fiden monitor` already judged it (a random sample too): not paid for twice
+                t.outcome = json.loads(json.dumps(known[t.trace_id], default=str))
+                n += 1
+                if scored is not None:
+                    scored.append(t.trace_id)
                 continue
             if not _sampled(t.trace_id, self.policy.judge_sample):
                 continue
@@ -229,98 +367,27 @@ class Loop:
                 scored.append(t.trace_id)
         return n
 
+    def _monitor_verdicts(self, traces: list[Trace]) -> dict[str, dict]:
+        """The outcomes `fiden monitor` stored for any of these traces, by trace id."""
+        from fiden.online import store_path
+
+        path = store_path(self.s)
+        want = {t.trace_id for t in traces if t.outcome.get("passed") is None and not t.error}
+        if not want or not path.exists():
+            return {}
+        out = {}
+        for t in TraceStore(path):
+            if t.trace_id in want and t.outcome.get("passed") is not None:
+                out[t.trace_id] = {k: v for k, v in t.outcome.items() if k != "components"}
+        return out
+
     # -- 3. failure types --------------------------------------------------------------------------
     def _classify(self, failed: list[Trace], state: LoopState) -> dict[str, str]:
         """trace_id -> type key."""
-        out: dict[str, str] = {}
-        judged: list[Trace] = []
-        for t in failed:
-            sig = signature(t)
-            if sig.startswith("wrong:") and self.llm is not None:
-                judged.append(t)
-            else:
-                out[t.trace_id] = sig
-                state.types.setdefault(sig, {"label": sig, "description": "", "first_seen": time.time(),
-                                             "reported_rate": None, "examples": []})  # fmt: skip
-        for i in range(0, len(judged), 20):
-            out.update(self._assign(judged[i : i + 20], state))
-        for t in failed:
-            ex = state.types[out[t.trace_id]].setdefault("examples", [])
-            if len(ex) < 3:
-                ex.append(t.summary(1200))
-        return out
-
-    def _assign(self, batch: list[Trace], state: LoopState) -> dict[str, str]:
-        known = {k: v for k, v in state.types.items() if k.startswith("type:")}
-        catalog = "\n".join(f"- {k}: {v['label']}. {v.get('description', '')}" for k, v in known.items())
-        runs = "\n\n".join(
-            f"## Run {i}\nwhy it failed: {t.outcome.get('detail') or 'wrong output'}\n{t.summary(900)}"
-            for i, t in enumerate(batch)
-        )
-        prompt = (
-            "Failed runs of an AI agent, each with the reason it was judged a failure. Put each run in "
-            "one failure type: what the agent got wrong (not the symptom), in a few words. Use a known "
-            "type when it fits; otherwise name a new one and describe it in one sentence.\n\n"
-            f"Known types:\n{catalog or '(none yet)'}\n\n{runs}\n\n"
-            'Reply with JSON only: [{"run": 0, "type": "type:<known key>"} or '
-            '{"run": 1, "new": "<label>", "description": "<one sentence>"}, ...], one entry per run.'
-        )
-        try:
-            items = extract_json(self.llm.complete([{"role": "user", "content": prompt}]))
-        except Unavailable:
-            raise
-        except (ValueError, RuntimeError):
-            items = []
-        out: dict[str, str] = {}
-        for item in items if isinstance(items, list) else []:
-            if not isinstance(item, dict) or not isinstance(item.get("run"), int):
-                continue
-            i = item["run"]
-            if not 0 <= i < len(batch) or batch[i].trace_id in out:
-                continue
-            key = item.get("type")
-            if not (isinstance(key, str) and key in state.types):
-                # a new type, or a known-looking key the model made up: either way its name is a label
-                label = str(item.get("new") or (key if isinstance(key, str) else "") or "").strip()
-                label = label.removeprefix("type:").replace("-", " ").strip()[:80]
-                label = label[:1].upper() + label[1:]
-                if not label:
-                    continue  # nothing to go on: the run keeps its mechanical signature below
-                key = f"type:{_slug(label)}"
-                state.types.setdefault(key, {"label": label, "description": str(item.get("description") or "")[:300],
-                                             "first_seen": time.time(), "reported_rate": None, "examples": []})  # fmt: skip
-            out[batch[i].trace_id] = key
-        for t in batch:  # anything the model skipped keeps its mechanical signature
-            if t.trace_id not in out:
-                sig = signature(t)
-                out[t.trace_id] = sig
-                state.types.setdefault(sig, {"label": sig, "description": "", "first_seen": time.time(),
-                                             "reported_rate": None, "examples": []})  # fmt: skip
-        return out
+        return FailureTypes(state.types, self.llm).classify(failed)
 
     def _name(self, key: str, state: LoopState) -> None:
-        """A readable label for a mechanical signature, once, when it is first reported."""
-        info = state.types[key]
-        if key.startswith("type:") or info.get("named") or self.llm is None:
-            return
-        prompt = (
-            "Failed runs of an AI agent that share one failure signature. Name the underlying failure "
-            "type in a few words (what the agent got wrong) and describe it in one sentence.\n"
-            f"Signature: {key}\n\n" + "\n\n".join(info.get("examples", [])) +
-            '\n\nReply with JSON only: {"label": "...", "description": "..."}'
-        )  # fmt: skip
-        try:
-            got = extract_json(self.llm.complete([{"role": "user", "content": prompt}]))
-        except Unavailable:
-            raise
-        except (ValueError, RuntimeError):
-            return
-        if isinstance(got, dict) and got.get("label"):
-            info["label"], info["description"] = (
-                str(got["label"])[:1].upper() + str(got["label"])[1:80],
-                str(got.get("description") or "")[:300],
-            )
-            info["named"] = True
+        FailureTypes(state.types, self.llm).name(key)
 
     def _type_stats(self, state: LoopState, recent: list | None = None) -> list[dict]:
         """Counts over the window; status from the latest traffic (`recent`, this run's traces), so a
@@ -597,7 +664,7 @@ class Loop:
                         verbose=False)  # fmt: skip
         rep = opt.run()
         out = self.dir / "candidates" / time.strftime("%Y%m%d-%H%M%S")
-        paths = write_outputs(rep, out)
+        paths = write_outputs(rep, out, opt.gate_run)
         g = rep.gate
         change = {k: v for k, v in rep.best_config.items() if rep.base_config.get(k) != v}
         result = {
@@ -609,6 +676,8 @@ class Loop:
             "change": change,
             "runs": (rep.cost or {}).get("runs", 0),
             "report": str(paths["report"]),
+            "gate_dir": str(out) if "gate" in paths else None,
+            "next_step": _next_line(opt.gate_run, out),
         }
         history.record(project.workdir, "optimize", project=project.name, verdict=result["verdict"],
                        base_mean=result["base"], cand_mean=result["candidate"], delta=result["delta"],
