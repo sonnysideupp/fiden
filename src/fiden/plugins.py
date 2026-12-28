@@ -1,5 +1,5 @@
-"""One registry for everything fiden can be extended with: trace platforms, sinks, trainers and
-model providers.
+"""One registry for everything fiden can be extended with: trace platforms, trace sources, sinks,
+trainers and model providers.
 
 A `Registry` maps a name to a plugin. Three things fill it, and a name is looked up in this order:
 
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from fiden.llm import ChatModel
     from fiden.onboard.platforms import Platform
     from fiden.sinks.base import Sink
+    from fiden.tracing.sources import TraceSource
     from fiden.train.backends import Trainer
 
 BUILTIN = "builtin"
@@ -285,6 +286,16 @@ def _platform(obj: Any) -> Platform:
     return obj
 
 
+def _source(obj: Any) -> TraceSource:
+    from fiden.tracing.sources import TraceSource
+
+    if callable(obj) and not isinstance(obj, TraceSource):
+        obj = obj()
+    if not isinstance(obj, TraceSource):
+        raise TypeError(f"expected a fiden.tracing.sources.TraceSource, got {type(obj).__name__}")
+    return obj
+
+
 def _callable(what: str) -> Callable[[Any], Any]:
     def check(obj: Any) -> Any:
         if not callable(obj):
@@ -307,6 +318,21 @@ PLATFORMS: Registry[Platform] = Registry(
         "phoenix": "fiden.onboard.builtin:PHOENIX",
     },
     adapt=_platform,
+)
+
+# Trace formats `fiden import` reads (a file, detected or named with --format; or a service's API).
+SOURCES: Registry[TraceSource] = Registry(
+    "trace source",
+    "fiden.sources",
+    {
+        "otlp": "fiden.tracing.sources.otlp:SOURCE",
+        "phoenix": "fiden.tracing.sources.phoenix:SOURCE",
+        "langsmith": "fiden.tracing.sources.langsmith:SOURCE",
+        "langfuse": "fiden.tracing.sources.langfuse:SOURCE",
+        "braintrust": "fiden.tracing.sources.braintrust:SOURCE",
+        "fiden": "fiden.tracing.sources.own:SOURCE",
+    },
+    adapt=_source,
 )
 
 # Where `fiden push` writes results: classes with from_env(dry_run=..., scrub=..., per_minute=..., **kw).
@@ -344,4 +370,4 @@ MODELS: Registry[Callable[[str], ChatModel]] = Registry(
     adapt=_callable("a model factory (rest) -> chat model"),
 )
 
-REGISTRIES: tuple[Registry[Any], ...] = (PLATFORMS, SINKS, TRAINERS, MODELS)
+REGISTRIES: tuple[Registry[Any], ...] = (PLATFORMS, SOURCES, SINKS, TRAINERS, MODELS)

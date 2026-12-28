@@ -1,5 +1,6 @@
 """One registry for every kind of plugin (`fiden.plugins`): lazy lookup, built-ins before installed
-entry points, clear errors for unknown and broken plugins, and `fiden plugins`."""
+entry points, clear errors for unknown and broken plugins, `fiden plugins`, and the trace sources
+`fiden import` dispatches through."""
 
 import json
 import subprocess
@@ -10,9 +11,30 @@ import pytest
 
 from fiden import cli, plugins
 from fiden.plugins import PluginError, Registry, UnknownPlugin
+from fiden.tracing.sources import TraceSource
+from fiden.tracing.span import Span, Trace
+from fiden.tracing.tree import detach_root, pick_root
 
 PLUGIN = """
+from fiden.tracing.sources import TraceSource
+from fiden.tracing.span import Span, Trace
+
 LOADED = True
+
+
+def to_traces(records, feedback=None, threshold=0.5, **options):
+    return [Trace(trace_id=str(r["acme_id"]), name="acme", inputs=r.get("q"), output=r.get("a"),
+                  spans=[Span(span_id="s", parent_id=None, name="answer", kind="llm")]) for r in records]
+
+
+def fetch(options, say):
+    say(f"reading acme since {options.since:.0f}")
+    return {"acme_id": 7, "q": "hi", "a": "hello"}  # one JSON value, read back as a file of one record
+
+
+SOURCE = TraceSource("acme", "an Acme export", lambda first: "acme_id" in first, to_traces, fetch)
+GREEDY = TraceSource("greedy", "anything", lambda first: True, to_traces)  # would take every file
+FIRST = TraceSource("first", "first", lambda first: "acme_id" in first, to_traces, order=5)
 
 
 class Sink:
@@ -105,10 +127,15 @@ def test_a_broken_plugin_is_named_with_its_error_and_skipped_by_load_all(acme):
 
 def test_a_plugin_of_the_wrong_type_is_refused_by_name(acme):
     acme("fiden.platforms", "text", "json:__name__")
+    acme("fiden.sources", "text", "json:__name__")
     with pytest.raises(
         PluginError, match=r"platform 'text' .*expected a fiden.onboard.platforms.Platform, got str"
     ):
         plugins.PLATFORMS.get("text")
+    with pytest.raises(
+        PluginError, match=r"trace source 'text' .*expected a fiden.tracing.sources.TraceSource"
+    ):
+        plugins.SOURCES.get("text")
 
 
 def test_registered_beats_builtin_beats_installed(acme):
@@ -146,7 +173,7 @@ def test_building_the_parser_reads_no_plugin_and_no_entry_point_but_platforms():
         from fiden.cli._parser import build
         build()
         print([r.group for r in plugins.REGISTRIES if r._eps is not None])
-        plugin_modules = ("fiden.sinks.langfuse", "fiden.sinks.langsmith",
+        plugin_modules = ("fiden.tracing.sources", "fiden.sinks.langfuse", "fiden.sinks.langsmith",
                           "fiden.sinks.phoenix", "fiden.sinks.braintrust", "fiden.train")
         print(sorted(m for m in sys.modules if m.startswith(plugin_modules)))
     """)
@@ -159,15 +186,15 @@ def test_building_the_parser_reads_no_plugin_and_no_entry_point_but_platforms():
 
 
 def test_fiden_plugins_lists_builtins_and_installed_with_their_source(acme, capsys):
-    acme("fiden.sinks", "acme", "acme_plugin:Sink")
+    acme("fiden.sources", "acme", "acme_plugin:SOURCE")
     acme("fiden.sinks", "langfuse", "acme_plugin:Sink")
     assert cli.main(["plugins"]) == 0
     out = capsys.readouterr().out
     lines = [" ".join(line.split()) for line in out.splitlines()]
     assert "platform langfuse builtin fiden.onboard.builtin:LANGFUSE" in lines
     assert "platform braintrust fiden fiden.onboard.braintrust:PLATFORM" in lines  # fiden's own entry point
-    assert "sink acme acme-fiden acme_plugin:Sink" in lines
-    assert "sink langfuse acme-fiden acme_plugin:Sink shadowed" in lines and "fiden.sinks" in out
+    assert "trace source acme acme-fiden acme_plugin:SOURCE" in lines
+    assert "sink langfuse acme-fiden acme_plugin:Sink shadowed" in lines and "fiden.sources" in out
     assert "acme_plugin" not in sys.modules  # listing imports nothing
     assert cli.main(["plugins", "--kind", "sink", "--json"]) == 0
     listed = json.loads(capsys.readouterr().out)
@@ -186,3 +213,89 @@ def test_a_broken_platform_does_not_break_fiden_start(acme, capsys):
     acme("fiden.platforms", "acme", "acme_plugin:boom")
     assert cli.main(["start", "--demo", "--quiet"]) == 0
     assert "could not load platform 'acme'" in capsys.readouterr().err
+
+
+# -- trace sources --------------------------------------------------------------------------------------
+
+
+def test_an_installed_source_is_detected_after_the_builtins_and_imports(acme, tmp_path, capsys):
+    acme("fiden.sources", "acme", "acme_plugin:SOURCE")
+    acme("fiden.sources", "greedy", "acme_plugin:GREEDY")
+    (tmp_path / "acme.jsonl").write_text('{"acme_id": 1, "q": "q", "a": "a"}\n')
+    (tmp_path / "fid.jsonl").write_text(json.dumps(Trace(trace_id="t", name="x").to_dict()) + "\n")
+    from fiden.tracing.sources import import_file
+
+    assert import_file(tmp_path / "fid.jsonl")[0] == "fiden"  # a built-in format stays the built-in's
+    assert import_file(tmp_path / "acme.jsonl")[0] == "acme"
+    out = str(tmp_path / "traces.jsonl")
+    assert cli.main(["import", str(tmp_path / "acme.jsonl"), "--format", "acme", "--out", out]) == 0
+    assert "imported 1 traces from acme" in capsys.readouterr().out
+    with pytest.raises(SystemExit):  # argparse checks --format against every source there is
+        cli.main(["import", str(tmp_path / "acme.jsonl"), "--format", "nope", "--out", out])
+    err = capsys.readouterr().err
+    assert "invalid choice: 'nope'" in err and "'otlp'" in err and "'acme'" in err
+
+
+def test_a_source_may_ask_to_be_detected_first(acme, tmp_path):
+    acme("fiden.sources", "first", "acme_plugin:FIRST")
+    (tmp_path / "a.jsonl").write_text('{"acme_id": 1}\n')
+    from fiden.tracing.sources import detect, read_json_records
+
+    assert detect(read_json_records(tmp_path / "a.jsonl")) == "first"
+
+
+def test_fiden_import_reads_an_installed_sources_api(acme, tmp_path, capsys):
+    acme("fiden.sources", "acme", "acme_plugin:SOURCE")
+    out, raw = tmp_path / "t.jsonl", tmp_path / "raw.json"
+    assert cli.main(["import", "acme", "--out", str(out), "--since", "2d", "--save-raw", str(raw)]) == 0
+    printed = capsys.readouterr().out
+    assert "reading acme since" in printed and "imported 1 traces from acme API" in printed
+    assert json.loads(raw.read_text()) == {"acme_id": 7, "q": "hi", "a": "hello"}
+
+
+def test_fiden_start_names_a_files_format_by_its_source():
+    from fiden.plugins import SOURCES
+
+    titles = {s.name: s.title for s in SOURCES.load_all()}
+    assert titles == {"otlp": "OTLP", "phoenix": "a Phoenix export", "langsmith": "a LangSmith export",
+                      "langfuse": "a Langfuse export", "braintrust": "a Braintrust export",
+                      "fiden": "fiden traces"}  # fmt: skip
+    assert all(isinstance(s, TraceSource) for s in SOURCES.load_all())
+
+
+def test_the_old_importers_module_re_exports_the_sources():
+    from fiden.tracing import importers, sources
+    from fiden.tracing.sources import _common, braintrust, langfuse, langsmith, otlp, phoenix
+
+    assert importers.from_otlp is otlp.from_otlp and importers.from_phoenix is phoenix.from_phoenix
+    assert (
+        importers.from_langfuse is langfuse.from_langfuse
+        and importers.from_langsmith is langsmith.from_langsmith
+    )
+    assert importers.from_braintrust is braintrust.from_braintrust
+    assert importers.import_file is sources.import_file and importers.detect is sources.detect
+    assert importers.parse_time is importers._time is _common.parse_time
+    assert set(importers.__all__) <= set(vars(importers))
+
+
+# -- one root rule --------------------------------------------------------------------------------------
+
+
+def test_pick_root_takes_the_earliest_of_the_first_tier_with_candidates():
+    assert pick_root(([], [3, 1], [0]), key=lambda x: x) == 1
+    assert pick_root(([], [], [5, 4]), key=lambda x: x) == 4
+    with pytest.raises(ValueError):
+        pick_root(([], []), key=lambda x: x)
+
+
+def test_detach_root_drops_an_agent_root_and_keeps_a_bare_call():
+    def spans(kind):
+        root = Span(span_id="r", parent_id=None, name="run", kind=kind)
+        return root, [root, Span(span_id="a", parent_id="r", name="a", kind="tool"),
+                      Span(span_id="b", parent_id="a", name="b", kind="tool")]  # fmt: skip
+
+    root, all_ = spans("agent")
+    body = detach_root(all_, root)
+    assert [s.span_id for s in body] == ["a", "b"] and body[0].parent_id is None and body[1].parent_id == "a"
+    root, all_ = spans("llm")
+    assert detach_root(all_, root) is all_ and all_[1].parent_id == "r"

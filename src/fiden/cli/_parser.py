@@ -57,7 +57,7 @@
   fiden rescore   [PROJECT] TRACES.jsonl [--out F | --in-place]   (current scorer, recorded outputs)
   fiden show      TRACES.jsonl [--failed] [--limit N]
   fiden otlp      TRACES.jsonl OUT.json
-  fiden plugins   [--kind K] [--check]   (platforms, sinks, trainers, model providers)
+  fiden plugins   [--kind K] [--check]   (platforms, trace sources, sinks, trainers, model providers)
 
 eval, optimize and gate wait out a usage limit that says when it resets, then rerun what it left
 unscored (--no-wait leaves it unscored; --max-wait caps a wait, default 6h).

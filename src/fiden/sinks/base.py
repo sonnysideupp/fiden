@@ -215,7 +215,7 @@ def _seconds(value: Any) -> float | None:
     try:
         return float(value)
     except (TypeError, ValueError):
-        from fiden.tracing.importers import parse_time
+        from fiden.tracing.sources._common import parse_time
 
         return parse_time(value) or None
 

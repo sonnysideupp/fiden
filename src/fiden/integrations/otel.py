@@ -27,8 +27,8 @@ import threading
 from typing import Any
 
 from fiden.tracing.codec import encode, plain
-from fiden.tracing.importers import otel_io, otel_kind, otel_model, otel_name, otel_span_attrs, otel_usage
 from fiden.tracing.recorder import current_span_id, current_trace, end_span, start_span
+from fiden.tracing.sources.otlp import otel_io, otel_kind, otel_model, otel_name, otel_span_attrs, otel_usage
 from fiden.tracing.span import Span
 
 try:  # subclass the SDK's processor when it is installed, so the SDK's own hooks have defaults

@@ -281,7 +281,7 @@ def fetch(
             raise BraintrustError(f"Braintrust has no experiment named {name!r} in {proj.get('name')}", 404)
         chosen.append(exp)
     if all_experiments:
-        from fiden.tracing.importers import parse_time
+        from fiden.tracing.sources._common import parse_time
 
         have = {e.get("id") for e in chosen}
         chosen += [

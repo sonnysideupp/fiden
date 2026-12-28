@@ -8,7 +8,7 @@ import json
 def cmd_plugins(a) -> int:
     from fiden import plugins
 
-    kinds = {"platform": plugins.PLATFORMS, "sink": plugins.SINKS,
+    kinds = {"platform": plugins.PLATFORMS, "source": plugins.SOURCES, "sink": plugins.SINKS,
              "backend": plugins.TRAINERS, "provider": plugins.MODELS}  # fmt: skip
     regs = [kinds[a.kind]] if a.kind else list(plugins.REGISTRIES)
     rows: list[dict] = []
@@ -50,14 +50,14 @@ def _print(rows: list[dict], regs: list) -> None:
 def register(sub) -> None:
     p = sub.add_parser(
         "plugins",
-        help="list the platforms, sinks, trainers and model providers fiden can use",
+        help="list the platforms, trace sources, sinks, trainers and model providers fiden can use",
         description="Every plugin by kind: the built-ins and those installed packages add through "
         "entry points (source: the distribution's name). Imports nothing unless --check. "
         "A plugin named like a built-in is shown as shadowed: the built-in is used.",
     )
     p.add_argument(
         "--kind",
-        choices=("platform", "sink", "backend", "provider"),
+        choices=("platform", "source", "sink", "backend", "provider"),
         help="only this kind (backend: training backends; provider: model providers)",
     )
     p.add_argument(

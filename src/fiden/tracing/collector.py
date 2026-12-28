@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from fiden.httpd import BodyError, read_body, same_origin
-from fiden.tracing.importers import from_otlp
+from fiden.tracing.sources.otlp import from_otlp
 from fiden.tracing.span import Trace
 
 

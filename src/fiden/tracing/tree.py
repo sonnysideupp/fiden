@@ -14,6 +14,11 @@ in the rest the same way for every source, so consumers read one answer:
   call tried again (attempt one more than it). A call repeated after a success is a new call
   (attempt 0), not a retry.
 
+Every source builds a trace's tree the same way around its root: `pick_root` chooses the run (the
+earliest span of the first non-empty candidate tier the source gives, such as "the spans its source
+marks as the root, else the spans without a parent, else all"), and `detach_root` makes the run
+itself, when it is an agent or a component, the trace rather than one of its spans.
+
 `assign(trace)` writes the answers into the spans (importers and fiden's own tracing call it as a
 trace is finished); `components(trace)` and `attempts(trace)` compute them without changing
 anything, for traces read from anywhere."""
@@ -21,9 +26,32 @@ anything, for traces read from anywhere."""
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from fiden.tracing.span import Span, Trace
+
+
+def pick_root[T](tiers: Iterable[Sequence[T]], key: Callable[[T], Any]) -> T:
+    """The run's root: the least by `key` (its start, with the source's tie-breaks) of the first
+    non-empty tier of candidates, most trusted first. ValueError when every tier is empty."""
+    for tier in tiers:
+        if tier:
+            return min(tier, key=key)
+    raise ValueError("a trace with no spans has no root")
+
+
+def detach_root(spans: list[Span], root: Span) -> list[Span]:
+    """The trace's spans around its `root`. A root that is an agent or a component is the run itself,
+    not a component of it: it is left out and its children become top-level. A bare model or tool
+    call as the root stays a span (it is the only record of the call)."""
+    if root.kind not in ("agent", "component"):
+        return spans
+    body = [s for s in spans if s is not root]
+    for s in body:
+        if s.parent_id == root.span_id:
+            s.parent_id = None
+    return body
 
 
 def _graph_name(s: Span) -> str | None:

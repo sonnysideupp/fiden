@@ -33,8 +33,8 @@ def _langfuse_api(window: Window):
 
 
 def langfuse_recent(window: Window) -> list[Trace]:
-    from fiden.tracing.importers import from_langfuse
     from fiden.tracing.langfuse_api import LangfuseError, fetch
+    from fiden.tracing.sources.langfuse import from_langfuse
 
     api = _langfuse_api(window)
     window.progress(f"reading {api.host} (Langfuse v4 API)")
@@ -49,8 +49,9 @@ def langfuse_recent(window: Window) -> list[Trace]:
 
 def langfuse_experiment(name: str, window: Window) -> list[Trace]:
     from fiden.tracing.http_api import iso
-    from fiden.tracing.importers import _time, from_langfuse
     from fiden.tracing.langfuse_api import LangfuseError
+    from fiden.tracing.sources._common import parse_time
+    from fiden.tracing.sources.langfuse import from_langfuse
 
     api = _langfuse_api(window)
     window.progress(f"reading experiment items from {api.host}")
@@ -65,7 +66,7 @@ def langfuse_experiment(name: str, window: Window) -> list[Trace]:
             raise PlatformError(f"no Langfuse experiment named {name!r} since {iso(window.since)[:10]} "
                                 f"(--since to look further back); experiments seen: {shown}")  # fmt: skip
         traces = {str(i.get("traceId")) for i in items if i.get("traceId")}
-        first = min(_time(i.get("startTime")) for i in items) - 60
+        first = min(parse_time(i.get("startTime")) for i in items) - 60
         window.progress(f"{len(items)} runs of {name!r}; reading their scores")
         scores = [s for s in api.scores(fromTimestamp=iso(first)) if _score_trace(s) in traces]
     except LangfuseError as exc:
@@ -127,8 +128,8 @@ def _langsmith_project(env: Mapping[str, str]) -> str:
 
 
 def _langsmith_read(project: str, window: Window, max_runs: int | None) -> tuple[list[Trace], int]:
-    from fiden.tracing.importers import from_langsmith
     from fiden.tracing.langsmith_api import MAX_WINDOW_DAYS, LangSmithError, fetch
+    from fiden.tracing.sources.langsmith import from_langsmith
 
     api = _langsmith_api(window)
     since = max(window.since, (window.until or time.time()) - (MAX_WINDOW_DAYS - 1) * 86400)
@@ -188,8 +189,8 @@ def _phoenix_api(window: Window):
 
 
 def phoenix_recent(window: Window) -> list[Trace]:
-    from fiden.tracing.importers import from_phoenix
     from fiden.tracing.phoenix_api import PhoenixError, fetch, project_from_env
+    from fiden.tracing.sources.phoenix import from_phoenix
 
     api = _phoenix_api(window)
     project = project_from_env(window.env)
@@ -204,8 +205,8 @@ def phoenix_recent(window: Window) -> list[Trace]:
 
 
 def phoenix_experiment(name: str, window: Window) -> list[Trace]:
-    from fiden.tracing.importers import from_phoenix
     from fiden.tracing.phoenix_api import PhoenixError
+    from fiden.tracing.sources.phoenix import from_phoenix
 
     api = _phoenix_api(window)
     try:
