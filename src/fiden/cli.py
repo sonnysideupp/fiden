@@ -1814,6 +1814,9 @@ def main(argv: list[str] | None = None) -> int:
         prog="fiden", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--settings", help="fiden.toml to use (default: the nearest one)")
+    from fiden import __version__
+
+    ap.add_argument("--version", action="version", version=f"fiden {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     from fiden.onboard.cli import add_parsers as add_onboard_parsers
 
