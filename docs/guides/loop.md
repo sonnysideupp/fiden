@@ -35,5 +35,8 @@ there, and only redacted summaries are sent: pass rates (from the random sample 
 they were picked), latency percentiles, cancellations, tokens and cost, failure types, the judge's
 audit and agreement with labels, and the label queue's size. `[judge]` in fiden.toml names the
 production judge's model and its view (for the audit); a project with no agent to run can set
-`name` instead of `project` and only monitor. The protocol is in
+`name` instead of `project` and only monitor. A job's settings can only tighten your own: the
+worker needs a local `[budget]` (model calls or dollars, and agent runs when it optimizes) and never
+spends past it, whatever the server asks. It checks its job's lease before opening a pull request,
+and a report the server never received is made again from the same traffic. The protocol is in
 [docs/worker-protocol.md](../worker-protocol.md).

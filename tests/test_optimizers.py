@@ -711,7 +711,7 @@ def test_the_report_lists_a_searching_proposers_own_steps(tiny):
 
     text = render_report(Optimizer(tiny, [Found()], rounds=1, verbose=False, simplify=False).run())
     found = text.split("How it was found:", 1)[1]
-    assert "1. [gepa] #2 edit instructions: tighten; built on #1 edit instructions" in found
+    assert "1. \\[gepa\\] #2 edit instructions: tighten; built on #1 edit instructions" in found
     assert "   - #1 edit instructions: count active staff\n   - #2 edit instructions: tighten" in found
 
 

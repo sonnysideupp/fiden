@@ -59,7 +59,7 @@ def mask(text: str) -> str:
 
 def repo_files(root: Path) -> list[Path]:
     try:  # what git tracks, when it is a repo: skips ignored output and local files
-        out = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True).stdout
+        out = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True, check=True).stdout  # noqa: S607 - git/claude from PATH, as the user's shell finds them
         paths = [root / p for p in out.splitlines()]
     except (subprocess.CalledProcessError, FileNotFoundError):
         paths = [p for p in root.rglob("*") if p.is_file()]
@@ -221,7 +221,7 @@ def check(root: Path, setup: Setup, python: str = sys.executable) -> dict:
         raise ValueError("agent_config must be a non-empty JSON object")
     setup.patch = diff(root, setup.edits)
     if setup.patch and (root / ".git").exists():
-        r = subprocess.run(["git", "apply", "--check", "-"], cwd=root, input=setup.patch, capture_output=True,
+        r = subprocess.run(["git", "apply", "--check", "-"], cwd=root, input=setup.patch, capture_output=True,  # noqa: S607 - git/claude from PATH, as the user's shell finds them
                            text=True)  # fmt: skip
         if r.returncode:  # pragma: no cover - diff() builds it from the files themselves
             raise ValueError(f"the edits do not apply: {r.stderr.strip()[:1500]}")
@@ -232,7 +232,7 @@ def check(root: Path, setup: Setup, python: str = sys.executable) -> dict:
         (stage / "fiden_project.py").write_text(setup.project_py)
         (stage / "agent_config.json").write_text(json.dumps(setup.agent_config, indent=2))
         env_path = f"{root}{':' + str(root / 'src') if (root / 'src').is_dir() else ''}"
-        r = subprocess.run([python, "-c", CHECK, str(stage / "fiden_project.py") + ":project"], cwd=root,
+        r = subprocess.run([python, "-c", CHECK, str(stage / "fiden_project.py") + ":project"], cwd=root,  # noqa: S603 - argument list, no shell; the program is fiden's own choice
                            capture_output=True, text=True, timeout=180,
                            env={**os.environ, "PYTHONPATH": env_path})  # fmt: skip
     if r.returncode:

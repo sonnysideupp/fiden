@@ -112,7 +112,7 @@ def git_head(cwd: str | None = None) -> str:
     try:
 
         def git(*args: str) -> str:
-            return subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd, check=True).stdout
+            return subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd, check=True).stdout  # noqa: S603, S607 - argument list, no shell; the program is fiden's own choice; git/claude from PATH, as the user's shell finds them
 
         sha = git("rev-parse", "HEAD").strip()[:12]
         changes = git("diff", "HEAD")

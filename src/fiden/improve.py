@@ -52,6 +52,7 @@ from fiden.evals.gate import GateLedger, GatePolicy, project_fingerprint
 from fiden.graph import SystemGraph
 from fiden.optimize.engine import BudgetTooSmall, Optimizer
 from fiden.project import Project
+from fiden.text import md_code, md_fence, md_text
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
 
@@ -201,19 +202,25 @@ class ImproveResult:
                 if g.get("delta") is not None
                 else "–"
             )
-            ch = ", ".join(f"`{k}`" for k in sorted(s.change)) or "–"
-            out.append(f"| {s.n} | {s.node} | {s.verdict} | {d} | {gd} | {ch} | {s.runs} |")
+            ch = ", ".join(md_code(k, 60) for k in sorted(s.change)) or "–"
+            out.append(f"| {s.n} | {md_text(s.node, 60)} | {s.verdict} | {d} | {gd} | {ch} | {s.runs} |")
         for s in acc:
-            out += ["", f"## Step {s.n}: {s.node}", ""]
+            out += ["", f"## Step {s.n}: {md_text(s.node, 80)}", ""]
             for k, v in sorted(s.change.items()):
                 before = self.base_config.get(k)
-                out += [f"`{k}`:", "", "```diff", *_diff(before, v), "```", ""]
+                out += [
+                    f"{md_code(k, 80, table=False)}:",
+                    "",
+                    *md_fence("\n".join(_diff(before, v)), "diff"),
+                    "",
+                ]
             if s.report:
                 out.append(f"Full report: `{s.report}`")
         out += ["", "## Ranking at each step", ""]
         for s in self.steps:
             rows = ", ".join(
-                f"{r['node']} {r['rate']:.0%} [{r['ci'][0]:.0%}, {r['ci'][1]:.0%}]" for r in s.ranking
+                f"{md_text(r['node'], 60)} {r['rate']:.0%} [{r['ci'][0]:.0%}, {r['ci'][1]:.0%}]"
+                for r in s.ranking
             )
             out.append(f"- step {s.n}: {rows or '(none)'}")
         r, lb, la = self.runs, self.looks.get("before") or {}, self.looks.get("after") or {}

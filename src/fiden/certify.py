@@ -17,7 +17,14 @@ pinned test set:
 5. Each distinct head spends one look at the test set (the gate ledger), as a candidate config does.
 
 The report says what changed: files, and the prompts, models and parameters that changed where they
-can be found (the config, prompt files, string and number constants in Python files)."""
+can be found (the config, prompt files, string and number constants in Python files).
+
+Both sides run in ONE Python environment, the one fiden runs in: only the code in each checkout
+differs. A change to a dependency (a new version in the lock file) takes effect on both sides, so
+the gate cannot judge a dependency bump; it judges the code and config that differ between them.
+A worktree holds what git tracks and nothing else: git-ignored runtime files (`.env`, a local
+database, recordings) are absent unless named with `copy_ignored`, which copies each from the
+caller's checkout into every worktree side, and refuses anything git tracks or that is outside it."""
 
 from __future__ import annotations
 
@@ -46,7 +53,7 @@ class ChangeError(RuntimeError):
 
 
 def _git(cwd: str | Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)  # noqa: S603, S607 - argument list, no shell; the program is fiden's own choice; git/claude from PATH, as the user's shell finds them
     if check and out.returncode != 0:
         raise ChangeError(f"git {' '.join(args)}: {(out.stderr or out.stdout).strip()}")
     return out
@@ -243,7 +250,10 @@ class WorktreeRunner:
     returns them. The agent's prints go to stderr, never to the gate's output."""
 
     def __init__(self, side: Side, spec: str, workdir: str | Path, caller: Path | None,
-                 python: str = sys.executable):  # fmt: skip
+                 python: str = sys.executable, *, workers: int | None = None,
+                 limits: dict[str, int] | None = None):  # fmt: skip
+        """`workers`: agent runs at once in the subprocess (default: the side's project's own);
+        `limits`: fiden.toml's [concurrency], the model calls at once per provider there too."""
         self.side, self.spec, self.workdir, self.caller, self.python = (
             side,
             spec,
@@ -251,6 +261,7 @@ class WorktreeRunner:
             caller,
             python,
         )
+        self.workers, self.limits = workers, dict(limits or {})
 
     def __call__(self, suite, config: dict, cases: list, *, trials: int, name: str, on_trace=None, wait=None,
                  jobs=None, score_workers=None):  # fmt: skip
@@ -272,6 +283,8 @@ class WorktreeRunner:
                 # only these (case, trial) runs, when the result cache holds the others
                 "jobs": [[c.id, k] for c, k in jobs] if jobs is not None else None,
                 "score_workers": score_workers,
+                "workers": self.workers,
+                "limits": self.limits,
                 "name": name,
                 "max_wait": wait.max_wait if wait is not None else None,
                 "events": str(t / "events.jsonl"),
@@ -279,7 +292,7 @@ class WorktreeRunner:
                 "error": str(t / "error.txt"),
             }
             (t / "request.json").write_text(json.dumps(request, default=str))
-            proc = subprocess.Popen([self.python, "-m", "fiden.certify", str(t / "request.json")],
+            proc = subprocess.Popen([self.python, "-m", "fiden.certify", str(t / "request.json")],  # noqa: S603 - argument list, no shell; the program is fiden's own choice
                                     cwd=self.side.dir, stdin=subprocess.DEVNULL)  # fmt: skip
             offset = 0
             try:
@@ -330,6 +343,10 @@ def _child(request_file: str) -> int:
         sys.path[:] = [req["dir"], *_side_paths(sys.path, caller, top)]
         project = load_project(req["spec"])
         use_workdir(project, req["workdir"])
+        if req.get("limits"):
+            from fiden import concurrency
+
+            concurrency.configure(req["limits"])
         suites = {"primary": project.primary, **{g.name: g for g in project.guards}}
         suite = suites.get(req["suite"])
         if suite is None:
@@ -355,7 +372,7 @@ def _child(request_file: str) -> int:
             [by_id[i] for i in req["cases"]],
             suite.scorer,
             trials=req["trials"],
-            workers=project.workers,
+            workers=req.get("workers") or project.workers,
             cassettes=suite.cassettes,
             name=req["name"],
             on_trace=emit,
@@ -613,14 +630,18 @@ def certify(
     *,
     start: str | Path | None = None,
     workdir: str | Path | None = None,
+    copy_ignored: list[str] | tuple[str, ...] = (),
+    limits: dict[str, int] | None = None,
     **gate: Any,
 ):
     """The held-out gate for the change from `base` to `head` (git refs, or directories holding a
     checkout). `spec` names the project as in the caller's checkout (`module:attr` or
     `path/file.py:attr`); `start` is where in the checkout it is loaded from (default: the working
     directory); `workdir` is where the result cache, gate ledger and history live (default: the
-    project's own, outside any temporary checkout). The rest goes to `fiden.actions.run_gate`.
-    Returns its GateRun, with `diff` set."""
+    project's own, outside any temporary checkout). `copy_ignored` names git-ignored files or
+    directories (relative to `start`) to copy into each worktree; `limits` is fiden.toml's
+    [concurrency] for the subprocesses. The rest goes to `fiden.actions.run_gate`; its `concurrency`
+    (agent runs at once) applies inside each side's subprocess too. Returns its GateRun, with `diff` set."""
     from fiden.actions import run_gate
 
     if not spec:
@@ -632,7 +653,10 @@ def certify(
     rel = start.relative_to(caller) if caller is not None else Path()
     with worktrees() as add:
         sides = [open_side("base", base, caller, rel, add), open_side("head", head, caller, rel, add)]
+        copies = _ignored_files(copy_ignored, start, caller)
         for side in sides:
+            if side.worktree:
+                _copy_into(copies, caller, side.top)
             side.files = tree(side)
             side.project = load_side(side, side_spec(spec, caller, side), caller)
         b, h = sides
@@ -650,11 +674,47 @@ def certify(
         shared = shared.resolve()
         for side in sides:
             use_workdir(side.project, shared)
-            side.project.runner = WorktreeRunner(side, side_spec(spec, caller, side), shared, caller)
+            side.project.runner = WorktreeRunner(side, side_spec(spec, caller, side), shared, caller,
+                                                 workers=gate.get("concurrency"), limits=limits)  # fmt: skip
         diff = {"project": b.project.name, **describe_change(b, h)}
         run = run_gate(b.project, h.project.base_config, head=h.project, **gate)
         run.diff = diff
         return run
+
+
+def _ignored_files(paths, start: Path, caller: Path | None) -> list[Path]:
+    """The caller-checkout paths named by `copy_ignored`, each checked: inside the checkout, there,
+    and ignored by git (a tracked file is already in every worktree, at that side's version)."""
+    if not paths:
+        return []
+    if caller is None:
+        raise ChangeError("--copy-ignored needs a git checkout to copy from")
+    out = []
+    for p in paths:
+        full = (start / p).resolve() if not Path(p).is_absolute() else Path(p).resolve()
+        if not _within(full, caller):
+            raise ChangeError(f"--copy-ignored {p}: outside the checkout {caller}")
+        if not full.exists():
+            raise ChangeError(f"--copy-ignored {p}: no such file or directory")
+        rel = full.relative_to(caller).as_posix()
+        if _git(caller, "ls-files", "--", rel).stdout.strip():
+            raise ChangeError(f"--copy-ignored {p}: git tracks it, so each side has its own version already")
+        if _git(caller, "check-ignore", "-q", "--", rel, check=False).returncode != 0:
+            raise ChangeError(f"--copy-ignored {p}: not ignored by git (add it to .gitignore, or commit it)")
+        out.append(full)
+    return out
+
+
+def _copy_into(paths: list[Path], caller: Path | None, top: Path) -> None:
+    import shutil
+
+    for src in paths:
+        dest = top / src.relative_to(caller)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True)
+        else:
+            shutil.copy2(src, dest, follow_symlinks=False)
 
 
 def _outside(workdir: Path, side: Side, caller: Path | None) -> Path:

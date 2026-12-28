@@ -174,7 +174,9 @@ def test_examples_leave_only_when_the_project_opts_in_redacted_and_short():
 def test_a_worker_can_run_a_monitoring_only_project_by_name(tmp_path, monkeypatch):
     from fiden import cli
 
-    (tmp_path / "fiden.toml").write_text('name = "chat"\ntraces = "t.jsonl"\n[worker]\nexamples = true\n')
+    (tmp_path / "fiden.toml").write_text(
+        'name = "chat"\ntraces = "t.jsonl"\n[worker]\nexamples = true\n[budget]\nllm_calls = 50\n'
+    )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FIDEN_WORKER_TOKEN", "fdw_x")
     made = {}
