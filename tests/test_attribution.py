@@ -246,12 +246,23 @@ def test_a_replay_miss_is_infra_and_is_not_retried(monkeypatch):
     assert not attribution.rerun_worthy(t) and attribution.not_scored(t)
 
 
-def test_the_scorer_failing_is_infra():
+def test_a_scorer_that_raises_fails_the_output_unless_it_says_it_is_unavailable():
+    """A SQL or JSON scorer that chokes on an output is scoring that output: a failure, never infra."""
+    from fiden.errors import ScorerUnavailable
+
     def broken(case, out, t):
         raise RuntimeError("judge database is down")
 
     t, a = _one(lambda q: "right", scorer=broken)
-    assert (a.cls, a.kind) == ("infra", "scorer")
+    assert t.passed is False and t.outcome["score"] == 0.0 and t.outcome["scorer_raised"] and not a.infra
+    assert "excluded" not in t.outcome and RunResult({}, [t]).scores() == {"c0": 0.0}
+
+    def unavailable(case, out, t):
+        raise ScorerUnavailable("judge database is down")
+
+    t, a = _one(lambda q: "right", scorer=unavailable)
+    assert t.outcome["excluded"] == "scorer_unavailable" and (a.cls, a.kind) == ("infra", "scorer")
+    assert RunResult({}, [t]).scores() == {}
 
 
 # -- the judge grounding check (an error the judge passed) ----------------------------------------------
@@ -373,36 +384,51 @@ def _side(good: set[int], n: int = 30, infra: set[int] = frozenset(), kind: str 
     return evaluate(build, {}, cases, lambda c, out, t: out == "right", errors=ErrorRules(retries=0))
 
 
-def test_infra_noise_in_one_arm_does_not_change_the_verdict():
+def test_infra_noise_on_the_candidates_side_counts_against_it_never_for_it():
     cases = [fd.Case(f"c{i}", {"q": i}) for i in range(30)]
     base = _side(set(range(10)))
     better = set(range(25))
     clean = gate(base, _side(better), cases)
-    # two runs hit a rate limit on the candidate's side, one on a case it would pass and one it would fail
+    # two runs hit a rate limit on the candidate's side: case 3, which the base passes, is a loss for
+    # it; case 27, which the base fails, is a tie (the candidate can't do worse than the bottom)
     noisy = gate(base, _side(better, infra={3, 27}), cases)
     assert clean.verdict == noisy.verdict == "ACCEPTED"
     check = {c.name: c for c in noisy.checks}
     assert (
         check["infra noise"].passed and "candidate 7% (2 of 30: rate_limit 2)" in check["infra noise"].detail
     )
+    assert "counted as a loss" in check["infra noise"].detail
     assert (
-        check["all test cases scored"].passed and "left out of both" in check["all test cases scored"].detail
+        check["all test cases scored"].passed and "counted as losses" in check["all test cases scored"].detail
     )
-    assert noisy.primary.n == 28 and noisy.errors["candidate"]["classes"]["infra"] == 2
-    # the same holds for a candidate no better than the base: noise neither rejects nor accepts it
-    same = gate(base, _side(set(range(10))), cases)
+    assert noisy.primary.n == 30 and noisy.primary.losses == 1 and noisy.primary.wins == clean.primary.wins
+    assert noisy.errors["candidate"]["classes"]["infra"] == 2
+    # a candidate no better than the base is not helped by noise either
     same_noisy = gate(base, _side(set(range(10)), infra={0, 20}), cases)
-    assert same.verdict == same_noisy.verdict == "REJECTED"
-    assert same_noisy.primary.delta == same.primary.delta == 0.0
+    assert (
+        same_noisy.verdict == "REJECTED" and same_noisy.primary.losses == 1 and same_noisy.primary.wins == 0
+    )
+
+
+def test_infra_noise_on_the_base_side_leaves_the_case_out_of_both():
+    cases = [fd.Case(f"c{i}", {"q": i}) for i in range(30)]
+    r = gate(_side(set(range(10)), infra={5, 25}), _side(set(range(25))), cases)
+    check = {c.name: c for c in r.checks}
+    assert (
+        r.primary.n == 28
+        and r.verdict == "ACCEPTED"
+        and "left out of both" in check["all test cases scored"].detail
+    )
+    assert {row["case"] for row in r.cases if row["base"] is None} == {"c5", "c25"}
 
 
 def test_the_candidate_is_not_rewarded_for_infra_noise_on_cases_it_would_fail():
-    """Dropping a noisy case from one side only would turn a loss into a gain; it is dropped from both."""
+    """Dropping a noisy case would let a candidate drop exactly the cases it breaks: they are its losses."""
     cases = [fd.Case(f"c{i}", {"q": i}) for i in range(30)]
     base = _side(set(range(12)))
     cand = _side(set(range(10)), infra={10, 11})  # the two cases it would lose hit a rate limit instead
     r = gate(base, cand, cases)
-    assert r.primary.n == 28 and r.primary.delta == 0.0 and not r.accepted
+    assert r.primary.n == 30 and r.primary.losses == 2 and r.primary.delta < 0 and not r.accepted
 
 
 def test_too_much_infra_noise_is_inconclusive():

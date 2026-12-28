@@ -269,7 +269,7 @@ def test_evaluate_replays_cassettes_per_case():
     assert calls == [1] and res.mean == 1.0  # each trial gets a fresh copy of the recording
 
 
-def test_a_failing_scorer_is_retried_then_left_unscored():
+def test_a_failing_scorer_is_retried_then_fails_the_output():
     calls = {"n": 0}
 
     def flaky(case, out, trace):
@@ -282,8 +282,9 @@ def test_a_failing_scorer_is_retried_then_left_unscored():
     res = evaluate(lambda cfg: lambda x: x, {}, cases, flaky)
     by = {t.case_id: t for t in res.traces}
     assert by["once"].passed is True  # retried and recovered
-    assert by["always"].outcome["scorer_error"] and by["always"].passed is None
-    assert res.unscored == 1 and set(res.scores()) == {"once", "ok"} and res.failures() == []
+    # a scorer that raises on an output has failed it (it is how a SQL or JSON scorer says "malformed")
+    assert by["always"].outcome["scorer_raised"] and by["always"].passed is False
+    assert res.unscored == 0 and res.scores()["always"] == 0.0 and res.failures() == [by["always"]]
 
 
 def test_paraphrases_merge_with_an_embedder():

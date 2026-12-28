@@ -38,6 +38,7 @@ from fiden.evals.gate import fingerprint
 from fiden.evals.runner import RunResult
 from fiden.provenance import (
     config_identity,
+    config_json,
     error_rules_version,
     fiden_version,
     recording_digest,
@@ -89,7 +90,7 @@ class ResultCache:
     def prefix(self, project: Project, suite: Suite, config: dict) -> str:
         """The part of a run's key shared by every run of `config` on `suite`."""
         h = hashlib.sha256()
-        h.update(json.dumps(config_identity(config), sort_keys=True, default=str).encode())
+        h.update(config_json(config_identity(config)).encode())
         h.update(
             f"|{project.code()}|{self.suite_name(suite)}|{self.scorer_fingerprint(suite)}|{fiden_version()}".encode()
         )
@@ -114,7 +115,7 @@ class ResultCache:
         body = case.to_dict()
         if "fiden_testset" in body["meta"]:
             body["meta"] = {k: v for k, v in body["meta"].items() if k != "fiden_testset"}
-        h.update(json.dumps(body, sort_keys=True, default=str).encode())
+        h.update(config_json(body).encode())  # plain JSON reads as json.dumps(sort_keys=True) does
         h.update(f"|{trial}".encode())
         if recording is not None:
             h.update(f"|recording {recording}".encode())

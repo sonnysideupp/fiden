@@ -51,7 +51,6 @@ import subprocess
 import sys
 import threading
 import time
-import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -108,6 +107,63 @@ def config_identity(config: Any) -> Any:
     if isinstance(config, (list, tuple)):
         return [config_identity(v) for v in config]
     return config
+
+
+def _canonical(value: Any, depth: int = 0) -> Any:
+    """`value` as plain JSON that two values share only when they are equal: plain JSON as it is
+    (so the keys of every JSON config stay what they were), anything else tagged with its type and
+    its data (a dataclass's fields, an object's attributes), never its `str()`, which collides
+    (`Decimal("1")` and `"1"`) or holds a memory address (`<object at 0x...>`, never the same twice)."""
+    import dataclasses
+    import enum
+    import re
+
+    if depth > 40:
+        return {"__deep__": True}
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return (
+            value
+            if value == value and value not in (float("inf"), float("-inf"))
+            else {"__float__": repr(value)}
+        )
+    if isinstance(value, (list, tuple)):
+        return [_canonical(v, depth + 1) for v in value]
+    if isinstance(value, dict):
+        if all(isinstance(k, str) for k in value):
+            return {k: _canonical(v, depth + 1) for k, v in value.items()}
+        pairs = [[_canonical(k, depth + 1), _canonical(v, depth + 1)] for k, v in value.items()]
+        return {"__pairs__": sorted(pairs, key=lambda kv: json.dumps(kv, sort_keys=True))}
+    tag = f"{type(value).__module__}.{type(value).__qualname__}"
+    if isinstance(value, (set, frozenset)):
+        items = sorted((_canonical(v, depth + 1) for v in value), key=lambda x: json.dumps(x, sort_keys=True))
+        return {"__set__": items}
+    if isinstance(value, bytes):
+        return {"__bytes__": hashlib.sha256(value).hexdigest()}
+    if isinstance(value, enum.Enum):
+        return {"__type__": tag, "name": value.name}
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {"__type__": tag, "fields": {f.name: _canonical(getattr(value, f.name), depth + 1)
+                                            for f in dataclasses.fields(value)}}  # fmt: skip
+    if inspect.isfunction(value) or inspect.isclass(value) or inspect.ismethod(value):
+        fn = getattr(value, "__func__", value)
+        code = getattr(fn, "__code__", None)
+        body = hashlib.sha256(code.co_code + repr(code.co_consts).encode()).hexdigest()[:16] if code else ""
+        return {
+            "__callable__": f"{getattr(fn, '__module__', '')}.{getattr(fn, '__qualname__', '')}",
+            "code": body,
+        }
+    state = getattr(value, "__dict__", None)
+    if isinstance(state, dict) and state:
+        return {"__type__": tag, "state": _canonical(state, depth + 1)}
+    return {"__type__": tag, "repr": re.sub(r" at 0x[0-9a-fA-F]+", "", repr(value))[:2000]}
+
+
+def config_json(config: Any) -> str:
+    """The text a config is hashed by (`_canonical`, keys sorted). Plain JSON configs read exactly as
+    `json.dumps(config, sort_keys=True)` does."""
+    return json.dumps(_canonical(config), sort_keys=True)
 
 
 def unseen_models(config: Any) -> list[str]:
@@ -340,9 +396,6 @@ def code_digest(project: Project) -> str:
 
 
 # -- recordings ------------------------------------------------------------------------------------
-_cassette_digests: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-
-
 def _plain(value: Any) -> Any:
     import dataclasses
 
@@ -366,20 +419,13 @@ def _plain(value: Any) -> Any:
 
 
 def cassette_digest(cassette: Any) -> str | None:
-    """A hash of a recording's content (kept per Cassette object), or None for no recording."""
+    """A hash of a recording's content as it is now, or None for no recording. Not remembered per
+    object: a cassette is mutable (calls recorded into it, states set), and a digest kept from before
+    a change would key runs of the new recording on the old one's."""
     if cassette is None:
         return None
-    try:
-        known = _cassette_digests.get(cassette)
-    except TypeError:
-        known = None
-    if known is not None:
-        return known
     data = _plain(cassette)
-    digest = hashlib.sha256(json.dumps(data, sort_keys=True, default=repr).encode()).hexdigest()[:16]
-    with _suppress():
-        _cassette_digests[cassette] = digest
-    return digest
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=repr).encode()).hexdigest()[:16]
 
 
 def recording_digest(suite: Suite, case) -> str | None:

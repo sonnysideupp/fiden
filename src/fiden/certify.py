@@ -17,7 +17,12 @@ pinned test set:
    committed: its own imports, files and module state, never the other side's. The runs come back
    unscored, and every output, the head's and the base's alike, is scored by the base side's scorer
    in a subprocess inside the base checkout: what the fingerprint cannot see (a gold file the scorer
-   reads when called, a helper it reaches at run time) is still the base's.
+   reads when called, a helper it reaches at run time) is still the base's. The scoring side owns
+   every outcome: whatever the head's subprocess reports about its runs (a score, "passed", "not
+   run") is discarded, and each run is judged from its output and spans alone
+   (`fiden.evals.runner.score_outputs(trust_outcomes=False)`). The head's subprocess gets a scratch
+   work dir of its own, never the gate's: only this process writes the result cache, the evidence
+   store and the history.
 5. Each head with fresh test runs spends one look at the test set (`fiden.evals.evidence`), as a
    candidate config does.
 
@@ -257,9 +262,12 @@ class WorktreeRunner:
 
     def __init__(self, side: Side, spec: str, workdir: str | Path, caller: Path | None,
                  python: str = sys.executable, *, workers: int | None = None,
-                 limits: dict[str, int] | None = None):  # fmt: skip
+                 limits: dict[str, int] | None = None, scratch: bool = False):  # fmt: skip
         """`workers`: agent runs at once in the subprocess (default: the side's project's own);
-        `limits`: fiden.toml's [concurrency], the model calls at once per provider there too."""
+        `limits`: fiden.toml's [concurrency], the model calls at once per provider there too.
+        `scratch`: the subprocess gets a fresh, empty work dir of its own (removed afterwards) instead
+        of `workdir`: a side whose code is not trusted (a change's head) is never handed the result
+        cache, the evidence store or the history, which only this process writes."""
         self.side, self.spec, self.workdir, self.caller, self.python = (
             side,
             spec,
@@ -267,7 +275,7 @@ class WorktreeRunner:
             caller,
             python,
         )
-        self.workers, self.limits = workers, dict(limits or {})
+        self.workers, self.limits, self.scratch = workers, dict(limits or {}), scratch
 
     def __call__(self, suite, config: dict, cases: list, *, trials: int, name: str, on_trace=None, wait=None,
                  jobs=None, score_workers=None, score: bool = True):  # fmt: skip
@@ -287,11 +295,13 @@ class WorktreeRunner:
         }
         return self._spawn(request, config, on_trace)
 
-    def score(self, suite, result, cases: list, *, name: str, on_trace=None, score_workers=None):
+    def score(self, suite, result, cases: list, *, name: str, on_trace=None, score_workers=None,
+              trust_outcomes: bool = True):  # fmt: skip
         """Score unscored runs (`__call__(..., score=False)`, of any side) with this checkout's scorer
-        for `suite`, in a subprocess inside this checkout."""
+        for `suite`, in a subprocess inside this checkout. `trust_outcomes=False` for another side's
+        runs: every outcome they report is discarded (`fiden.evals.runner.score_outputs`)."""
         request = {"mode": "score", "suite": suite.name, "cases": [c.id for c in cases], "name": name,
-                   "score_workers": score_workers}  # fmt: skip
+                   "score_workers": score_workers, "trust_outcomes": trust_outcomes}  # fmt: skip
         return self._spawn(request, result.config, on_trace, traces=result.traces)
 
     def _spawn(self, request: dict, config: dict, on_trace, traces: list | None = None):
@@ -306,7 +316,7 @@ class WorktreeRunner:
                 "dir": str(self.side.dir),
                 "top": str(self.side.top),
                 "caller": str(self.caller) if self.caller else None,
-                "workdir": self.workdir,
+                "workdir": str(t / "workdir") if self.scratch else self.workdir,
                 "workers": self.workers,
                 "limits": self.limits,
                 "events": str(t / "events.jsonl"),
@@ -399,7 +409,7 @@ def _child(request_file: str) -> int:
             todo = [Trace.from_dict(json.loads(x)) for x in lines if x]
             workers = req.get("score_workers") or project.workers
             scored = score_outputs(todo, [by_id[i] for i in req["cases"]], suite.scorer, workers, emit,
-                                   errors=project.errors)  # fmt: skip
+                                   errors=project.errors, trust_outcomes=req.get("trust_outcomes", True))  # fmt: skip
             result = RunResult({}, scored)
         else:
             wait = UsageWait(max_wait=req["max_wait"]) if req["max_wait"] is not None else None
@@ -718,8 +728,11 @@ def certify(
         shared = shared.resolve()
         for side in sides:
             use_workdir(side.project, shared)
+            # the head's code never gets the shared work dir: its runs come back to this process, which
+            # alone caches them, after the base side has scored them
             side.project.runner = WorktreeRunner(side, side_spec(spec, caller, side), shared, caller,
-                                                 workers=gate.get("concurrency"), limits=limits)  # fmt: skip
+                                                 workers=gate.get("concurrency"), limits=limits,
+                                                 scratch=side is h)  # fmt: skip
         diff = {"project": b.project.name, **describe_change(b, h)}
         run = run_gate(b.project, h.project.base_config, head=h.project, **gate)
         run.diff = diff

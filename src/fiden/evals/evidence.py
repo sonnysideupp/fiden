@@ -31,6 +31,15 @@ Tables:
   distinct `evidence` digest of the runs it saw; `look` is the `looks` row the same runs opened (None
   when every run was already counted), so both views of a look are the same record.
 - `lineage(child, parent)`: test-set versions, each the parent test set with cases added.
+- `testsets(fingerprint, generation, ids)`: each test set seen and the generation it belongs to
+  (`generation`): a test-set version inherits its parent's, and a test set that shares at least half
+  of its case ids with a known one is that one's generation (a case edited, a few added), so the
+  looks a candidate spent are not forgotten when the cases change. A mostly new test set is a new
+  generation.
+- `reference_code(generation, base, code)`: the code version the base config was last gated on, per
+  generation: the reference an evaluation's code version is compared with (`fiden.evals.identity`).
+- `split_cases(scheme, case_id, split, grp)`: the split each case was first assigned to
+  (`fiden.evals.cases.split`), so adding cases never moves one.
 - `meta(key, value)`: schema version and which legacy files were migrated.
 
 The JSON files earlier versions kept in the work dir (`test_ledger.json`, `gate_base.json`,
@@ -97,6 +106,28 @@ CREATE TABLE IF NOT EXISTS gate_looks (
 CREATE INDEX IF NOT EXISTS gate_looks_by_gate ON gate_looks (gate);
 CREATE UNIQUE INDEX IF NOT EXISTS gate_looks_evidence ON gate_looks (gate, evidence) WHERE evidence IS NOT NULL;
 CREATE TABLE IF NOT EXISTS lineage (child TEXT PRIMARY KEY, parent TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS testsets (
+    fingerprint TEXT PRIMARY KEY,
+    generation TEXT NOT NULL,
+    ids TEXT NOT NULL,
+    at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS testsets_by_generation ON testsets (generation);
+CREATE TABLE IF NOT EXISTS reference_code (
+    generation TEXT NOT NULL,
+    base TEXT NOT NULL,
+    code TEXT NOT NULL,
+    at REAL NOT NULL,
+    PRIMARY KEY (generation, base)
+);
+CREATE TABLE IF NOT EXISTS split_cases (
+    scheme TEXT NOT NULL,
+    case_id TEXT NOT NULL,
+    split TEXT NOT NULL,
+    grp TEXT NOT NULL,
+    at REAL NOT NULL,
+    PRIMARY KEY (scheme, case_id)
+);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -119,7 +150,9 @@ def open_db(path: Path, **kw) -> sqlite3.Connection:
 
 
 def config_hash(config: dict) -> str:
-    return hashlib.sha256(json.dumps(config, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    from fiden.provenance import config_json
+
+    return hashlib.sha256(config_json(config).encode()).hexdigest()[:16]
 
 
 def candidate_id(config: dict, code: str | None = None) -> str:
@@ -332,9 +365,81 @@ class EvidenceStore:
     def link_testsets(self, child: str, parent: str) -> None:
         with self._write() as db:
             db.execute("INSERT OR REPLACE INTO lineage VALUES (?, ?)", (child, parent))
+            row = db.execute("SELECT generation FROM testsets WHERE fingerprint = ?", (parent,)).fetchone()
+            if row:  # a version is its parent's generation
+                db.execute("UPDATE testsets SET generation = ? WHERE fingerprint = ?", (row[0], child))
 
     def parents(self) -> dict[str, str]:
         return dict(self._read("SELECT child, parent FROM lineage"))
+
+    # -- test-set generations ------------------------------------------------------------------
+    def generation(self, fingerprint: str, ids=None, *, register: bool = True) -> str:
+        """The generation of the test set `fingerprint` (see the module doc), registering it with its
+        case `ids` when given and not yet known (and `register`: False only reads)."""
+        known = dict(self._read("SELECT fingerprint, generation FROM testsets"))
+        if fingerprint in known:
+            return known[fingerprint]
+        lineage = self.parents()
+        gen, cur, seen = fingerprint, fingerprint, set()
+        while cur in lineage and cur not in seen:  # a test-set version: its root's generation
+            seen.add(cur)
+            cur = lineage[cur]
+            gen = known.get(cur, cur)
+            if cur in known:
+                break
+        if gen == fingerprint and ids:
+            mine, best = set(ids), 0.0
+            for g, other in self._read("SELECT generation, ids FROM testsets"):
+                share = len(mine & set(json.loads(other))) / len(mine)
+                if share >= 0.5 and share > best:
+                    gen, best = g, share
+        if register and ids is not None:
+            with self._write() as db:
+                db.execute("INSERT OR IGNORE INTO testsets VALUES (?, ?, ?, ?)",
+                           (fingerprint, gen, json.dumps(sorted(set(ids))), time.time()))  # fmt: skip
+        return gen
+
+    def generation_fingerprints(self, generation: str) -> list[str]:
+        rows = self._read("SELECT fingerprint FROM testsets WHERE generation = ?", (generation,))
+        return sorted({generation, *(r[0] for r in rows)})
+
+    def uses_generation(self, generation: str) -> int:
+        """How many looks the test sets of this generation have had, together."""
+        fps = self.generation_fingerprints(generation)
+        rows = self._read(
+            f"SELECT COUNT(*) FROM looks WHERE fingerprint IN ({','.join('?' * len(fps))})",  # noqa: S608 - only ? placeholders are interpolated
+            tuple(fps),
+        )
+        return rows[0][0] if rows else 0
+
+    def reference(self, generation: str, base_config: dict) -> str | None:
+        """The code version the base config was last gated on in this generation, or None."""
+        rows = self._read("SELECT code FROM reference_code WHERE generation = ? AND base = ?",
+                          (generation, config_hash(base_config)))  # fmt: skip
+        return rows[0][0] if rows else None
+
+    def set_reference(
+        self, generation: str, base_config: dict, code: str, *, only_if_unset: bool = False
+    ) -> None:
+        verb = "INSERT OR IGNORE" if only_if_unset else "INSERT OR REPLACE"
+        with self._write() as db:
+            db.execute(f"{verb} INTO reference_code VALUES (?, ?, ?, ?)",  # noqa: S608 - a fixed verb
+                       (generation, config_hash(base_config), code, time.time()))  # fmt: skip
+
+    # -- the split each case was first assigned to (`fiden.evals.cases.split`) -------------------
+    def split_records(self, scheme: str) -> dict[str, tuple[str, str]]:
+        """case id -> (split, group) as first assigned under `scheme` (salt and fractions)."""
+        rows = self._read("SELECT case_id, split, grp FROM split_cases WHERE scheme = ?", (scheme,))
+        return {c: (sp, g) for c, sp, g in rows}
+
+    def record_splits(self, scheme: str, assigned: dict[str, tuple[str, str]]) -> None:
+        """Keep each case's first assignment; an assignment already kept never changes."""
+        if not assigned:
+            return
+        now = time.time()
+        with self._write() as db:
+            db.executemany("INSERT OR IGNORE INTO split_cases VALUES (?, ?, ?, ?, ?)",
+                           [(scheme, c, sp, g, now) for c, (sp, g) in sorted(assigned.items())])  # fmt: skip
 
     # -- earlier versions' files ----------------------------------------------------------------
     def _legacy_files(self, ledgers_only: bool = False) -> list[Path]:

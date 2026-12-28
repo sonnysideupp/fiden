@@ -12,8 +12,8 @@ What the judge reads, for each run:
   outputs the default rendering does not show well.
 
 The verdict is pass/fail with a short reason and a confidence. A reply that cannot be read as a
-verdict is asked for once more, then raises JudgeError: the run is then recorded as unscored
-instead of failed, because the measurement broke, not the agent.
+verdict is asked for once more, then raises JudgeError (a `fiden.errors.ScorerUnavailable`): the
+run is then recorded as unscored instead of failed, because the measurement broke, not the agent.
 
 Verdicts are cached by the exact prompt (in the project's work dir), so a candidate that leaves an
 output unchanged costs nothing to re-judge. The prompt, rubric, criteria and judge model are part of
@@ -33,6 +33,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from fiden.errors import ScorerUnavailable
 from fiden.evals.cases import Case
 from fiden.evals.scoring import Score
 from fiden.tracing.codec import plain
@@ -71,8 +72,9 @@ problem in at most eight words, saying what went wrong, such as \"refund sent to
 for a pass, an empty string>", "confidence": <0.0 to 1.0, how sure you are of the verdict>}"""
 
 
-class JudgeError(RuntimeError):
-    """The judge's reply could not be read as a verdict."""
+class JudgeError(ScorerUnavailable):
+    """The judge's reply could not be read as a verdict: the scorer could not score the output, so the
+    run is left out (`fiden.evals.exclusion`), not failed."""
 
 
 def _text(value: Any, limit: int) -> str:

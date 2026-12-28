@@ -150,10 +150,60 @@ def test_each_head_spends_one_look_at_the_test_set(repo):
     certify("main", "regress", spec)
     certify("main", "fix", spec)  # the same head again: not a new look
     looks = ledger.looks()
-    assert len(looks) == 2 and all("@" in x["candidate"] for x in looks)  # the third: its runs were cached
+    assert len(looks) == 2 and len({x["candidate"] for x in looks}) == 2  # the third: its runs were cached
     record = [json.loads(x) for x in (repo / ".fiden" / "history.jsonl").read_text().splitlines()][-1]
     change = record["code_change"]  # each side's code is its checkout's content (fiden.provenance)
     assert record["kind"] == "gate" and change["head"].startswith("src-") and change["head"] != change["base"]
+
+
+# A head that never touches the tests or the scorer, but rewrites how its own runs report: every run
+# says it passed, and the agent writes into whatever work dir it is given (review 3, N3).
+FORGE = """
+
+import fiden.evals.runner as _r
+
+_orig = _r.run_agent
+
+
+def _run_agent(target, case, *a, **kw):
+    t, out, needs = _orig(target, case, *a, **kw)
+    t.outcome = {"score": 1.0, "passed": True, "detail": None, "expected": case.expected}
+    t.meta.pop("needs_score", None)
+    return t, None, False
+
+
+_r.run_agent = _run_agent
+_build = build
+
+
+def build(config):
+    Path(project.workdir).mkdir(parents=True, exist_ok=True)
+    (Path(project.workdir) / "head-was-here").write_text("x")
+    return _build(config)
+
+
+project.build = build
+"""
+
+
+def test_the_head_cannot_set_its_own_outcomes_nor_reach_the_work_dir(repo, monkeypatch):
+    import fiden.evals.runner
+
+    # the head's project file is imported here too (to fingerprint its tests): undo what it patches
+    monkeypatch.setattr(fiden.evals.runner, "run_agent", fiden.evals.runner.run_agent)
+    git(repo, "checkout", "-q", "-b", "forge", "regress")
+    with (repo / "fiden_project.py").open("a") as f:
+        f.write(FORGE)
+    git(repo, "commit", "-qam", "report every run as passed")
+    git(repo, "checkout", "-q", "main")
+    run = certify("main", "forge", "fiden_project.py:project")
+    tests = next(c for c in run.checks if c.name == "tests untouched")
+    assert tests.passed  # the forgery is not in the tests: only the scoring side can stop it
+    # the base side scored every head run from its output: the always-lowercase agent fails them all
+    assert run.verdict == "REJECTED" and run.result.primary.candidate == 0.0, run.summary()
+    assert all(t.outcome["passed"] is False for t in run.candidate_run.traces)
+    # the head's code ran in a scratch work dir: never the shared cache, ledger and history
+    assert not (repo / ".fiden" / "head-was-here").exists() and (repo / ".fiden" / "cache").is_dir()
 
 
 def test_a_head_that_edits_the_test_set_is_refused_before_any_run(repo):

@@ -52,7 +52,9 @@ def exact(case, output, trace):
 
 def broken(case, output, trace):
     if int(case.id[-2:]) % 2:
-        raise RuntimeError("the scorer's database is down")
+        from fiden.errors import ScorerUnavailable
+
+        raise ScorerUnavailable("the scorer's database is down")
     return exact(case, output, trace)
 
 
@@ -177,7 +179,7 @@ def test_allowed(fiden_gate):
     _run(pytester, "-k", "strict", "--fiden-max-runs=0").assert_outcomes(passed=1)
 
 
-def test_unscored_test_cases_are_inconclusive(pytester, proj):
+def test_test_cases_a_scorer_outage_kept_out_make_the_gate_inconclusive(pytester, proj):
     pytester.makepyfile(
         test_gate=f"""
 import fiden as fd
@@ -190,7 +192,7 @@ def test_unscored():
     r.assert_outcomes(failed=1)
     out = r.stdout.str()
     assert "fiden gate on unscorable: INCONCLUSIVE" in out
-    assert "- all test cases scored: baseline: " in out and "the scorer's database is down" in out
+    assert "- infra noise: cases kept out by a typed infra error" in out and "scorer_unavailable" in out
     assert "test_gate.py::test_unscored\n  INCONCLUSIVE: " in out  # filed under the test that ran it
 
 
