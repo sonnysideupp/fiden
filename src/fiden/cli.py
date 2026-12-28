@@ -1351,8 +1351,24 @@ def _shipper(st):
     return BranchShipper(repo, cfg["config_file"], cfg.get("base"))
 
 
-def _loop(a, params: dict | None = None, on_event=None):
-    """A Loop for this command: settings, project (re-imported each tick), model, policy, shipper."""
+# A job's params (from fiden cloud) are requests, not orders: the worker spends this machine's model
+# keys, so its own [loop] and [budget] settings are bounds a job can only tighten.
+_AT_MOST = ("window", "judge_sample", "draft_per_tick", "rounds", "max_runs", "max_llm_calls", "max_llm_usd")
+_AT_LEAST = ("min_cases", "growth", "min_confirmed")
+
+
+def _job_number(key: str, value) -> float:
+    import math
+
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"job param {key}={value!r}: not a non-negative number")
+    return value
+
+
+def _loop(a, params: dict | None = None, on_event=None, should_stop=None, confirm_lease=None):
+    """A Loop for this command: settings, project (re-imported each tick), model, policy, shipper.
+    `params` are a fiden cloud job's: each may only tighten this machine's own setting (`_AT_MOST`
+    take the smaller value, `_AT_LEAST` the larger); `should_stop`/`confirm_lease` are the job's lease."""
     from fiden.loop import Loop, LoopPolicy
     from fiden.project import load_project
 
@@ -1361,24 +1377,49 @@ def _loop(a, params: dict | None = None, on_event=None):
     policy_keys = {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
                    "max_runs"}  # fmt: skip
     params = dict(params or {})
-    caps = {k: params.pop(k) for k in ("max_llm_calls", "max_llm_usd", "max_runs") if k in params}
-    policy = LoopPolicy().updated({k: v for k, v in st.loop.items() if k in policy_keys}).updated(params)
+    unknown = set(params) - set(_AT_MOST) - set(_AT_LEAST)
+    if unknown:
+        raise ValueError(f"unknown loop settings {sorted(unknown)}")
+    job = {k: _job_number(k, v) for k, v in params.items()}
+    local = LoopPolicy().updated({k: v for k, v in st.loop.items() if k in policy_keys})
+    tight = {}
+    for k, v in job.items():
+        if k in policy_keys and k != "max_runs":
+            mine = getattr(local, k)
+            v = min(mine, v) if k in _AT_MOST else max(mine, v)
+            tight[k] = int(v) if isinstance(mine, int) and not isinstance(mine, bool) else v
+    policy = local.updated(tight)
     a._budget = None  # a fresh budget per tick
     budget = _budget(a)
-    # a job's limits (from fiden cloud) can only tighten the ones set here, never loosen them
     tighter = lambda mine, job: job if mine is None else min(mine, job)  # noqa: E731
-    if "max_llm_calls" in caps:
-        budget.llm_calls = tighter(budget.llm_calls, int(caps["max_llm_calls"]))
-    if "max_llm_usd" in caps:
-        budget.llm_usd = tighter(budget.llm_usd, float(caps["max_llm_usd"]))
+    if "max_llm_calls" in job:
+        budget.llm_calls = tighter(budget.llm_calls, int(job["max_llm_calls"]))
+    if "max_llm_usd" in job:
+        budget.llm_usd = tighter(budget.llm_usd, float(job["max_llm_usd"]))
     llm = _private(make_llm(getattr(a, "llm", None) or st.draft_llm), a)
     runs = budget.agent_runs
-    if "max_runs" in caps:
-        runs = tighter(runs, int(caps["max_runs"]))
+    if "max_runs" in job:
+        runs = tighter(runs, int(job["max_runs"]))
     if runs:
         policy.max_runs = tighter(policy.max_runs, runs)
     return Loop(st, (lambda: load_project(spec, fresh=True)) if spec else None, llm, policy, _shipper(st),
-                on_event=on_event, webhook=st.loop.get("webhook"))  # fmt: skip
+                on_event=on_event, webhook=st.loop.get("webhook"), should_stop=should_stop,
+                confirm_lease=confirm_lease)  # fmt: skip
+
+
+def _worker_budget(a, st, spec) -> None:
+    """fiden worker runs what a remote server asks for, with this machine's keys: it needs a local
+    ceiling on model spend (and, with a project to optimize, on agent runs) before it takes a job."""
+    budget = _budget(a)
+    a._budget = None
+    missing = []
+    if not (budget.llm_calls or budget.llm_usd):
+        missing.append("model calls ([budget] llm_calls or llm_usd, or --max-llm-calls/--max-llm-usd)")
+    if spec and not (budget.agent_runs or st.loop.get("max_runs")):
+        missing.append("agent runs ([budget] agent_runs or [loop] max_runs, or --max-runs)")
+    if missing:
+        raise SystemExit("fiden worker needs a local budget, the most a job from the server may spend: set "
+                         + " and ".join(missing))  # fmt: skip
 
 
 def _print_tick(r: dict) -> None:
@@ -1448,6 +1489,7 @@ def cmd_worker(a) -> int:
     token = os.environ.get(a.token_env)
     if not token:
         raise SystemExit(f"${a.token_env} is not set: make a worker token on the cloud's Workers page")
+    _worker_budget(a, st, spec)
     name = load_project(spec).name if spec else st.name
     redact = lambda text: text  # noqa: E731
     if st.pii or st.pii_patterns:
@@ -1455,7 +1497,7 @@ def cmd_worker(a) -> int:
 
         redact = Redactor(st.pii, st.pii_patterns).redact
     worker = Worker(Client(a.server, token), a.name or socket.gethostname(), {name: spec or ""},
-                    lambda project, params, on_event: _loop(a, params, on_event), redact=redact,
+                    lambda project, params, on_event, **lease: _loop(a, params, on_event, **lease), redact=redact,
                     examples=bool(st.worker.get("examples")))  # fmt: skip
     if a.once:  # one job if there is one: for cron, or to check the setup
         worker.hello()
