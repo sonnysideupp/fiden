@@ -1,5 +1,10 @@
 """fiden command line.
 
+  fiden start     [PLATFORM | --traces FILE | --demo]   (a first verdict on traces you have: failure
+                             types, judge trust, power, replay coverage; no agent code)
+  fiden doctor    (environment, keys present, project, replay coverage, ledger, cache: PASS/WARN/FAIL)
+  fiden verify    A B   (recompute an A/B you already ran: paired CI, sign test, power; exit 0 helps,
+                             1 hurts, 2 not shown)
   fiden eval      PROJECT [--config c.json] [--split all|train|val|test] [--traces out.jsonl]
                              [--repeat-failures K]   (re-run failures: which repeat, which were chance)
   fiden splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
@@ -28,6 +33,9 @@
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
   fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
   fiden power     [PROJECT]     (could a gate decide at all? from earlier runs; runs nothing; exit 3: no)
+  fiden power     [PROJECT] --plan [--gate DIR] [--effect E]   (groups / trials for 80% power, their cost)
+  fiden tests generate --to-power [--gate DIR] [--accept]   (held-out cases aimed at failures, new version)
+  fiden gate      [PROJECT] --continue DIR   (continue an INSUFFICIENT / INCONCLUSIVE gate on added evidence)
   fiden mcp       [--transport stdio|streamable-http]   (fiden's tools for coding agents; needs fiden[mcp])
   fiden clusters  TRACES.jsonl [--llm SPEC] [--min-fail-rate 0.5] [--blame BLAME.json]
   fiden blame     PROJECT --traces T.jsonl [--component NAME ...] [--stronger-config NAME:KEY=VALUE]
@@ -193,7 +201,7 @@ def _speed_flags(p, gate: bool = False) -> None:
         stop = p.add_mutually_exclusive_group()
         stop.add_argument("--sequential", action="store_true",
                           help="stop the gate as soon as the evidence is clear either way (group-sequential "
-                               "sign test at the same alpha; see the README). Default: stop only when the "
+                               "sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the "
                                "fixed gate's verdict is already certain")  # fmt: skip
         stop.add_argument("--no-early-stop", action="store_true",
                           help="run the candidate on every test group, even once the verdict is certain")  # fmt: skip
@@ -509,6 +517,8 @@ def cmd_gate(a) -> int:
     from fiden.evals.gate import GatePolicy
     from fiden.sinks.cli import gate_sink, gate_writeback
 
+    if getattr(a, "continue_dir", None):
+        return _gate_continue(a)
     if a.base or a.head:
         return _gate_change(a)
     if a.copy_ignored:
@@ -528,16 +538,68 @@ def cmd_gate(a) -> int:
         expected = fingerprint_beside(a.candidate)
     policy = GatePolicy()
     sink = gate_sink(a, _settings(a))  # --push: missing keys fail before anything runs
+    extra = {}
+    if getattr(a, "test_set", None):  # a test-set version (fiden tests generate --to-power)
+        from fiden.evals.testsets import test_cases
+
+        try:
+            extra = {"test": test_cases(project, a.test_set), "test_version": a.test_set}
+        except ValueError as exc:
+            raise SystemExit(f"fiden: {exc}") from None
     try:
         run = run_gate(project, candidate, expected_fingerprint=expected, run_anyway=a.run_anyway, policy=policy,
                        max_runs=a.max_runs, usage_wait=_usage_wait(a), progress=not a.quiet,
-                       early_stop=_early_stop(a))  # fmt: skip
+                       early_stop=_early_stop(a), **extra)  # fmt: skip
     except ValueError as exc:  # the candidate changes something the search space doesn't declare
         raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
     code = _report_gate(a, project.name, project.base_config, run, policy, expected)
     gate_writeback(
         a, project.name, run, sink
     )  # --out: gate_run.json; --push: the run and verdict, written back
+    _print_next(a, run)
+    return code
+
+
+def _print_next(a, run, gate_dir: str | None = None) -> None:
+    """The last line of a gate without a verdict: the single cheapest next step and its cost."""
+    step = getattr(run, "next_step", None)
+    if run.verdict not in ("INSUFFICIENT_EVIDENCE", "INCONCLUSIVE") or not step:
+        return
+    where = gate_dir or getattr(a, "out", None)
+    line = step["line"].replace("{gate}", where or "DIR")
+    if not where and "{gate}" in step["line"]:
+        line += " (re-run this gate with --out DIR to keep what continuing needs)"
+    print(f"NEXT  {line}")
+
+
+def _gate_continue(a) -> int:
+    """`fiden gate --continue DIR`: the same gate, on added evidence (fiden.evals.continuation)."""
+    from fiden.actions import continue_gate
+    from fiden.evals.gate import GatePolicy
+
+    if a.candidate or a.base or a.head:
+        raise SystemExit(
+            "fiden gate --continue DIR takes the candidate from DIR/gate.json: drop --candidate/--base"
+        )
+    project, _ = _component_project(a, _project(a))
+    policy = GatePolicy()
+    gate_dir = Path(a.continue_dir)
+    try:
+        run = continue_gate(project, gate_dir, version=a.test_set, trials=a.trials, target_effect=a.effect,
+                            policy=policy, max_runs=a.max_runs, usage_wait=_usage_wait(a),
+                            progress=not a.quiet)  # fmt: skip
+    except ValueError as exc:
+        raise SystemExit(f"fiden: {exc}") from None
+    k = len(list(gate_dir.glob("gate.look*.json"))) + 1
+    old = gate_dir / "gate.json"
+    (gate_dir / f"gate.look{k}.json").write_text(old.read_text())  # the earlier look, kept
+    looks = run.evidence.get("looks", {})
+    print(f"LOOK  look {len(looks.get('looks', []))} of gate {looks.get('gate')}: alpha {looks.get('alpha', 0):.3g} "
+          f"in all, {looks.get('fixed_alpha', 0):.3g} spent by the first look, the e-process needs "
+          f"{looks.get('threshold') or float('inf'):.1f}")  # fmt: skip
+    a.out = str(gate_dir)
+    code = _report_gate(a, project.name, project.base_config, run, policy, run.fingerprint)
+    _print_next(a, run, str(gate_dir))
     return code
 
 
@@ -629,8 +691,19 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
 
 def cmd_power(a) -> int:
     """Could a gate on this project accept anything? Reads earlier results only; runs nothing."""
-    from fiden.actions import power_check
+    from fiden.actions import plan_power, power_check
 
+    if getattr(a, "plan", False) or getattr(a, "gate", None):
+        try:
+            plan = plan_power(_project(a), gate_dir=a.gate, fix=a.fix, effect=a.effect)
+        except ValueError as exc:
+            raise SystemExit(f"fiden: {exc}") from None
+        if a.json:
+            print(json.dumps(plan.to_dict(), indent=2, default=str))
+        else:
+            for line in plan.summary():
+                print(line)
+        return 0 if plan.cheapest is not None or plan.power_now >= plan.target else 3
     check = power_check(_project(a))
     for line in check.splits:
         print(line)
@@ -1132,8 +1205,46 @@ def cmd_tests_spec(a) -> int:
     return 0 if made else 1
 
 
+def _tests_to_power(a) -> int:
+    """`fiden tests generate --to-power`: held-out cases aimed at what the base fails, into a new
+    test-set version, as many as the power plan needs."""
+    from fiden.actions import generate_for_power
+
+    st = _settings(a)
+    spec = a.llm or st.draft_llm
+    llm = _private(make_llm(spec), a)
+    if llm is None:
+        raise SystemExit("tests generate --to-power needs --llm (or [draft] llm in fiden.toml)")
+    project = _project(a)
+    try:
+        plan, gen = generate_for_power(project, llm, gate_dir=a.gate, groups=a.groups, accept=a.accept,
+                                       llm_name=spec, fix=a.fix, effect=a.effect,
+                                       log=lambda s: print(s, file=sys.stderr))  # fmt: skip
+    except ValueError as exc:
+        raise SystemExit(f"fiden: {exc}") from None
+    if plan is not None and plan.next_step():
+        print(f"plan: {plan.next_step()['action']} for {plan.target:.0%} power")
+    print(
+        f"wrote {len(gen.kept)} new cases ({gen.asked} asked for, {len(gen.dropped)} dropped) into {gen.version.root}"
+    )
+    for what, why in gen.dropped[:5]:
+        print(f"  dropped {what[:80]}: {why}")
+    print(gen.version.summary())
+    if not a.accept:
+        print(f"review them: fiden review --tests {gen.version.tests_file}")
+    nxt = (
+        f"fiden gate --continue {a.gate}"
+        if a.gate
+        else f"fiden gate --candidate C --test-set {gen.version.id}"
+    )
+    print(f"then: {nxt}")
+    return 0 if gen.kept else 1
+
+
 def cmd_tests_generate(a) -> int:
     """New scenarios from the system's data, each solved twice independently."""
+    if getattr(a, "to_power", False):
+        return _tests_to_power(a)
     from fiden.groundtruth import ExpectationStore
     from fiden.groundtruth.spec import ScenarioGenerator, generate_many, targets_from_clusters
 
@@ -2162,7 +2273,13 @@ class _Parser(argparse.ArgumentParser):
 def main(argv: list[str] | None = None) -> int:
     ap = _Parser(prog="fiden", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--settings", help="fiden.toml to use (default: the nearest one)")
+    from fiden import __version__
+
+    ap.add_argument("--version", action="version", version=f"fiden {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    from fiden.onboard.cli import add_parsers as add_onboard_parsers
+
+    add_onboard_parsers(sub)  # start, doctor, verify: the first commands a new user runs
 
     p = sub.add_parser(
         "init", help="set up fiden here: fiden.toml, and a project from a template or your repo"
@@ -2258,6 +2375,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--run-anyway", action="store_true",
                    help="run every test case even when the verdict is decided before (changed tests, no power)")  # fmt: skip
     p.add_argument("--quiet", action="store_true", help="no progress lines")
+    p.add_argument("--continue", dest="continue_dir", metavar="DIR",
+                   help="continue the INSUFFICIENT_EVIDENCE / INCONCLUSIVE gate in DIR on added evidence: its "
+                        "looks share one alpha (an e-process; see docs/guides/to-a-verdict.md)")  # fmt: skip
+    p.add_argument("--test-set", metavar="VERSION",
+                   help="judge on a test-set version from `fiden tests generate --to-power`")  # fmt: skip
+    p.add_argument("--effect", type=float,
+                   help="with --continue: the effect (0..1 points) the evidence was planned for; a CI below it "
+                        "rejects for futility")  # fmt: skip
     p.add_argument("--llm", help="the component judge's model, with --component (or --judge)")
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     _component_flags(p, optimize=False)
@@ -2287,6 +2412,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("power", help="could a gate on this project accept any change? (runs nothing)")
     p.add_argument("project", nargs="?")
+    p.add_argument("--plan", action="store_true",
+                   help="how many more groups or trials 80%% power needs, what each costs in runs, and the "
+                        "minimum detectable effect now")  # fmt: skip
+    p.add_argument("--gate", metavar="DIR", help="plan for continuing the gate in DIR (implies --plan)")
+    p.add_argument("--effect", type=float, help="the change to plan for, in points of pass rate (0..1)")
+    p.add_argument("--fix", type=float, help="... or as the share of failing runs it fixes (default 0.5)")
+    p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_power)
 
     p = sub.add_parser("mcp", help="serve fiden's tools to coding agents over MCP (needs fiden[mcp])")
@@ -2422,6 +2554,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_tests_spec)
     p = tsub.add_parser("generate", help="new test scenarios from the system's data, each solved twice")
+    p.add_argument("--to-power", action="store_true",
+                   help="held-out cases aimed at what the base fails, as many as `fiden power --plan` needs, "
+                        "into a new test-set version (reviewed before they count)")  # fmt: skip
+    p.add_argument("--gate", metavar="DIR", help="with --to-power: plan and aim for continuing this gate")
+    p.add_argument("--groups", type=int, help="with --to-power: this many cases, not the plan's number")
+    p.add_argument("--accept", action="store_true", help="with --to-power: count them without review")
+    p.add_argument("--effect", type=float, help="with --to-power: the change to plan for (points, 0..1)")
+    p.add_argument("--fix", type=float, help="with --to-power: ... or the share of failing runs it fixes")
     p.add_argument("-n", type=int, default=10)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--aim", action="store_true", help="aim scenarios at the failure types in the traces")

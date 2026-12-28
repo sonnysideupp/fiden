@@ -620,6 +620,19 @@ class Feedback:
                     kinds[name] = str(r["annotator_kind"])
         return numeric, labels, kinds
 
+    def reasons(self, tid: str, session: str | None) -> dict[str, str]:
+        """The explanation that came with each name's winning result (an evaluator's reason)."""
+        levels = [("trace", tid), ("span", tid)] + ([("session", session)] if session else [])
+        out: dict[str, str] = {}
+        for level in reversed(levels):
+            for r in sorted(self.by.get(level, []), key=lambda r: r["at"]):
+                if r.get("score") is None and r.get("label") is None:
+                    continue
+                out.pop(str(r["name"]), None)
+                if str(r.get("explanation") or "").strip():
+                    out[str(r["name"])] = str(r["explanation"]).strip()[:2000]
+        return out
+
 
 # -- OpenTelemetry spans to traces -----------------------------------------------------------------------
 
@@ -780,6 +793,8 @@ def _apply_feedback(trace: Trace, results: Feedback, feedback: str | None, thres
         trace.outcome["feedback_labels"] = labels
     if kinds:
         trace.meta["annotators"] = kinds  # who judged: HUMAN, LLM, CODE, ...
+    if reasons := results.reasons(trace.trace_id, trace.meta.get("session")):
+        trace.outcome["feedback_reasons"] = reasons  # an evaluator's explanation, by score name
 
 
 def from_otlp(
@@ -918,10 +933,18 @@ def from_phoenix(records: list[Any], feedback: str | None = None, threshold: flo
             results.add("trace", str(a["trace_id"]), _phoenix_result(a), at)
         else:
             results.add("session", str(a["session_id"]), _phoenix_result(a), at)
+
+    def run_trace_id(run: dict) -> str:  # its trace, or the run itself when no trace was recorded
+        exp_id = (run.get("_experiment") or {}).get("id")
+        return str(
+            run.get("trace_id")
+            or f"phoenix-run:{exp_id}:{run.get('example_id')}:{run.get('repetition_number')}"
+        )
+
     for run in runs:  # an experiment's evaluations are about its run's trace
         for a in run.get("annotations") or []:
-            if run.get("trace_id") and isinstance(a, dict):
-                results.add("trace", str(run["trace_id"]), _phoenix_result(a), _time(a.get("end_time")))
+            if isinstance(a, dict):
+                results.add("trace", run_trace_id(run), _phoenix_result(a), _time(a.get("end_time")))
     traces = otel_traces(list(spans.values()), "phoenix", feedback, threshold, results=results)
     by_id = {t.trace_id: t for t in traces}
     for ex in examples:  # an example curated from a production span: its trace's expected output
@@ -936,10 +959,7 @@ def from_phoenix(records: list[Any], feedback: str | None = None, threshold: flo
                 "example": run.get("example_id"), "repetition": run.get("repetition_number")}  # fmt: skip
         t = by_id.get(str(run.get("trace_id")))
         if t is None:  # the run's trace was not read: the run is the trace
-            tid = str(
-                run.get("trace_id")
-                or f"phoenix-run:{info.get('id')}:{run.get('example_id')}:{run.get('repetition_number')}"
-            )
+            tid = run_trace_id(run)
             t = Trace(trace_id=tid, name=str(info.get("name") or "experiment run"), inputs=encode(run.get("input")),
                       output=encode(run.get("output")), error=run.get("error") or None,
                       start=_time(run.get("start_time")), end=_time(run.get("end_time")),
@@ -1163,6 +1183,20 @@ class _Scores:
                     numeric.pop(name, None)
         return numeric, labels, correction
 
+    def reasons(self, tid: str, session: str | None) -> dict[str, str]:
+        """The comment that came with each name's winning score (an evaluator's reason)."""
+        levels = [("trace", tid), ("observation", tid)] + ([("session", session)] if session else [])
+        out: dict[str, str] = {}
+        for level in reversed(levels):
+            for s in sorted(self.by.get(level, []), key=lambda s: _time(s.get("timestamp"))):
+                if str(s.get("dataType") or "").upper() == "CORRECTION":
+                    continue
+                name = str(s.get("name") or "score")
+                out.pop(name, None)
+                if str(s.get("comment") or "").strip():
+                    out[name] = str(s["comment"]).strip()[:2000]
+        return out
+
 
 def _lf_trace(
     tid: str,
@@ -1260,6 +1294,8 @@ def _lf_trace(
     trace.outcome = _outcome(trace.error, numeric, feedback, threshold)
     if labels:
         trace.outcome["feedback_labels"] = labels
+    if reasons := scores.reasons(tid, meta.get("session")):
+        trace.outcome["feedback_reasons"] = reasons
     item = experiments.get(tid)
     if item is not None:
         meta["experiment"] = {k: item[f] for k, f in (("id", "experimentId"), ("name", "experimentName"),
@@ -1308,7 +1344,49 @@ def from_langfuse(
         if tid in heads or by_trace[tid]:
             out.append(_lf_trace(tid, by_trace.get(tid, []), heads.get(tid), scores, experiments,
                                  feedback, threshold))  # fmt: skip
+    read = {t.trace_id for t in out}
+    for tid, item in experiments.items():  # an item whose trace was not read: the item is the trace
+        if tid not in read:
+            out.append(_lf_item_trace(tid, item, scores, feedback, threshold))
     return sorted(out, key=lambda t: t.start)
+
+
+def _lf_item_trace(
+    tid: str,
+    item: dict,
+    scores: _Scores,
+    feedback: str | None,
+    threshold: float,
+) -> Trace:
+    """An experiment item as a trace of its own, when its trace's observations were not read (only
+    the experiment's items and scores were, as `fiden verify` does): its input, output and expected
+    output, its experiment, and the scores given on its trace. It has no spans."""
+    level = str(item.get("level") or "").upper()
+    trace = Trace(
+        trace_id=tid,
+        name=str(item.get("experimentName") or "experiment item"),
+        inputs=encode(_lf_value(item.get("input"))),
+        output=encode(_lf_value(item.get("output"))),
+        error=(item.get("statusMessage") or "ERROR") if level == "ERROR" else None,
+        start=_time(item.get("startTime")),
+        end=_time(item.get("endTime")),
+        meta={"source": "langfuse", "langfuse_api": "v4"},
+    )
+    if item.get("environment"):
+        trace.meta["environment"] = item["environment"]
+    numeric, labels, correction = scores.for_trace(tid, None)
+    trace.outcome = _outcome(trace.error, numeric, feedback, threshold)
+    if labels:
+        trace.outcome["feedback_labels"] = labels
+    if reasons := scores.reasons(tid, None):
+        trace.outcome["feedback_reasons"] = reasons
+    trace.meta["experiment"] = {k: item[f] for k, f in (("id", "experimentId"), ("name", "experimentName"),
+                                ("item", "experimentItemId")) if item.get(f)}  # fmt: skip
+    if item.get("expectedOutput") is not None:
+        trace.outcome["expected"] = _lf_value(item["expectedOutput"])
+    elif correction is not None:
+        trace.outcome["expected"] = _lf_value(correction)
+    return trace
 
 
 # -- LangSmith -------------------------------------------------------------------------------------------
@@ -1557,7 +1635,7 @@ def _ls_score_rows(f: dict, run_trace: dict[str, str], roots: set[str]) -> list[
         return []  # feedback on a run not read, or on the whole project
     name = str(f.get("key") or "feedback")
     when = f.get("modified_at") or f.get("created_at")
-    base = {"name": name, "subject": subject, "timestamp": when}
+    base = {"name": name, "subject": subject, "timestamp": when, "comment": f.get("comment")}
     out = []
     score, value = f.get("score"), f.get("value")
     if isinstance(score, (int, float)):  # bools too
@@ -1685,6 +1763,8 @@ def from_langsmith(records: list[dict], feedback: str | None = None, threshold: 
             trace.outcome = _outcome(trace.error, numeric, feedback, threshold)
         if labels:
             trace.outcome["feedback_labels"] = labels
+        if reasons := scores.reasons(tid, thread):
+            trace.outcome["feedback_reasons"] = reasons
         if correction is not None:
             trace.outcome["expected"] = correction  # a reviewer's corrected output
         traces.append(_finish(trace))
@@ -1957,6 +2037,8 @@ def from_braintrust(records: list[Any], feedback: str | None = None, threshold: 
         if rec is not None:
             meta["dataset"] = {"id": str(rec.get("dataset_id") or ""), "record": str(rec["id"]),
                                **({"name": rec["_object"]["name"]} if (rec.get("_object") or {}).get("name") else {})}  # fmt: skip
+        elif origin.get("object_type") == "dataset" and origin.get("id"):  # the record it ran, not read
+            meta["dataset"] = {"id": str(origin.get("object_id") or ""), "record": str(origin["id"])}
         if root.get("expected") is not None:
             trace.outcome["expected"] = root["expected"]
         elif rec is not None and rec.get("expected") is not None:

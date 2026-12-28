@@ -186,3 +186,105 @@ def best_case(base_scores: dict[str, float], groups: dict[str, str], policy, top
         best_p=r.p_better if n else None,
         confidence=policy.confidence,
     )
+
+
+# -- how many cases: power for a change of a given size -------------------------------------------------
+#
+# `needed_groups` says how many groups must improve. The functions below answer the question a team
+# asks before building a test set, or after an A/B elsewhere: if a change makes a share `win` of the
+# groups better and `loss` of them worse (each group independently), how likely is the gate to accept
+# it on `n` groups, and how many groups would make that likely? They are `fiden.evals.plan`'s exact
+# sums over the numbers of better and worse groups, with the gate's whole rule: the exact sign test,
+# the bootstrap CI's lower bound, and at most `max_loss_share` of the groups worse.
+
+MAX_CASES = 4096  # cases_needed searches up to here; past it the answer is "more than this"
+
+
+def _rule(confidence: float, min_delta: float, max_loss_share: float | None):
+    from fiden.evals.gate import GatePolicy
+    from fiden.evals.plan import Rule
+
+    policy = GatePolicy(min_delta=min_delta, confidence=confidence)
+    if max_loss_share is not None:
+        policy.max_loss_share = max_loss_share
+    return Rule.of(policy)
+
+
+def outcome(win: float, loss: float = 0.0):
+    """A pass/fail group's paired difference: +1 with probability `win`, -1 with `loss`, else 0."""
+    from fiden.evals.plan import Outcome
+
+    return Outcome(win, loss, win, win, loss, loss)
+
+
+def outcome_of(diffs: list[float]):
+    """The observed per-group differences (candidate - base, on 0..1) as a group outcome: their share
+    better and worse, and the moments the CI needs. For scores with partial credit."""
+    from fiden.evals.plan import Outcome
+
+    n = max(len(diffs), 1)
+    up = [d for d in diffs if d > 1e-9]
+    down = [-d for d in diffs if d < -1e-9]
+    return Outcome(len(up) / n, len(down) / n, sum(up) / n, sum(d * d for d in up) / n,
+                   sum(down) / n, sum(d * d for d in down) / n)  # fmt: skip
+
+
+def paired_power(
+    n: int,
+    win: float,
+    loss: float = 0.0,
+    *,
+    confidence: float = 0.95,
+    min_delta: float = 0.0,
+    max_loss_share: float | None = None,
+    group=None,
+) -> float:
+    """P(the gate accepts a change on `n` paired groups) when each group comes out better with
+    probability `win` and worse with probability `loss` (or like `group`, an `outcome_of` observed
+    differences)."""
+    from fiden.evals.plan import power
+
+    if n <= 0:
+        return 0.0
+    return power(_rule(confidence, min_delta, max_loss_share), group or outcome(win, loss), n)
+
+
+def cases_needed(
+    win: float,
+    loss: float = 0.0,
+    *,
+    power: float = 0.8,
+    confidence: float = 0.95,
+    min_delta: float = 0.0,
+    max_loss_share: float | None = None,
+    group=None,
+    max_n: int = MAX_CASES,
+) -> int | None:
+    """The fewest paired groups on which `paired_power` reaches `power`; None when none up to `max_n`
+    does: the change is too small, or breaks so many groups that the gate's limit on worse groups
+    binds as the test set grows."""
+    from fiden.evals.plan import smallest
+
+    if win <= loss and group is None:
+        return None
+    kw = dict(confidence=confidence, min_delta=min_delta, max_loss_share=max_loss_share, group=group)
+    n, _ = smallest(lambda k: paired_power(k, win, loss, **kw), target=power, cap=max_n)
+    return n
+
+
+def detectable_lift(
+    n: int, *, power: float = 0.8, confidence: float = 0.95, min_delta: float = 0.0
+) -> float | None:
+    """The smallest share of `n` pass/fail groups a change must fix (none breaking) for the gate to
+    accept it with probability `power`: the smallest improvement this many groups can certify. None
+    when even fixing every group would not do (fewer than 5 groups at the default policy)."""
+    if paired_power(n, 1.0, confidence=confidence, min_delta=min_delta) < power:
+        return None
+    lo, hi = 0.0, 1.0
+    for _ in range(30):
+        mid = (lo + hi) / 2
+        if paired_power(n, mid, confidence=confidence, min_delta=min_delta) >= power:
+            hi = mid
+        else:
+            lo = mid
+    return hi

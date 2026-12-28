@@ -33,6 +33,7 @@ from fiden.tracing.span import Span, Trace
 _MASKS = [
     (re.compile(r"'[^']*'|\"[^\"]*\""), "<lit>"),
     (re.compile(r"\b[0-9a-f]{8,}\b"), "<id>"),
+    (re.compile(r"\b[A-Za-z]+(?:_\d[\w-]*|-\d{3,}[\w-]*)\b"), "<id>"),  # acct_12345, order-9876 (not gpt-5)
     (re.compile(r"\b\d+(\.\d+)?\b"), "<n>"),
     (re.compile(r"\s+"), " "),
 ]
