@@ -39,6 +39,34 @@ class Unavailable(RuntimeError):
             del _events[:-1000]
 
 
+class ProviderError(RuntimeError):
+    """A model provider failed the request for a reason that is the provider's, not the request's: a
+    5xx or an overload that retries did not get past. fiden's own model clients raise it, so a gate
+    can tell the provider's outage (left out, `fiden.evals.exclusion`) from the agent's failure."""
+
+
+class ScorerUnavailable(RuntimeError):
+    """The scorer could not score this output, for a reason that is not the output: a judge model's
+    provider is down, a database the scorer checks against is unreachable. Raise it from a scorer
+    and the run is left out of the comparison (on that side; see `fiden.evals.exclusion`), instead of
+    scoring the output at the bottom of the scale.
+
+    Any other exception a scorer raises is a failure of the output it was given: a SQL or JSON
+    scorer that chokes on malformed output is scoring that output, and the gate counts it."""
+
+
+def scorer_unavailable(exc: BaseException) -> BaseException | None:
+    """The ScorerUnavailable, or the fiden `Unavailable` or `ProviderError` (a model of fiden's own that
+    a judge called ran out or is down), behind `exc`, if any."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, (ScorerUnavailable, Unavailable, ProviderError)):
+            return exc
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
 def raised_since(t0: float) -> str | None:
     """The latest Unavailable raised in this process at or after monotonic time `t0`, if any. With
     concurrent cases this can't tell which case hit it, so every case running then is left unscored:

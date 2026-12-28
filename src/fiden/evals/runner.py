@@ -17,6 +17,7 @@ from typing import Any
 from fiden import attribution
 from fiden.attribution import ErrorRules
 from fiden.errors import last_raised_since, unavailable_cause
+from fiden.evals import exclusion
 from fiden.evals.cases import Case
 from fiden.evals.scoring import Score, Scorer, as_score
 from fiden.limits import UsageWait
@@ -39,7 +40,8 @@ class RunResult:
     stats: dict = field(default_factory=dict, compare=False, repr=False)
 
     def scores(self) -> dict[str, float]:
-        """Mean score per case over scored trials (unscored runs, where the scorer itself failed, are left out)."""
+        """Mean score per case over scored trials (runs not made, unscored or excluded are left out:
+        `fiden.evals.exclusion`; the gate decides what a case missing them means)."""
         acc: dict[str, list[float]] = {}
         for t in self.scored:
             acc.setdefault(t.case_id, []).append(float(t.outcome.get("score") or 0.0))
@@ -52,9 +54,9 @@ class RunResult:
 
     @property
     def scored(self) -> list[Trace]:
-        """Runs with a score to count: not those that could not run or be scored, nor those an infra
-        error spoiled (`fiden.attribution`: a provider's rate limit, a replay miss)."""
-        return [t for t in self.traces if not attribution.not_scored(t)]
+        """Runs with a score to count: not those that could not run or be scored, nor those a typed
+        infra cause spoiled (`fiden.evals.exclusion`: a provider's rate limit, a replay miss)."""
+        return [t for t in self.traces if exclusion.has_score(t)]
 
     @property
     def unavailable(self) -> int:
@@ -63,8 +65,8 @@ class RunResult:
 
     @property
     def infra(self) -> int:
-        """Runs left out because of an infra error, not the agent (`fiden.attribution`)."""
-        return sum(attribution.is_infra(t) for t in self.traces)
+        """Runs a typed infra cause excluded (`fiden.evals.exclusion`)."""
+        return sum(exclusion.cause(t) is not None for t in self.traces)
 
     @property
     def unscored(self) -> int:
@@ -126,7 +128,7 @@ class Progress:
     def tick(self, t: Trace) -> None:
         with self._lock:
             self.n += 1
-            if attribution.not_scored(t):
+            if not exclusion.has_score(t):
                 self.unscored += 1
             elif t.error or t.passed is False:
                 self.failed += 1
@@ -184,7 +186,9 @@ def run_agent(
     replay: set[str] | None = None,
 ) -> tuple[Trace, Any, bool]:
     """Run the target on one case: (the trace, the output, whether it still needs scoring). A run
-    that could not happen (a usage limit, a budget) comes back with its outcome already set."""
+    that could not happen (a usage limit, a budget) or that a typed infra cause spoiled
+    (`fiden.evals.exclusion`) comes back with its outcome already set; so does a crash, scored at
+    the bottom of the scale (`outcome["bottom"]`)."""
     meta = {"config": encode(config or {}), "trial": trial, "case_tags": case.tags}
     output, crashed = None, None
     t0 = time.monotonic()
@@ -196,36 +200,75 @@ def run_agent(
             crashed = f"{type(exc).__name__}: {exc}"
             if (cause := unavailable_cause(exc)) is not None:
                 t.error = crashed
-                t.outcome = _not_run(case, f"not run: {cause}", getattr(cause, "resets_at", None))
+                t.outcome = _unavailable(
+                    case, f"not run: {cause}", str(cause), getattr(cause, "resets_at", None)
+                )
                 return t, None, False
     if (swallowed := last_raised_since(t0)) is not None:
         # a model or budget ran out during the run and the agent carried on without it: whatever it
-        # returned says nothing about the agent, so the case is unscored, not failed
+        # returned says nothing about the agent, so the case is not counted, not failed
         t.error = crashed
-        t.outcome = _not_run(case, f"not run: unavailable during the run ({swallowed[0]})", swallowed[1])
+        t.outcome = _unavailable(case, f"not run: unavailable during the run ({swallowed[0]})", swallowed[0],
+                                 swallowed[1])  # fmt: skip
         return t, None, False
     t.error = crashed
+    typed = exclusion.run_cause(t)
     found = attribution.attribute(t)
-    if found.infra:
-        # an infra error the run did not get past (a provider's rate limit, a replay miss): the run
-        # measured the infrastructure, not the agent, so it is not scored and not counted
-        t.outcome = _infra_not_run(case, found)
+    if typed is not None:
+        # a provider's typed error the run did not get past, or a replay miss: the run measured the
+        # infrastructure, not the agent (`fiden.evals.exclusion` says what that does to the case)
+        t.outcome = _infra_not_run(case, found, typed)
         return t, None, False
+    if found.infra and found.transient:  # looks transient (its message): worth a rerun, never left out
+        t.meta["infra_hint"] = found.kind
     if crashed:
-        t.outcome = _outcome(case, Score(0.0, False, f"crashed: {crashed}"))
+        t.outcome = _bottom(case, f"crashed: {crashed}")
         return t, None, False
     return t, output, True
 
 
-def _infra_not_run(case: Case, found: attribution.Attribution) -> dict:
-    """A run an infra error spoiled. Transient causes are also marked unavailable, so the result
+def _unavailable(case: Case, detail: str, message: str, resets_at: float | None) -> dict:
+    """Not run because a budget, a quota or a provider was unavailable (`fiden.errors.Unavailable`):
+    unscored, never excluded. A gate with an unscored test case is inconclusive whichever side it is
+    on, so this cannot help a candidate; rerunning (or waiting for `resets_at`) finishes it."""
+    del message
+    return _not_run(case, detail, resets_at)
+
+
+def _infra_not_run(case: Case, found: attribution.Attribution, cause: str) -> dict:
+    """A run a typed infra cause spoiled. Transient causes are also marked unavailable, so the result
     cache never keeps them and a later command makes them again; a replay miss is kept (the same
     recording misses again)."""
-    out = _not_run(case, f"not run: {found.evidence.line() if found.evidence else found.label}")
-    out["infra"] = found.kind
-    if not found.transient:
+    detail = found.evidence.line() if found.infra and found.evidence else cause.replace("_", " ")
+    out = _not_run(case, f"not run: {detail}")
+    out["infra"] = found.kind if found.infra else cause
+    out["excluded"] = cause
+    if cause == "replay_miss" or not (found.infra and found.transient):
         del out["unavailable"]
     return out
+
+
+def _bottom(case: Case, detail: str) -> dict:
+    """A failed output: scored at the bottom of the scale (0 until the scorer's scale is known)."""
+    return {**_outcome(case, Score(0.0, False, detail)), "bottom": True}
+
+
+def bottom_of(scorer: Scorer | None) -> float:
+    """The lowest score on `scorer`'s declared scale (0 without one)."""
+    from fiden.evals.scoring import scale_of
+
+    if scorer is None:
+        return 0.0
+    try:
+        return scale_of(scorer)[0][0]
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _floor(t: Trace, lowest: float) -> None:
+    """A failed output's score is the scale's bottom."""
+    if t.outcome.get("bottom"):
+        t.outcome["score"] = lowest
 
 
 def _outcome(case: Case, score: Score) -> dict:
@@ -239,27 +282,42 @@ def _outcome(case: Case, score: Score) -> dict:
 
 
 def score_run(t: Trace, case: Case, output: Any, scorer: Scorer, scorer_retries: int = 1) -> Trace:
-    """Score a finished run in place (`run_agent` said it needs it)."""
-    score, error = None, None
+    """Score a finished run in place (`run_agent` said it needs it). A scorer that raises has failed
+    the output, which scores at the bottom of the scale, unless what it raised says the scorer could
+    not score at all (`fiden.errors.ScorerUnavailable`, a model of fiden's own unavailable, a
+    provider's typed error): then the run is excluded (`fiden.evals.exclusion`)."""
+    from fiden.errors import scorer_unavailable
+
+    score, error, unavailable = None, None, None
     for _ in range(1 + scorer_retries):  # scorers that call a judge model fail transiently
         try:
             score = as_score(scorer(case, output, t))
             break
         except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
+            stop = scorer_unavailable(exc)
+            if stop is not None and str(stop).startswith("budget:"):
+                # the judge's budget ran out: not scored, as a run a budget stopped is not run
+                t.outcome = _not_run(case, f"not run: the scorer stopped: {stop}")
+                return t
             if (cause := unavailable_cause(exc)) is not None and cause.resets_at is not None:
                 # the judge hit a usage limit that lifts: rerun it then, like the agent's own
                 t.outcome = _not_run(case, f"not run: the scorer stopped: {cause}", cause.resets_at)
+                t.outcome["excluded"] = "scorer_unavailable"
                 return t
+            unavailable = stop is not None or exclusion.provider_exception(exc)
+    if score is None and unavailable:
+        # the measurement failed, not the target, and the scorer said so by type: left out
+        t.outcome = {"score": None, "passed": None, "detail": f"unscored: the scorer was unavailable: {error}"[:500],
+                     "expected": case.expected, "scorer_error": True, "unavailable": True,
+                     "excluded": "scorer_unavailable"}  # fmt: skip
+        return t
     if score is None:
-        # The measurement failed, not the target: record it as unscored so it is left out of the
-        # statistics instead of being counted as a failure of the system under test.
+        # the scorer raised on this output (a SQL or JSON scorer choking on malformed output): the
+        # output failed, whichever side gave it
         t.outcome = {
-            "score": None,
-            "passed": None,
-            "detail": f"unscored: {error}"[:500],
-            "expected": case.expected,
-            "scorer_error": True,
+            **_bottom(case, f"the scorer raised on this output: {error}"[:500]),
+            "scorer_raised": True,
         }
         return t
     t.outcome = _outcome(case, score)
@@ -289,30 +347,61 @@ def score_outputs(
     workers: int = 1,
     on_trace: Callable[[Trace], None] | None = None,
     errors: ErrorRules | None = None,
+    trust_outcomes: bool = True,
 ) -> list[Trace]:
     """Score runs made without a scorer (`evaluate(..., scorer=None)`), in place, `workers` at a
-    time; runs that need no score (crashed, not run) pass through. Each output is rebuilt from its
-    encoding: one that cannot be (an object with no faithful encoding) is unscored, not guessed.
-    `errors` are the scoring side's error rules, applied to each scored run as `evaluate` does."""
+    time. Each output is rebuilt from its encoding: one that cannot be (an object with no faithful
+    encoding) is unscored, not guessed. `errors` are the scoring side's error rules, applied to each
+    scored run as `evaluate` does.
+
+    `trust_outcomes`: the runs come from this side (its own subprocess), so a run that came back with
+    its outcome set (a crash, a run not made) keeps it. With False they come from another side, which
+    must not decide its own outcomes (`fiden.certify`: the head's code made them): every outcome it
+    reported is discarded and each run is judged here from what it shows. An exclusion is derived
+    again from its spans (`fiden.evals.exclusion.run_cause`: one the other side made up can only
+    count against it), a run with an error is a crash, and any other run is scored from its output,
+    whatever it claims: a run the other side reports as not made counts at the bottom of the scale."""
     from fiden.tracing.codec import OpaqueValue, decode
 
     by_id = {c.id: c for c in cases}
     version = scorer_version(scorer)
     rules = errors or attribution.DEFAULT
+    lowest = bottom_of(scorer)
+
+    def judge(t: Trace, case: Case) -> None:
+        try:
+            output = decode(t.output)
+        except (OpaqueValue, ImportError, AttributeError, TypeError) as exc:
+            if not trust_outcomes:  # an output the scoring side can't read counts against its side
+                t.outcome = _bottom(case, f"the output could not be passed to the scorer ({exc})"[:500])
+                return
+            t.outcome = {"score": None, "passed": None, "expected": case.expected, "scorer_error": True,
+                         "detail": f"unscored: the output could not be passed to the scorer ({exc})"[:500]}  # fmt: skip
+            return
+        score_run(t, case, output, scorer)
+        t.output = encode(output)  # stored as any run's output is
+        if version and t.outcome.get("passed") is not None and not t.error:
+            t.outcome["scorer"] = version
 
     def one(t: Trace) -> Trace:
-        if t.meta.pop("needs_score", None):
-            case = by_id[t.case_id]
-            try:
-                output = decode(t.output)
-            except (OpaqueValue, ImportError, AttributeError, TypeError) as exc:
-                t.outcome = {"score": None, "passed": None, "expected": case.expected, "scorer_error": True,
-                             "detail": f"unscored: the output could not be passed to the scorer ({exc})"[:500]}  # fmt: skip
+        needs = t.meta.pop("needs_score", None)
+        if not trust_outcomes:
+            case = by_id.get(t.case_id or "")
+            if case is None:
+                raise ValueError(f"a run of case {t.case_id!r}, which is not one of the cases being scored")
+            t.meta.pop("infra_hint", None)
+            typed = exclusion.run_cause(t)
+            if typed is not None:
+                t.outcome = _infra_not_run(case, attribution.attribute(t), typed)
+            elif t.error:
+                t.outcome = _bottom(case, f"crashed: {t.error}"[:500])
             else:
-                score_run(t, case, output, scorer)
-                t.output = encode(output)  # stored as any run's output is
-                if version and t.outcome.get("passed") is not None and not t.error:
-                    t.outcome["scorer"] = version
+                judge(t, case)
+            _floor(t, lowest)
+            _attribute(t, rules)
+        elif needs:
+            judge(t, by_id[t.case_id])
+            _floor(t, lowest)
             _attribute(t, rules)
         if on_trace is not None:
             on_trace(t)
@@ -352,7 +441,7 @@ def _deferred(case: Case, trial: int, config: dict | None, name: str, reason: tu
     now = time.time()
     meta = {"config": encode(config or {}), "trial": trial, "case_tags": case.tags}
     t = Trace(new_id(), name, encode(case.inputs), case_id=case.id, meta=meta, start=now, end=now)
-    t.outcome = _not_run(case, reason[1], reason[0])
+    t.outcome = _not_run(case, reason[1], reason[0])  # unscored, as the run it stands for (`_unavailable`)
     return t
 
 
@@ -409,6 +498,7 @@ def evaluate(
     workers = max(1, workers or 1)
     score_workers = workers if score_workers is None else max(1, score_workers)
     version = scorer_version(scorer) if scorer is not None else None
+    lowest = bottom_of(scorer)
     lock = threading.Lock()
     held: dict[int, Trace] = {}  # job -> unscored by a limit that will be waited out; emitted at the end
     limit: list[tuple[float, str]] = []  # (reset time, detail) of the limit hit in this round, if any
@@ -447,7 +537,7 @@ def evaluate(
             finally:
                 busy("runs", -1, time.monotonic() - t0)
             t = out[0]
-            kind = t.outcome.get("infra")
+            kind = t.outcome.get("infra") or t.meta.get("infra_hint")
             if (
                 kind not in attribution.TRANSIENT
                 or t.outcome.get("resets_at") is not None
@@ -477,6 +567,8 @@ def evaluate(
                 busy("scoring", -1, time.monotonic() - t0)
             if version and t.outcome.get("passed") is not None and not t.error:
                 t.outcome["scorer"] = version  # which scorer gave this score: stale scores show
+        if scorer is not None:
+            _floor(t, lowest)
         if not t.meta.get("needs_score"):  # (a run scored elsewhere is attributed once scored)
             _attribute(t, rules)
         if wait is not None and t.outcome.get("resets_at") is not None:

@@ -6,7 +6,6 @@ keeps the optimizer from "fixing" the agent by editing its tests."""
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -71,7 +70,9 @@ class SearchSpace:
 
 
 def config_key(config: dict) -> str:
-    return hashlib.sha256(json.dumps(config, sort_keys=True, default=str).encode()).hexdigest()[:12]
+    from fiden.provenance import config_json
+
+    return hashlib.sha256(config_json(config).encode()).hexdigest()[:12]
 
 
 def diff(base: dict, config: dict) -> dict[str, tuple[Any, Any]]:

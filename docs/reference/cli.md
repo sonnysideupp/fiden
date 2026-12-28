@@ -275,7 +275,8 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `project` (optional) |  |
 | `--checks CHECKS` |  |
 | `--config CONFIG` |  |
-| `--split {all,train,val,test}` |  |
+| `--split {val,train,test,all}` | the cases to run (default val; test and all need --allow-test) |
+| `--allow-test` | allow --split test or all: shows the test split without recording a look |
 | `--limit LIMIT` | run at most this many cases (a fixed, deterministic subset) |
 | `--reruns RERUNS` | re-runs a new failure must reproduce in |
 | `--update` | drop known failures that now pass |
@@ -546,7 +547,8 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | --- | --- |
 | `project` (optional) |  |
 | `--traces TRACES` | recorded runs; the failing ones are blamed, passing ones give known-good outputs |
-| `--split {train,val,test,all}` | only runs of this split's cases (default train: blame decides what to work on) |
+| `--split {train,val,test,all}` | only runs of this split's cases (default train: blame decides what to work on; test and all need --allow-test) |
+| `--allow-test` | allow --split test or all: shows the test split without recording a look |
 | `--component NAME` | a component to blame (repeat; default: every one the runs recorded) |
 | `--sources SOURCES` | known-good sources in order of preference (default passing,stronger,fixture) |
 | `--stronger VALUE` | a stronger model: set each component's model param (Param(model=True)) to it |

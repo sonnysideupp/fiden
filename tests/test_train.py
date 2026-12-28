@@ -295,14 +295,53 @@ def test_a_retrained_adapter_never_reuses_cached_runs(crew, tmp_path):
     assert config_identity({"a": ["local:m"], "b": 1}) == {"a": [v1.spec], "b": 1}
     assert key("local:m") == key(v1.spec)  # the same weights, named either way
     before = key("local:m")
-    gid = gate_id("fp", p.base_config, {"reviewer_model": "local:m"})
+    from fiden.evals.identity import Candidate
+
+    def gid_of():
+        return gate_id("fp", Candidate({"reviewer_model": "local:m"}, "v", p.base_config, "v"))
+
+    gid = gid_of()
     (adapter / "adapters.safetensors").write_bytes(b"v2")  # retrained in place, then registered
     v2 = local.register_model("m", "base/x", str(adapter))
     assert v2.digest != v1.digest
     assert key("local:m") != before and key("local:m") == key(v2.spec)
-    assert gate_id("fp", p.base_config, {"reviewer_model": "local:m"}) != gid
+    assert gid_of() != gid
     assert key(v1.spec) != key(v2.spec)  # an old pin stays its own (it fails when it runs)
     assert config_identity("local:m@http://127.0.0.1:9/v1") == "local:m@http://127.0.0.1:9/v1"
+
+
+def test_a_local_model_is_keyed_on_the_weights_served_and_refuses_bytes_it_was_not_registered_with(
+    crew, tmp_path
+):
+    """Adapter bytes replaced on disk without registering again: the cache key follows the bytes, and
+    nothing runs on them until they are registered (`check_weights`). Registered again, a model gets
+    its own server, and serve options other than the default are part of its identity."""
+    import os
+
+    from fiden.provenance import config_identity
+
+    adapter = tmp_path / "w"
+    adapter.mkdir()
+    (adapter / "adapters.safetensors").write_bytes(b"one")
+    v1 = local.register_model("w", "base/x", str(adapter))
+    assert local.identity("local:w") == v1.spec
+    local.ensure_server(v1)
+    local.ensure_server(v1)  # reused
+    assert ts.FakeLocalServer.started.count("w") == 1
+    (adapter / "adapters.safetensors").write_bytes(b"two!")  # replaced in place, not registered
+    os.utime(adapter / "adapters.safetensors", ns=(1, 1))
+    assert local.identity("local:w") != v1.spec and local.identity("local:w").endswith("!unregistered")
+    with pytest.raises(ValueError, match="changed on disk since it was registered"):
+        local.resolve("local:w")
+    with pytest.raises(ValueError, match="changed on disk"):
+        local.ensure_server(v1)  # the running server would answer with weights nobody registered
+    v2 = local.register_model("w", "base/x", str(adapter))
+    local.ensure_server(v2)
+    assert ts.FakeLocalServer.started.count("w") == 2  # the new weights get a server of their own
+    thinking = local.register_model(
+        "w", "base/x", str(adapter), serve={"chat_template_args": {"enable_thinking": True}}
+    )
+    assert config_identity("local:w") != v2.spec and config_identity("local:w").startswith(thinking.spec)
 
 
 def test_a_model_named_by_its_server_url_is_never_cached_or_certified(crew, tmp_path, capsys):

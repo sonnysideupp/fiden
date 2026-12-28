@@ -121,16 +121,15 @@ def test_each_run_measures_a_fresh_copy_so_parallel_runs_do_not_mix(de):
     assert metric.score is None and metric.evaluation_steps is None  # the metric itself is never measured
 
 
-def test_a_metric_that_errs_or_skips_leaves_the_run_unscored(de):
+def test_a_metric_that_errs_or_skips_fails_the_run(de):
     from fiden.integrations.deepeval import MetricError, metric_scorer
 
     run = fd.evaluate(
         lambda cfg: lambda q: "x", {}, [fd.Case("c1", {"q": "q"}, None)], metric_scorer(ContainsMetric())
     )
-    assert (
-        run.traces[0].outcome["scorer_error"]
-        and "expected_output is required" in run.traces[0].outcome["detail"]
-    )
+    out = run.traces[0].outcome
+    assert out["scorer_raised"] and out["score"] == 0.0 and out["passed"] is False
+    assert "expected_output is required" in out["detail"]
 
     class Skips(ContainsMetric):
         def measure(self, test_case, *a, **k):

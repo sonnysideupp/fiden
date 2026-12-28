@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+from fiden.evals.identity import Candidate
 from fiden.evals.stats import sign_test_greater
 
 
@@ -107,15 +108,14 @@ def fixed_size(discordant: int, alpha: float) -> float:
     return 0.0
 
 
-def gate_id(fingerprint: str, base_config: dict, candidate: dict, code: str | None = None) -> str:
-    """One gate: a candidate (and the code it ran on) against a base config, starting from the test
-    set with this fingerprint. Its continuations keep the id though the test set grows. A `local:`
-    model counts as the weights it runs (`fiden.provenance.config_identity`): a retrained adapter is
-    a new candidate."""
-    from fiden.provenance import config_identity
-
-    body = json.dumps([fingerprint, config_identity(base_config), config_identity(candidate), code],
-                      sort_keys=True, default=str)  # fmt: skip
+def gate_id(generation: str, candidate: Candidate) -> str:
+    """One gate, and one alpha budget: a candidate (`fiden.evals.identity.Candidate`: the change from
+    the base config and code) on a test-set generation (`EvidenceStore.generation`: a test set and
+    what it became as cases were edited or added). Every look at the candidate on that generation,
+    a re-gate after an unrelated commit, with more trials, on an edited test set, or a continuation,
+    is a look of this gate and spends from its one alpha. A `local:` model counts as the weights it
+    serves: a retrained adapter is a new candidate."""
+    body = json.dumps([generation, candidate.id])
     return hashlib.sha256(body.encode()).hexdigest()[:16]
 
 
@@ -129,7 +129,9 @@ class Look:
     groups: int
     wins: int
     losses: int
-    rule: str  # "fixed" (the ordinary gate), "e-process" (a continuation) or "not run"
+    # "fixed" (a gate, the first or a re-gate), "e-process" (a continuation), "eval" (the test split
+    # shown by `fiden eval`) or "not run"
+    rule: str
     alpha_spent: float  # the most this look's accept could have added to the false-accept rate
     verdict: str
     e_value: float | None = None
@@ -137,6 +139,10 @@ class Look:
     target_effect: float | None = None  # the effect the next step was planned for (futility)
     evidence: str | None = None  # digest of the runs it saw (`evidence_digest`): one look per distinct set
     ledger_look: int | None = None  # the evidence store's look these runs opened (None: all counted before)
+    level: float | None = None  # the alpha this look was decided at (None: recorded before levels were)
+    code: str | None = None  # the candidate's code version
+    base_code: str | None = None  # the base side's
+    runs: list[str] | None = None  # the candidate's runs it saw (trace ids): reading them again is this look
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -157,17 +163,48 @@ class GateLooks:
 
     @property
     def fixed_alpha(self) -> float:
-        """What the fixed looks (the first gate) could have spent: the e-process gets the rest."""
-        return sum(x.alpha_spent for x in self.looks if x.rule == "fixed")
+        """What the looks before any continuation (gates, re-gates, evaluations of the test split)
+        could have spent: the e-process gets the rest."""
+        return sum(x.alpha_spent for x in self.looks if x.rule != "e-process")
+
+    @property
+    def spent(self) -> float:
+        """Every look's spend, a continuation's reservation included."""
+        return sum(x.alpha_spent for x in self.looks)
+
+    @property
+    def chain(self) -> float | None:
+        """The alpha the continuations reserved when the first of them ran, or None before one has."""
+        first = next((x for x in self.looks if x.rule == "e-process"), None)
+        return None if first is None else (first.level if first.level is not None else None)
 
     @property
     def remaining(self) -> float:
+        """The alpha left: what a new look may be decided at. Once a continuation has run, its
+        e-process holds all of it, and a fresh look (a re-gate) gets nothing."""
+        if self.chain is not None:
+            return max(0.0, self.alpha - self.spent)
         return max(0.0, self.alpha - self.fixed_alpha)
+
+    @property
+    def continuation_alpha(self) -> float:
+        """What the e-process of the continuations runs at: the alpha reserved when the first ran, or
+        (before one has) what is left."""
+        return self.chain if self.chain is not None else max(0.0, self.alpha - self.fixed_alpha)
 
     @property
     def threshold(self) -> float | None:
         """The e-value a continuation needs to accept: 1 / (alpha - alpha_1); None when nothing is left."""
-        return 1 / self.remaining if self.remaining > 1e-12 else None
+        a = self.continuation_alpha
+        return 1 / a if a > 1e-12 else None
+
+    def seen(self, runs: set[str]) -> Look | None:
+        """The earlier look whose runs include all of `runs` (the same evidence read again), if any:
+        the one decided at the highest level."""
+        if not runs:
+            return None
+        hits = [x for x in self.looks if x.runs and runs <= set(x.runs) and x.level is not None]
+        return max(hits, key=lambda x: x.level) if hits else None
 
     @property
     def candidate_ran(self) -> bool:
@@ -178,9 +215,10 @@ class GateLooks:
             "gate": self.gate,
             "alpha": self.alpha,
             "fixed_alpha": self.fixed_alpha,
+            "spent_alpha": self.spent,
             "remaining_alpha": self.remaining,
             "threshold": self.threshold,
-            "looks": [x.to_dict() for x in self.looks],
+            "looks": [{k: v for k, v in x.to_dict().items() if k != "runs"} for x in self.looks],
         }
 
 
@@ -199,12 +237,11 @@ def _store(workdir: str | Path):
 
 
 def evidence_digest(base_scores: dict[str, float], cand_traces) -> str:
-    """What a look saw on the test split: the candidate's runs (case, trace) and the base scores they
-    were compared with. The same runs read again from the cache are the same evidence, not a new
-    look; any fresh run (a new trial, new code, a new case) makes a new one."""
+    """What a look saw on the test split: the candidate's runs (case, trace). The same runs read again
+    from the cache are the same evidence, not a new look; any fresh run (a new trial, new code, a new
+    case) makes a new one. (`base_scores` is kept for callers; the candidate's runs decide.)"""
     runs = sorted((t.case_id or "", t.trace_id) for t in cand_traces)
-    body = json.dumps([runs, sorted(base_scores.items())], default=str)
-    return hashlib.sha256(body.encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(runs).encode()).hexdigest()[:16]
 
 
 def gate_looks(workdir: str | Path, gate: str, alpha: float = 0.05) -> GateLooks:
@@ -239,15 +276,11 @@ def ancestors(workdir: str | Path, fingerprint: str) -> list[str]:
     return out
 
 
-def earlier_gate(workdir: str | Path, fingerprints: list[str], base_config: dict, candidate: dict,
-                 code=None) -> str | None:  # fmt: skip
-    """The id of a gate of this candidate that started on one of these test sets, if any."""
-    store = _store(workdir)
-    for fp in fingerprints:
-        gid = gate_id(fp, base_config, candidate, code)
-        if store.gate_looks(gid)[1]:
-            return gid
-    return None
+def earlier_gate(workdir: str | Path, fingerprints: list[str], gid: str) -> str | None:
+    """`gid` when one of its looks judged one of these test sets (a test set this one grew from), else
+    None."""
+    _, looks = _store(workdir).gate_looks(gid)
+    return gid if any(x.get("fingerprint") in fingerprints for x in looks) else None
 
 
 @dataclass

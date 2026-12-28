@@ -17,6 +17,7 @@ from fiden.text import md_code, md_text
 from fiden.tracing.http_api import JSONAPI, APIError
 
 MARKER = "<!-- fiden-gate -->"
+MAX_COMMENT_PAGES = 50  # 5,000 comments: past that, post a new one rather than page on
 COMMENT_LIMIT = 65_536  # characters GitHub accepts in one comment
 
 
@@ -139,8 +140,9 @@ def comment_authors(token: str, api: str = "https://api.github.com") -> set[str]
 
 def _ours(c: Any, authors: set[str]) -> bool:
     """fiden's own earlier comment: the hidden marker, written by one of `authors`. Anyone can paste
-    the marker into a comment; only one we wrote ourselves is edited."""
-    if not isinstance(c, dict) or MARKER not in (c.get("body") or ""):
+    the marker into a comment; only one we wrote ourselves is edited, and only one that starts with
+    it (as fiden writes it): a bot's comment that quotes the marker is someone else's."""
+    if not isinstance(c, dict) or not (c.get("body") or "").startswith(MARKER):
         return False
     return str((c.get("user") or {}).get("login") or "") in authors
 
@@ -149,14 +151,13 @@ def upsert_comment(repo: str, pr: int, body: str, token: str, api: str = "https:
     """Edit fiden's existing comment on the pull request, or post one. Returns
     {"action": "updated" | "created", "url": ...}. The comment edited is the first with the marker
     whose author is this token's user or the Actions bot (`comment_authors`), never someone else's."""
-    if MARKER not in body:
+    if not body.startswith(MARKER):
         body = MARKER + "\n" + body
     if len(body.encode("utf-16-le")) // 2 > COMMENT_LIMIT:
         raise ValueError(f"the comment is longer than GitHub's {COMMENT_LIMIT:,} characters")
     authors = comment_authors(token, api)
     base = f"{api.rstrip('/')}/repos/{repo}/issues/{pr}/comments"
-    page = 1
-    while True:
+    for page in range(1, MAX_COMMENT_PAGES + 1):  # bounded: a server that never ends a listing can't hang us
         comments = _request("GET", f"{base}?per_page=100&page={page}", token) or []
         if not isinstance(comments, list):
             raise GitHubError(f"GitHub API {base}: expected a list of comments")
@@ -168,6 +169,5 @@ def upsert_comment(repo: str, pr: int, body: str, token: str, api: str = "https:
             return {"action": "updated", "url": (out or {}).get("html_url")}
         if len(comments) < 100:
             break
-        page += 1
     out = _request("POST", base, token, {"body": body})
     return {"action": "created", "url": (out or {}).get("html_url")}
