@@ -120,7 +120,8 @@ class FakeOpenAIServer:
     """An OpenAI-compatible /v1 on 127.0.0.1: the reply is the draft (a reviewer that learned to pass
     it on), after a thinking block the client must strip."""
 
-    def __init__(self):
+    def __init__(self, redirect_to: str | None = None):
+        """`redirect_to`: answer every request with a 307 to this base URL instead."""
         self.requests: list[dict] = []
         outer = self
 
@@ -128,13 +129,27 @@ class FakeOpenAIServer:
             def log_message(self, *a):
                 pass
 
+            def _redirected(self) -> bool:
+                if redirect_to is None:
+                    return False
+                outer.requests.append({"redirected": self.path})
+                self.send_response(307)
+                self.send_header("location", redirect_to + self.path.removeprefix("/v1"))
+                self.send_header("content-length", "0")
+                self.end_headers()
+                return True
+
             def do_GET(self):
+                if self._redirected():
+                    return
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(b'{"data": []}')
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                if self._redirected():
+                    return
                 outer.requests.append({"body": body, "auth": self.headers.get("authorization")})
                 user = body["messages"][-1]["content"]
                 m = re.search(r"DRAFT: (.*)", user, re.DOTALL)

@@ -85,16 +85,32 @@ class _SafeRedirect(urllib.request.HTTPRedirectHandler):
         return new
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows no redirect: a 3xx is an HTTPError. For endpoints that must stay where they were
+    checked to be (a local model on loopback must not be sent anywhere else)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, f"redirect to {newurl[:200]} refused: this endpoint follows no redirect",
+            headers, fp,
+        )  # fmt: skip
+
+
 _OPENER = urllib.request.build_opener(_SafeRedirect)
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def safe_urlopen(req: urllib.request.Request | str, timeout: float | None = None) -> Any:
-    """`urllib.request.urlopen` with fiden's rules: http(s) only, no credentials across origins."""
+def safe_urlopen(
+    req: urllib.request.Request | str, timeout: float | None = None, *, follow_redirects: bool = True
+) -> Any:
+    """`urllib.request.urlopen` with fiden's rules: http(s) only, no credentials across origins.
+    `follow_redirects=False` refuses every redirect (an HTTPError with the 3xx code)."""
     url = req.full_url if isinstance(req, urllib.request.Request) else req
     check_url(url)
+    opener = _OPENER if follow_redirects else _NO_REDIRECT_OPENER
     if timeout is None:
-        return _OPENER.open(req)
-    return _OPENER.open(req, timeout=timeout)
+        return opener.open(req)
+    return opener.open(req, timeout=timeout)
 
 
 def retry_after_seconds(headers: Any, now: float | None = None) -> float | None:

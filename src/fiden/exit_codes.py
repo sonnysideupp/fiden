@@ -9,7 +9,9 @@
     4     `fiden optimize` stopped before searching: no change could pass the gate
           (`fiden verify`: could not read a side)
     64    usage error: a bad flag or value, a mistake in fiden.toml, a missing input (EX_USAGE)
+          (`fiden train run`: a refusal: changed rows, no backend library, too little free disk)
     70    internal error: fiden or the project's code crashed; the traceback is on stderr (EX_SOFTWARE)
+          (`fiden train run`: training started and failed; a one-line reason, no traceback)
     130   interrupted (Ctrl-C)
 
 The verdict codes 0 to 3 are the ones fiden has always used. Before 64 and 70 existed, a usage

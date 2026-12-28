@@ -311,6 +311,28 @@ def test_a_server_that_went_away_leaves_the_run_unscored(tmp_path):
         chat.complete([{"role": "user", "content": "x"}])
 
 
+def test_local_model_calls_never_follow_a_redirect(tmp_path):
+    """Loopback-only holds whatever the server answers: a redirect, even to another loopback port
+    (standing in for anywhere else), is refused, and the target never sees the request."""
+    target = ts.FakeOpenAIServer()
+    redirector = ts.FakeOpenAIServer(redirect_to=target.url)
+    try:
+        chat = local.LocalChat(f"local:m@{redirector.url}", where=tmp_path)
+        with pytest.raises(RuntimeError, match="HTTP 307"):
+            chat.complete([{"role": "user", "content": "DRAFT: hi"}])
+        assert not local._alive(redirector.url)  # the health check doesn't follow one either
+        assert redirector.requests == [{"redirected": "/v1/chat/completions"}, {"redirected": "/v1/models"}]
+        assert target.requests == []
+        # the shared opener still follows redirects for everything else (credentials dropped across origins)
+        from fiden.tracing.http_api import safe_urlopen
+
+        with safe_urlopen(redirector.url + "/models", timeout=5) as resp:
+            assert resp.status == 200 and resp.url == target.url + "/models"
+    finally:
+        redirector.close()
+        target.close()
+
+
 def test_strip_think():
     assert local.strip_think("<think>\nhmm\n</think>\n\nFinal Answer: hi") == "Final Answer: hi"
     assert local.strip_think("<think> still going") == ""
@@ -401,35 +423,52 @@ def test_a_base_open_model_is_a_change_too(crew, tmp_path, capsys):
     assert main(["train", "models"]) == 0 and spec in capsys.readouterr().out
 
 
-def test_training_refuses_a_nearly_full_disk_and_reports_a_failed_run(crew, tmp_path, capsys, monkeypatch):
+def test_training_refusals_exit_64_and_a_failed_run_exits_70(crew, tmp_path, capsys, monkeypatch):
+    """Through `fiden.cli:run`, the real entry point: a refusal (configuration or environment) is a
+    usage error; a run that started and failed is 70 with a one-line reason, never a verdict code."""
     import shutil
     from collections import namedtuple
 
-    main(
-        [
-            "train",
-            "export",
-            "proj.py:project",
-            *COMPONENT,
-            "--teacher",
-            "reviewer_model=strong",
-            "--out",
-            "sft",
-            "--quiet",
-        ]
-    )
+    from fiden.cli import run
+    from fiden.exit_codes import INTERNAL
+
+    assert main(["train", "export", "proj.py:project", *COMPONENT, "--teacher", "reviewer_model=strong",
+                 "--out", "sft", "--quiet"]) == 0  # fmt: skip
+    capsys.readouterr()
     usage = namedtuple("usage", "total used free")
     monkeypatch.setattr(shutil, "disk_usage", lambda p: usage(100e9, 98e9, 2e9))
     args = ["train", "run", "--data", "sft", "--base", "b", "--name", "rev", "--backend", "fake"]
-    with pytest.raises(SystemExit, match="only 2.0 GB free"):
-        main(args)
+    assert run(args) == USAGE and "only 2.0 GB free" in capsys.readouterr().err
     monkeypatch.setattr(shutil, "disk_usage", lambda p: usage(100e9, 50e9, 50e9))
 
+    # no Python with mlx-lm: refused before anything is written
+    mlx = [
+        "train",
+        "run",
+        "--data",
+        "sft",
+        "--base",
+        "b",
+        "--name",
+        "rev",
+        "--python",
+        str(tmp_path / "no-python"),
+    ]
+    assert run(mlx) == USAGE and "point $FIDEN_MLX_PYTHON (or --python)" in capsys.readouterr().err
+    assert not (tmp_path / ".fiden" / "models" / "rev").exists()
+    assert (
+        run([*args[:-2], "--backend", "nope"]) == USAGE
+        and "no training backend 'nope'" in capsys.readouterr().err
+    )
+
     def broken(self, job, out):
-        raise RuntimeError("mlx_lm training failed (exit -15)")
+        raise backends.TrainingFailed(
+            "mlx_lm training failed (exit -15); its log: x/train.log\nTraceback ...\nOOM"
+        )
 
     monkeypatch.setattr(ts.FakeTrainer, "train", broken)
-    with pytest.raises(SystemExit, match="exit -15"):
-        main(args)
+    assert run(args) == INTERNAL
+    err = capsys.readouterr().err
+    assert err == "fiden: training failed: mlx_lm training failed (exit -15); its log: x/train.log\n"
     with pytest.raises(ValueError, match="no local model 'rev'"):  # nothing registered
         local.load_model("rev")

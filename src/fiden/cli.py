@@ -1837,32 +1837,46 @@ def cmd_train_export(a) -> int:
 
 
 def cmd_train_run(a) -> int:
-    """Train an adapter on exported rows, and register base + adapter as a local model."""
+    """Train an adapter on exported rows, and register base + adapter as a local model. A refusal
+    (rows that changed, an unknown backend, a Python without the backend's library, too little free
+    disk) is a usage error, 64; a training run that started and failed is 70, with its reason."""
+    import shutil
+
+    from fiden import exit_codes
     from fiden.train import backends, data, local
 
     where = _models_dir(a)
-    manifest = data.load_manifest(a.data)
-    job = backends.TrainJob(
-        a.base, str(Path(a.data).resolve()), method=manifest["format"], rank=a.rank, scale=a.scale,
-        layers=a.layers, iters=a.iters, batch_size=a.batch_size, grad_accumulation=a.grad_accumulation,
-        learning_rate=a.learning_rate, max_seq_length=a.max_seq_length, seed=a.seed,
-        save_every=a.save_every or a.iters, steps_per_eval=a.steps_per_eval,
-    )  # fmt: skip
-    trainer = backends.make_trainer(a.backend, **({"python": a.python} if a.python else {}))
-    out = where / local._name_ok(a.name)
+    try:
+        manifest = data.load_manifest(a.data)
+        job = backends.TrainJob(
+            a.base, str(Path(a.data).resolve()), method=manifest["format"], rank=a.rank, scale=a.scale,
+            layers=a.layers, iters=a.iters, batch_size=a.batch_size, grad_accumulation=a.grad_accumulation,
+            learning_rate=a.learning_rate, max_seq_length=a.max_seq_length, seed=a.seed,
+            save_every=a.save_every or a.iters, steps_per_eval=a.steps_per_eval,
+        )  # fmt: skip
+        trainer = backends.make_trainer(a.backend, **({"python": a.python} if a.python else {}))
+        out = where / local._name_ok(a.name)
+        check = getattr(trainer, "check", None)
+        if check is not None:  # the backend's environment, before anything is written
+            check()
+    except (ValueError, OSError, backends.TrainerUnavailable) as exc:
+        raise SystemExit(f"fiden: {exc}") from None
     print(f"[fiden] training {a.backend} LoRA on {a.base}: {manifest['rows']['train']} rows, {a.iters} steps "
           f"-> {out}", flush=True)  # fmt: skip
-    import shutil
-
-    out.mkdir(parents=True, exist_ok=True)
-    free_gb = shutil.disk_usage(out).free / 1e9
+    where.mkdir(parents=True, exist_ok=True)
+    free_gb = shutil.disk_usage(where).free / 1e9
     if free_gb < a.min_free_gb:  # training swaps a large model in and out: a full disk stops the machine
-        raise SystemExit(f"fiden: only {free_gb:.1f} GB free on the disk of {out} (need --min-free-gb "
+        raise SystemExit(f"fiden: only {free_gb:.1f} GB free on the disk of {where} (need --min-free-gb "
                          f"{a.min_free_gb:g}); not training")  # fmt: skip
+    out.mkdir(parents=True, exist_ok=True)
     try:
         trained = trainer.train(job, out)
-    except (RuntimeError, ValueError) as exc:
+    except (ValueError, backends.TrainerUnavailable) as exc:  # refused before a training step
         raise SystemExit(f"fiden: {exc}") from None
+    except RuntimeError as exc:  # TrainingFailed, or a registered backend's own error: it ran and failed
+        reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        print(f"fiden: training failed: {reason}", file=sys.stderr)
+        return exit_codes.INTERNAL
     model = local.register_model(
         a.name, trained.base_model, trained.adapter_path, backend=trained.backend,
         training={"job": job.to_dict(), "metrics": trained.meta, "data": manifest, "data_dir": job.data},

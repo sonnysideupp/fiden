@@ -44,14 +44,18 @@ fiden gate app.py:project --component qa --component-traces runs.jsonl --judge c
   adapter path plus metadata). Built in: `mlx`, LoRA SFT with `mlx_lm`'s training loop, run in the Python
   that has mlx-lm (`$FIDEN_MLX_PYTHON` or `--python`; fiden's own environment does not need it).
   Unsloth or TRL on a cloud GPU, or an inference host's fine-tuning API, are a class registered with
-  `register_trainer`, nothing else; none is built in. The mlx backend trains SFT only.
+  `register_trainer`, nothing else; none is built in. The mlx backend trains SFT only. `fiden train run` exits 64 when it refuses (rows changed since
+  export, an unknown backend, a Python without mlx-lm, free disk under `--min-free-gb`, default 5)
+  and 70 when a run started and produced no adapter, with a one-line reason and the log's path
+  ([exit codes](../reference/exit-codes.md)).
 - **Serving.** `local:<name>` resolves to the registered base model plus adapter, served by
   `mlx_lm.server` on 127.0.0.1 (a free port), started on the first call and stopped at exit; agents and
   roles use it like any model spec (`make_llm`). `local:<name>@<digest>` pins the weights and fails if
   the model was retrained since, so a cached run or a verdict always refers to the weights it measured.
   `fiden train register NAME --base MODEL` adds a base model with no adapter (for a base-model arm),
   `fiden train serve NAME` serves one in the foreground (`local:NAME@http://127.0.0.1:PORT/v1`), and
-  `fiden train models` lists them. Only loopback URLs are accepted and no API key is sent. Hugging Face
+  `fiden train models` lists them. Only loopback URLs are accepted, no redirect is followed (a server that answers
+  with one fails the call), and no API key is sent. Hugging Face
   is offline for the server and the trainer (`HF_HUB_OFFLINE=1` unless you set it), so a model missing
   from the cache fails at once instead of downloading. Qwen3's thinking is off (`enable_thinking:
   false`; `--thinking` turns it on) and a `<think>` block is removed from replies. A server that stops

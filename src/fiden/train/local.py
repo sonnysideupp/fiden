@@ -222,7 +222,7 @@ def free_port() -> int:
 
 def _alive(url: str, timeout: float = 2.0) -> bool:
     try:
-        with safe_urlopen(f"{url}/models", timeout=timeout) as resp:
+        with safe_urlopen(f"{url}/models", timeout=timeout, follow_redirects=False) as resp:
             return resp.status == 200
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -349,6 +349,7 @@ class LocalChat(_Usage):
     ) -> str:
         inner = OpenAICompatChat("default_model", self.url(), api_key_env="", timeout=self.timeout)
         inner.max_tokens = max_tokens or self.max_tokens
+        inner.follow_redirects = False  # loopback only, whatever the server answers
         t0 = time.time()
         try:
             text = inner.complete(messages, stop=stop)

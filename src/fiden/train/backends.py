@@ -83,6 +83,16 @@ def make_trainer(name: str, **options: Any) -> Trainer:
     return _TRAINERS[name](**options)
 
 
+class TrainerUnavailable(RuntimeError):
+    """This machine can't train with the backend as configured (its Python lacks the library, a path
+    is wrong): a configuration or environment problem, found before any training step."""
+
+
+class TrainingFailed(RuntimeError):
+    """Training started and did not produce an adapter. The first line of the message is the reason,
+    and any lines after it are the trainer's log tail."""
+
+
 # -- mlx ---------------------------------------------------------------------------------------------
 WORKER = Path(__file__).with_name("mlx_worker.py")
 
@@ -102,9 +112,15 @@ class MLXTrainer:
 
     def check(self) -> None:
         """Fail early, with the fix, when `python` cannot import mlx_lm."""
-        probe = self._run([self.python, "-c", "import mlx_lm"], capture_output=True, text=True)
+        try:
+            probe = self._run([self.python, "-c", "import mlx_lm"], capture_output=True, text=True)
+        except OSError as exc:  # no such interpreter, or not executable
+            raise TrainerUnavailable(
+                f"cannot run {self.python} ({exc.strerror or exc}): point $FIDEN_MLX_PYTHON (or --python) at "
+                "the python of an environment with mlx-lm installed"
+            ) from None
         if probe.returncode != 0:
-            raise RuntimeError(
+            raise TrainerUnavailable(
                 f"{self.python} cannot import mlx_lm: point $FIDEN_MLX_PYTHON (or --python) at an "
                 "environment with mlx-lm installed"
             )
@@ -147,10 +163,10 @@ class MLXTrainer:
         events = read_events(out / "events.jsonl")
         if proc.returncode != 0:
             tail = log.read_text(errors="replace")[-2000:]
-            raise RuntimeError(f"mlx_lm training failed (exit {proc.returncode}); {log}:\n{tail}")
+            raise TrainingFailed(f"mlx_lm training failed (exit {proc.returncode}); its log: {log}\n{tail}")
         adapters = out / "adapters"
         if not (adapters / "adapters.safetensors").exists():
-            raise RuntimeError(f"mlx_lm training wrote no adapter in {adapters}; see {log}")
+            raise TrainingFailed(f"mlx_lm training wrote no adapter in {adapters}; its log: {log}")
         return TrainedAdapter(str(adapters), job.base_model, self.name, summarize(events, seconds, log))
 
 
