@@ -24,6 +24,13 @@
 
     [worker]
     examples = false                   # send short redacted failure examples to fiden cloud
+    annotation = false                 # send the annotation queue's outputs (redacted) to fiden cloud
+
+    [monitor]                          # fiden monitor: online scoring, drift, the annotation queue
+    sample_rate = 0.1                  # share of new traces the judges score
+    daily_budget = 2000                # judge calls per UTC day, at most
+    components = ["planner"]           # components with their own judge (rubric in .fiden/components/)
+    sessions = true                    # also judge each finished conversation as a unit
 
     [concurrency]                      # how many at once (fiden.concurrency)
     runs = 8                           # agent runs; the agent must be thread-safe above 1
@@ -94,6 +101,18 @@ by = "{by}"
 
 [worker]
 # examples = false                     # send up to 2 short, redacted failure examples per type to fiden cloud
+# annotation = false                   # send the annotation queue's outputs (redacted) to fiden cloud, to label there
+
+[monitor]
+# fiden monitor / fiden worker (job kind "monitor"): score a random sample of new traces, test for drift,
+# flag failure types the test set misses, keep the annotation queue filled.
+# sample_rate = 0.1             # share of new traces scored
+# daily_budget = 2000           # judge calls per UTC day (run, component and session judges together)
+# components = ["planner"]      # components with their own judge (rubric: .fiden/components/NAME/rubric.md)
+# sessions = false              # also judge each finished conversation (session) as a unit
+# alpha = 0.05                  # chance of any false drift alarm per epoch, over every metric and look
+# min_samples = 50              # scored runs on each side before anything may alarm
+# judge = "claude-code:haiku"   # without a project: the judge model, with rubric = "..."
 
 [concurrency]
 # runs = 8                     # agent runs at once (default: the project's workers); the agent must be thread-safe
@@ -108,6 +127,15 @@ by = "{by}"
 # price = {{ input = 3.0, output = 15.0 }}   # USD per million tokens, for providers that report no cost
 # agent_runs = 5000                         # per optimize; the gate's runs are reserved
 """
+
+
+MONITOR_KEYS = {
+    "sample_rate", "daily_budget", "components", "component_calls", "sessions", "session_idle_minutes",
+    "min_failures", "coverage_similarity", "queue_size", "random_share", "rebuild_queue_at", "horizon_days",
+    "alpha", "min_samples", "min_effect", "reference_days", "epoch_days",
+    "slot_after",
+    "store", "judge", "rubric", "component_judge", "session_judge", "every",
+}  # fmt: skip
 
 
 @dataclass
@@ -132,7 +160,8 @@ class Settings:
     review_supabase: dict = field(default_factory=dict)  # url, anon_key, provider
     loop: dict = field(default_factory=dict)  # [loop]: policy, schedule, where changes go
     judge: dict = field(default_factory=dict)  # [judge]: model, agent_model, view
-    worker: dict = field(default_factory=dict)  # [worker]: examples
+    worker: dict = field(default_factory=dict)  # [worker]: examples, annotation
+    monitor: dict = field(default_factory=dict)  # [monitor]: online scoring, drift, the annotation queue
     redact: tuple[str, ...] = ()  # output keys people and drafters must not see (e.g. a grader's answer key)
     pii: tuple[str, ...] = (
         "secret",
@@ -190,6 +219,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         "loop",
         "judge",
         "worker",
+        "monitor",
         "behavior",
         "concurrency",
     }
@@ -251,10 +281,16 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         if target.endswith(".py"):
             judge["view"] = str((root / target).resolve()) + sep + attr
     worker = data.get("worker", {})
-    if not isinstance(worker, dict) or set(worker) - {"examples"}:
-        raise ValueError(f"{file}: [worker] has examples")
-    if not isinstance(worker.get("examples", False), bool):
-        raise ValueError(f"{file}: worker.examples is true or false")
+    if not isinstance(worker, dict) or set(worker) - {"examples", "annotation"}:
+        raise ValueError(f"{file}: [worker] has examples and annotation")
+    for k in ("examples", "annotation"):
+        if not isinstance(worker.get(k, False), bool):
+            raise ValueError(f"{file}: worker.{k} is true or false")
+    monitor = dict(data.get("monitor", {}))
+    if not isinstance(monitor, dict) or set(monitor) - MONITOR_KEYS:
+        raise ValueError(f"{file}: unknown [monitor] keys {sorted(set(monitor) - MONITOR_KEYS)}")
+    if monitor.get("store"):
+        monitor["store"] = str((root / str(monitor["store"])).resolve())
     conc = data.get("concurrency", {})
     if not isinstance(conc, dict) or not all(
         isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in conc.values()
@@ -303,6 +339,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         loop=dict(loop),
         judge=judge,
         worker=dict(worker),
+        monitor=monitor,
         concurrency=dict(conc),
         path=file,
     )

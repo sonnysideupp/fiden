@@ -18,6 +18,10 @@
   fiden tests spec INTENTS | generate -n N  (ground truth from the architecture, no trace)
   fiden tests corrections [--out F] (reviewer decisions as drafter training data)
   fiden review   [--port P]        (local page: confirm tests, label outputs, dashboard)
+  fiden monitor  [--every MIN] [--status] [--rebaseline] [--improve [METRIC]]
+                                    (score a sample of new traces online, test for drift, flag failure types
+                                     the test set misses, keep the annotation queue filled)
+  fiden judge queue [-n N] | label --queue   (the annotation queue: outputs worth labeling next)
   fiden init                       (write a fiden.toml)
   fiden comment  GATE.md           (post / update the gate's pull-request comment in CI)
   fiden import    EXPORT.json [--feedback NAME]   (OTLP/JSON, LangSmith runs, Langfuse traces)
@@ -704,17 +708,51 @@ def cmd_judge_label(a, ask=input) -> int:
 
     st = _settings(a)
     store = LabelStore(_path(a.labels, st.labels, "labels file"))
-    todo = sample_for_labeling(_judge_traces(a, st), a.n, a.seed, store.load())
-    print(f"{len(todo)} outputs to label (random sample). p = pass, f = fail, s = skip, q = quit")
+    how: dict[str, tuple[str, list]] = {}  # trace id -> (Label.sampled, why it is queued)
+    if getattr(a, "queue", False):
+        from fiden.judge.triage import Plan
+        from fiden.online import Monitor
+
+        plan = Plan.load(_judge_dir(st) / "label_plan.json")
+        if plan is None:
+            print("no annotation queue: run `fiden judge queue` or `fiden monitor` first")
+            return 1
+        done = store.load()
+        index = {t.trace_id: t for t in Monitor(st).stored()}
+        if st.traces and Path(st.traces).exists():
+            from fiden.tracing.store import TraceIndex
+
+            raw = TraceIndex(st.traces)
+        else:
+            raw = None
+        todo = []
+        for it in plan.items:
+            if it.key in done:
+                continue
+            t = index.get(it.trace_id) or (raw.get(it.trace_id) if raw else None)
+            if t is not None:
+                todo.append(t)
+                how[t.trace_id] = (it.sampled(), list(it.reasons))
+        todo = todo[: a.n] if a.n else todo
+        print(f"{len(todo)} outputs to label from the annotation queue (blind: the judge's verdict is not shown). "
+              "p = pass, f = fail, s = skip, q = quit")  # fmt: skip
+    else:
+        todo = sample_for_labeling(_judge_traces(a, st), a.n, a.seed, store.load())
+        print(f"{len(todo)} outputs to label (random sample). p = pass, f = fail, s = skip, q = quit")
     for i, t in enumerate(todo, 1):
-        print(f"\n[{i}/{len(todo)}] case {t.case_id}\ninput: {json.dumps(t.inputs, default=str)[:1500]}")
+        why = how.get(t.trace_id, ("random", []))[1]
+        print(
+            f"\n[{i}/{len(todo)}] case {t.case_id or t.trace_id}" + (f"  ({'; '.join(why)})" if why else "")
+        )
+        print(f"input: {json.dumps(t.inputs, default=str)[:1500]}")
         print(f"output: {json.dumps(t.output, default=str)[:3000]}")
         while (answer := ask("pass/fail/skip/quit? ").strip().lower()[:1]) not in ("p", "f", "s", "q"):
             pass
         if answer == "q":
             break
         if answer != "s":
-            store.add(Label(t.case_id or t.trace_id, t.output, answer == "p", by=a.by or st.review_by))
+            store.add(Label(t.case_id or t.trace_id, t.output, answer == "p", by=a.by or st.review_by,
+                            sampled=how.get(t.trace_id, ("random", []))[0]))  # fmt: skip
     return 0
 
 
@@ -1303,6 +1341,10 @@ def _shipper(st):
     return BranchShipper(repo, cfg["config_file"], cfg.get("base"))
 
 
+_LOOP_PARAMS = {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
+                "max_runs", "max_llm_calls", "max_llm_usd"}  # fmt: skip
+
+
 def _loop(a, params: dict | None = None, on_event=None):
     """A Loop for this command: settings, project (re-imported each tick), model, policy, shipper."""
     from fiden.loop import Loop, LoopPolicy
@@ -1312,7 +1354,9 @@ def _loop(a, params: dict | None = None, on_event=None):
     spec = getattr(a, "project", None) or st.project
     policy_keys = {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
                    "max_runs"}  # fmt: skip
-    params = dict(params or {})
+    params = {
+        k: v for k, v in (params or {}).items() if k in _LOOP_PARAMS
+    }  # a job's monitor settings are not the loop's
     caps = {k: params.pop(k) for k in ("max_llm_calls", "max_llm_usd", "max_runs") if k in params}
     policy = LoopPolicy().updated({k: v for k, v in st.loop.items() if k in policy_keys}).updated(params)
     a._budget = None  # a fresh budget per tick
@@ -1406,9 +1450,36 @@ def cmd_worker(a) -> int:
         from fiden.redact import Redactor
 
         redact = Redactor(st.pii, st.pii_patterns).redact
+    annotation = bool(st.worker.get("annotation"))
+
+    def monitor_job(project, params, on_event):
+        from fiden.online import item_view, queued_traces
+
+        report = _monitor(a, params, on_event).run()
+        if annotation and isinstance(report.get("queue"), dict):  # opted in: the queued outputs, readable
+            traces = queued_traces(st)
+            for it in report["queue"].get("items") or []:
+                if (t := traces.get(it.get("trace_id"))) is not None:
+                    it["view"] = item_view(t, st.redact)
+        return report
+
+    def improve_job(project, params, on_event):
+        from fiden.improve import improve
+
+        metric = params.get("metric") if isinstance(params.get("metric"), str) else None
+        loop_params = {k: v for k, v in params.items() if k in _LOOP_PARAMS}
+        return improve(_monitor(a, params, on_event), _loop(a, loop_params, on_event), metric or None,
+                       min_new_cases=int(params.get("min_new_cases") or 3))  # fmt: skip
+
+    def labels(project, items):
+        from fiden.online import apply_labels
+
+        return apply_labels(st, items)
+
     worker = Worker(Client(a.server, token), a.name or socket.gethostname(), {name: spec or ""},
                     lambda project, params, on_event: _loop(a, params, on_event), redact=redact,
-                    examples=bool(st.worker.get("examples")))  # fmt: skip
+                    examples=bool(st.worker.get("examples")), annotation=annotation,
+                    runners={"monitor": monitor_job, "improve": improve_job}, on_labels=labels)  # fmt: skip
     if a.once:  # one job if there is one: for cron, or to check the setup
         worker.hello()
         job = worker.claim()
@@ -1417,6 +1488,220 @@ def cmd_worker(a) -> int:
             return 0
         return 0 if worker.run_job(job) else 1
     worker.run_forever()
+    return 0
+
+
+# -- fiden monitor ----------------------------------------------------------------------------------
+def _monitor(a, params: dict | None = None, on_event=None):
+    """A Monitor for this command: settings, project, judges ([monitor] in fiden.toml), policy, budget."""
+    from fiden.drift import DriftPolicy
+    from fiden.online import Monitor, MonitorPolicy
+    from fiden.project import load_project
+
+    st = _settings(a)
+    cfg = dict(st.monitor)
+    params = dict(params or {})
+    caps = {k: params.pop(k) for k in ("max_llm_calls", "max_llm_usd") if k in params}
+    keys = set(MonitorPolicy.KEYS) | set(DriftPolicy().__dict__)
+    try:
+        policy = MonitorPolicy().updated({k: v for k, v in cfg.items() if k in keys})
+        policy = policy.updated({k: v for k, v in params.items() if k in keys})
+    except (ValueError, TypeError) as exc:
+        raise SystemExit(f"fiden: [monitor] {exc}") from None
+    a._budget = None  # a fresh budget per run
+    budget = _budget(a)
+    tighter = lambda mine, job: job if mine is None else min(mine, job)  # noqa: E731
+    if "max_llm_calls" in caps:
+        budget.llm_calls = tighter(budget.llm_calls, int(caps["max_llm_calls"]))
+    if "max_llm_usd" in caps:
+        budget.llm_usd = tighter(budget.llm_usd, float(caps["max_llm_usd"]))
+    llm = _private(make_llm(getattr(a, "llm", None) or st.draft_llm), a)
+    spec = getattr(a, "project", None) or st.project
+    project = load_project(spec, fresh=True) if spec else None
+    judge = None
+    if cfg.get("judge"):  # a monitoring-only setup, or a judge other than the project's scorer
+        from fiden.judge.scorer import llm_judge
+
+        judge = llm_judge(_private(make_llm(cfg["judge"]), a), rubric=cfg.get("rubric") or None)
+        judge.bind_workdir(st.workdir)
+    elif project is None:
+        raise SystemExit("fiden monitor scores traces with the project's judge: set `project` in fiden.toml, "
+                         "or [monitor] judge = \"<model spec>\" with rubric = \"...\" to monitor without one")  # fmt: skip
+    comp_llm = _private(make_llm(cfg.get("component_judge") or cfg.get("judge") or getattr(a, "llm", None)
+                                 or st.draft_llm), a)  # fmt: skip
+    comps = {}
+    for name in policy.components:
+        from fiden.components import component_judge, load_rubric, parse_rubric, rubric_file
+
+        if project is not None:
+            criteria, _ = load_rubric(rubric_file(project, name), comp_llm, project, name)
+        else:
+            path = Path(st.workdir) / "components" / name / "rubric.md"
+            if not path.exists():
+                raise SystemExit(f"fiden: the {name} component judge needs its rubric: write {path}")
+            criteria = parse_rubric(path.read_text())
+        if comp_llm is None:
+            raise SystemExit("fiden: [monitor] components need a judge model: set [monitor] component_judge")
+        cj = component_judge(comp_llm, name, criteria, policy=getattr(project, "behavior", None))
+        cj.bind_workdir(st.workdir)
+        comps[name] = cj
+    sj = None
+    if policy.sessions:
+        from fiden.judge.session import session_judge
+
+        model = _private(make_llm(cfg.get("session_judge") or cfg.get("judge") or getattr(a, "llm", None)
+                                  or st.draft_llm), a)  # fmt: skip
+        if model is None:
+            raise SystemExit(
+                "fiden: [monitor] sessions = true needs a judge model: set [monitor] session_judge"
+            )
+        sj = session_judge(model, policy=getattr(project, "behavior", None))
+        sj.bind_workdir(st.workdir)
+    return Monitor(st, (lambda: load_project(spec, fresh=True)) if spec else None, llm, policy, judge, comps, sj,
+                   on_event=on_event, webhook=st.loop.get("webhook"))  # fmt: skip
+
+
+def _print_monitor(r: dict) -> None:
+    sc = r.get("scoring") or {}
+    b = sc.get("budget") or {}
+    line = (f"{r['traces_new']} new traces; {sc.get('scored', 0)} scored (sampling {sc.get('rate', 0):.1%})"
+            + (f", {sc['reused']} reused" if sc.get("reused") else "")
+            + (f"; judge calls today {b.get('used_today')}/{b['daily']}" if b.get("daily") else ""))  # fmt: skip
+    print(line)
+    if sc.get("rate_note"):
+        print(f"  sampling rate {sc['rate_note']}")
+    if b.get("exhausted_at"):
+        print("  the daily budget ran out today: later traffic is not sampled")
+    if sc.get("unscorable"):
+        print(f"  {sc['unscorable']} sampled traces could not be judged (a scorer that needs an expected answer "
+              "cannot judge live traffic: set [monitor] judge and rubric for a reference-free judge)")  # fmt: skip
+    if r.get("sessions"):
+        s = r["sessions"]
+        print(f"sessions: {s['judged']} judged now, {s['pending']} still open")
+    ep = r.get("epoch")
+    if ep is None:
+        print(r.get("drift_note") or "drift: not started")
+    else:
+        ref = ep["reference"]
+        print(f"drift epoch {ep['number']} ({ep['reason']}): reference {ref['runs']} runs; at most {ep['alpha']:.0%} "
+              "chance of any false alarm this epoch, however often it is checked")  # fmt: skip
+        for c in r.get("drift") or []:
+            if c["status"] == "insufficient" and c["kind"] == "failure_type":
+                continue
+            rr, nn = c["reference"], c["recent"]
+            d = c["delta"]
+            change = "" if d is None else (f", change {d * 100:+.1f} pts [{c['delta_ci'][0] * 100:+.1f}, "
+                                           f"{c['delta_ci'][1] * 100:+.1f}]")  # fmt: skip
+            pct = lambda v: "n/a" if v is None else f"{v:.1%}"  # noqa: E731
+            print(f"  {c['status']:<12} {c['label']}: {pct(rr['rate'])} (n={rr['n']}) -> {pct(nn['rate'])} "
+                  f"(n={nn['n']}){change}")  # fmt: skip
+    for c in r.get("clusters") or []:
+        if c.get("flags"):
+            print(f"  {', '.join(c['flags'])}: {c['label']} ({c['count']} runs)")
+            if c.get("suggestion"):
+                print(f"    {c['suggestion']}")
+    q = r.get("queue") or {}
+    if q.get("target"):
+        strata = ", ".join(f"{n} {s.replace('_', ' ')}" for s, n in sorted((q.get("strata") or {}).items()))
+        print(f"annotation queue: {q['queue']} waiting ({strata or 'none'}); label with `fiden judge label --queue` "
+              "or in fiden review")  # fmt: skip
+
+
+def cmd_monitor(a) -> int:
+    from fiden.online import Monitor, MonitorState
+
+    if a.status:
+        m = Monitor(_settings(a))
+        state = MonitorState.load(m.state_path)
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(state.last_run)) if state.last_run else "never"
+        ep = state.epoch
+        print(f"{state.runs} runs, last {when}; drift epoch {ep['number'] if ep else '(not started)'}"
+              + (f", {len(ep.get('alarms') or {})} open alarms" if ep else ""))  # fmt: skip
+        for ev in m.events(a.n):
+            print(time.strftime("%m-%d %H:%M", time.localtime(ev["at"])), ev["message"])
+        return 0
+    if a.improve is not None:
+        from fiden.improve import improve
+
+        mon = _monitor(a)
+        report = improve(mon, _loop(a), a.improve or None, min_new_cases=a.min_new_cases)
+        print(
+            report.get("message") or f"{report['status']}: {json.dumps(report.get('optimize'), default=str)}"
+        )
+        for c in report.get("clusters") or []:
+            print(f"  {c['size']:>4}  {c['label']}")
+        return 0
+    every = a.every if a.every is not None else _settings(a).monitor.get("every") if not a.once else None
+    rebaseline = a.rebaseline
+    while True:
+        report = _monitor(a).run(rebaseline=rebaseline)
+        rebaseline = False
+        if a.json:
+            print(json.dumps(report, default=str, indent=1))
+        else:
+            _print_monitor(report)
+        if not every:
+            return 0
+        print(f"next run in {every} min (Ctrl-C to stop)", flush=True)
+        try:
+            time.sleep(float(every) * 60)
+        except KeyboardInterrupt:
+            return 0
+
+
+def cmd_judge_queue(a) -> int:
+    """Build (or show) the annotation queue from the monitor's scored traces."""
+    from fiden.judge import LabelStore
+    from fiden.judge.queue import QueuePolicy, build_queue, queue_view
+    from fiden.judge.triage import Plan, load_votes
+    from fiden.online import Monitor, observation
+
+    st = _settings(a)
+    path = _judge_dir(st) / "label_plan.json"
+    labels = LabelStore(_path(a.labels, st.labels, "labels file")).load()
+    plan = Plan.load(path)
+    if a.show:
+        if plan is None:
+            print("no annotation queue yet: run `fiden judge queue` (or `fiden monitor`)")
+            return 1
+        v = queue_view(plan, labels)
+        print(f"{v['queue']} of {v['target']} waiting ({v['labeled']} labeled): "
+              + ", ".join(f"{n} {s}" for s, n in sorted(v["strata"].items())))  # fmt: skip
+        return 0
+    if (
+        plan is not None
+        and plan.kind == "triage"
+        and any(i.key not in labels for i in plan.items)
+        and not a.force
+    ):
+        print(
+            f"{path} is a `fiden judge plan` with unlabeled outputs: label it first, or pass --force to replace it"
+        )
+        return 1
+    m = Monitor(st)
+    stored = [t for t in m.stored() if observation(t) is not None] if not a.traces else [
+        t for t in TraceStore(a.traces).load() if t.outcome.get("passed") is not None]  # fmt: skip
+    if not stored:
+        print("no judged traces to queue: run `fiden monitor` first (or pass --traces)")
+        return 1
+    flagged = {}
+    from fiden.online import MonitorState
+
+    state = MonitorState.load(m.state_path)
+    for k, info in state.types.items():
+        if info.get("flagged_epochs"):
+            flagged[k] = "not in the test set"
+    for k in (state.epoch or {}).get("alarms") or {}:
+        if k.startswith("failure:"):
+            flagged[k.removeprefix("failure:")] = "drifting"
+    votes = load_votes(_judge_dir(st) / "reference.jsonl")
+    plan = build_queue(stored, labels, flagged, QueuePolicy(n=a.n, random_share=a.random_share, seed=a.seed),
+                       votes=votes)  # fmt: skip
+    plan.save(path)
+    v = queue_view(plan, labels)
+    print(f"annotation queue ({path}): {v['queue']} outputs, {v['random_waiting']} of them a random sample; "
+          + ", ".join(f"{n} {s.replace('_', ' ')}" for s, n in sorted(v["strata"].items()))
+          + ". Label them with `fiden judge label --queue` or in `fiden review`")  # fmt: skip
     return 0
 
 
@@ -1958,6 +2243,8 @@ def main(argv: list[str] | None = None) -> int:
     p = jsub.add_parser("label", help="label a random sample of judged outputs, blind to the judge")
     p.add_argument("--traces")
     p.add_argument("--labels")
+    p.add_argument("--queue", action="store_true",
+                   help="label the annotation queue (fiden judge queue / fiden monitor) in its order instead")  # fmt: skip
     p.add_argument("-n", type=int, default=30)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--by")
@@ -2014,6 +2301,19 @@ def main(argv: list[str] | None = None) -> int:
         "--call", type=int, default=0, help="with --component: which of its calls in a run (from 0)"
     )
     p.set_defaults(fn=cmd_judge_plan)
+    p = jsub.add_parser("queue", help="the annotation queue: outputs to label, by judge uncertainty, "
+                        "judge-human disagreement and new failure types (stratified)")  # fmt: skip
+    p.add_argument("--traces", help="judged traces to queue from (default: the monitor's scored traces)")
+    p.add_argument("--labels")
+    p.add_argument("-n", type=int, default=30)
+    p.add_argument("--random-share", type=float, default=0.2,
+                   help="share drawn uniformly at random: their labels feed calibration (default 0.2)")  # fmt: skip
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--show", action="store_true", help="only show what is waiting")
+    p.add_argument(
+        "--force", action="store_true", help="replace a `fiden judge plan` that is not fully labeled"
+    )
+    p.set_defaults(fn=cmd_judge_queue)
     p = jsub.add_parser("agreement", help="each grader's agreement with people over all outputs")
     p.add_argument("--traces")
     p.add_argument("--labels")
@@ -2121,6 +2421,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-llm-usd", type=float)
     p.add_argument("--max-runs", type=int)
     p.set_defaults(fn=cmd_loop)
+
+    p = sub.add_parser(
+        "monitor", help="score new production traces online, test for drift, keep the label queue"
+    )
+    p.add_argument("project", nargs="?", help="the project (default: project in fiden.toml)")
+    p.add_argument("--llm", help="the model that sorts failures into types (default: [draft] llm)")
+    p.add_argument("--once", action="store_true", help="one run, even if [monitor] every is set")
+    p.add_argument("--every", type=float, metavar="MIN", help="run every MIN minutes")
+    p.add_argument("--status", action="store_true", help="what the monitor has seen and raised")
+    p.add_argument("-n", type=int, default=20, help="events shown by --status")
+    p.add_argument("--rebaseline", action="store_true",
+                   help="start a new drift epoch now: the latest traffic becomes the reference (closes open alarms)")  # fmt: skip
+    p.add_argument("--improve", nargs="?", const="", metavar="METRIC",
+                   help="the suggested improvement for a confirmed drift (default: the largest open alarm): "
+                        "cluster, draft tests, and once enough are confirmed, optimize and gate")  # fmt: skip
+    p.add_argument("--min-new-cases", type=int, default=3,
+                   help="with --improve: confirmed tests from the drift's runs before a search (default 3)")  # fmt: skip
+    p.add_argument("--json", action="store_true", help="print the full report as JSON")
+    p.add_argument("--max-llm-calls", type=int)
+    p.add_argument("--max-llm-usd", type=float)
+    p.add_argument("--max-runs", type=int)
+    p.set_defaults(fn=cmd_monitor)
 
     p = sub.add_parser("worker", help="run loop jobs for fiden cloud, inside your infrastructure")
     p.add_argument("--server", required=True, help="the control plane, e.g. https://cloud.fiden.ai")

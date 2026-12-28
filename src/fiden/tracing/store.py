@@ -4,7 +4,9 @@ Nothing is sent anywhere. A store is a single .jsonl file; one trace per line.""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
 import threading
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -49,3 +51,68 @@ class TraceStore:
 
     def failures(self) -> list[Trace]:
         return [t for t in self if t.error or t.passed is False]
+
+
+_ID = re.compile(r'^\{"trace_id": "([^"]+)"')
+
+
+class TraceIndex:
+    """Trace lookup by id in a JSONL store without loading it: an offset index, rebuilt when the
+    file changes. Loading every trace (for label sampling) is done once per file version."""
+
+    def __init__(self, path: Path | None):
+        self.path = path
+        self._lock = threading.Lock()
+        self._stamp: tuple | None = None
+        self._offsets: dict[str, int] = {}
+        self._all: list[Trace] | None = None
+
+    def _fresh(self) -> None:
+        if self.path is None or not self.path.exists():
+            self._offsets, self._all, self._stamp = {}, [], None
+            return
+        st = self.path.stat()
+        stamp = (st.st_size, st.st_mtime_ns)
+        if stamp == self._stamp:
+            return
+        offsets: dict[str, int] = {}
+        with self.path.open("rb") as f:
+            pos = 0
+            for line in f:
+                m = _ID.match(line[:120].decode("utf-8", "replace"))
+                if m:
+                    offsets[m.group(1)] = pos
+                elif line.strip():
+                    with contextlib.suppress(json.JSONDecodeError, KeyError):
+                        offsets[json.loads(line)["trace_id"]] = pos
+                pos += len(line)
+        self._offsets, self._all, self._stamp = offsets, None, stamp
+
+    def get(self, trace_id: str | None) -> Trace | None:
+        if not trace_id:
+            return None
+        with self._lock:
+            self._fresh()
+            pos = self._offsets.get(trace_id)
+            if pos is None:
+                return None
+            with self.path.open("rb") as f:  # type: ignore[union-attr]
+                f.seek(pos)
+                return Trace.from_dict(json.loads(f.readline()))
+
+    def ids(self) -> list[str]:
+        """Every trace id, in file order, without loading the traces."""
+        with self._lock:
+            self._fresh()
+            return list(self._offsets)
+
+    def all(self) -> list[Trace]:
+        with self._lock:
+            self._fresh()
+            if self._all is None:
+                self._all = []
+                if self.path is not None and self.path.exists():
+                    from fiden.tracing.store import TraceStore
+
+                    self._all = TraceStore(self.path).load()
+            return self._all

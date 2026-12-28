@@ -152,6 +152,70 @@ def wilson(passed: int, n: int, z: float = 1.96) -> tuple[float, float]:
     return max(0.0, centre - half), min(1.0, centre + half)
 
 
+def _betacf(a: float, b: float, x: float) -> float:
+    """Continued fraction of the incomplete beta function (modified Lentz)."""
+    tiny, qab, qap, qam = 1e-300, a + b, a + 1, a - 1
+    c, d = 1.0, 1 - qab * x / qap
+    d = 1 / (d if abs(d) > tiny else tiny)
+    h = d
+    for m in range(1, 1000):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1 + aa * d
+        d = 1 / (d if abs(d) > tiny else tiny)
+        c = 1 + aa / c
+        c = c if abs(c) > tiny else tiny
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1 + aa * d
+        d = 1 / (d if abs(d) > tiny else tiny)
+        c = 1 + aa / c
+        c = c if abs(c) > tiny else tiny
+        step = d * c
+        h *= step
+        if abs(step - 1) < 1e-14:
+            break
+    return h
+
+
+def betainc(a: float, b: float, x: float) -> float:
+    """The regularized incomplete beta function I_x(a, b): P(Beta(a, b) <= x)."""
+    if x <= 0:
+        return 0.0
+    if x >= 1:
+        return 1.0
+    front = math.exp(
+        math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log1p(-x)
+    )
+    if x < (a + 1) / (a + b + 2):
+        return front * _betacf(a, b, x) / a
+    return 1 - front * _betacf(b, a, 1 - x) / b
+
+
+def beta_quantile(q: float, a: float, b: float) -> float:
+    """The x with P(Beta(a, b) <= x) = q, by bisection (to about 1e-12)."""
+    lo, hi = 0.0, 1.0
+    for _ in range(80):
+        mid = (lo + hi) / 2
+        if betainc(a, b, mid) < q:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+@functools.lru_cache(maxsize=4096)
+def clopper_pearson(passed: int, n: int, alpha: float = 0.05) -> tuple[float, float]:
+    """Exact two-sided interval for a binomial rate at level `alpha` (coverage >= 1 - alpha for every
+    rate and every n: it inverts the binomial tails, no normal approximation). For a fixed sample
+    looked at once, such as a frozen reference window."""
+    if n <= 0:
+        return 0.0, 1.0
+    lo = 0.0 if passed <= 0 else beta_quantile(alpha / 2, passed, n - passed + 1)
+    hi = 1.0 if passed >= n else beta_quantile(1 - alpha / 2, passed + 1, n - passed)
+    return lo, hi
+
+
 def cluster_mean(
     values: dict[str, list[float]], resamples: int = 4000, confidence: float = 0.95, seed: int = 0
 ) -> tuple[float, float, float]:

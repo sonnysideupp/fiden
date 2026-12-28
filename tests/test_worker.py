@@ -21,6 +21,7 @@ class FakeCloud:
     def __init__(self):
         self.jobs, self.calls, self.events, self.finished = [], [], [], {}
         self.lease_lost = False
+        self.labels, self.acked, self.no_labels = [], [], True
         cloud = self
 
         class H(BaseHTTPRequestHandler):
@@ -41,6 +42,16 @@ class FakeCloud:
                     return self._send(401, {"error": "unknown token"})
                 if self.path == "/api/v1/worker/hello":
                     return self._send(200, {"worker_id": "wkr_1", "poll_s": 1})
+                if self.path == "/api/v1/worker/labels":
+                    if cloud.no_labels:
+                        return self._send(404, {"error": "no such endpoint"})
+                    if "ack" in body:
+                        cloud.acked.append(body)
+                        cloud.labels = [
+                            x for x in cloud.labels if x["id"] not in body["ack"] + body["dropped"]
+                        ]
+                        return self._send(200, {"ok": True})
+                    return self._send(200, {"labels": cloud.labels})
                 if self.path == "/api/v1/worker/jobs/claim":
                     return self._send(200, {"job": cloud.jobs.pop(0)}) if cloud.jobs else self._send(204)
                 jid = self.path.split("/")[5]
@@ -197,3 +208,58 @@ def test_a_jobs_limits_only_tighten_the_workers_own(tmp_path, monkeypatch):
     assert a._budget.llm_calls == 3 and lp.policy.max_runs == 40 and lp.policy.min_cases == 2
     cli._loop(a, {"max_llm_calls": 50, "max_llm_usd": 1.5})
     assert a._budget.llm_calls == 10 and a._budget.llm_usd == 1.5
+
+
+def test_a_monitor_job_runs_its_runner_and_queue_outputs_leave_only_when_opted_in(app, cloud):
+    root, st = app
+    report = {"kind": "monitor", "traces_new": 3, "types": [],
+              "clusters": [{"key": "k", "label": "L", "suggested_file": "/home/me/x.jsonl"}],
+              "queue": {"queue": 1, "items": [{"key": "abc", "trace_id": "secret-trace", "stratum": "uncertain",
+                                               "random": False, "reasons": ["mail ana@example.com"], "unit": "trace",
+                                               "view": {"input": "from ana@example.com"}}]}}  # fmt: skip
+    got = []
+    runners = {
+        "monitor": lambda project, params, on_event: (got.append(params), json.loads(json.dumps(report)))[1]
+    }
+    for annotation, job in ((False, "job_1"), (True, "job_2")):
+        cloud.jobs.append({"id": job, "kind": "monitor", "project": "tiny-sql", "params": {"sample_rate": 0.5},
+                           "lease_s": 600})  # fmt: skip
+        w = worker_for(cloud, st, root, runners=runners, annotation=annotation)
+        w.hello()
+        assert cloud.calls[-1][1]["kinds"] == ["tick", "optimize", "monitor"]
+        assert w.run_job(w.claim())
+    assert got == [{"sample_rate": 0.5}] * 2
+    off, on = cloud.finished["job_1"]["report"], cloud.finished["job_2"]["report"]
+    text = json.dumps(off)
+    assert "secret-trace" not in text and "/home/me" not in text and "ana@example.com" not in text
+    assert off["queue"]["items"][0]["key"] == "abc" and "view" not in off["queue"]["items"][0]
+    assert on["queue"]["items"][0]["view"]["input"] != "from ana@example.com"  # redacted
+    assert "from" in on["queue"]["items"][0]["view"]["input"]
+
+
+def test_a_worker_refuses_a_kind_it_does_not_run(app, cloud):
+    root, st = app
+    cloud.jobs.append({"id": "job_1", "kind": "improve", "project": "tiny-sql", "params": {}, "lease_s": 600})
+    w = worker_for(cloud, st, root)
+    w.hello()
+    w.run_job(w.claim())
+    assert cloud.finished["job_1"]["ok"] is False and "improve" in cloud.finished["job_1"]["error"]
+
+
+def test_labels_from_the_cloud_are_stored_and_acknowledged_and_an_old_server_is_left_alone(app, cloud):
+    root, st = app
+    stored = []
+
+    def on_labels(project, labels):
+        stored.extend(labels)
+        return [x["id"] for x in labels if x["key"] != "gone"]
+
+    w = worker_for(cloud, st, root, on_labels=on_labels)
+    w.hello()
+    assert w.sync_labels("tiny-sql") == 0 and w.labels_supported is False  # 404: an older control plane
+    cloud.no_labels = False
+    cloud.labels = [{"id": "l1", "key": "abc", "passed": True}, {"id": "l2", "key": "gone", "passed": False}]
+    w = worker_for(cloud, st, root, on_labels=on_labels)
+    w.hello()
+    assert w.sync_labels("tiny-sql") == 1
+    assert cloud.acked[-1]["ack"] == ["l1"] and cloud.acked[-1]["dropped"] == ["l2"] and cloud.labels == []

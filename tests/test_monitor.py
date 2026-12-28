@@ -180,8 +180,13 @@ def test_a_worker_can_run_a_monitoring_only_project_by_name(tmp_path, monkeypatc
     made = {}
 
     class FakeWorker:
-        def __init__(self, client, name, projects, make_loop, redact, examples):
-            made.update(projects=projects, examples=examples, loop=make_loop("chat", {}, None))
+        def __init__(self, client, name, projects, make_loop, redact, examples, **kw):
+            made.update(
+                projects=projects,
+                examples=examples,
+                loop=make_loop("chat", {}, None),
+                kinds=sorted(kw["runners"]),
+            )
 
         def run_forever(self):
             return None
@@ -189,6 +194,7 @@ def test_a_worker_can_run_a_monitoring_only_project_by_name(tmp_path, monkeypatc
     monkeypatch.setattr("fiden.worker.Worker", FakeWorker)
     assert cli.main(["worker", "--server", "http://127.0.0.1:1"]) == 0
     assert made["projects"] == {"chat": ""} and made["examples"] is True and made["loop"].project() is None
+    assert made["kinds"] == ["improve", "monitor"]
 
 
 def test_the_workers_own_settings_are_not_mangled_by_the_trace_redactor():

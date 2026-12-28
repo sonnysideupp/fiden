@@ -311,3 +311,88 @@ class GroupSequential:
         if not n or losses > self.policy.max_loss_share * n:
             return False
         return bootstrap_interval(diffs, confidence=self.policy.confidence)[0] > self.policy.min_delta
+
+
+# -- anytime-valid intervals for a rate ----------------------------------------------------------------
+# The gate's sequential mode tests paired differences. Production monitoring watches a rate (the share of
+# runs that pass, or that fail one way) as traffic arrives, and looks at it again on every run: a fixed-n
+# interval re-checked after every batch would cross a bound by chance far more often than its level says.
+# A confidence sequence is an interval that holds at every look at once.
+
+
+@dataclass(frozen=True)
+class RateCS:
+    """A confidence sequence for a Bernoulli rate after `n` observations with `successes` of them 1:
+    the chance that the true rate is ever outside [low, high], at any n, is at most `alpha`."""
+
+    successes: int
+    n: int
+    alpha: float
+    low: float
+    high: float
+    prior: tuple[float, float]
+
+    @property
+    def rate(self) -> float | None:
+        return self.successes / self.n if self.n else None
+
+
+def _log_marginal(successes: int, failures: int, prior: tuple[float, float]) -> float:
+    """log of the Beta(a, b) prior's marginal likelihood of the data: B(a + s, b + f) / B(a, b)."""
+    a, b = prior
+    return (math.lgamma(a + successes) + math.lgamma(b + failures) - math.lgamma(a + b + successes + failures)
+            - math.lgamma(a) - math.lgamma(b) + math.lgamma(a + b))  # fmt: skip
+
+
+def log_mixture(successes: int, n: int, p: float, prior: tuple[float, float] = (0.5, 0.5)) -> float:
+    """log M_n(p): the beta-binomial mixture likelihood ratio of the data against the point null `p`,
+    M_n(p) = integral of prod_i q^x_i (1-q)^(1-x_i) dBeta(a, b)(q) / prod_i p^x_i (1-p)^(1-x_i).
+    Under the null it is a nonnegative martingale with mean 1, so by Ville's inequality it ever
+    reaches 1/alpha with probability at most alpha."""
+    f = n - successes
+    if (successes and p <= 0) or (f and p >= 1):
+        return math.inf
+    lb = _log_marginal(successes, f, prior)
+    return lb - (successes * math.log(p) if successes else 0.0) - (f * math.log1p(-p) if f else 0.0)
+
+
+def rate_cs(successes: int, n: int, alpha: float, prior: tuple[float, float] = (0.5, 0.5)) -> RateCS:
+    """The conjugate-mixture confidence sequence {p : M_n(p) < 1/alpha} (Robbins 1970; Howard et al.
+    2021). log M_n(p) is convex in p with its minimum (<= 0) at the observed rate, so the set is an
+    interval; its ends are found by bisection. Valid for any prior fixed before the data: the prior
+    only moves power between effect sizes."""
+    if n <= 0:
+        return RateCS(0, 0, alpha, 0.0, 1.0, prior)
+    level = math.log(1 / alpha)
+    mle = successes / n
+    s, f = successes, n - successes
+    lb = _log_marginal(s, f, prior)
+
+    def above(p: float) -> bool:
+        return lb - (s * math.log(p) if s else 0.0) - (f * math.log1p(-p) if f else 0.0) >= level
+
+    def root(lo: float, hi: float, rising: bool) -> float:
+        # log M crosses `level` once between lo and hi; `rising`: it is below at lo, above at hi
+        for _ in range(50):
+            mid = (lo + hi) / 2
+            if above(mid) == rising:
+                hi = mid
+            else:
+                lo = mid
+        return (lo + hi) / 2
+
+    low = 0.0 if successes == 0 else root(0.0, mle, rising=False)
+    high = 1.0 if successes == n else root(mle, 1.0, rising=True)
+    return RateCS(successes, n, alpha, low, high, prior)
+
+
+def prior_around(rate: float, strength: float | None = None) -> tuple[float, float]:
+    """A Beta prior centred on a reference rate, for a confidence sequence that watches for a change from
+    it: most power for shifts of a few points either way. Its spread is about max(0.03, min(0.15,
+    rate * (1 - rate))); both parameters are at least 0.5. Any prior chosen before the data keeps the
+    sequence valid."""
+    m = min(max(rate, 1e-4), 1 - 1e-4)
+    if strength is None:
+        sd = max(0.03, min(0.15, m * (1 - m)))
+        strength = max(1.0, m * (1 - m) / sd**2 - 1)
+    return max(0.5, m * strength), max(0.5, (1 - m) * strength)
