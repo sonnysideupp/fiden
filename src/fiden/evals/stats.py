@@ -97,6 +97,26 @@ def wilson(passed: int, n: int, z: float = 1.96) -> tuple[float, float]:
     return max(0.0, centre - half), min(1.0, centre + half)
 
 
+def cluster_mean(
+    values: dict[str, list[float]], resamples: int = 4000, confidence: float = 0.95, seed: int = 0
+) -> tuple[float, float, float]:
+    """(mean, CI low, CI high) of values that come in groups (several runs of one case group are not
+    independent): the mean over all values, and a bootstrap interval that resamples whole groups."""
+    groups = [v for v in values.values() if v]
+    total = sum(len(v) for v in groups)
+    if not total:
+        return 0.0, 0.0, 1.0
+    mean = sum(sum(v) for v in groups) / total
+    rng = random.Random(seed)
+    boots = []
+    for _ in range(resamples):
+        pick = [groups[rng.randrange(len(groups))] for _ in groups]
+        boots.append(sum(sum(v) for v in pick) / sum(len(v) for v in pick))
+    boots.sort()
+    alpha = (1 - confidence) / 2
+    return mean, boots[int(alpha * (resamples - 1))], boots[int((1 - alpha) * (resamples - 1))]
+
+
 def _wealth(xs: list[float], c: float = 0.8) -> float:
     """Capital of a bettor who wagers, on each observation x in [-1, 1], that its mean is positive:
     wealth *= 1 + lam * x, with lam chosen from earlier observations only (aGRAPA: lam = mean /

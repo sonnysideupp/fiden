@@ -35,7 +35,8 @@ def span_tokens(span) -> tuple[int, int]:
 
 
 def run_metrics(trace) -> dict[str, float]:
-    llm = [s for s in trace.spans if s.kind == "llm"]
+    # copies of a replayed component's recorded steps were not made in this run
+    llm = [s for s in trace.spans if s.kind == "llm" and not s.attrs.get("replayed")]
     return {
         "latency_s": trace.duration_s,
         "llm_calls": float(len(llm)),

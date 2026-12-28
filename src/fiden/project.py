@@ -32,6 +32,9 @@ class Suite:
     cassettes: Any = None
     trials: int | None = None
     replay: set[str] | None = None  # components replayed from cassettes besides tools/retrievers
+    # The fingerprint of the test set these cases are, when they are one (the end-to-end test set
+    # guarding a component search): the gate ledger counts each candidate they judge against it too.
+    ledger: str | None = None
 
 
 @dataclass

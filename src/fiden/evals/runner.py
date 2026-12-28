@@ -73,7 +73,7 @@ class RunResult:
     @property
     def cost(self) -> dict:
         lat = [t.duration_s for t in self.traces]
-        llm_calls = sum(len(t.find(kind="llm")) for t in self.traces)
+        llm_calls = sum(sum(not s.attrs.get("replayed") for s in t.find(kind="llm")) for t in self.traces)
         return {
             "mean_latency_s": sum(lat) / len(lat) if lat else 0.0,
             "llm_calls_per_run": llm_calls / len(self.traces) if self.traces else 0.0,

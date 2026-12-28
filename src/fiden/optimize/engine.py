@@ -67,7 +67,11 @@ class ResultCache:
         h = hashlib.sha256()
         h.update(json.dumps(config, sort_keys=True, default=str).encode())
         h.update(fingerprint(cases, suite.scorer).encode())
-        h.update(f"{project.code_version}|{suite.name}|{suite.trials or project.trials}".encode())
+        # A suite that runs the project's own build with nothing replayed gives the same runs whatever
+        # it is called: an end-to-end guard reuses the end-to-end evaluation of the same cases.
+        plain = suite.build is None and suite.cassettes is None and not suite.replay
+        name = "primary" if plain else suite.name
+        h.update(f"{project.code_version}|{name}|{suite.trials or project.trials}".encode())
         return h.hexdigest()[:20]
 
     def get(self, key: str) -> RunResult | None:
@@ -821,7 +825,7 @@ class Optimizer:
             ledger = GateLedger(p.workdir)
             if {c.id for c in test} <= set(base_test.scores()):  # complete: what the next preflight reads
                 ledger.save_base(fp, p.base_config, base_test.scores(), p.code_version)
-            uses = ledger.record(fp, best_cfg)
+            uses = record_uses(ledger, fp, best_cfg, p.guards)
             gate_result = gate(
                 base_test, best_test, test, self.policy, guards, fp, p.scorer, uses,
                 actual_fingerprint=project_fingerprint(p, test),  # re-taken: did anything change since?
@@ -898,6 +902,16 @@ class Optimizer:
             None, None, None, {}, fp, state.messages, time.time() - started, splits.summary(),
             self._cost(state, train, val, test, gated=False), power, why,
         )  # fmt: skip
+
+
+def record_uses(ledger: GateLedger, fp: str, config: dict, guards: list[Suite]) -> int:
+    """Record that `config` is judged on this test set, and on every guard that is itself a test set
+    (`Suite.ledger`); the most uses any of them has had."""
+    uses = ledger.record(fp, config)
+    for g in guards:
+        if g.ledger:
+            uses = max(uses, ledger.record(g.ledger, config))
+    return uses
 
 
 def _pct(run: RunResult) -> str:

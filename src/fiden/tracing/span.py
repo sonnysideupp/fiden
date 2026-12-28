@@ -30,7 +30,7 @@ class Span:
     end: float = 0.0
     attrs: dict = field(default_factory=dict)
     replay: str | None = (
-        None  # None (ran live, nothing recorded), "hit" (served from recording), "live" (miss, ran live)
+        None  # None (ran live), "hit" (served from recording), "live" (miss, ran live), "swap" (known-good output)
     )
 
     @property
