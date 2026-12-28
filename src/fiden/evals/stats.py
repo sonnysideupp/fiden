@@ -85,16 +85,46 @@ def paired_diffs(
 
 
 def bootstrap_interval(
-    diffs: list[float], resamples: int = 4000, confidence: float = 0.95, seed: int = 0
+    diffs: list[float],
+    resamples: int = 4000,
+    confidence: float = 0.95,
+    seed: int = 0,
+    strata: list[str] | None = None,
 ) -> tuple[float, float]:
     """Percentile bootstrap interval of the mean of `diffs`. The resampled positions depend only on
-    `seed`, `resamples` and len(diffs), never on the values, so each bound is a nondecreasing function
-    of every diff: raising any group's difference can never lower the interval. The early-stopping
-    gate relies on this (`fiden.evals.sequential`)."""
+    `seed`, `resamples`, len(diffs) and the strata, never on the values, so each bound is a
+    nondecreasing function of every diff: raising any group's difference can never lower the
+    interval. The early-stopping gate relies on this (`fiden.evals.sequential`).
+
+    With `strata` (a label per diff), each resample draws within every stratum as many positions as
+    it has (a stratified bootstrap): the variance between strata is not resampled, only the variance
+    within them. That is the right interval when the number of groups in each stratum was fixed
+    before any outcome was seen (see `fiden.evals.testsets`); strata of one group are pooled first."""
     n = len(diffs)
-    boots = sorted(sum(pick(diffs)) / n for pick in _resample_positions(n, resamples, seed))
+    layout = _layout(strata) if strata is not None else None
+    if layout is None:
+        picks = _resample_positions(n, resamples, seed)
+    else:
+        picks = _strata_positions(layout, resamples, seed)
+    boots = sorted(sum(pick(diffs)) / n for pick in picks)
     alpha = (1 - confidence) / 2
     return boots[int(alpha * (resamples - 1))], boots[int((1 - alpha) * (resamples - 1))]
+
+
+def _layout(strata: list[str]) -> tuple[tuple[int, ...], ...] | None:
+    """Positions per stratum, strata of fewer than two pooled together; None when that leaves one."""
+    by: dict[str, list[int]] = {}
+    for i, s in enumerate(strata):
+        by.setdefault(s, []).append(i)
+    small = [i for v in by.values() if len(v) < 2 for i in v]
+    parts = [tuple(v) for _, v in sorted(by.items()) if len(v) >= 2]
+    if small:
+        if len(small) >= 2 or not parts:
+            parts.append(tuple(sorted(small)))
+        else:  # one lone group: into the largest stratum
+            big = max(range(len(parts)), key=lambda k: len(parts[k]))
+            parts[big] = tuple(sorted(parts[big] + tuple(small)))
+    return tuple(parts) if len(parts) > 1 else None
 
 
 @functools.lru_cache(maxsize=16)
@@ -110,6 +140,17 @@ def _resample_positions(n: int, resamples: int, seed: int) -> tuple:
     return tuple(out)
 
 
+@functools.lru_cache(maxsize=16)
+def _strata_positions(layout: tuple[tuple[int, ...], ...], resamples: int, seed: int) -> tuple:
+    rng = random.Random(seed)
+    n = sum(len(p) for p in layout)
+    out = []
+    for _ in range(resamples):
+        idx = [part[rng.randrange(len(part))] for part in layout for _ in part]
+        out.append(operator.itemgetter(*idx) if n > 1 else (lambda xs: (xs[0],)))
+    return tuple(out)
+
+
 def paired_compare(
     baseline: dict[str, float],
     candidate: dict[str, float],
@@ -117,14 +158,17 @@ def paired_compare(
     resamples: int = 4000,
     confidence: float = 0.95,
     seed: int = 0,
+    strata: dict[str, str] | None = None,
 ) -> PairedResult:
     """`baseline` / `candidate` map case id -> score (already averaged over trials). Only cases scored
-    by both are compared."""
+    by both are compared. `strata` maps a group to its stratum, for a stratified bootstrap
+    (`bootstrap_interval`)."""
     keys, diffs, b, c = paired_diffs(baseline, candidate, groups)
     n = len(diffs)
     if n == 0:
         return PairedResult(0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 1.0)
-    lo, hi = bootstrap_interval(diffs, resamples, confidence, seed)
+    labels = [strata.get(k, "") for k in keys] if strata else None
+    lo, hi = bootstrap_interval(diffs, resamples, confidence, seed, strata=labels)
     wins = sum(d > 1e-9 for d in diffs)
     losses = sum(d < -1e-9 for d in diffs)
     return PairedResult(

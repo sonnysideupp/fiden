@@ -273,8 +273,9 @@ def test_cli_gate_decides_before_running_what_it_can(tmp_path, monkeypatch, caps
 
     assert cli.main([*args, "--run-anyway"]) == 3
     out = capsys.readouterr().out
-    assert "INSUFFICIENT_EVIDENCE" in out and "CASE  c0: 0.00 -> 1.00" in out
-    assert "COST  latency per run" in out
+    assert "INSUFFICIENT_EVIDENCE" in out and "latency / run" in out
+    row = next(line for line in out.splitlines() if line.strip().startswith("c0 "))
+    assert "0/1" in row and "1/1" in row and "▲ +100.0 pts" in row and "Improvement" in row
 
 
 def _known_project(tmp_path, base=None, failing_test=1):

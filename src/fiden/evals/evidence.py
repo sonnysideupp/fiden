@@ -13,8 +13,10 @@ earlier look has counted (`look_runs` holds every run key a look has seen). Read
 look already counted is no new look (re-gating an unchanged candidate whose runs are cached); new
 runs are (the same candidate after a commit, with more trials, or with its cache gone). A command
 that makes test runs in several steps (a gate's batches) passes the look it opened as `look`, so its
-steps count once; `gate --continue` extends an earlier gate's look the same way. The base config's
-runs are never looks: they are the reference, not a candidate.
+steps count once. A gate on a test-set version is a look at the version and, for the runs on
+its parent's cases, at the parent; `gate --continue` adds fresh groups, so it is a look of its own
+here too, while its alpha is shared with the gate it continues (`gate_looks`, the e-process). The
+base config's runs are never looks: they are the reference, not a candidate.
 
 Tables:
 - `looks(id, fingerprint, candidate, source, at, detail)`: one row per look. `candidate` is the config
@@ -24,10 +26,15 @@ Tables:
 - `base_results(fingerprint, base, at, scores, code_version)`: the base config's per-case test scores
   from the latest complete gate on a test set (`fiden optimize` and `fiden power` read them).
 - `gates(id, at, fingerprint, candidate, verdict, look, record)`: every gate's history record.
+- `gate_looks(seq, gate, alpha, fingerprint, look, evidence, detail)`: the looks of each gate in the
+  continuation rule's terms (`fiden.evals.continuation.Look` as `detail`, oldest first), one per
+  distinct `evidence` digest of the runs it saw; `look` is the `looks` row the same runs opened (None
+  when every run was already counted), so both views of a look are the same record.
+- `lineage(child, parent)`: test-set versions, each the parent test set with cases added.
 - `meta(key, value)`: schema version and which legacy files were migrated.
 
-The JSON files earlier versions kept in the work dir (`test_ledger.json`, `gate_base.json`) and the
-gate records in `history.jsonl` are imported on first use (and again if they change); the files are
+The JSON files earlier versions kept in the work dir (`test_ledger.json`, `gate_base.json`,
+`gate_looks.json`) and the gate records in `history.jsonl` are imported on first use (and again if they change); the files are
 left in place."""
 
 from __future__ import annotations
@@ -78,6 +85,18 @@ CREATE TABLE IF NOT EXISTS gates (
     look INTEGER,
     record TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gate_looks (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    gate TEXT NOT NULL,
+    alpha REAL NOT NULL,
+    fingerprint TEXT,
+    look INTEGER,
+    evidence TEXT,
+    detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gate_looks_by_gate ON gate_looks (gate);
+CREATE UNIQUE INDEX IF NOT EXISTS gate_looks_evidence ON gate_looks (gate, evidence) WHERE evidence IS NOT NULL;
+CREATE TABLE IF NOT EXISTS lineage (child TEXT PRIMARY KEY, parent TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -278,9 +297,49 @@ class EvidenceStore:
         rows = self._read(f"SELECT record FROM gates {where} ORDER BY at", args)
         return [json.loads(r[0]) for r in rows]
 
+    # -- the looks of one gate, and test-set lineage (`fiden.evals.continuation`) ---------------
+    @staticmethod
+    def _insert_gate_look(db, gate: str, alpha: float, look: dict, ledger_look: int | None) -> bool:
+        evidence = look.get("evidence")
+        if (
+            evidence is not None
+            and db.execute(
+                "SELECT 1 FROM gate_looks WHERE gate = ? AND evidence = ?", (gate, evidence)
+            ).fetchone()
+        ):
+            return False  # the same runs read again: the same look
+        first = db.execute(
+            "SELECT alpha FROM gate_looks WHERE gate = ? ORDER BY seq LIMIT 1", (gate,)
+        ).fetchone()
+        db.execute(
+            "INSERT INTO gate_looks (gate, alpha, fingerprint, look, evidence, detail) VALUES (?, ?, ?, ?, ?, ?)",
+            (gate, first[0] if first else alpha, look.get("fingerprint"), ledger_look, evidence,
+             json.dumps({**look, "ledger_look": ledger_look}, default=str)),
+        )  # fmt: skip
+        return True
+
+    def record_gate_look(self, gate: str, alpha: float, look: dict, ledger_look: int | None = None) -> bool:
+        """Add a look to gate `gate` (the first look fixes its alpha); False when a look with the same
+        evidence digest is already recorded."""
+        with self._write() as db:
+            return self._insert_gate_look(db, gate, alpha, look, ledger_look)
+
+    def gate_looks(self, gate: str) -> tuple[float | None, list[dict]]:
+        """(alpha, looks oldest first) of gate `gate`; (None, []) when it has none."""
+        rows = self._read("SELECT alpha, detail FROM gate_looks WHERE gate = ? ORDER BY seq", (gate,))
+        return (rows[0][0] if rows else None), [json.loads(r[1]) for r in rows]
+
+    def link_testsets(self, child: str, parent: str) -> None:
+        with self._write() as db:
+            db.execute("INSERT OR REPLACE INTO lineage VALUES (?, ?)", (child, parent))
+
+    def parents(self) -> dict[str, str]:
+        return dict(self._read("SELECT child, parent FROM lineage"))
+
     # -- earlier versions' files ----------------------------------------------------------------
     def _legacy_files(self, ledgers_only: bool = False) -> list[Path]:
-        names = ("test_ledger.json", "gate_base.json") + (() if ledgers_only else ("history.jsonl",))
+        names = ("test_ledger.json", "gate_base.json", "gate_looks.json")
+        names += () if ledgers_only else ("history.jsonl",)
         return [p for n in names if (p := self.workdir / n).exists()]
 
     def _migrate(self) -> None:
@@ -325,6 +384,20 @@ class EvidenceStore:
                                 (fp, base, float(rec.get("at") or 0), json.dumps(rec.get("scores") or {}),
                                  rec.get("code_version")),
                             )  # fmt: skip
+                elif path.name == "gate_looks.json":
+                    try:
+                        data = json.loads(text)
+                    except json.JSONDecodeError:
+                        data = {}
+                    data = data if isinstance(data, dict) else {}
+                    for gid, rec in (data.get("gates") or {}).items():
+                        if not isinstance(rec, dict):
+                            continue
+                        for x in rec.get("looks") or []:
+                            if isinstance(x, dict):
+                                self._insert_gate_look(db, str(gid), float(rec.get("alpha") or 0.05), x, None)
+                    for child, parent in (data.get("lineage") or {}).items():
+                        db.execute("INSERT OR IGNORE INTO lineage VALUES (?, ?)", (str(child), str(parent)))
                 else:  # history.jsonl: its gate records
                     for line in text.splitlines():
                         try:

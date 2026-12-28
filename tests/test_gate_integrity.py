@@ -463,8 +463,13 @@ def test_b8_an_undeclared_scale_warns_and_a_score_outside_it_is_an_error(tmp_pat
     with pytest.raises(ScaleError, match=r"outside the scorer's scale \[0, 1\].*declare"):
         run_gate(wide_project(tmp_path, 2.0), {"good": True})
     p = null_project(tmp_path / "b", build=lambda c: lambda q, i: "right" if c["label"] else "wrong")
-    run = run_gate(p, {"label": 1})
+    run = run_gate(p, {"label": 1})  # pass/fail: its scale is not in doubt
+    assert run.verdict == "ACCEPTED" and not any("declares no scale" in w for w in run.warnings)
+    graded = dataclasses.replace(p, workdir=str(tmp_path / "c"),
+                                 scorer=lambda case, output, trace=None: 0.9 if output == "right" else 0.1)  # fmt: skip
+    run = run_gate(graded, {"label": 1})
     assert run.verdict == "ACCEPTED" and any("declares no scale" in w for w in run.warnings)
+    assert "declares no scale" in json.dumps(run.report())  # saved with the gate: compare shows it
     assert fingerprint([], declare(lambda c, o, t=None: 1.0, scale=(0, 5))) != fingerprint(
         [], declare(lambda c, o, t=None: 1.0, scale=(0, 10))
     )  # the scale (and version) are part of the test set
@@ -600,3 +605,54 @@ def test_aa_the_fixed_gate_false_accepts_at_most_alpha():
     rate = accepted / trials
     print(f"A/A: {accepted} of {trials} null candidates accepted = {rate:.1%} (alpha {policy.alpha:.0%})")
     assert rate <= policy.alpha * 0.6  # 3%: well under alpha, with room for sampling error
+
+
+# -- continuation looks share the evidence store ----------------------------------------------------
+def test_gate_looks_json_of_earlier_versions_is_migrated(tmp_path):
+    from fiden.evals.continuation import ancestors, earlier_gate, gate_id, gate_looks
+
+    gid = gate_id("fp1", {"a": 0}, {"a": 1})
+    look = {"at": 1.0, "fingerprint": "fp1", "test_version": None, "groups": 8, "wins": 3, "losses": 0,
+            "rule": "fixed", "alpha_spent": 0.0125, "verdict": "INSUFFICIENT_EVIDENCE", "evidence": "abc"}  # fmt: skip
+    (tmp_path / "gate_looks.json").write_text(json.dumps({"gates": {gid: {"alpha": 0.05, "looks": [look]}},
+                                                          "lineage": {"fp2": "fp1"}}))  # fmt: skip
+    looks = gate_looks(tmp_path, gid)
+    assert len(looks.looks) == 1 and looks.fixed_alpha == pytest.approx(0.0125)
+    assert (
+        ancestors(tmp_path, "fp2") == ["fp1"] and earlier_gate(tmp_path, ["fp1"], {"a": 0}, {"a": 1}) == gid
+    )
+    assert len(gate_looks(EvidenceStore(tmp_path).workdir, gid).looks) == 1  # imported once
+    assert (tmp_path / "gate_looks.json").exists()
+
+
+def test_a_gates_continuation_look_and_its_ledger_look_are_one_record(tmp_path):
+    random.seed(3)
+    p = null_project(tmp_path)
+    run = run_gate(p, {"label": 1}, early_stop="off")
+    store = GateLedger(p.workdir)
+    (ledger,) = store.looks(project_fingerprint(p))
+    (gate_look,) = run.evidence["looks"]["looks"]
+    assert gate_look["ledger_look"] == ledger["id"]
+    again = run_gate(p, {"label": 1}, early_stop="off")  # the same runs from the cache
+    assert len(again.evidence["looks"]["looks"]) == 1 and store.uses(project_fingerprint(p)) == 1
+
+
+def test_a_gate_on_a_test_set_version_is_a_look_at_it_and_counts_its_parents_looks(tmp_path):
+    from fiden.evals.continuation import link_testsets
+
+    random.seed(4)
+    p = null_project(tmp_path)
+    parent = project_fingerprint(p)
+    extra = [
+        fd.Case(f"x{i}", {"q": f"added question {i} on subject {i * 6151}", "i": 100 + i}) for i in range(10)
+    ]
+    version = p.splits().test + extra
+    child = project_fingerprint(p, version)
+    link_testsets(p.workdir, child, parent)
+    store = GateLedger(p.workdir)
+    for r in range(10):  # ten candidates judged on the parent test set
+        run_gate(p, {"label": 100 + r}, early_stop="off")
+    run = run_gate(p, {"label": 1}, early_stop="off", test=version, test_version="v2")
+    assert store.uses(child) == 1 and store.uses(parent) == 11  # the version's runs include the parent's
+    fresh = next(c for c in run.checks if c.name == "test set fresh")
+    assert not fresh.passed and run.verdict != "ACCEPTED"  # the parent's looks count against the version

@@ -28,3 +28,11 @@ def app(tmp_path, monkeypatch):
     from loop_support import make_app
 
     return make_app(tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def proj(tmp_path, monkeypatch):
+    """A project whose candidate prompt fixes half its test cases (writeback_support), in tmp_path."""
+    from writeback_support import write_project
+
+    return write_project(tmp_path, monkeypatch)

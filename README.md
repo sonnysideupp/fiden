@@ -105,9 +105,11 @@ evidence-backed change, and the evidence is built to be hard to fool:
   check) form one group that lands in one split, so no case has a near-copy on the other side, and
   copies don't count as independent evidence. A training case that nearly copies a val/test case is
   dropped. Assignment is a stable hash: adding cases never moves an existing test case into train.
-- **Test-set budget.** A ledger counts how many candidates each test set has judged; past the limit
-  the gate fails until the test set is refreshed (pick the best of enough candidates on a fixed test
-  set and one passes by chance).
+- **Test-set budget.** The evidence store (`.fiden/cache/runs.sqlite`, beside the cached runs)
+  counts the looks each test set has had: a look is a candidate's fresh runs on test cases, whatever
+  command made them (`fiden gate`, `fiden eval --split test --spend-test-look`, an optimization).
+  Re-reading runs an earlier look counted is free. Past the limit the gate fails until the test set
+  is refreshed (pick the best of enough candidates on a fixed test set and one passes by chance).
 - **Paired statistics.** A cluster bootstrap CI and an exact sign test are computed on per-case
   differences. Variants count as one unit, not as independent evidence. The gate needs both: the
   CI's lower bound above the margin, and the exact one-sided sign test on groups better vs worse at
@@ -168,6 +170,7 @@ exporter at fiden.
 fiden import langsmith --since 7d --feedback thumbs       # LangSmith's API (v2), see below
 fiden import langfuse --since 7d --feedback thumbs        # Langfuse's API (v4), see below
 fiden import phoenix --since 7d --feedback thumbs         # Arize Phoenix's REST API, see below
+fiden import braintrust --since 7d --feedback thumbs      # Braintrust's REST API, see below
 fiden import otel_export.json                             # OTLP/JSON: OpenInference, OTel GenAI, OpenLLMetry
 fiden collect --port 4318                                 # live OTLP/HTTP endpoint, any language
 ```
@@ -351,6 +354,46 @@ fiden import phoenix.json                               # the saved rows again, 
   evaluations as feedback. A run with no trace, such as one that failed, becomes a trace of its own.
 - **License.** Phoenix is under the Elastic License 2.0. fiden only talks to a Phoenix you run, or
   to Phoenix Cloud, over its public API, and includes none of Phoenix's code.
+
+#### Braintrust
+
+`fiden import braintrust` reads a Braintrust project over its REST API: the project's logs, and
+optionally experiments and a dataset. Logs come from Braintrust's SQL endpoint (`POST /btql`), one
+page per batch of whole traces (`project_logs('<id>', shape => 'traces')`, newest first, the next
+page from the `x-bt-cursor` header). Experiments and datasets come from `POST /v1/experiment/{id}/fetch`
+and `POST /v1/dataset/{id}/fetch`, page by page. Those pages can repeat an older version of a row,
+so only each row's newest version (`_xact_id`) is kept.
+
+```bash
+export BRAINTRUST_API_KEY=...                                             # never printed, logged or saved
+export BRAINTRUST_API_URL=https://api-eu.braintrust.dev                   # only off the default, https://api.braintrust.dev
+export BRAINTRUST_PROJECT=support-bot                                     # or pass --project
+fiden import braintrust --since 7d --feedback thumbs --save-raw bt.json   # the project's logs
+fiden import braintrust --trace ROOT_SPAN_ID                              # one trace
+fiden import braintrust --experiment prompt-v2 --dataset refunds          # also an experiment and a dataset
+fiden import braintrust --experiments --no-logs                           # every experiment since --since, no logs
+fiden import bt.json                                                      # the saved rows again, offline
+```
+
+- **Configuration.** The key and the URL are read only from the environment, as Braintrust's own
+  SDK reads them (`BRAINTRUST_API_KEY`, `BRAINTRUST_API_URL`, `BRAINTRUST_ORG_NAME`). The key goes
+  out as a bearer token. The project is `--project` (a name or an id), else `BRAINTRUST_PROJECT`.
+- **Pacing.** Braintrust allows 20 SQL queries a minute per organization, and `/fetch` calls count
+  against it too, so `--rate` defaults to 20 a minute. A 429 waits as long as its `Retry-After`
+  says. A large result that Braintrust hands over from object storage (a redirect to another host)
+  is followed without the API key.
+- **Spans.** Each row is a span: `llm` rows are model calls (tokens, cached tokens, cost and time to
+  first token from `metrics`, the model from `metadata.model`), `tool` rows are tool calls, and the
+  rest are components. A `task` or `eval` root is the run itself, so its children become the
+  trace's top-level spans. Parents come from `span_parents`. A conversation (`metadata.thread_id`,
+  `session_id` or `conversation_id`) is one unit for splits and the bootstrap, as elsewhere.
+- **Scores.** A row's scores are feedback: the trace's own, then its spans' (a scorer's span). Rows
+  an online scoring automation wrote (`span_attributes.purpose: scorer`) are not part of the trace.
+- **Experiments and datasets.** An experiment's rows become traces with `meta.experiment` and their
+  `expected` output. A row that ran a dataset record (its `origin`) gets that record's expected
+  output, and a log trace that a record was curated from gets it too, with `meta.dataset`.
+- **fiden's own output** is skipped: `fiden_*` scores, experiments named `fiden-gate-*` or with
+  `fiden_run` in their metadata.
 
 `fiden collect` is how agents in other languages send traces: set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses
@@ -765,6 +808,53 @@ TIME  gate: candidate: 5.6 s; 8 runs (8 made, 0 reused); 2.0 runs at once on ave
 TIME  model calls via claude-code: 8, at most 2 at once (limit 2)
 ```
 
+### Comparing base and candidate, case by case
+
+Every gate prints the comparison after its checks, and `fiden gate --out DIR` keeps it:
+`gate.json`, `gate_run.json` (each run's score, timing, cost, replay counts and span outline),
+`report.md`, and `report.html`. `fiden compare DIR` reads a saved gate back:
+
+```
+fiden compare gate                                  # regressions first
+fiden compare gate --sort delta --only tradeoffs    # --sort regressions|delta|case
+fiden compare gate --html again.html --md again.md  # --only regressions|improvements|tradeoffs
+```
+
+Cases are matched by id and their trials collapsed: the base and candidate columns show passes over
+trials (`1/2`) or the mean score. Each case gets one class from its score, latency and cost:
+**Improvement** (better on one, worse on none), **Regression** (the reverse), **Tradeoff** (both),
+**Tie**, and three that are not comparisons at all: **Not run** (an early-stopped gate skipped its
+group), **Unscored**, and **Replay miss** (a replayable call ran live). Any score difference
+counts; latency counts past ±25% and 50 ms, cost past ±10%. Every class has a symbol as well as a
+color (▼ ◆ ▲ = ↯ ? ·), in every renderer.
+
+The aggregate is the gate's own: the delta with its paired-bootstrap interval, the one-sided sign
+test and the better / worse group counts, for the test score, each guard, each cost metric and each
+case tag with two or more groups. A case row has no interval of its own, and the reports say so. An
+early-stopped gate names the groups that ran and the ones that did not, and states that the delta,
+interval and sign test cover only the groups that ran. An inconclusive or rejected gate says why.
+
+- **The terminal** shows the summary, then the case table (15 rows in `fiden gate`, all in
+  `fiden compare`; `--limit N`). Color only on a terminal, and never with `NO_COLOR`.
+- **The pull-request comment** (`--comment`) leads with the verdict and the statistics, then the
+  regressions table (a case whose class is Regression, or whose score dropped); tradeoffs,
+  improvements, groups not run, tags, checks and the change are folded in `<details>`. It is cut to
+  stay under GitHub's 65,536-character limit, with a pointer to `report.html` for the rest. It holds
+  case ids and numbers, never inputs or outputs; every outside string is escaped, `@` mentions are
+  defused and emails and other `[privacy]` kinds are redacted.
+- **`report.md`** has every case row, the groups, tags, checks, the change and the time breakdown.
+- **`report.html`** is one self-contained file: no external assets or libraries, light and dark
+  themes from the system setting (or the theme button), a sticky header with the verdict and the
+  interval, filter chips by class, a search box, sortable columns, and per case an expandable panel:
+  each trial's scores, latency, tokens, scorer detail, error and span outline, and a word- or
+  character-level diff (base → candidate, expected → base or expected → candidate), inline or side
+  by side. It holds each case's input and outputs, so it stays a local file: share the comment or
+  `report.md` instead. Everything in it is escaped; the case data sits in a JSON block that cannot
+  close its script tag.
+
+`fiden optimize --out DIR` writes the same `report.html` next to its `report.md`, whose gate section
+gets the case table.
+
 ### Power before spending
 
 A gate can only accept a change if the test split has room to show it. With 10 test groups of which
@@ -781,8 +871,8 @@ checks this before runs are spent:
   When that chance is under 5% it stops and says what to change (more test cases, other
   fractions); `--anyway` searches regardless.
 - **From an earlier gate on the same tests.** Every gate saves the base config's per-case test
-  scores in `.fiden/gate_base.json`, keyed on the project fingerprint (test cases, scorer, guards)
-  and a hash of the base config. When both match, `fiden optimize` uses those outcomes instead of
+  scores in the evidence store (`.fiden/cache/runs.sqlite`), keyed on the project fingerprint (test
+  cases, scorer, guards) and a hash of the base config. When both match, `fiden optimize` uses those outcomes instead of
   the estimate and computes what a perfect candidate would get. If that can't clear the margin, it
   stops before even the base config runs, with exit code 4: "the gate can't accept any change (based
   on the earlier gate run on 2026-12-20: the base config fails 2 of 13 test groups, and the gate
@@ -805,6 +895,138 @@ checks this before runs are spent:
   groups or far fewer than its share (hash assignment is lumpy on small sets) and suggests
   fractions; `fiden splits --list` shows every group and its split. Choose fractions or a salt from
   sizes alone, before any run.
+
+### From "can't tell" to a verdict
+
+INSUFFICIENT_EVIDENCE and INCONCLUSIVE are not dead ends. Each ends with the single cheapest next
+step and what it costs, for example:
+
+```
+NEXT  add 6 targeted groups (~24 runs): fiden tests generate --to-power --gate g && fiden gate --continue g
+```
+
+Three commands follow that path. Each one is safe to run by itself:
+
+- **`fiden power --plan [--gate DIR] [--effect E | --fix F] [--json]`** works from the base
+  config's per-case scores (the gate's own, with `--gate`) and runs nothing. It prints the power now,
+  the minimum detectable effect at 80% power, and for each way to add evidence the amount needed for
+  80% power and its cost in runs: *targeted groups* (new cases like the ones the base fails),
+  *groups like these* (the current mix), and *trials* (only before the candidate has run). Each case's
+  base pass rate is a beta-binomial empirical-Bayes estimate. How flaky cases are is measured from
+  repeat trials when there are any, and assumed low when each case ran once. Power is an exact sum
+  over the counts of better and worse groups, using the gate's own rule (sign test, CI and the
+  few-regressions limit). A plan whose expected share of groups made worse by chance is near the
+  gate's 10% limit is flagged *fragile*.
+- **`fiden tests generate --to-power [--gate DIR] [--groups N] [--accept]`** writes held-out cases
+  aimed at the base's failure clusters, as many as the plan needs. The aim comes from the clusters'
+  content, never from which test cases failed: choosing cases by the base's own gate runs would
+  regress to the mean. The cases go into a **new test-set version** under
+  `.fiden/testsets/ts<k>-<parent>/`, with its own fingerprint and a link to its parent. The project's
+  test set and fingerprint are never changed. Cases that copy or nearly copy any train, val or test
+  case, or each other, are dropped and replaced. Duplicates are found by normalized text and word
+  Jaccard similarity (no embeddings). New cases are drafts until `fiden review` confirms them, and
+  `--accept` counts them at once. `fiden gate --test-set VERSION` judges a new candidate on a
+  version.
+- **`fiden gate --continue DIR`** re-decides the gate in `DIR` on its test set plus everything added
+  since, as **the same gate**, under one alpha. Gate identity is (first test set, base config,
+  candidate, code). Each look is one distinct set of fresh test-split evidence, recorded with the
+  alpha it could spend; reading the same runs twice is not a new look. The first look is the
+  ordinary gate. Every later look accepts only when the **mixture e-value** of the sign test over all
+  groups so far reaches 1 / (alpha - alpha_1), and the CI and few-regressions checks pass too.
+  Here alpha_1 is the exact size of what the first look could have accepted: 0 when it could not
+  accept anything, as for INSUFFICIENT_EVIDENCE. The e-value is
+  `e(W, L) = 2^(n+1) B(W+1, L+1) P(Bin(n+1, 1/2) <= W)`, which averages the likelihood ratio over a
+  uniform prior on the win share in [1/2, 1]. Under the null (no more wins than losses among the
+  groups that differ) it is a nonnegative supermartingale whatever the order of the groups and
+  whenever you stop. By Ville's inequality, any number of continuations then accept a null change
+  with probability at most alpha - alpha_1. With the first look, the total is at most alpha. A look
+  rejects when the loss side's e-value reaches 1 / alpha, or, given `--effect`, when the CI's upper
+  bound falls below the planned effect (futility). Otherwise the result is INSUFFICIENT_EVIDENCE
+  with a new plan. The earlier gate.json is kept as `gate.look<k>.json`. A plain `fiden gate` of the
+  same candidate on a descendant test set is refused (INCONCLUSIVE: "continue that gate instead"),
+  so the e-process can't be sidestepped by re-gating.
+
+  At alpha 0.05 with nothing spent by the first look, a continuation needs 7 of 7 groups better
+  (the fixed gate needs 5 of 5), 10 of 10, 16 of 20, 23 of 30, 36 of 50 or 65 of 100. That is the
+  price of being allowed to look again.
+
+**Error control**, from `uv run python scripts/continuation_sim.py` (2,000 gates per row, fixed
+seeds). Each gate starts small and, adversarially, is continued after *every* look that did not
+accept. Groups are one case with 2 trials. The base passes 75% of cases with probability 0.05 and the
+rest with probability 0.8. "naive" re-runs the fixed gate on the grown test set each time, as if it
+were fresh:
+
+| scenario | gates | naive rerun: accepts (95% upper) | fiden --continue: accepts (95% upper) | mean alpha_1 | groups at accept: naive / fiden |
+|---|---|---|---|---|---|
+| A/A, start 4 (INSUFFICIENT), +8 x 6 | 2,000 | 5.55% (6.64%) | 0.80% (1.30%) | 0.0000 | 33 / 39 |
+| A/A, start 12, +12 x 9 | 2,000 | 8.00% (9.27%) | 1.60% (2.25%) | 0.0041 | 58 / 52 |
+| A/A, start 20, +5 x 20 | 2,000 | 9.50% (10.86%) | 1.75% (2.42%) | 0.0127 | 52 / 37 |
+| harmful (harm 0.2), start 12, +12 x 9 | 2,000 | 0.35% (0.72%) | 0.15% (0.44%) | 0.0047 | 38 / 24 |
+| effect 0.35, start 4, +8 x 6 | 2,000 | 92.55% (93.62%) | 90.50% (91.71%) | 0.0000 | 18 / 24 |
+| effect 0.5, start 4, +8 x 6 | 2,000 | 98.55% (98.99%) | 98.20% (98.70%) | 0.0000 | 15 / 19 |
+| effect 0.35, start 12, +12 x 9 | 2,000 | 97.95% (98.49%) | 97.75% (98.31%) | 0.0190 | 24 / 27 |
+
+The naive rerun passes alpha: 9.5% false accepts after 20 looks, and the rate keeps rising with
+more looks. The continuation stays under 2.5%, below alpha, because the e-value bound is
+conservative. It costs a few more groups and about 2 points of power on real effects.
+
+**The plan matches the gate.** From `uv run python scripts/power_plan_sim.py` (300 simulated gates
+per cell with the real rule, earlier run). Predicted power against simulated power, on three base
+profiles: CrewAI-like (75% of cases pass 5% of the time, 2 trials), mostly passing (pydantic-like,
+85% at 0.98, 1 trial), and middling and flaky:
+
+| profile | groups | fresh gate: plan | simulated | continuation: plan | simulated |
+|---|---|---|---|---|---|
+| CrewAI-like | 10 | 65.5% | 66.0% | 31.2% | 30.3% |
+| CrewAI-like | 20 | 91.7% | 91.3% | 81.3% | 80.0% |
+| mostly passing | 40 | 22.5% | 22.0% | – | – |
+| mostly passing | 80 | 60.5% | 59.0% | 30.5% | 26.3% |
+| middling flaky | 40 | 47.5% | 48.7% | – | – |
+| middling flaky | 80 | 42.7% | 41.7% | – | – |
+
+The middling profile loses power as it grows. About 11.5% of its groups get worse by chance, past
+the gate's 10% few-regressions limit, so no size works. The plan says so ("no amount reaches the
+target") instead of naming a number. Plans built from a 10-group pilot reach 73 to 87% of their 80%
+target when not flagged fragile, and 64% or less when flagged. From a 30-group pilot they reach
+97 to 99%.
+
+**Variance reduction: a stratified bootstrap, only by design.** On a test-set version, the gate
+resamples within strata: the parent test set, and each aim's quota of new cases. Each stratum's size
+was fixed before any of its cases ran, so the version is a stratified sample by design. The spread
+between strata is not sampling noise, and the plain mean stays the point estimate. Strata taken from
+the gate's own outcomes (for example "the base passed this group") are not used. Neither is CUPED on
+the base's runs in the same gate. Both condition on the outcomes being compared, and on paired data,
+CUPED with a sample-centered covariate leaves the estimate unchanged anyway. gate.json reports both
+intervals under `variance_reduction` (`ci_plain`, `ci_stratified`, `width_ratio`, `used`, `why`).
+From `uv run python scripts/stratified_sim.py` (1,000 gates per row):
+
+| design | gates | CI width: plain | design strata | (ratio) | coverage: plain | design strata | own-run strata | accepts: plain | design strata |
+|---|---|---|---|---|---|---|---|---|---|
+| A/A, 12 + 2 x 12 | 1,000 | 0.210 | 0.203 | (0.97) | 94.7% | 94.0% | 91.2% | 2.0% | 2.1% |
+| fix 0.3, 12 + 2 x 12 | 1,000 | 0.264 | 0.255 | (0.96) | 93.9% | 93.3% | 90.0% | 56.2% | 56.2% |
+| fix 0.5, 12 + 2 x 12 | 1,000 | 0.272 | 0.261 | (0.96) | 95.0% | 93.6% | 89.9% | 84.3% | 84.3% |
+| A/A, 30 + 2 x 20 | 1,000 | 0.151 | 0.149 | (0.98) | 95.7% | 95.6% | 92.6% | 1.3% | 1.6% |
+| fix 0.3, 30 + 2 x 20 | 1,000 | 0.190 | 0.186 | (0.98) | 94.2% | 93.8% | 90.1% | 69.4% | 69.4% |
+
+The shrink is modest: 2 to 4% narrower when strata differ as much as these. Coverage stays near
+95%, and accept rates do not change, because the sign test decides the close calls. Strata from the
+gate's own runs would cover only about 90%, which is why fiden does not use them. When the strata
+differ more, for example a new aim the base never passes alongside a parent set it mostly passes, the
+CI narrows more: 40% in the test suite's example and 11% in the CrewAI replay below.
+
+**On CrewAI, replayed from cache (no model calls, no agent runs).** The test set starts as 4 groups of
+the head-to-head's fresh test set, the base fails all 4, and the GEPA candidate is judged:
+
+```
+INSUFFICIENT_EVIDENCE: the test split has 4 case groups: too few for any change to clear the gate's margin
+NEXT  add 6 targeted groups (~24 runs): fiden tests generate --to-power --gate g && fiden gate --continue g
+  (6 drafts written, reviewed and confirmed)
+look 2, 9 groups: 6 better / 0 worse; e-value 18.14 of the 20.0 needed: not enough evidence yet
+NEXT  add 2 targeted groups (~8 runs): ...
+look 3, 11 groups: 7 better / 0 worse; e-value 31.9 >= 20.0; CI +0.227 to +0.591 -> ACCEPTED
+```
+
+All three looks are recorded as one gate (`ca2b75cd…`), with alpha_1 = 0.
 
 `fiden gate --trials N` and `fiden eval --trials N` set runs per case. Long evaluations print a
 progress line on stderr (`--quiet` turns it off).
@@ -1353,38 +1575,61 @@ decide (exit 3 when it can't) and runs nothing.
 
 ## Writing results back
 
-fiden's results can land in the tool a team already watches. `fiden push langfuse` writes them to
-Langfuse; the design keeps one small interface (`fiden.sinks`: `post_scores`, `post_experiment`,
-`post_prompt_version`) so LangSmith, Phoenix and Braintrust can follow. It is opt-in and uses the same
-keys as `fiden import langfuse`: `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST`,
-read from the environment and never printed.
+fiden's results can land in the tool a team already watches: `fiden push langfuse`, `langsmith`,
+`phoenix` or `braintrust`. Each is one small sink (`fiden.sinks`: `post_scores`, `post_experiment`,
+`post_prompt_version`) over the same records. It is opt-in and uses the same environment as
+`fiden import` from that tool, never printed:
+
+| Sink | Credentials | Default `--rate` |
+| --- | --- | --- |
+| `langfuse` | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | 30 a minute (the Hobby limit) |
+| `langsmith` | `LANGSMITH_API_KEY` (or `LANGCHAIN_API_KEY`), `LANGSMITH_ENDPOINT`, `LANGSMITH_WORKSPACE_ID` | 300 |
+| `phoenix` | `PHOENIX_ENDPOINT` (or `PHOENIX_COLLECTOR_ENDPOINT`, `PHOENIX_BASE_URL`), `PHOENIX_API_KEY` | 300 |
+| `braintrust` | `BRAINTRUST_API_KEY`, `BRAINTRUST_API_URL`, and `BRAINTRUST_PROJECT` for a gate run | 60 |
 
 ```bash
 fiden gate --candidate c.json --out g --push langfuse --push-prompt support/system=system_prompt
-fiden push langfuse --run g --prompt support/system=system_prompt --report-url "$PR_URL"   # later, or again
-fiden push langfuse --scores traces.jsonl --audit --blame .fiden/blame.json               # production traces
-fiden push langfuse --run g --dry-run     # each request with its ids; sends nothing, reads no key
+fiden push langsmith --run g --prompt support-system=system_prompt --report-url "$PR_URL"   # later, or again
+fiden push braintrust --scores traces.jsonl --audit --blame .fiden/blame.json               # production traces
+fiden push phoenix --run g --dry-run      # each request with its ids; sends nothing, reads no key
 ```
 
-What lands where:
+The same three things land in each tool, in its own terms:
 
-- **A gate run becomes two experiments.** These are `fiden-gate-<run>-baseline` and
-  `fiden-gate-<run>-candidate`. Each test run is one item, on the same dataset id, so Langfuse's
-  compare view lines the two up case by case. Each item carries `fiden.score` and `fiden.verdict` on
-  its root observation. The verdict, the confidence interval and the sign-test p are in each
-  experiment's metadata. They are also a `fiden.gate` score (`accepted`, `rejected`, ...) on the
-  candidate's experiment. Langfuse v4 has no endpoint that creates an experiment, so fiden sends the
-  item traces over OpenTelemetry with Langfuse's experiment attributes. They go to the `fiden`
-  environment, away from production traffic. `fiden gate --out DIR` keeps the run in
-  `DIR/gate_run.json`, which `fiden push --run DIR` reads.
+- **A gate run becomes two experiments**, `fiden-gate-<run>-baseline` and
+  `fiden-gate-<run>-candidate`, one item per test run, on one test set so the tool's compare view
+  lines the two up case by case. Each item carries `fiden.score` and `fiden.verdict`; the verdict,
+  the confidence interval and the sign-test p are in each experiment's metadata.
+  - Langfuse v4 has no endpoint that creates an experiment, so fiden sends the item traces over
+    OpenTelemetry with Langfuse's experiment attributes, in the `fiden` environment, away from
+    production traffic. The verdict is also a `fiden.gate` score on the candidate's experiment.
+  - LangSmith: each side is uploaded with `POST /api/v1/datasets/upload-experiment`, both on one
+    external dataset `fiden-test-<fingerprint>`; the verdict is the candidate's `fiden.gate`
+    summary score.
+  - Phoenix: the test set becomes a dataset (`POST /v1/datasets/upload`), each side an experiment
+    on it, each test run an experiment run with `fiden.score` and `fiden.verdict` as its
+    evaluations.
+  - Braintrust: each side is an experiment (`POST /v1/experiment`), the candidate's `base_exp_id`
+    set to the baseline so Braintrust compares the pair; each test run is a row with `fiden_score`
+    and `fiden_verdict` scores (a Braintrust score name has no dots).
+
+  `fiden gate --out DIR` keeps the run in `DIR/gate_run.json`, which `fiden push --run DIR` reads.
 - **An accepted prompt becomes a certified version.** On ACCEPTED, `--prompt NAME=KEY` adds a version
-  of the Langfuse prompt `NAME` with the candidate's `KEY` as its text, labeled `fiden-certified`.
-  Its commit message names the gate run and the verdict. `config.fiden` holds the evidence: the run,
-  the CI, p, the experiment ids and `--report-url`. The rest of `config` is copied from the current
-  version, so model settings stay. fiden never sets `production`: promoting the version is your
-  step, in Langfuse. The prompt must already exist there. A prompt with anything the `[privacy]`
-  filter catches is not written: a certified version is the exact text that was gated.
-- **Production traces get fiden's verdicts.** `--scores` takes traces imported from Langfuse and
+  of the tool's prompt `NAME` with the candidate's `KEY` as its text. Its message names the gate run
+  and the verdict, and the evidence (the run, the CI, p, the experiment ids, `--report-url`) goes
+  with it. Model settings are copied from the current version. The prompt must already exist in the
+  tool, and a prompt with anything the `[privacy]` filter catches is not written: a certified
+  version is the exact text that was gated. fiden never promotes it: promoting is your step, in the
+  tool.
+  - Langfuse: a version labeled `fiden-certified`, the evidence in `config.fiden`.
+  - LangSmith: a Prompt Hub commit on the latest one (`NAME` is `repo` or `owner/repo`) with only
+    the template replaced, so a `prompt | model` manifest keeps its model; tagged `fiden-certified`.
+  - Phoenix: a prompt version tagged `fiden-certified`, the evidence in `metadata.fiden`.
+  - Braintrust: a new version of the prompt with slug `NAME`, its description starting
+    `[fiden-certified]`. Braintrust prompts have no labels, and fiden never assigns an environment.
+  In LangSmith, Phoenix and Braintrust, code that loads a prompt's latest version, rather than a
+  tag or an environment, gets the certified version as soon as it is written.
+- **Production traces get fiden's verdicts.** `--scores` takes traces imported from that tool and
   writes:
   - `fiden.verdict`: the corrected pass/fail. A person's label wins, then the reference judge's
     majority, then fiden's own scorer.
@@ -1394,21 +1639,65 @@ What lands where:
   - `fiden.failure_type`: the failure type.
   - `fiden.blame`: the component whose swap fixed the run (`--blame`).
 
-  With `--component NAME`, the verdicts are about that component's call and land on its
-  observation.
+  They are Langfuse scores, LangSmith feedback (on the trace's root run, with the tracing project
+  as its session), Phoenix trace annotations (`annotator_kind: CODE`), and in Braintrust a merge into
+  the trace's root row: booleans and numbers in `scores` (`fiden_verdict`, ...), and every result
+  with its reason in `metadata.fiden`, which is where the categorical ones live. With
+  `--component NAME`, the verdicts are about that component's call and land on its observation, run
+  or span.
 
-Running a push twice changes nothing. Each score's id is derived from what it is about and its name,
-with a fixed timestamp, and Langfuse updates a score sent again with the same id and timestamp. An
-experiment that is already there is not sent again, and a version certified by the same run is not
-added twice. Requests are paced (`--rate`, default 30 a minute) and a 429 waits for its
-`Retry-After`. A partly rejected batch (HTTP 207) is reported and not retried. A failed push never
-changes `fiden gate`'s exit code: the verdict stands. Missing keys stop the gate before it runs
-anything.
+Running a push twice changes nothing. Every id is derived from what it is about: a score's or
+feedback's id from its subject and name (with a fixed timestamp), a Phoenix annotation's
+`identifier`, a Braintrust row's id, a LangSmith row id. Sending one again updates it in place. An
+experiment that is already there is not created again, and a version certified by the same run is
+not added twice. A write the server numbers itself (a prompt version, a commit, an upload) is never
+retried after a server error, so it cannot land twice. Requests are paced (`--rate`) and a 429
+waits for its `Retry-After`. A failed push never changes `fiden gate`'s exit code: the verdict
+stands. Missing credentials stop the gate before it runs anything.
 
 fiden writes ids, numbers and short reasons by default, never a run's inputs or outputs
 (`--include-content` sends them, capped). Every text it sends goes through the `[privacy]` filter
-first. `fiden import langfuse` skips fiden's own `fiden.*` scores and its `fiden` environment, so
-fiden never reads its own output back as feedback.
+first. Each importer skips what fiden wrote: `fiden.*` scores, feedback and annotations, Braintrust's
+`fiden_*` scores, Langfuse's `fiden` environment, and experiments named `fiden-gate-*` or carrying
+`fiden_run`, so fiden never reads its own output back as feedback or traffic.
+
+### What is confirmed, and what needs a real account
+
+The LangSmith, Phoenix and Braintrust sinks and the Braintrust importer were built without an
+account on any of them. Their tests run against local fakes that check every request body against
+the platform's published OpenAPI spec, strictly (a field the spec does not name fails the test):
+`tests/fixtures/{langsmith,phoenix,braintrust}/`, cut from the specs on 2026-12-28.
+
+Confirmed from the specs, the docs and the official SDKs:
+
+- **Braintrust** (github.com/braintrustdata/braintrust-openapi, the Python SDK, docs.braintrust.dev):
+  every endpoint and field fiden sends; bearer auth; list pagination (`limit`, `starting_after`);
+  `/fetch` cursors and that pages may repeat a row's older versions; that `POST /v1/experiment`
+  with an existing name returns that experiment unchanged; that `POST /v1/prompt` with an existing
+  slug appends a version; that `_is_merge` merges a row (the SDK's `log_feedback` sends scores
+  this way); the SQL endpoint's body, `shape => 'traces'`, `_trace_pagination_key`, the
+  `x-bt-cursor` header and `OFFSET '<cursor>'` paging; the 20-a-minute SQL limit.
+- **LangSmith** (api.smith.langchain.com/openapi.json, docs.langchain.com): the feedback, upload,
+  sessions, repo, commit and tag endpoints and every field fiden sends; that an uploaded
+  experiment's rows must fall within its start and end times and that experiments on one external
+  dataset are grouped for comparison.
+- **Phoenix** (schemas/openapi.json in github.com/Arize-ai/phoenix): every endpoint and field; that
+  an annotation's `identifier` updates an existing one; that experiment evaluations are upserted;
+  that an upload's `create` of an existing name is a 409.
+
+Not confirmed until someone runs it against a real account:
+
+- **LangSmith**: what a POST of a feedback id that exists returns. fiden treats 409 as "replace it"
+  (`PATCH /api/v1/feedback/{id}`) and also works with a server that upserts, but the spec says
+  neither. How LangSmith uses an upload's `row_id` (fiden sends the same one for an item on both
+  sides) and whether `GET .../commits/{owner}/{repo}/latest` resolves when the repo response has no
+  manifest.
+- **Braintrust**: the SQL filter `created >= '<ISO time>'` on the `traces` shape against real data,
+  the cursor across an object-storage redirect, and that a merge deep-merges `metadata.fiden` as the
+  SDK's docs describe. The rate limit for inserts.
+- **Phoenix**: that `example_ids` in an upload are kept as the examples' ids (fiden maps examples by
+  `metadata.fiden_item` instead, so it does not depend on it), that a second run of an example is a
+  409, and how an older self-hosted Phoenix answers endpoints it lacks.
 
 ## Privacy
 

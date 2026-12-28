@@ -84,24 +84,30 @@ class EvalRuntime:
         self.reference = reference
         self.looks: list[dict] = []  # the looks this runtime's runs counted toward, in order
         self._session: dict[str, int] | None = None  # inside looking(): test set -> its look
+        self._extra: list[tuple[str, frozenset[str]]] = []  # inside looking(): its own test sets
         self._source = "eval"
         self._test: tuple[str, frozenset[str]] | None = None
 
     # -- looks ----------------------------------------------------------------------------------
     @contextlib.contextmanager
-    def looking(self, source: str, continues: dict[str, int] | None = None) -> Iterator[dict[str, int]]:
+    def looking(
+        self, source: str, continues: dict[str, int] | None = None, tests: dict[str, list[Case]] | None = None
+    ) -> Iterator[dict[str, int]]:
         """Every run_suite call inside counts toward one look per test set, recorded as `source`;
         `continues` (test-set fingerprint -> look id) extends earlier looks instead of opening new
-        ones. Yields the looks (fingerprint -> id) as they are recorded."""
-        outer = (self._session, self._source)
+        ones. `tests` (fingerprint -> cases) are test sets of their own the runs inside may look at
+        (a test-set version, `fiden.evals.testsets`), besides the project's test split. Yields the
+        looks (fingerprint -> id) as they are recorded."""
+        outer = (self._session, self._source, self._extra)
         self._session, self._source = dict(continues or {}), source
+        self._extra = [(fp, frozenset(c.id for c in cs)) for fp, cs in (tests or {}).items()]
         try:
             yield self._session
         finally:
-            self._session, self._source = outer
+            self._session, self._source, self._extra = outer
 
     def test_set(self, suite: Suite) -> tuple[str, frozenset[str]] | None:
-        """(fingerprint, case ids) of the test set `suite`'s runs would look at, or None."""
+        """(fingerprint, case ids) of the project's test set `suite`'s runs would look at, or None."""
         if suite.ledger:
             return suite.ledger, frozenset(c.id for c in suite.cases)
         if suite.name != "primary":
@@ -113,30 +119,40 @@ class EvalRuntime:
             self._test = (project_fingerprint(self.project, test), frozenset(c.id for c in test))
         return self._test
 
+    def test_sets(self, suite: Suite) -> list[tuple[str, frozenset[str]]]:
+        """Every test set `suite`'s runs would look at: the project's, and on the primary suite each
+        test set the current look session names."""
+        own = self.test_set(suite)
+        extra = self._extra if suite.name == "primary" and not suite.ledger else []
+        out: dict[str, frozenset[str]] = {}
+        for t in [own, *extra]:
+            if t is not None:
+                out.setdefault(t[0], t[1])
+        return list(out.items())
+
     def _is_candidate(self, config: dict) -> bool:
         return not self.reference or config_text(config) != config_text(self.project.base_config)
 
     def _record_look(self, suite: Suite, config: dict, keys: dict, seen: set, fresh: list[Trace]) -> None:
-        target = self.test_set(suite)
-        if target is None or not self._is_candidate(config):
+        if not self._is_candidate(config):
             return
-        fp, ids = target
-        run_keys = [k for job, k in keys.items() if job[0] in ids and job in seen]
-        made = sum(t.case_id in ids for t in fresh)
-        if not run_keys and not made:
-            return
-        prior = self._session.get(fp) if self._session is not None else None
-        look = self.store.record_look(
-            fp, candidate_id(config, self.project.code()), run_keys, fresh=made, source=self._source, look=prior,
-            detail={"config": config, "code": self.project.code(), "suite": suite.name, "made": made,
-                    "read": len(run_keys) - made},
-        )  # fmt: skip
-        if look is None:
-            return
-        if self._session is not None:
-            self._session[fp] = look
-        self.looks.append({"fingerprint": fp, "look": look, "new": prior is None, "made": made,
-                           "runs": len(run_keys)})  # fmt: skip
+        for fp, ids in self.test_sets(suite):
+            run_keys = [k for job, k in keys.items() if job[0] in ids and job in seen]
+            made = sum(t.case_id in ids for t in fresh)
+            if not run_keys and not made:
+                continue
+            prior = self._session.get(fp) if self._session is not None else None
+            look = self.store.record_look(
+                fp, candidate_id(config, self.project.code()), run_keys, fresh=made, source=self._source,
+                look=prior, detail={"config": config, "code": self.project.code(), "suite": suite.name,
+                                    "made": made, "read": len(run_keys) - made},
+            )  # fmt: skip
+            if look is None:
+                continue
+            if self._session is not None:
+                self._session[fp] = look
+            self.looks.append({"fingerprint": fp, "look": look, "new": prior is None, "made": made,
+                               "runs": len(run_keys)})  # fmt: skip
 
     def count_fresh(self, suite: Suite, config: dict, traces: list[Trace]) -> None:
         """Runs made outside run_suite (re-runs of failures, never cached) are fresh evidence too."""
@@ -173,7 +189,7 @@ class EvalRuntime:
         hits, keys = {}, {}
         if self.cache is not None and jobs:
             hits, keys = self.cache.lookup(self.project, scoring, config, cases, trials)
-        elif jobs and (t := self.test_set(suite)) is not None and any(c.id in t[1] for c in cases):
+        elif jobs and any(c.id in ids for _, ids in self.test_sets(suite) for c in cases):
             keys = self._keying.keys(self.project, scoring, config, cases, trials)
         self._reuse([keys[j] for j in hits])
         todo = [(c, k) for c, k in jobs if (c.id, k) not in hits]
