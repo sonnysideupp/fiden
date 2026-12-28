@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = [  # read at run time from the installed package
     "fiden/__init__.py",
     "fiden/py.typed",
-    "fiden/cli.py",
+    "fiden/cli/__init__.py",
     "fiden/onboard/demo/traces.jsonl",
     "fiden/onboard/demo/baseline.csv",
     "fiden/onboard/demo/candidate.csv",

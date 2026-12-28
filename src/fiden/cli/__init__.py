@@ -82,11 +82,27 @@ from pathlib import Path
 from fiden import history
 from fiden import settings as settings_mod
 from fiden.attribution import CLASSES as ERROR_CLASSES
+from fiden.cli._common import (
+    _budget,
+    _component_flags,
+    _component_project,
+    _early_stop,
+    _held_out,
+    _path,
+    _private,
+    _project,
+    _sanity,
+    _settings,
+    _speed_flags,
+    _timing_lines,
+    _usage_wait,
+    _wait_flags,
+    _when,
+    make_llm,
+)
 from fiden.cluster import cluster_failures
 from fiden.evals.gate import project_fingerprint
 from fiden.evals.stats import wilson
-from fiden.llm import ChatModel
-from fiden.llm import make_llm as _make_llm
 from fiden.optimize.engine import Optimizer
 from fiden.optimize.fewshot import FewShotProposer
 from fiden.optimize.gepa import GEPAProposer
@@ -94,29 +110,6 @@ from fiden.optimize.proposers import ReflectiveProposer, SweepProposer
 from fiden.project import load_project
 from fiden.tracing.otel import to_otlp
 from fiden.tracing.store import TraceStore
-
-
-def make_llm(spec: str | None) -> ChatModel | None:
-    try:
-        return _make_llm(spec)
-    except (ValueError, TypeError, ImportError, AttributeError) as exc:
-        raise SystemExit(str(exc)) from exc
-
-
-def _budget(a):
-    """One budget per command, shared by every model it uses: [budget] in fiden.toml, flags win."""
-    if getattr(a, "_budget", None) is None:
-        from fiden.budget import Budget
-
-        st = _settings(a)
-        a._budget = Budget(
-            llm_calls=getattr(a, "max_llm_calls", None) or st.budget_llm_calls,
-            llm_usd=getattr(a, "max_llm_usd", None) or st.budget_llm_usd,
-            price_input=st.budget_price.get("input"),
-            price_output=st.budget_price.get("output"),
-            agent_runs=getattr(a, "max_runs", None) or st.budget_agent_runs,
-        )
-    return a._budget
 
 
 def _failures(errors: list[tuple[str, BaseException]], verb: str) -> None:
@@ -130,120 +123,6 @@ def _failures(errors: list[tuple[str, BaseException]], verb: str) -> None:
         reason = next(str(e) for _, e in errors if str(e).startswith("budget:"))
         print(f"stopped at the budget ({reason.removeprefix('budget: ')}): {len(stopped)} not done; "
               "run again to continue, finished ones are kept")  # fmt: skip
-
-
-def _private(llm: ChatModel | None, a) -> ChatModel | None:
-    """Every model fiden talks to goes through the privacy filter ([privacy] in fiden.toml) and the
-    command's budget ([budget])."""
-    if llm is None:
-        return None
-    from fiden.budget import BudgetChat
-
-    st = _settings(a)
-    if st.pii or st.pii_patterns:
-        from fiden.redact import RedactingChat
-
-        llm = RedactingChat(llm, st.pii, st.pii_patterns)
-    return BudgetChat(llm, _budget(a))
-
-
-def _settings(a) -> settings_mod.Settings:
-    try:
-        return settings_mod.load(path=getattr(a, "settings", None))
-    except ValueError as exc:  # a mistake in fiden.toml: say which, without a traceback
-        raise SystemExit(f"fiden: {exc}") from None
-
-
-def _project(a):
-    from fiden.actions import configured_project
-
-    st = _settings(a)
-    spec = getattr(a, "project", None)
-    try:
-        project = configured_project(st, spec)
-    except ValueError as exc:  # no project named anywhere
-        raise SystemExit(str(exc)) from None
-    except (FileNotFoundError, ModuleNotFoundError) as exc:  # the name is wrong, not the project's code
-        named = (spec or st.project or "").partition(":")[0]
-        missing = getattr(exc, "name", None) or getattr(exc, "filename", None) or ""
-        if not named or (missing and missing not in (named, named.removesuffix(".py"), str(Path(named)))):
-            raise  # something the project imports is missing: its own error, with the traceback
-        raise SystemExit(f"fiden: no project at {named!r}: {exc}") from None
-    if getattr(a, "concurrency", None):
-        if a.concurrency < 1:
-            raise SystemExit("fiden: --concurrency must be at least 1")
-        project.workers = a.concurrency
-    from fiden.train import local
-
-    local.set_root(Path(project.workdir) / "models")  # local:NAME models are the project's
-    return project
-
-
-def _path(value, default, what: str) -> Path:
-    path = value or default
-    if path is None:
-        raise SystemExit(f"no {what}: pass it, or set it in fiden.toml")
-    return Path(path)
-
-
-def _usage_wait(a):
-    """Wait out a usage limit that says when it resets (--no-wait: leave its runs unscored)."""
-    from fiden.limits import UsageWait, parse_duration
-
-    if getattr(a, "no_wait", False):
-        return None
-    try:
-        return UsageWait(max_wait=parse_duration(a.max_wait))
-    except ValueError as exc:
-        raise SystemExit(f"fiden: --max-wait: {exc}") from None
-
-
-def _wait_flags(p) -> None:
-    p.add_argument("--no-wait", action="store_true",
-                   help="when a usage limit is reached, leave the rest unscored instead of waiting for its reset")  # fmt: skip
-    p.add_argument("--max-wait", default="6h", metavar="DURATION",
-                   help="longest wait for a usage limit to reset (default 6h; e.g. 90m, 1h30m)")  # fmt: skip
-
-
-def _speed_flags(p, gate: bool = False) -> None:
-    p.add_argument("--concurrency", type=int, metavar="N",
-                   help="agent runs (and scorer calls) at once; the agent must be thread-safe above 1 "
-                        "(default: [concurrency] runs in fiden.toml, else the project's workers). Model calls "
-                        "are also limited per provider: [concurrency] in fiden.toml, $FIDEN_CLAUDE_CODE_WORKERS")  # fmt: skip
-    if gate:
-        stop = p.add_mutually_exclusive_group()
-        stop.add_argument("--sequential", action="store_true",
-                          help="stop the gate as soon as the evidence is clear either way (group-sequential "
-                               "sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the "
-                               "fixed gate's verdict is already certain")  # fmt: skip
-        stop.add_argument("--no-early-stop", action="store_true",
-                          help="run the candidate on every test group, even once the verdict is certain")  # fmt: skip
-
-
-def _early_stop(a) -> str:
-    return (
-        "sequential"
-        if getattr(a, "sequential", False)
-        else "off"
-        if getattr(a, "no_early_stop", False)
-        else "exact"
-    )
-
-
-def _timing_lines(timing: dict) -> list[str]:
-    from fiden.evals.timing import lines
-
-    return lines(timing) if timing else []
-
-
-def _held_out(a, command: str) -> None:
-    """Refuse the test split (`--split test` or `all`) unless `--allow-test` says so. These commands
-    record no look: what they show of the test split is seen for free, and a change made from it is
-    then gated on cases it was fitted to."""
-    if a.split in ("test", "all") and not a.allow_test:
-        raise SystemExit(f"fiden {command}: --split {a.split} shows the gate's test split, and {command} records "
-                         "no look at it (a change fitted to what it shows would be gated on the same cases). "
-                         "Use --split val (or train), or pass --allow-test if you mean to")  # fmt: skip
 
 
 def _cases(project, which: str):
@@ -364,56 +243,6 @@ def make_proposers(names: str, llm, rules: bool = False, seed: int = 0) -> list:
     if len({p.name for p in out}) != len(out):
         raise SystemExit(f"a proposer is named twice in {names!r}")
     return out
-
-
-def _component_project(a, project):
-    """With --component NAME: the project narrowed to that component (`fiden.components`), from the
-    base config's recorded runs in --component-traces, graded by a component judge. Returns
-    (project, the recorded runs), or (project, None) without --component."""
-    name = getattr(a, "component", None)
-    if not name:
-        return project, None
-    from fiden.components import base_runs, component_judge, component_project, load_rubric, rubric_file
-
-    if not a.component_traces:
-        raise SystemExit("fiden: --component needs --component-traces: recorded runs of the base config "
-                         "on every split (e.g. from fiden eval --traces)")  # fmt: skip
-    traces, other = base_runs(project, TraceStore(a.component_traces).load())
-    if other:
-        print(f"[fiden] {other} runs in {a.component_traces} used another config than the base: left out")
-    judge = _private(make_llm(a.judge or a.llm), a)
-    path = Path(a.rubric) if a.rubric else rubric_file(project, name)
-    try:
-        criteria, drafted = load_rubric(path, judge, project, name)
-        scorer = component_judge(judge, name, criteria, policy=project.behavior)
-        narrowed = component_project(project, name, traces, scorer, calls=a.calls)
-    except ValueError as exc:
-        raise SystemExit(f"fiden: {exc}") from None
-    if drafted:
-        print(f"[fiden] drafted the {name} judge's rubric in {path}; review it (it is fixed from now on):")
-        for line in criteria:
-            print(f"[fiden]   - {line}")
-    n = {s: len(narrowed.splits()[s]) for s in ("train", "val", "test")}
-    print(f"[fiden] component {name}: {n['train']} train / {n['val']} val / {n['test']} test calls from "
-          f"{len(traces)} recorded runs; only {', '.join(narrowed.space.names)} may change; "
-          f"guard: the {len(narrowed.guards[0].cases)} end-to-end test cases")  # fmt: skip
-    return narrowed, traces
-
-
-def _component_flags(p, optimize: bool = True) -> None:
-    p.add_argument("--component", metavar="NAME",
-                   help="optimize/gate one component: its own calls, upstream replayed, end-to-end test set as a guard")  # fmt: skip
-    p.add_argument("--component-traces", metavar="FILE",
-                   help="recorded runs of the base config on every split: the component's cases come from them")  # fmt: skip
-    p.add_argument("--judge", metavar="SPEC", help="the component judge's model (default: --llm)")
-    p.add_argument("--rubric", metavar="FILE",
-                   help="the component judge's criteria, one per '- ' line (default: drafted into "
-                        ".fiden/components/NAME/rubric.md)")  # fmt: skip
-    p.add_argument("--calls", choices=["each", "first"], default="each",
-                   help="a case per call to the component, or per run's first call")  # fmt: skip
-    if optimize:
-        p.add_argument("--rerun-base", action="store_true",
-                       help="run the base config on the component's cases instead of reusing the recorded runs")  # fmt: skip
 
 
 def cmd_optimize(a) -> int:
@@ -797,12 +626,6 @@ def _cost_line(traces) -> str:
     tokens = sum(r["tokens"] for r in runs) / len(runs)
     line = f"per run: latency p50 {q(0.5):.1f}s, p90 {q(0.9):.1f}s; {calls:.1f} model calls"
     return line + (f", {tokens:,.0f} tokens" if tokens else "")
-
-
-def _sanity(traces) -> list[str]:
-    from fiden.evals.sanity import scorer_warnings
-
-    return scorer_warnings(traces)
 
 
 def cmd_splits(a) -> int:
@@ -1570,6 +1393,8 @@ def _shipper(st):
 # asks for nothing: the local cap holds (0 would otherwise read as "no limit" in places, or turn the
 # job into a no-op nobody asked for).
 _AT_MOST = ("window", "judge_sample", "draft_per_tick", "rounds", "max_runs", "max_llm_calls", "max_llm_usd")
+
+
 _AT_LEAST = ("min_cases", "growth", "min_confirmed")
 
 
@@ -1801,9 +1626,15 @@ def cmd_worker(a) -> int:
 # not how much is spent or how sure an alarm is, and are taken as they come.
 _MONITOR_AT_MOST = ("sample_rate", "daily_budget", "component_calls", "queue_size", "horizon_days", "alpha",
                     "max_llm_calls", "max_llm_usd")  # fmt: skip
+
+
 _MONITOR_AT_LEAST = ("min_failures", "min_samples", "min_effect", "slot_after", "epoch_days")
+
+
 _MONITOR_SHAPE = ("session_idle_minutes", "coverage_similarity", "random_share", "rebuild_queue_at",
                   "reference_days")  # fmt: skip
+
+
 IMPROVE_MIN_NEW_CASES, IMPROVE_NEW_CASES = 3, 12  # the defaults of --min-new-cases and --new-cases
 
 
@@ -2705,22 +2536,6 @@ def _traces_out(a) -> Path:
         return Path(a.out)
     st = _settings(a)
     return Path(_path(None, st.traces, "traces file (--out)"))
-
-
-def _when(text: str, now: float) -> float:
-    """`7d`, `36h` (that long ago) or an ISO date/time, as a Unix time."""
-    from fiden.limits import parse_duration
-    from fiden.tracing.importers import parse_time
-
-    try:
-        return now - parse_duration(text)
-    except ValueError:
-        t = parse_time(text)
-        if not t:
-            raise SystemExit(
-                f"not a time: {text!r} (e.g. 7d, 36h, 2026-12-01 or 2026-12-01T09:00:00Z)"
-            ) from None
-        return t
 
 
 def _fetch_langfuse(a) -> tuple[str, list]:
@@ -3704,7 +3519,3 @@ def run(argv: list[str] | None = None) -> int:
         traceback.print_exc()
         print(f"fiden: internal error (exit {exit_codes.INTERNAL}); the traceback is above", file=sys.stderr)
         return exit_codes.INTERNAL
-
-
-if __name__ == "__main__":
-    sys.exit(run())
