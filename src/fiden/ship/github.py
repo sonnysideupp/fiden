@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.parse
+from collections.abc import Callable
 from typing import Any
 
 from fiden.text import md_code, md_text
@@ -53,27 +54,36 @@ def stopped_comment(
     return comment(from_run(run, project), scrub=scrub, details_url=details_url)
 
 
-def _side(s: dict) -> str:
-    return (
-        f"{md_code(s['ref'], 40)} ({md_text(s['commit'][:12])})" if s.get("commit") else md_code(s["ref"], 60)
-    )
+def _plain(value: Any) -> str:
+    return "" if value is None else str(value)
 
 
-def change_section(diff: dict, limit: int = 30) -> list[str]:
+def change_section(diff: dict, limit: int = 30, clean: Callable[[Any], str] = _plain) -> list[str]:
     """A code change (fiden.certify): base and head, the files, and the prompts, models and
-    parameters found changed."""
+    parameters found changed. `clean` is applied to every value from the diff before it is escaped:
+    the `[privacy]` filter, which must see the text as it is (escaping first puts a zero-width space
+    after each `@`, and an email no longer matches)."""
+
+    def side(s: dict) -> str:
+        if s.get("commit"):
+            return f"{md_code(clean(s['ref']), 40)} ({md_text(clean(s['commit'])[:12])})"
+        return md_code(clean(s["ref"]), 60)
+
     files = diff.get("files", [])
     lines = [
-        f"{_side(diff['base'])} → {_side(diff['head'])}: {len(files)} file{'s' * (len(files) != 1)} changed",
+        f"{side(diff['base'])} → {side(diff['head'])}: {len(files)} file{'s' * (len(files) != 1)} changed",
         "",
     ]
     found = [(kind, e) for kind in ("prompts", "models", "params") for e in diff.get(kind, [])]
     if found:
         lines += ["| what | where | base | this change |", "|---|---|---|---|"]
-        lines += [f"| {kind[:-1]} | {md_code(e['where'], 60)} | {md_text(e['base'] or '(none)', 60)} | "
-                  f"{md_text(e['head'] or '(none)', 60)} |" for kind, e in found[:limit]]  # fmt: skip
+        lines += [f"| {kind[:-1]} | {md_code(clean(e['where']), 60)} | {md_text(clean(e['base']) or '(none)', 60)} | "
+                  f"{md_text(clean(e['head']) or '(none)', 60)} |" for kind, e in found[:limit]]  # fmt: skip
         lines.append("")
-    lines += [f"- {md_text(f['status'], 20)} {md_code(f['path'], 100, table=False)}" for f in files[:limit]]
+    lines += [
+        f"- {md_text(clean(f['status']), 20)} {md_code(clean(f['path']), 100, table=False)}"
+        for f in files[:limit]
+    ]
     if len(files) > limit:
         lines.append(f"- … {len(files) - limit} more (gate.json)")
     return lines

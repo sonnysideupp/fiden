@@ -5,7 +5,8 @@ strictly: a field the spec does not name is answered 422 and fails the test. No 
 
 The fake does what the spec says: an annotation with an `identifier` that exists is updated; an
 upload with `action: create` of a name that exists is 409; a second run of the same example and
-repetition is 409; experiment evaluations are upserted; a tag moves to the newest version."""
+repetition is 409; an experiment's runs are listed; experiment evaluations are upserted; a tag moves
+to the newest version."""
 
 import base64
 import copy
@@ -120,6 +121,13 @@ class FakePhoenix(FakeAPI):
                      "missing_run_count": len(d["examples"])}  # fmt: skip
                 self.experiments[e["id"]] = e
                 return {"data": e}
+        if m == "GET" and parts[:2] == ["v1", "experiments"] and parts[3:] == ["runs"]:
+            if parts[2] not in self.experiments:
+                return None
+            return {
+                "data": [r for r in self.runs.values() if r["experiment_id"] == parts[2]],
+                "next_cursor": None,
+            }
         if m == "POST" and parts[:2] == ["v1", "experiments"] and parts[3:] == ["runs"]:
             if parts[2] not in self.experiments:
                 return None

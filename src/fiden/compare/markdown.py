@@ -70,6 +70,12 @@ class Text:
         text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
         return md_text(self.scrub.text(text, limit))
 
+    def raw(self, value: Any) -> str:
+        """Through the `[privacy]` filter only, not escaped or cut: for a renderer that escapes."""
+        if value is None:
+            return ""
+        return self.scrub.text(value if isinstance(value, str) else json.dumps(value, default=str), 10**6)
+
     def code(self, value: Any, limit: int = 60) -> str:
         """As a code span: markup inside one is shown as typed."""
         return md_code(
@@ -190,7 +196,7 @@ def stats_table(comp: Comparison, t: Text) -> list[str]:
     p = comp.primary
     if p is not None and p.n:
         note = " (early stop)" if comp.coverage.stopped else ""
-        out.append(_paired_row(f"test {comp.measure}", p, comp, note))
+        out.append(_paired_row(f"test {t(comp.measure, 40)}", p, comp, note))
     for g in comp.guards:
         state = " ✅" if g.passed else " ❌" if g.passed is False else ""
         if g.paired is not None:
@@ -244,7 +250,7 @@ def _change(comp: Comparison, t: Text) -> list[str]:
     if comp.diff is not None:
         from fiden.ship.github import change_section
 
-        return [t.scrub.text(line, 10**6) for line in change_section(comp.diff)]  # prompts in it: [privacy]
+        return change_section(comp.diff, clean=t.raw)  # [privacy] on each value, then escaped
     if not comp.change:
         return ["No setting differs from the base config."]
     rows = ["| setting | base | this change |", "|---|---|---|"]
@@ -278,7 +284,7 @@ def _models(comp: Comparison, t: Text) -> list[str]:
 
 def _errors(comp: Comparison, t: Text) -> list[str]:
     out = ["| error class | base runs | this change | kinds (base/this change) |", "|---|---:|---:|---|"]
-    out += [f"| {cls} | {b} | {c} | {t(note, 200)} |" for cls, b, c, note in comp.error_rows]
+    out += [f"| {t(cls, 60)} | {b} | {c} | {t(note, 200)} |" for cls, b, c, note in comp.error_rows]
     return out
 
 
@@ -309,7 +315,7 @@ def comment(
             + f": {why(comp)}", ""]  # fmt: skip
     p = comp.primary
     if p is not None and p.n:
-        head += [f"Test {comp.measure} **{fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}**: "
+        head += [f"Test {t(comp.measure, 40)} **{fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}**: "
                  f"{comp.score_line()}.", ""]  # fmt: skip
     head += stats_table(comp, t) + [""]
     head += callouts(comp, t)
@@ -390,7 +396,7 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
            "", f"{ICON.get(comp.verdict, '')} **{verdict_text(comp, t)}**: {why(comp)}", ""]  # fmt: skip
     p = comp.primary
     if p is not None and p.n:
-        out += [f"Test {comp.measure} {fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}: "
+        out += [f"Test {t(comp.measure, 40)} {fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}: "
                 f"{comp.score_line()}.", ""]  # fmt: skip
     out += stats_table(comp, t) + [""]
     out += callouts(comp, t)

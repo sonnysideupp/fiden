@@ -1,9 +1,7 @@
 import faulthandler
 import os
 import signal
-import sys
 import threading
-from pathlib import Path
 
 import pytest
 
@@ -14,6 +12,34 @@ pytest_plugins = ["pytester"]  # the pytest plugin's tests run pytest on generat
 # after TEST_TIMEOUT seconds (FIDEN_TEST_TIMEOUT, or @pytest.mark.timeout(n)); if that cannot land
 # (the main thread blocked in C), faulthandler dumps every thread's stack and exits a minute later.
 TEST_TIMEOUT = float(os.environ.get("FIDEN_TEST_TIMEOUT", "300"))
+
+
+# -- test order: to show no test depends on another having run first ------------------------------
+# `--order reverse` runs the tests last to first; `--order random:SEED` shuffles them with SEED (the
+# same seed, the same order). pytest-randomly and pytest-reverse are not dependencies.
+def pytest_addoption(parser):
+    parser.addoption("--order", default="forward", metavar="forward|reverse|random:SEED",
+                     help="the order tests run in (default: forward, as collected)")  # fmt: skip
+
+
+def pytest_collection_modifyitems(config, items):
+    order = config.getoption("order")
+    if order == "forward":
+        return
+    if order == "reverse":
+        items.reverse()
+        return
+    kind, _, seed = order.partition(":")
+    if kind != "random" or not seed:
+        raise pytest.UsageError(f"--order {order}: forward, reverse or random:SEED")
+    import random
+
+    random.Random(seed).shuffle(items)
+
+
+def pytest_report_header(config):
+    order = config.getoption("order")
+    return None if order == "forward" else f"test order: {order}"
 
 
 def pytest_configure(config):
@@ -50,29 +76,45 @@ def pytest_runtest_protocol(item, nextitem):
             signal.setitimer(signal.ITIMER_REAL, outer)
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "tiny_sql_agent"
-sys.path.insert(0, str(EXAMPLE))
+# -- the same terminal for every test --------------------------------------------------------------
+# Output that is laid out for the terminal (fiden.compare.text) reads COLUMNS, NO_COLOR and
+# FORCE_COLOR: pinned here, so what a test sees does not depend on the shell that runs pytest.
+@pytest.fixture(autouse=True)
+def _terminal(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "110")
+    monkeypatch.setenv("LINES", "24")
+    for name in ("FORCE_COLOR", "CLICOLOR_FORCE", "NO_COLOR"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
-def tiny(tmp_path):
+def example(tmp_path_factory):
+    """A fresh copy of examples/tiny_sql_agent, loaded under a module name of its own
+    (`example_support`): nothing a test does to it reaches another test. Its folder is outside
+    `tmp_path`, so a test that makes `tmp_path` a git repository does not see it as untracked."""
+    from example_support import fresh_copy
+
+    with fresh_copy(tmp_path_factory.mktemp("example")) as ex:
+        yield ex
+
+
+@pytest.fixture
+def tiny(example, tmp_path):
     """The example project with an isolated work dir (result cache)."""
     import dataclasses
 
-    import project as tiny_project
-
-    p = tiny_project.project
+    p = example.project
     return dataclasses.replace(
         p, base_config=dict(p.base_config), guards=[], workdir=str(tmp_path / ".fiden")
     )
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
+def app(tmp_path, monkeypatch, example):
     """The example agent as a git repo with agent_config.json, and settings for fiden loop."""
     from loop_support import make_app
 
-    return make_app(tmp_path, monkeypatch)
+    return make_app(tmp_path, monkeypatch, example)
 
 
 @pytest.fixture

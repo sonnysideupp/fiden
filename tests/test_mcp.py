@@ -15,6 +15,7 @@ import pytest
 
 pytest.importorskip("mcp")
 
+from example_support import importer  # noqa: E402
 from mcp import Client, StdioServerParameters  # noqa: E402
 
 from fiden import actions, history  # noqa: E402
@@ -26,15 +27,11 @@ from fiden.mcp.jobs import FAILED, INTERRUPTED, Busy, Jobs  # noqa: E402
 from fiden.tracing.span import Span, Trace  # noqa: E402
 from fiden.tracing.store import TraceStore  # noqa: E402
 
-EXAMPLE = Path(__file__).parents[1] / "examples" / "tiny_sql_agent"
-
-APP = f"""
-import dataclasses, sys
-sys.path.insert(0, {str(EXAMPLE)!r})
+APP = """
+import dataclasses
 import fiden as fd
 from fiden.llm import ScriptedChat
-from project import project as example
-
+{importer}
 JUDGE_MODEL = ScriptedChat(lambda prompt: "must not be called")
 project = dataclasses.replace(example, base_config=dict(example.base_config), guards=[])
 judged = dataclasses.replace(project, scorer=fd.llm_judge(JUDGE_MODEL, rubric="Answers the question."))
@@ -56,11 +53,11 @@ def anyio_backend():
 
 
 @pytest.fixture
-def ws(tmp_path, monkeypatch):
+def ws(tmp_path, monkeypatch, example):
     """An agent repository with fiden.toml, a project, production traces (one holding an email
     address) and a judge label plan with labels."""
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "app.py").write_text(APP)
+    (tmp_path / "app.py").write_text(APP.format(importer=importer(example)))
     (tmp_path / "view.py").write_text(VIEW)
     (tmp_path / "fiden.toml").write_text('project = "app.py:project"\ntraces = "traces.jsonl"\n')
     st = settings_mod.load(start=tmp_path)

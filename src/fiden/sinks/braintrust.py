@@ -27,18 +27,31 @@ none of them.
 - **Prompts**: `POST /v1/prompt` with the prompt's slug "appends a new version" of a prompt that
   exists. Its `prompt_data` is the current version's with the prompt block replaced (so model,
   parameters, tools and parser stay), and its `description` names the gate run and the evidence,
-  starting `[fiden-certified]`. Braintrust prompts have no version labels; `environment_slugs` (which
+  starting `[fiden-certified]` and ending with fiden's evidence as JSON (`fiden-evidence {"run", "at"}`),
+  which the next push reads back to keep the current version from going back to an older run's. Braintrust prompts have no version labels; `environment_slugs` (which
   assigns an environment such as production) is never sent: promotion stays a human step.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
 
-from fiden.sinks.base import CERTIFIED_LABEL, PromptVersion, PushResult, Score, Scrub, batches, stable_uuid
+from fiden.sinks.base import (
+    CERTIFIED_LABEL,
+    Certified,
+    CertifiesPrompts,
+    PromptVersion,
+    PushResult,
+    Score,
+    Scrub,
+    batches,
+    stable_uuid,
+)
 from fiden.sinks.records import Experiment, ExperimentItem, experiments
 from fiden.tracing.braintrust_api import (
     ENV_PROJECT,
@@ -53,6 +66,33 @@ EXPERIMENT = "/v1/experiment"
 PROMPT = "/v1/prompt"
 ROW_BATCH = 200  # rows per insert request
 CERTIFIED_MARK = f"[{CERTIFIED_LABEL}]"
+EVIDENCE_MARK = "fiden-evidence "  # the description's last part: {"run": ..., "at": ...} as JSON
+_EVIDENCE = re.compile(re.escape(EVIDENCE_MARK) + r"(\{[^{}]*\})\s*$")
+_LEGACY_RUN = re.compile(re.escape(CERTIFIED_MARK) + r" fiden gate (\S+?):")
+
+
+def describe(v: PromptVersion) -> str:
+    """A certified version's description: the mark, the commit message, and fiden's evidence (the gate
+    run and when it ran) as JSON at the end, where the next push reads it back. A Braintrust prompt
+    has no labels and takes no metadata, so the description is where this lives."""
+    tail = EVIDENCE_MARK + json.dumps({"run": v.run_id, "at": v.evidence.get("at")})
+    return f"{CERTIFIED_MARK} {v.commit_message}"[: 3990 - len(tail)] + " " + tail
+
+
+def evidence_of(description: Any) -> dict:
+    """fiden's evidence on a prompt version (`describe`), else nothing; a version described before the
+    evidence was written names its run only."""
+    text = str(description or "")
+    m = _EVIDENCE.search(text)
+    if m:
+        try:
+            ev = json.loads(m.group(1))
+        except ValueError:
+            ev = None
+        if isinstance(ev, dict):
+            return ev
+    m = _LEGACY_RUN.match(text)
+    return {"run": m.group(1)} if m else {}
 
 
 def score_key(name: str) -> str:
@@ -133,6 +173,10 @@ def item_row(exp: Experiment, it: ExperimentItem, include_content: bool) -> dict
     }
     if scores:
         row["scores"] = scores
+    if (
+        it.detail
+    ):  # only with include_content (`experiments`); the other sinks carry it as the verdict's comment
+        row["metadata"]["fiden_detail"] = it.detail
     if it.error:
         row["error"] = it.error
     return row
@@ -151,7 +195,7 @@ def prompt_block(v: PromptVersion, current: Mapping | None) -> dict:
     return {"type": "completion", "content": v.prompt}
 
 
-class BraintrustSink:
+class BraintrustSink(CertifiesPrompts):
     name = "braintrust"
     default_rate = 60  # requests a minute; the inserts are batched
 
@@ -277,49 +321,46 @@ class BraintrustSink:
         return res
 
     # -- prompts ------------------------------------------------------------------------------------------
-    def post_prompt_version(self, version: PromptVersion) -> PushResult:
-        res = PushResult()
+    def version_request(self, version: PromptVersion) -> tuple[str, str, str]:
+        return ("POST", PROMPT, f"prompt {version.name}: a new {version.kind} version from "
+                f"{version.config_key or 'the candidate'} (sha256 {version.digest}), described {CERTIFIED_MARK}, "
+                f"prompt data carried over from the current version (run {version.run_id})")  # fmt: skip
+
+    def certified(self, version: PromptVersion) -> Certified | None:
+        """The current version: a Braintrust prompt has no labels, so the version code loads without an
+        environment is the one fiden certifies."""
+        current = next(
+            iter(self.api.objects(PROMPT, {"project_id": self._pid(), "slug": version.name})), None
+        )
+        if current is None:
+            return None
+        return Certified.of(f"current version {current.get('_xact_id') or ''}".rstrip(),
+                            evidence_of(current.get("description")), current.get("created"), current)  # fmt: skip
+
+    def put_version(self, version: PromptVersion, held: Certified | None, res: PushResult) -> None:
         kind = version.kind
-        res.requests.append(("POST", PROMPT, f"prompt {version.name}: a new {kind} version from "
-                             f"{version.config_key or 'the candidate'} (sha256 {version.digest}), described "
-                             f"{CERTIFIED_MARK}, prompt data carried over from the current version (run {version.run_id})"))  # fmt: skip
-        if self.dry_run:
-            return res
-        try:
-            pid = self._pid()
-            current = next(iter(self.api.objects(PROMPT, {"project_id": pid, "slug": version.name})), None)
-            if current is None:
-                res.errors.append(f"prompt {version.name} is not in Braintrust project {self.project}: create it "
-                                  "there first (fiden only adds versions to a prompt you manage)")  # fmt: skip
-                return res
-            data = dict(current.get("prompt_data") or {})
-            block = data.get("prompt") if isinstance(data.get("prompt"), dict) else {}
-            want = "chat" if kind == "chat" else "completion"
-            if block.get("type") and block["type"] != want:
-                res.errors.append(f"prompt {version.name} is a {block['type']} prompt; "
-                                  f"{version.config_key} holds a {kind} prompt")  # fmt: skip
-                return res
-            new_block = prompt_block(version, block)
-            if f"fiden gate {version.run_id}" in str(current.get("description") or "") and block == new_block:
-                res.skipped += 1
-                res.notes.append(f"prompt {version.name}: its current version is already certified by run "
-                                 f"{version.run_id}")  # fmt: skip
-                return res
-            data.pop("origin", None)  # where the current version came from, not this one
-            body = {"project_id": pid, "name": current.get("name") or version.name, "slug": version.name,
-                    "description": f"{CERTIFIED_MARK} {version.commit_message}"[:4000],
-                    "prompt_data": {**data, "prompt": new_block}}  # fmt: skip
-            if current.get("tags"):
-                body["tags"] = list(current["tags"])
-            if current.get("function_type"):
-                body["function_type"] = current["function_type"]
-            made = self.api.send("POST", PROMPT, body=body, idempotent=False).body
-        except BraintrustError as exc:
-            res.errors.append(str(exc))
-            return res
+        current = held.raw if held is not None else None
+        if current is None:
+            res.errors.append(f"prompt {version.name} is not in Braintrust project {self.project}: create it "
+                              "there first (fiden only adds versions to a prompt you manage)")  # fmt: skip
+            return
+        data = dict(current.get("prompt_data") or {})
+        block = data.get("prompt") if isinstance(data.get("prompt"), dict) else {}
+        want = "chat" if kind == "chat" else "completion"
+        if block.get("type") and block["type"] != want:
+            res.errors.append(f"prompt {version.name} is a {block['type']} prompt; "
+                              f"{version.config_key} holds a {kind} prompt")  # fmt: skip
+            return
+        data.pop("origin", None)  # where the current version came from, not this one
+        body = {"project_id": self._pid(), "name": current.get("name") or version.name, "slug": version.name,
+                "description": describe(version), "prompt_data": {**data, "prompt": prompt_block(version, block)}}  # fmt: skip
+        if current.get("tags"):
+            body["tags"] = list(current["tags"])
+        if current.get("function_type"):
+            body["function_type"] = current["function_type"]
+        made = self.api.send("POST", PROMPT, body=body, idempotent=False).body
         res.written += 1
         res.ids.append(f"{version.name}@{made.get('_xact_id')}")
         res.notes.append(f"prompt {version.name}: a new version {made.get('_xact_id')} described {CERTIFIED_MARK}; "
                          "assign it to an environment in Braintrust when you choose (code that loads the latest "
                          "version without an environment gets it now)")  # fmt: skip
-        return res

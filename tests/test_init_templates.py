@@ -23,6 +23,20 @@ def run_cli(cwd, *args, **kw):
     return subprocess.run([*FIDEN, *args], cwd=cwd, capture_output=True, text=True, **kw)
 
 
+@pytest.fixture(autouse=True)
+def _generated_projects_leave_nothing_behind():
+    """A generated project is loaded in this process: what it puts on sys.path (its folder) and in
+    sys.modules (fiden_project, billing_agent) is put back after each test."""
+    path = list(sys.path)
+    names = ("fiden_project", "billing_agent", "billing_agnet")
+    before = {n: sys.modules[n] for n in names if n in sys.modules}
+    yield
+    sys.path[:] = path
+    for n in names:
+        sys.modules.pop(n, None)
+    sys.modules.update(before)
+
+
 @pytest.mark.parametrize("template", list(TEMPLATES))
 def test_every_template_renders_to_valid_python_with_the_name_filled_in(template):
     import ast

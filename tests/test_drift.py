@@ -3,10 +3,9 @@ intervals, a confidence sequence that holds at every look, family-wise alpha, an
 
 import math
 import random
-import sys
-from pathlib import Path
 
 import pytest
+from scripts_support import SCRIPTS, script
 
 from fiden.drift import (
     DriftPolicy,
@@ -22,8 +21,7 @@ from fiden.drift import (
 from fiden.evals.sequential import log_mixture, prior_around, rate_cs
 from fiden.evals.stats import betainc, clopper_pearson
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import drift_sim as sim  # noqa: E402
+sim = script("drift_sim")
 
 
 def test_incomplete_beta_and_clopper_pearson_match_known_values():
@@ -139,7 +137,8 @@ def test_evaluate_only_sees_the_recent_window():
     assert out["pass_rate"].n == 100 and out["pass_rate"].ref_n == 200
 
 
-def test_the_simulation_keeps_false_alarms_under_alpha_and_beats_the_naive_test():
+def test_the_simulation_keeps_false_alarms_under_alpha_and_beats_the_naive_test(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))  # the pool's workers import drift_sim by name
     """A small run of scripts/drift_sim.py (the README's table comes from the full run)."""
     r = sim.run(sim.Scenario("A/A", recent=600, every=50), sims=60, alpha=0.05, processes=2)
     assert r["any_alarm"] <= 0.05 + 3 * math.sqrt(0.05 * 0.95 / 60)

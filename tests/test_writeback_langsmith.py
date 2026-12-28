@@ -139,8 +139,12 @@ class FakeLangSmith(FakeAPI):
             if m == "GET" and len(parts) == 6:
                 c = repo["commits"][-1] if parts[5] == "latest" else next(
                     (c for c in repo["commits"] if c["commit_hash"] == parts[5]), None)  # fmt: skip
-                return {"commit_hash": c["commit_hash"], "manifest": c["manifest"], "description": c["description"],
-                        "examples": []} if c else None  # fmt: skip
+                # CommitManifestResponse: the hash and the manifest, no description
+                return (
+                    {"commit_hash": c["commit_hash"], "manifest": c["manifest"], "examples": []}
+                    if c
+                    else None
+                )
             if m == "POST" and len(parts) == 5:
                 last = repo["commits"][-1]
                 if body.get("parent_commit") not in (None, last["commit_hash"]):
@@ -220,6 +224,7 @@ def test_gate_push_uploads_two_experiments_and_commits_a_certified_prompt(proj, 
         "input_variables": [],
         "template": GOOD,
         "template_format": "f-string",
+        "metadata": {"fiden": {"run": run, "at": rec["at"]}},  # read back by the next push
     }
     assert new["description"].startswith("fiden gate " + run) and "pull/7" in new["description"]
     assert repo["tags"]["fiden-certified"] is new and repo["tags"]["production"]["commit_hash"] == "c0ffee01"
@@ -237,7 +242,8 @@ def test_pushing_a_gate_run_again_duplicates_nothing(proj, ls, env, capsys):
     assert f"experiment fiden-gate-{rec['run_id']}-candidate is already in LangSmith" in out
     assert "already certified by run" in out
     # a later accepted run moves the tag to its own commit
-    later = {**rec, "run_id": "later", "candidate": {**rec["candidate"], "system_prompt": GOOD + " Be kind."}}
+    later = {**rec, "run_id": "later", "at": rec["at"] + 60,
+             "candidate": {**rec["candidate"], "system_prompt": GOOD + " Be kind."}}  # fmt: skip
     res = push_gate(sink(ls), later, prompts={"support-system": "system_prompt"})
     assert not res.errors
     repo = ls.repos["support-system"]

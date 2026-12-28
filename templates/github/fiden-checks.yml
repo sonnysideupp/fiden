@@ -15,6 +15,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read # checks read the code and write nothing to the repository
+
 env:
   PROJECT: app/fiden_project.py:project
   CHECKS: fiden_checks.json
@@ -26,6 +29,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false # the pull request's code runs here
       - uses: astral-sh/setup-uv@v6
       - run: uv sync
       - name: Deterministic checks
@@ -38,6 +43,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false # the pull request's code runs here
       - uses: astral-sh/setup-uv@v6
       - run: uv sync
       - name: Drop known failures that now pass

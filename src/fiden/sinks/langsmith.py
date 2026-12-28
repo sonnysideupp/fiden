@@ -25,8 +25,9 @@ dry run reads none of them.
   that is already there (`GET /api/v2/sessions?name=`) is not uploaded again.
 - **Prompts**: a new commit of the Prompt Hub repo (`POST /api/v1/commits/{owner}/{repo}`, with the
   latest commit as `parent_commit`) whose manifest is the latest one with only the template text
-  replaced, so a `prompt | model` manifest keeps its model and settings. Its `description` is the
-  commit message naming the gate run and the evidence. The commit is tagged `fiden-certified`
+  replaced, so a `prompt | model` manifest keeps its model and settings, and fiden's evidence (the
+  gate run and when it ran) in the template's `metadata.fiden`. Its `description` is the commit
+  message naming the gate run and the evidence. The commit is tagged `fiden-certified`
   (`POST /api/v1/repos/{owner}/{repo}/tags`, or `PATCH .../tags/fiden-certified` to move it). fiden
   never sets `production` or any other tag: promotion stays a human step.
 """
@@ -40,7 +41,16 @@ import urllib.parse
 from collections.abc import Mapping
 from typing import Any
 
-from fiden.sinks.base import CERTIFIED_LABEL, PromptVersion, PushResult, Score, Scrub, stable_uuid
+from fiden.sinks.base import (
+    CERTIFIED_LABEL,
+    Certified,
+    CertifiesPrompts,
+    PromptVersion,
+    PushResult,
+    Score,
+    Scrub,
+    stable_uuid,
+)
 from fiden.sinks.records import Experiment, experiment_scores, experiments
 from fiden.tracing.http_api import iso
 from fiden.tracing.langsmith_api import LangSmithAPI, LangSmithError
@@ -207,6 +217,28 @@ def replace_prompt(manifest: Mapping, v: PromptVersion) -> dict:
     return out
 
 
+def stamp(manifest: dict, v: PromptVersion) -> dict:
+    """The manifest with fiden's evidence (the gate run and when it ran) in its prompt template's
+    `metadata.fiden`: the only part of a commit LangSmith gives back (`GET /api/v1/commits/{owner}/
+    {repo}/{commit}` returns the hash and the manifest), so it is where the next push reads which run
+    certified it. LangChain keeps a template's `metadata` and adds it to the runs it traces."""
+    out = copy.deepcopy(manifest)
+    node = _prompt_node(out)
+    if node is not None:
+        kw = node.setdefault("kwargs", {})
+        meta = kw.get("metadata") if isinstance(kw.get("metadata"), dict) else {}
+        kw["metadata"] = {**meta, "fiden": {"run": v.run_id, "at": v.evidence.get("at")}}
+    return out
+
+
+def evidence_of(manifest: Any) -> dict:
+    """fiden's evidence on a commit's manifest (`stamp`), else nothing."""
+    node = _prompt_node(manifest) if isinstance(manifest, dict) else None
+    meta = ((node or {}).get("kwargs") or {}).get("metadata")
+    ev = meta.get("fiden") if isinstance(meta, dict) else None
+    return ev if isinstance(ev, dict) else {}
+
+
 def split_name(name: str) -> tuple[str, str]:
     """`owner/repo`, or a repo in the key's own workspace (`-`)."""
     owner, _, repo = name.rpartition("/")
@@ -214,7 +246,7 @@ def split_name(name: str) -> tuple[str, str]:
 
 
 # -- the sink -------------------------------------------------------------------------------------------
-class LangSmithSink:
+class LangSmithSink(CertifiesPrompts):
     name = "langsmith"
     default_rate = 300  # requests a minute; LangSmith Cloud allows 1,000 per 10 s per key on most endpoints
 
@@ -316,63 +348,67 @@ class LangSmithSink:
                 return None
             raise
 
-    def post_prompt_version(self, version: PromptVersion) -> PushResult:
-        res = PushResult()
+    @staticmethod
+    def _paths(version: PromptVersion) -> tuple[str, str, str]:
         owner, repo = split_name(version.name)
         base = f"{urllib.parse.quote(owner, safe='')}/{urllib.parse.quote(repo, safe='')}"
-        commits, tags = f"/api/v1/commits/{base}", f"/api/v1/repos/{base}/tags"
-        res.requests.append(("POST", commits, f"prompt {version.name}: a new {version.kind} commit from "
-                             f"{version.config_key or 'the candidate'} (sha256 {version.digest}), the latest "
-                             f"manifest with its template replaced, tagged {CERTIFIED_LABEL} (run {version.run_id})"))  # fmt: skip
-        if self.dry_run:
-            return res
-        try:
-            got = self._get(f"/api/v1/repos/{base}")
-            if not got or not isinstance(got.get("repo"), dict):
-                res.errors.append(f"prompt {version.name} is not in LangSmith: create it there first "
-                                  "(fiden only adds commits to a prompt you manage)")  # fmt: skip
-                return res
-            info = got["repo"]
-            tag = self._get(f"{tags}/{CERTIFIED_LABEL}")
-            if tag and tag.get("commit_hash"):
-                tagged = self._get(f"{commits}/{urllib.parse.quote(str(tag['commit_hash']), safe='')}") or {}
-                if f"fiden gate {version.run_id}" in str(tagged.get("description") or ""):
-                    res.skipped += 1
-                    res.notes.append(f"prompt {version.name}: commit {tag['commit_hash']} is already certified by "
-                                     f"run {version.run_id}")  # fmt: skip
-                    return res
-            latest = (info.get("latest_commit_manifest") or {}).get("manifest")
-            if not isinstance(latest, dict):
-                latest = (self._get(f"{commits}/latest") or {}).get("manifest")
-            if not isinstance(latest, dict):
-                res.errors.append(
-                    f"prompt {version.name} has no commit to build on: commit it in LangSmith first"
-                )
-                return res
-            try:
-                manifest = replace_prompt(latest, version)
-            except ValueError as exc:
-                res.errors.append(str(exc))
-                return res
-            body: dict[str, Any] = {"manifest": manifest, "description": version.commit_message}
-            if info.get("last_commit_hash"):
-                body["parent_commit"] = info["last_commit_hash"]
-            made = (self.api.send("POST", commits, body=body, idempotent=False).body or {}).get(
-                "commit"
-            ) or {}
-            move = {"commit_id": made["id"]}
-            if tag:
-                self.api.send("PATCH", f"{tags}/{CERTIFIED_LABEL}", body=move)
-            else:
-                self.api.send("POST", tags, body={"tag_name": CERTIFIED_LABEL, **move})
-        except (LangSmithError, KeyError) as exc:
+        return base, f"/api/v1/commits/{base}", f"/api/v1/repos/{base}/tags"
+
+    def version_request(self, version: PromptVersion) -> tuple[str, str, str]:
+        _, commits, _ = self._paths(version)
+        return ("POST", commits, f"prompt {version.name}: a new {version.kind} commit from "
+                f"{version.config_key or 'the candidate'} (sha256 {version.digest}), the latest manifest with "
+                f"its template replaced, tagged {CERTIFIED_LABEL} (run {version.run_id})")  # fmt: skip
+
+    def certified(self, version: PromptVersion) -> Certified | None:
+        _, commits, tags = self._paths(version)
+        tag = self._get(f"{tags}/{CERTIFIED_LABEL}")
+        if not tag or not tag.get("commit_hash"):
+            return None
+        commit = self._get(f"{commits}/{urllib.parse.quote(str(tag['commit_hash']), safe='')}") or {}
+        return Certified.of(f"commit {tag['commit_hash']}", evidence_of(commit.get("manifest")),
+                            tag.get("updated_at") or tag.get("created_at"), tag)  # fmt: skip
+
+    def put_version(self, version: PromptVersion, held: Certified | None, res: PushResult) -> None:
+        base, commits, tags = self._paths(version)
+        got = self._get(f"/api/v1/repos/{base}")
+        if not got or not isinstance(got.get("repo"), dict):
+            res.errors.append(f"prompt {version.name} is not in LangSmith: create it there first "
+                              "(fiden only adds commits to a prompt you manage)")  # fmt: skip
+            return
+        info = got["repo"]
+        latest = (info.get("latest_commit_manifest") or {}).get("manifest")
+        if not isinstance(latest, dict):
+            latest = (self._get(f"{commits}/latest") or {}).get("manifest")
+        if not isinstance(latest, dict):
             res.errors.append(
-                str(exc) if isinstance(exc, LangSmithError) else f"prompt {version.name}: {exc!r}"
+                f"prompt {version.name} has no commit to build on: commit it in LangSmith first"
             )
-            return res
+            return
+        if evidence_of(latest).get("run") == version.run_id:  # an earlier push committed it, then failed
+            res.errors.append(f"prompt {version.name}: the latest commit {info.get('last_commit_hash')} already "
+                              f"holds run {version.run_id}'s prompt but is not tagged {CERTIFIED_LABEL}: tag it "
+                              "in LangSmith (fiden does not commit the same prompt twice)")  # fmt: skip
+            return
+        try:
+            manifest = stamp(replace_prompt(latest, version), version)
+        except ValueError as exc:
+            res.errors.append(str(exc))
+            return
+        body: dict[str, Any] = {"manifest": manifest, "description": version.commit_message}
+        if info.get("last_commit_hash"):
+            body["parent_commit"] = info["last_commit_hash"]
+        made = (self.api.send("POST", commits, body=body, idempotent=False).body or {}).get("commit") or {}
+        if not made.get("id"):
+            res.errors.append(f"prompt {version.name}: LangSmith did not return the new commit's id")
+            return
+        move = {"commit_id": made["id"]}
+        if held is not None:
+            self.api.send("PATCH", f"{tags}/{CERTIFIED_LABEL}", body=move)
+        else:
+            self.api.send("POST", tags, body={"tag_name": CERTIFIED_LABEL, **move})
         res.written += 1
         res.ids.append(f"{version.name}:{made.get('commit_hash')}")
         res.notes.append(f"prompt {version.name}: commit {made.get('commit_hash')} tagged {CERTIFIED_LABEL}; tag it "
                          "production in LangSmith when you choose (code that pulls the prompt without a tag gets "
                          "the latest commit, this one, now)")  # fmt: skip
-        return res

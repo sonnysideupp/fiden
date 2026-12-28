@@ -151,7 +151,8 @@ def add_push_parser(sub) -> None:
         "--report-url", help="where the gate's evidence lives (a PR, a report): linked from the version"
     )
     p.add_argument("--include-content", action="store_true",
-                   help="send each test run's input and output (scrubbed, capped) instead of ids only")  # fmt: skip
+                   help="send each test run's input, output, scorer detail and error text (scrubbed, capped) "
+                   "instead of ids and numbers only")  # fmt: skip
     p.add_argument(
         "--scores", metavar="TRACES", help="a traces file imported from the sink: fiden's verdicts on them"
     )

@@ -145,17 +145,15 @@ def test_simplification_on_its_own_for_an_earlier_candidate(tmp_path):
     assert ran <= val and opt.charged == sum(len(e.val.traces) for e in state.history)
 
 
-def test_cli_simplify_writes_the_simplified_config(tmp_path, monkeypatch, capsys):
+def test_cli_simplify_writes_the_simplified_config(tmp_path, monkeypatch, capsys, example):
     import json
-
-    from conftest import EXAMPLE
 
     from fiden import cli
 
     monkeypatch.chdir(tmp_path)
     candidate = tmp_path / "config.json"
     candidate.write_text(json.dumps({"max_attempts": 2, "few_shot_k": 4}))
-    code = cli.main(["simplify", f"{EXAMPLE / 'project.py'}:project", "--candidate", str(candidate),
+    code = cli.main(["simplify", example.spec, "--candidate", str(candidate),
                      "--out", str(tmp_path / "s"), "--quiet"])  # fmt: skip
     assert code == 0
     run = json.loads((tmp_path / "s" / "simplify.json").read_text())

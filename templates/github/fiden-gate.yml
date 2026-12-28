@@ -1,9 +1,27 @@
 # Template: gate an agent config change in CI (fiden-certify.yml certifies any change, code
-# included). Copy into the agent's repository and point PROJECT and CANDIDATE at it. The job fails
-# (exit 1) when fiden rejects the candidate. Either way the verdict is posted on the pull request as
-# one comment that later pushes update in place, and the full gate output is uploaded as an
-# artifact. A model usage limit that resets within --max-wait is waited out; a longer one leaves the
-# gate inconclusive instead of holding the job until it is killed.
+# included). Copy into the agent's repository as .github/workflows/fiden-gate.yml, point PROJECT and
+# CANDIDATE at it, and make the `verdict` job the required check. A model usage limit that resets
+# within FIDEN_MAX_WAIT is waited out; a longer one leaves the gate inconclusive instead of holding
+# the job until it is killed.
+#
+# Trust model (as in fiden-certify.yml). The pull request's code runs in the `gate` job: that is
+# what a gate is for. What it must not control is its own judge, so:
+#   - fiden is the version the BASE commit's uv.lock pins (or FIDEN_VERSION), installed over the
+#     head's environment before any of the head's code runs: bumping fiden in the pull request does
+#     not change the gate that judges it.
+#   - The tests are fingerprinted on the base commit, with the base's own environment, and the gate
+#     refuses a head whose tests differ (`--expect-fingerprint`).
+#   - The `gate` job has a read-only token and no credentials in .git/config
+#     (`persist-credentials: false`). The `verdict` job posts the comment and decides pass or fail
+#     from the uploaded gate.json and exit code alone, on a checkout of the base commit with fiden
+#     pinned there again: no code from the pull request runs where the token can write.
+#   - Not a sandbox against a hostile author: the head's code runs with the model keys. Run it on
+#     branches of this repository, from people and agents you let run code here.
+#
+# The verdict is posted on the pull request as one comment that later pushes update in place, the
+# full gate output is uploaded as an artifact, and the `verdict` job passes on ACCEPTED, fails on
+# REJECTED, and is neutral on INCONCLUSIVE or INSUFFICIENT_EVIDENCE (FIDEN_UNDECIDED: fail makes
+# them fail). A usage error, a crash or a gate.json that contradicts the exit code fails.
 name: fiden gate
 
 on:
@@ -12,27 +30,80 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write # to post the verdict comment
+
+concurrency: # a new push replaces the gate of the one before
+  group: fiden-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 env:
   PROJECT: app/fiden_project.py:project
   CANDIDATE: agent_config.json
+  FIDEN_VERSION: "" # the gate's fiden, as a pip requirement; empty: what the base commit's uv.lock pins
+  FIDEN_MAX_WAIT: 30m # longest wait for a model usage limit to reset; longer leaves the gate INCONCLUSIVE
+  FIDEN_MAX_RUNS: "" # agent runs the gate may make (cached ones are free); empty: no cap
+  FIDEN_UNDECIDED: neutral # INCONCLUSIVE and INSUFFICIENT_EVIDENCE: neutral (pass, with a warning) or fail
 
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      code: ${{ steps.gate.outputs.code }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 0 # the base commit too: its tests are the ones the verdict is about
+          persist-credentials: false # the head's code runs here: no token left in .git/config
       - uses: astral-sh/setup-uv@v6
-      - name: Fingerprint the tests on the base branch
-        id: base
-        # The verdict must be about the tests as they are on the base branch: a pull request that
-        # also edits test cases, the scorer or a guard suite fails the "tests untouched" check.
+      - name: Pin fiden to the base commit's
+        id: fiden
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git worktree add ../fiden-base "${{ github.event.pull_request.base.sha }}"
-          cd ../fiden-base && uv sync -q && echo "fp=$(uv run fiden fingerprint "$PROJECT")" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          requirement="$FIDEN_VERSION"
+          if [ -z "$requirement" ]; then
+            # the fiden the BASE commit locks, never the head's: a change does not pick its own judge
+            requirement=$(git show "$BASE_SHA:uv.lock" | python3 -c '
+          import sys, tomllib
+          lock = tomllib.loads(sys.stdin.read())
+          pkg = next((p for p in lock.get("package", []) if p.get("name") == "fiden"), None)
+          if pkg is None:
+              sys.exit("the base commit has no fiden in uv.lock: set FIDEN_VERSION")
+          src = pkg.get("source") or {}
+          if "git" in src:
+              url, _, sha = src["git"].partition("#")
+              base = url.split("?")[0]
+              print(f"fiden @ git+{base}@{sha}")
+          elif "registry" in src:
+              print("fiden==" + pkg["version"])
+          else:
+              sys.exit("the base commit takes fiden from a path, not a release or a commit: set FIDEN_VERSION")
+          ')
+          fi
+          echo "requirement=$requirement" >> "$GITHUB_OUTPUT"
+      - name: Fingerprint the tests on the base commit
+        id: base
+        # The verdict must be about the tests as they are on the base commit: a pull request that
+        # also edits test cases, the scorer or a guard suite fails the "tests untouched" check.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REQUIREMENT: ${{ steps.fiden.outputs.requirement }}
+        run: |
+          set -euo pipefail
+          git worktree add ../fiden-base "$BASE_SHA"
+          cd ../fiden-base
+          uv sync --frozen -q
+          uv pip install -q --reinstall-package fiden "$REQUIREMENT"
+          echo "fp=$(.venv/bin/fiden fingerprint "$PROJECT")" >> "$GITHUB_OUTPUT"
+      - name: Install the head's dependencies, then that fiden over them
+        env:
+          REQUIREMENT: ${{ steps.fiden.outputs.requirement }}
+        run: |
+          set -euo pipefail
+          uv sync --frozen # the head's dependencies
+          uv pip install --reinstall-package fiden "$REQUIREMENT" # then the base side's fiden over them
+          echo "FIDEN=$PWD/.venv/bin/fiden" >> "$GITHUB_ENV"
       - name: Restore the evidence store
         id: cache
         uses: actions/cache/restore@v4
@@ -41,27 +112,141 @@ jobs:
           path: .fiden/cache
           key: fiden-${{ github.base_ref }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fiden-${{ github.base_ref }}-
-      - run: uv sync
       - name: Gate
         id: gate
-        run: >-
-          uv run fiden gate "$PROJECT" --candidate "$CANDIDATE" --out .fiden/gate
-          --comment .fiden/gate/comment.md --max-wait 30m --expect-fingerprint "${{ steps.base.outputs.fp }}"
         env:
+          FINGERPRINT: ${{ steps.base.outputs.fp }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set +e
+          args=(gate "$PROJECT" --candidate "$CANDIDATE" --out .fiden/gate --comment .fiden/gate/comment.md)
+          args+=(--max-wait "$FIDEN_MAX_WAIT" --expect-fingerprint "$FINGERPRINT")
+          if [ -n "$FIDEN_MAX_RUNS" ]; then args+=(--max-runs "$FIDEN_MAX_RUNS"); fi
+          "$FIDEN" "${args[@]}"
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
       - name: Save the evidence store
         if: always() # a rejected gate's look must count on the next push too
         uses: actions/cache/save@v4
         with:
           path: .fiden/cache
           key: ${{ steps.cache.outputs.cache-primary-key }}
-      - name: Comment on the pull request
-        if: always() && hashFiles('.fiden/gate/comment.md') != ''
-        run: uv run fiden comment .fiden/gate/comment.md
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fiden-gate
           path: .fiden/gate
+          if-no-files-found: ignore
+
+  verdict:
+    # No code from the pull request runs here: the base commit, the base side's fiden, the artifact.
+    needs: gate
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write # the verdict comment
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Pin fiden to the base commit's
+        id: fiden
+        continue-on-error: true # then no comment; the verdict below still holds
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          requirement="$FIDEN_VERSION"
+          if [ -z "$requirement" ]; then
+            # the fiden the BASE commit locks, never the head's: a change does not pick its own judge
+            requirement=$(git show "$BASE_SHA:uv.lock" | python3 -c '
+          import sys, tomllib
+          lock = tomllib.loads(sys.stdin.read())
+          pkg = next((p for p in lock.get("package", []) if p.get("name") == "fiden"), None)
+          if pkg is None:
+              sys.exit("the base commit has no fiden in uv.lock: set FIDEN_VERSION")
+          src = pkg.get("source") or {}
+          if "git" in src:
+              url, _, sha = src["git"].partition("#")
+              base = url.split("?")[0]
+              print(f"fiden @ git+{base}@{sha}")
+          elif "registry" in src:
+              print("fiden==" + pkg["version"])
+          else:
+              sys.exit("the base commit takes fiden from a path, not a release or a commit: set FIDEN_VERSION")
+          ')
+          fi
+          echo "requirement=$requirement" >> "$GITHUB_OUTPUT"
+      - name: Install fiden
+        if: steps.fiden.outputs.requirement != ''
+        env:
+          REQUIREMENT: ${{ steps.fiden.outputs.requirement }}
+        run: |
+          set -euo pipefail
+          uv venv "$RUNNER_TEMP/fiden"
+          uv pip install --python "$RUNNER_TEMP/fiden/bin/python" "$REQUIREMENT"
+          echo "FIDEN=$RUNNER_TEMP/fiden/bin/fiden" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        continue-on-error: true # no artifact: the gate did not finish, and the verdict below says so
+        with:
+          name: fiden-gate
+          path: .fiden/gate
+      - name: Comment on the pull request
+        if: hashFiles('.fiden/gate/comment.md') != '' && env.FIDEN != ''
+        continue-on-error: true # a fork's read-only token cannot comment; the verdict below still holds
+        run: '"$FIDEN" comment .fiden/gate/comment.md'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verdict
+        env:
+          GATE_CODE: ${{ needs.gate.outputs.code }}
+        run: |
+          verdict=""
+          summary=""
+          if [ -f .fiden/gate/gate.json ]; then
+            # one word or nothing: a verdict with a newline in it would be read as a workflow command below
+            verdict=$(python3 -c 'import json, re, sys; v = str(json.load(open(sys.argv[1])).get("verdict") or ""); print(v if re.fullmatch("[A-Z_]{1,40}", v) else "MALFORMED")' .fiden/gate/gate.json)
+            summary=$(python3 -c 'import json, sys; print(" ".join(str(json.load(open(sys.argv[1])).get("summary") or "").split()))' .fiden/gate/gate.json)
+          fi
+          if [ -f .fiden/gate/comment.md ] && [ -n "$GITHUB_STEP_SUMMARY" ]; then
+            cat .fiden/gate/comment.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # what each verdict exits with (fiden.exit_codes); a code is believed only with a gate.json that agrees
+          case "$GATE_CODE" in
+            0) expected=ACCEPTED ;;
+            1) expected=REJECTED ;;
+            2) expected=INCONCLUSIVE ;;
+            3) expected=INSUFFICIENT_EVIDENCE ;;
+            64) echo "::error title=fiden gate did not finish::a usage or configuration error (exit 64); see the gate step's log"; exit 1 ;;
+            70) echo "::error title=fiden gate did not finish::fiden or the project crashed (exit 70); see the gate step's log"; exit 1 ;;
+            *) echo "::error title=fiden gate did not finish::exit code ${GATE_CODE:-none}; see the gate step's log"; exit 1 ;;
+          esac
+          if [ "$verdict" != "$expected" ]; then
+            echo "::error title=fiden gate did not finish::exit code $GATE_CODE ($expected) but gate.json says ${verdict:-nothing}"; exit 1
+          fi
+          # the summary comes from the run: shown as text, never read as a workflow command
+          echo "::stop-commands::fiden-$GITHUB_RUN_ID"
+          case "$expected" in
+            ACCEPTED) echo "fiden gate: ${summary:-ACCEPTED}"; result=pass ;;
+            REJECTED) echo "fiden gate: ${summary:-REJECTED}"; result=fail ;;
+            INCONCLUSIVE)
+              why="no verdict either way: test cases went unscored (a usage limit past FIDEN_MAX_WAIT, an outage), too many calls ran live, or the gate needed more than FIDEN_MAX_RUNS runs. Re-run once that is fixed"
+              echo "fiden gate: ${summary}: ${why}"; result=undecided ;;
+            *)
+              why="the test split could not have shown any change to be better (too few test cases the base fails). Add test cases; this is not evidence against the change"
+              echo "fiden gate: ${summary}: ${why}"; result=undecided ;;
+          esac
+          echo "::fiden-$GITHUB_RUN_ID::"
+          case "$result" in
+            pass) exit 0 ;;
+            fail) echo "::error title=fiden gate: rejected::REJECTED: not shown to be better; see the comment"; exit 1 ;;
+          esac
+          if [ "$FIDEN_UNDECIDED" = fail ]; then
+            echo "::error title=fiden gate: undecided::${expected}: see the step log for why"; exit 1
+          fi
+          echo "::warning title=fiden gate: neutral::${expected}: see the step log for why"; exit 0

@@ -61,8 +61,12 @@ def _sqlite_saver_class():
         found = glob.glob(str(Path.home() / ".cache/uv/archive-v0/*/langgraph/checkpoint/sqlite/__init__.py"))
         if not found:
             pytest.skip("langgraph-checkpoint-sqlite is not installed (nor in a local uv cache)")
-        sys.path.append(str(Path(found[0]).parents[3]))
-        from langgraph.checkpoint.sqlite import SqliteSaver
+        where = str(Path(found[0]).parents[3])
+        sys.path.append(where)  # for this import only: the module stays loaded, the path does not
+        try:
+            from langgraph.checkpoint.sqlite import SqliteSaver
+        finally:
+            sys.path.remove(where)
     return SqliteSaver
 
 
