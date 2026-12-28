@@ -22,11 +22,23 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from fiden import history
 from fiden.cluster import Cluster, cluster_failures, failure_rates
+from fiden.evals.continuation import (
+    GateLooks,
+    Look,
+    ancestors,
+    earlier_gate,
+    evidence_digest,
+    fixed_size,
+    gate_id,
+    gate_looks,
+    record_continuation,
+)
 from fiden.evals.gate import Check, GateLedger, GatePolicy, GateResult, gate, project_fingerprint
 from fiden.evals.power import Power, best_case, needed_groups
 from fiden.evals.runner import Progress, RunResult
@@ -123,6 +135,13 @@ class GateRun:
     timing: dict = field(
         default_factory=dict
     )  # per phase: wall time, runs made/reused, judge calls, concurrency
+    # the gate's identity and looks (fiden.evals.continuation), what it judged, and its next step
+    evidence: dict = field(default_factory=dict)
+
+    @property
+    def next_step(self) -> dict | None:
+        """The single cheapest way to a verdict, for INSUFFICIENT_EVIDENCE and INCONCLUSIVE."""
+        return self.evidence.get("next_step")
 
     @property
     def accepted(self) -> bool:
@@ -174,7 +193,9 @@ class GateRun:
     def report(self) -> dict:
         """What `fiden gate --out` writes to gate.json: the payload, the one-line summary, and the code
         change when the candidate is one."""
-        return {**self.payload(), "summary": self.summary(), **({"diff": self.diff} if self.diff else {})}
+        return {**self.payload(), "summary": self.summary(), **({"diff": self.diff} if self.diff else {}),
+                **({"evidence": self.evidence} if self.evidence else {}),
+                **({"next_step": self.next_step} if self.next_step else {})}  # fmt: skip
 
     def summary(self) -> str:
         if self.result is None and self.verdict == "INSUFFICIENT_EVIDENCE" and self.power is not None:
@@ -295,6 +316,9 @@ def run_gate(
     optimizer: Optimizer | None = None,
     record: bool = True,
     head: Project | None = None,
+    test: list | None = None,
+    test_version: str | None = None,
+    continuation: dict | None = None,
 ) -> GateRun:
     """Judge `candidate` (the full config or only its changes) against the base config on the test
     cases and every guard suite, and write the history record (under `run_id`, if given). `trials`
@@ -314,7 +338,13 @@ def run_gate(
     `head` makes the candidate a code change: `project` is the base side as its commit has it, `head`
     the same project as the change has it (its build, guards and code version; `candidate` completes
     and is checked against the head's config). The test set is the base's: a head whose test cases,
-    scorer or guards differ is REJECTED before anything runs, whatever `run_anyway` says."""
+    scorer or guards differ is REJECTED before anything runs, whatever `run_anyway` says.
+
+    `test` judges on these cases instead of the test split: a test-set version (`test_version`,
+    `fiden.evals.testsets`). Every gate records its look (`fiden.evals.continuation`); a candidate
+    already judged on a test set this one grew from is not judged again as if for the first time
+    (INCONCLUSIVE: continue that gate instead). `continuation` is set by `continue_gate`:
+    {"gate": id, "looks": GateLooks, "target_effect": float | None}."""
     if early_stop not in MODES:
         raise ValueError(f"early_stop is one of {MODES}, not {early_stop!r}")
     if trials:
@@ -326,7 +356,7 @@ def run_gate(
     side = head or project  # whose code the candidate runs on
     candidate = full_config(side, candidate)
     policy = policy or GatePolicy()
-    test = project.splits().test
+    test = list(test) if test is not None else project.splits().test
     actual = project_fingerprint(project, test)
     change = change_of(project, candidate)
     code = {"code_change": {"base": project.code_version, "head": head.code_version}} if head else {}
@@ -341,7 +371,15 @@ def run_gate(
             project.workdir, "gate", run_id=run_id, project=project.name, change=change, **code, **kw
         )
 
+    if head is not None and test_version is not None:
+        raise ValueError(
+            "a code change (--base/--head) is judged on the base's own test split, not a version"
+        )
     head_fp = project_fingerprint(head, head.splits().test) if head is not None else actual
+    head_code = head.code_version if head is not None else None
+    gid = continuation["gate"] if continuation else gate_id(actual, project.base_config, candidate, head_code)
+    run.evidence = {"gate": gid, "candidate": candidate, "fingerprint": actual, "test_version": test_version,
+                    "groups": len({c.group for c in test})}  # fmt: skip
     if head_fp != actual:  # the change edits the tests that would judge it: never run, never overridden
         run.checks = [
             Check("tests untouched", False, f"the change's test set is {head_fp}, the base's is {actual}")
@@ -364,6 +402,18 @@ def run_gate(
                     "against; no test case was run")  # fmt: skip
         run.record = history_record(verdict="REJECTED", checks=[c.__dict__ for c in run.checks])
         return run
+    if continuation is None:
+        earlier = earlier_gate(project.workdir, ancestors(project.workdir, actual), project.base_config,
+                               candidate, head_code)  # fmt: skip
+        if earlier is not None:
+            run.verdict, run.stopped = "INCONCLUSIVE", "lineage"
+            run.headline = ("this candidate was already judged on a test set this one grew from; "
+                            "a fresh look would not count the earlier one")  # fmt: skip
+            run.note = (f"{run.headline}. Continue that gate instead (fiden gate --continue DIR, gate "
+                        f"{earlier}): its looks share one alpha")  # fmt: skip
+            run.evidence["earlier_gate"] = earlier
+            run.record = history_record(verdict="INCONCLUSIVE", reason=run.note)
+            return run
     opt = optimizer or Optimizer(
         project, [], policy=policy, verbose=False, progress=progress, usage_wait=usage_wait
     )
@@ -381,6 +431,10 @@ def run_gate(
         run.headline = f"the gate needs {need} agent runs and max_runs is {max_runs}; nothing was run"
         run.note = (f"{run.headline}. Results already in the result cache are free: allow more runs "
                     "(max_runs, --fiden-max-runs), or run the gate once without a cap")  # fmt: skip
+        _record_look(run, project, policy, None, None, test, test_version, continuation)
+        run.evidence["next_step"] = {"action": f"allow {need} agent runs", "kind": "budget", "amount": need,
+                                     "runs": need, "command": "", "line": f"allow {need} agent runs (--max-runs "
+                                     f"{need}; cached runs are free)"}  # fmt: skip
         run.record = history_record(verdict="INCONCLUSIVE", reason=run.note)
         return run
 
@@ -394,6 +448,7 @@ def run_gate(
     with opt.timing.phase("gate: base"):
         base_run = opt.run_suite(project.primary, project.base_config, test, "gate:base")
     run.base_run = base_run
+    run.evidence["base_scores"] = dict(sorted(base_run.scores().items()))
     run.power = best_case(base_run.scores(), groups, policy)
     complete = {c.id for c in test} <= set(base_run.scores())
     if complete:  # the base config's own test results: what `fiden optimize` checks before searching
@@ -407,6 +462,8 @@ def run_gate(
                     "the candidate: add test cases the base config fails")  # fmt: skip
         run.not_run = len(test) * project.trials + guard_runs
         finish_timing()
+        looks = _record_look(run, project, policy, base_run, None, test, test_version, continuation)
+        run.evidence["next_step"] = _next_step(project, policy, base_run, test, looks, None, continuation)
         run.record = history_record(verdict="INSUFFICIENT_EVIDENCE", power=run.power.to_dict())
         return run
     if run.power.possible is False:  # run anyway on a split that cannot decide: show every candidate run
@@ -432,15 +489,21 @@ def run_gate(
     # however many batches it took
     uses = record_uses(GateLedger(project.workdir), actual, candidate, project.guards,
                        head.code_version if head is not None else None)  # fmt: skip
+    if continuation is not None:  # the e-process over every group so far: looks before this one included
+        continuation = {**continuation, "looks": continuation_looks(project.workdir, gid, policy.alpha)}
     with opt.timing.phase("gate: statistics"):
         result = gate(base_run, cand_run, test, policy, guards=guards, test_uses=uses,
-                      expected_fingerprint=run.expected_fingerprint, actual_fingerprint=head_fp, early=early)  # fmt: skip
+                      expected_fingerprint=run.expected_fingerprint, actual_fingerprint=head_fp, early=early,
+                      continuation=continuation)  # fmt: skip
         if early is not None and early.decision == "reject" and project.guards:
             result.checks.append(
                 Check("guards", True, "not run: the test checks had already decided the verdict")
             )
     run.result, run.verdict, run.checks, run.power = result, result.verdict, result.checks, result.power
     run.early = early
+    looks = _record_look(run, project, policy, base_run, cand_run, test, test_version, continuation)
+    if result.verdict in ("INSUFFICIENT_EVIDENCE", "INCONCLUSIVE"):
+        run.evidence["next_step"] = _next_step(project, policy, base_run, test, looks, result, continuation)
     finish_timing()
     result.timing = run.timing
     run.warnings = _sanity(base_run.traces + cand_run.traces)
@@ -455,6 +518,84 @@ def run_gate(
         **({"early_stop": early.to_dict()} if early is not None else {}),
     )
     return run
+
+
+def continuation_looks(workdir, gid: str, alpha: float) -> GateLooks:
+    return gate_looks(workdir, gid, alpha)
+
+
+def _record_look(
+    run: GateRun, project, policy, base_run, cand_run, test, test_version, continuation
+) -> GateLooks:
+    """Record this look of the gate (one per distinct set of test-split evidence) and what it could
+    have spent: 0 when the candidate did not run or could not have been accepted; the exact size of
+    the fixed sign test (or the alpha the sequential boundaries spent) for an ordinary gate; nothing
+    for a continuation, whose e-process holds the rest of alpha."""
+    r = run.result
+    wins = r.primary.wins if r is not None else 0
+    losses = r.primary.losses if r is not None else 0
+    if cand_run is None:
+        rule, spent = "not run", 0.0
+    elif continuation is not None:
+        rule, spent = "e-process", 0.0
+    elif run.power is not None and run.power.possible is False:
+        rule, spent = "fixed", 0.0
+    elif run.early is not None and run.early.mode == "sequential":
+        rule, spent = "fixed", run.early.alpha_spent
+    else:
+        rule, spent = "fixed", fixed_size(wins + losses, policy.alpha)
+    base_scores = base_run.scores() if base_run is not None else {}
+    digest = (evidence_digest(base_scores, cand_run.traces) if cand_run is not None
+              else f"none:{run.fingerprint}:{evidence_digest(base_scores, [])}")  # fmt: skip
+    ev = r.evidence if r is not None else {}
+    look = Look(time.time(), run.fingerprint, test_version, len({c.group for c in test}), wins, losses, rule,
+                spent, run.verdict, ev.get("e_value"), ev.get("threshold"),
+                (continuation or {}).get("target_effect"), digest)  # fmt: skip
+    looks = record_continuation(project.workdir, run.evidence["gate"], look, policy.alpha)
+    run.evidence["looks"] = looks.to_dict()
+    return looks
+
+
+def _next_step(project, policy, base_run, test, looks: GateLooks, result, continuation) -> dict | None:
+    """The cheapest next step for a gate without a verdict, and its cost in agent runs."""
+    from fiden.evals.plan import make_plan, profile
+
+    if result is not None and result.inconclusive:
+        why = result.reason or ""
+        if "replay fidelity" in why:
+            return {"action": "record the tool calls that ran live", "kind": "replay", "amount": None,
+                    "runs": None, "command": "", "line": "record the tool calls that ran live (no more groups "
+                    "would help: the runs measured live tools), then re-run the gate"}  # fmt: skip
+        missing = sum(len(test) - len(set(r.scores()) & {c.id for c in test})
+                      for r in (base_run,) if r is not None)  # fmt: skip
+        runs = max(1, missing) * (project.trials or 1)
+        return {"action": "re-run the unscored cases", "kind": "unscored", "amount": None, "runs": runs,
+                "command": "fiden gate --continue {gate}",
+                "line": f"re-run the unscored cases (~{runs} runs): fiden gate --continue {{gate}}"}  # fmt: skip
+    if base_run is None or not base_run.scores():
+        return None
+    groups = {c.id: c.group for c in test}
+    runs: dict[str, list[float]] = {}
+    for t in base_run.scored:
+        runs.setdefault(t.case_id, []).append(float(t.outcome.get("score") or 0.0))
+    prof = profile(base_run.scores(), groups, project.trials, runs)
+    observed = (result.primary.wins, result.primary.losses) if result is not None else None
+    target = (continuation or {}).get("target_effect")
+    cmd = {"targeted groups": "fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}",
+           "groups like these": "add cases of the current mix to the project, then fiden gate --continue {gate}",
+           "trials": "fiden gate --continue {gate} --trials {n}"}  # fmt: skip
+    plan = make_plan(prof, policy, rule="continue", alpha=looks.remaining, observed=observed, effect=target,
+                     commands=cmd, allow_trials=not looks.candidate_ran)  # fmt: skip
+    step = plan.next_step()
+    if step is None:
+        return {"action": "none", "kind": "none", "amount": None, "runs": None, "command": "",
+                "line": "no amount of added evidence reaches 80% power for this change under the gate's rule "
+                "(see fiden power --plan)", "plan": plan.to_dict()}  # fmt: skip
+    if step["kind"] == "trials":
+        step["command"] = step["command"].replace("{n}", str(step["amount"]))
+        step["line"] = step["line"].replace("{n}", str(step["amount"]))
+    step["plan"] = plan.to_dict()
+    return step
 
 
 def _candidate_runs(
@@ -729,3 +870,198 @@ def optimize_estimate(
             f"max_runs={cap} is below what the base config ({est['base']}) and the gate ({est['gate']}) need"
         )
     return out
+
+
+# -- more evidence: plan, generate, continue ------------------------------------------------------
+def read_gate_dir(gate_dir: str | Path) -> dict:
+    """gate.json from `fiden gate --out DIR`, with its evidence block (what continuing needs)."""
+    path = Path(gate_dir) / "gate.json"
+    if not path.exists():
+        raise ValueError(f"{gate_dir}: no gate.json (run the gate with --out {gate_dir})")
+    data = json.loads(path.read_text())
+    if not data.get("evidence", {}).get("gate"):
+        raise ValueError(f"{path}: no evidence block; it was written by an older fiden: re-run the gate")
+    return data
+
+
+def plan_power(
+    project: Project,
+    policy: GatePolicy | None = None,
+    *,
+    gate_dir: str | Path | None = None,
+    fix: float | None = None,
+    effect: float | None = None,
+):
+    """`fiden power --plan`: what it would take for a gate to reach 80% power, from the base
+    config's results on the test set (or, before any test run, on train and validation). With
+    `gate_dir`, the plan is for continuing that gate: its e-process and the alpha it has left, and
+    the candidate's better/worse counts so far when it ran. Runs nothing."""
+    from fiden.evals.plan import make_plan, profile
+
+    policy = policy or GatePolicy()
+    if gate_dir is not None:
+        data = read_gate_dir(gate_dir)
+        ev = data["evidence"]
+        looks = gate_looks(project.workdir, ev["gate"], policy.alpha)
+        scores = {k: float(v) for k, v in (ev.get("base_scores") or {}).items()}
+        if not scores:  # decided before the base ran (a budget stop): the test split's earlier results
+            return plan_power(project, policy, fix=fix, effect=effect)
+        from fiden.evals import testsets
+
+        groups = {c.id: c.group for c in testsets.test_cases(project, ev.get("test_version"))}
+        prof = profile(scores, groups, project.trials, source=f"gate {ev['gate']}")
+        prim = data.get("primary")
+        observed = (prim["wins"], prim["losses"]) if prim and looks.candidate_ran else None
+        g = str(gate_dir)
+        cmd = {"targeted groups": f"fiden tests generate --to-power --gate {g} && fiden gate --continue {g}",
+               "groups like these": f"add cases of the current mix to the project, then fiden gate --continue {g}",
+               "trials": f"fiden gate --continue {g} --trials N"}  # fmt: skip
+        return make_plan(prof, policy, fix=fix, effect=effect, rule="continue", alpha=looks.remaining,
+                         observed=observed, commands=cmd, allow_trials=not looks.candidate_ran)  # fmt: skip
+    opt = Optimizer(project, [], policy=policy, verbose=False, progress=False)
+    splits = project.splits()
+    test = splits.test
+    fp = project_fingerprint(project, test)
+    groups = {c.id: c.group for c in project.cases}
+    cmd = {"targeted groups": "fiden tests generate --to-power, then fiden gate --candidate C --test-set VERSION",
+           "groups like these": "add cases of the current mix to the project's test split",
+           "trials": "fiden gate --candidate C --trials N"}  # fmt: skip
+    known = GateLedger(project.workdir).base_results(fp, project.base_config).get("scores") or {}
+    if test and {c.id for c in test} <= set(known):
+        prof = profile(
+            {c.id: float(known[c.id]) for c in test}, groups, project.trials, source="earlier gate"
+        )
+        return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd)
+    run = opt.cached(project.primary, project.base_config, test) if test else None
+    if run is not None:
+        prof = profile(run.scores(), groups, project.trials, _per_run_scores(run), source="cached test runs")
+        return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd)
+    seen = [
+        r
+        for cases in (splits.train, splits.val)
+        if (r := opt.cached(project.primary, project.base_config, cases))
+    ]
+    if not seen:
+        raise ValueError("no base-config results to plan from: run a gate, or an eval of the base config on "
+                         "train and validation")  # fmt: skip
+    scores = {k: v for r in seen for k, v in r.scores().items()}
+    runs = {k: v for r in seen for k, v in _per_run_scores(r).items()}
+    prof = profile(scores, groups, project.trials, runs, source="train + validation (test not run yet)")
+    return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd,
+                     groups_now=len({c.group for c in test}))  # fmt: skip
+
+
+def _per_run_scores(run: RunResult) -> dict[str, list[float]]:
+    out: dict[str, list[float]] = {}
+    for t in run.scored:
+        out.setdefault(t.case_id, []).append(float(t.outcome.get("score") or 0.0))
+    return out
+
+
+def generate_for_power(
+    project: Project,
+    llm,
+    *,
+    gate_dir: str | Path | None = None,
+    groups: int | None = None,
+    accept: bool = False,
+    llm_name: str = "",
+    fix: float | None = None,
+    effect: float | None = None,
+    policy: GatePolicy | None = None,
+    log=lambda s: None,
+):
+    """`fiden tests generate --to-power`: as many new held-out cases as the plan's targeted option
+    needs (or `groups`), aimed at the base config's failure types, into a new test-set version on
+    the gate's test set (or the project's). Returns (the plan or None, `testsets.Generated`)."""
+    from fiden.evals import testsets
+
+    policy = policy or GatePolicy()
+    if gate_dir is not None:
+        ev = read_gate_dir(gate_dir)["evidence"]
+        parent_fp, parent_version = ev["fingerprint"], ev.get("test_version")
+    else:
+        parent_version = None
+        parent_fp = project_fingerprint(project, project.splits().test)
+    parent = testsets.test_cases(project, parent_version)
+    plan = None
+    if groups is None:
+        plan = plan_power(project, policy, gate_dir=gate_dir, fix=fix, effect=effect)
+        opt = next((o for o in plan.options if o.kind == "targeted groups"), None)
+        if opt is None or opt.amount is None:
+            raise ValueError("the plan has no number of targeted groups that reaches 80% power ("
+                             + "; ".join(o.line() for o in plan.options) + "); pass --groups N to generate anyway")  # fmt: skip
+        if opt.amount == 0:
+            raise ValueError("the test set already has the power the plan asks for: no case to add")
+        groups = opt.amount
+    opt = Optimizer(project, [], policy=policy, verbose=False, progress=False)
+    splits = project.splits()
+    traces = []
+    for cases in (splits.train, splits.val, parent):
+        hits, _ = (
+            opt.cache.lookup(project, project.primary, project.base_config, cases)
+            if opt.cache and cases
+            else ({}, {})
+        )
+        traces += list(hits.values())
+    every = {c.id: c for c in [*project.cases, *parent]}
+    aims = testsets.aims_from_traces(traces, every, project.case_text or testsets.case_text)
+    gen = testsets.generate_to_power(project, llm, groups, parent_fp, parent_version, aims, accept=accept,
+                                     plan=plan.to_dict() if plan else None, gate=str(gate_dir) if gate_dir else None,
+                                     llm_name=llm_name, log=log)  # fmt: skip
+    return plan, gen
+
+
+def continue_gate(
+    project: Project,
+    gate_dir: str | Path,
+    *,
+    version: str | None = None,
+    trials: int | None = None,
+    target_effect: float | None = None,
+    policy: GatePolicy | None = None,
+    max_runs: int | None = None,
+    usage_wait: UsageWait | None = None,
+    progress: bool = False,
+) -> GateRun:
+    """`fiden gate --continue DIR`: judge the gate's candidate again on its test set grown by a
+    test-set version (the newest one made on it, or `version`), or with more trials when the
+    candidate has not run yet, or again when the last look was INCONCLUSIVE. The looks share one
+    alpha (`fiden.evals.continuation`); the gate's id and its looks carry over."""
+    from fiden.evals import testsets
+    from fiden.evals.continuation import link_testsets
+
+    policy = policy or GatePolicy()
+    data = read_gate_dir(gate_dir)
+    ev, verdict = data["evidence"], data.get("verdict")
+    if verdict not in ("INSUFFICIENT_EVIDENCE", "INCONCLUSIVE"):
+        raise ValueError(f"the gate in {gate_dir} is {verdict}: only an INSUFFICIENT_EVIDENCE or INCONCLUSIVE "
+                         "gate can be continued (continuing a decided gate would be re-running until it passes)")  # fmt: skip
+    looks = gate_looks(project.workdir, ev["gate"], policy.alpha)
+    if not looks.looks:
+        raise ValueError(
+            f"the gate {ev['gate']} has no recorded look in {project.workdir}: is this its work dir?"
+        )
+    if trials and looks.candidate_ran:
+        raise ValueError("more trials on groups the candidate already ran would re-measure evidence already "
+                         "counted; add groups instead (fiden tests generate --to-power)")  # fmt: skip
+    v = testsets.get_version(project.workdir, version) if version else testsets.latest_child(
+        project.workdir, ev["fingerprint"])  # fmt: skip
+    if v is not None and v.manifest.get("parent_fingerprint") != ev["fingerprint"]:
+        raise ValueError(f"test set {v.id} was not made on this gate's test set {ev['fingerprint']}")
+    if v is not None and not v.confirmed():
+        raise ValueError(f"{v.summary()}: review them first (fiden review --tests {v.tests_file}), or "
+                         "generate with --accept")  # fmt: skip
+    if v is None and not trials and verdict != "INCONCLUSIVE":
+        raise ValueError(
+            f"nothing new to continue on: fiden tests generate --to-power --gate {gate_dir} first"
+        )
+    vid = v.id if v is not None else ev.get("test_version")
+    test = testsets.test_cases(project, vid)
+    fp = project_fingerprint(project, test)
+    if fp != ev["fingerprint"]:
+        link_testsets(project.workdir, fp, ev["fingerprint"])
+    cont = {"gate": ev["gate"], "looks": looks, "target_effect": target_effect}
+    return run_gate(project, ev["candidate"], test=test, test_version=vid, continuation=cont, trials=trials,
+                    policy=policy, max_runs=max_runs, usage_wait=usage_wait, progress=progress,
+                    early_stop="off")  # fmt: skip
