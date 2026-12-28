@@ -49,7 +49,7 @@ from pathlib import Path
 from fiden import history
 from fiden import settings as settings_mod
 from fiden.cluster import cluster_failures
-from fiden.evals.gate import GateLedger, gate, project_fingerprint
+from fiden.evals.gate import project_fingerprint
 from fiden.evals.stats import wilson
 from fiden.llm import ChatModel
 from fiden.llm import make_llm as _make_llm
@@ -454,27 +454,22 @@ def _write_gate(a, payload: dict, comment: str | None = None) -> None:
 def cmd_gate(a) -> int:
     from fiden.evals.costs import describe
     from fiden.evals.gate import GatePolicy
-    from fiden.evals.power import best_case
+    from fiden.gating import load_candidate, run_gate
 
     project, _ = _component_project(a, _project(a))
-    if a.trials:
-        project.trials = a.trials
     # a candidate file may hold only the changes: the rest is the base config
-    candidate = {**project.base_config, **json.loads(Path(a.candidate).read_text())}
+    changes, recorded = load_candidate(a.candidate)  # recorded: from `fiden optimize --out`, its own record
     try:
-        project.space.validate(candidate, project.base_config)
+        project.space.validate({**project.base_config, **changes}, project.base_config)
     except ValueError as exc:
         raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
-    test = project.splits().test
-    actual = project_fingerprint(project, test)
-    expected = a.expect_fingerprint
-    run_file = Path(a.candidate).with_name("run.json")
-    if expected is None and run_file.exists():  # a candidate from `fiden optimize --out`: its own record
-        expected = json.loads(run_file.read_text()).get("fingerprint")
-    change = {k: v for k, v in candidate.items() if project.base_config.get(k) != v}
-    if expected is not None and expected != actual and not a.run_anyway:
-        # decided before any run: a gate on different tests can only fail "tests untouched"
-        detail = f"fingerprint {actual} != {expected}"
+    expected = a.expect_fingerprint if a.expect_fingerprint is not None else recorded
+    policy = GatePolicy()
+    report = run_gate(project, changes, expected_fingerprint=expected, policy=policy, trials=a.trials,
+                      usage_wait=_usage_wait(a), run_anyway=a.run_anyway, progress=not a.quiet)  # fmt: skip
+    change = report.change
+    if report.stopped == "fingerprint":
+        detail = report.checks[0].detail
         print(f"FAIL  tests untouched: {detail}")
         print("REJECTED: the test cases, scorer or a guard suite differ from the ones this candidate is "
               "judged against; no test case was run (--run-anyway runs them)")  # fmt: skip
@@ -483,17 +478,10 @@ def cmd_gate(a) -> int:
         _write_gate(a, {"accepted": False, "verdict": "REJECTED", "checks": [
             {"name": "tests untouched", "passed": False, "detail": detail}]})  # fmt: skip
         return 1
-    policy = GatePolicy()
-    opt = Optimizer(project, [], verbose=False, progress=not a.quiet, usage_wait=_usage_wait(a))
-    base_run = opt.run_suite(project.primary, project.base_config, test)
-    power = best_case(base_run.scores(), {c.id: c.group for c in test}, policy)
-    complete = {c.id for c in test} <= set(base_run.scores())
-    if complete:  # the base config's own test results: what `fiden optimize` checks before searching
-        GateLedger(project.workdir).save_base(actual, project.base_config, base_run.scores(),
-                                              project.code_version)  # fmt: skip
-    if power.possible is False and complete and not a.run_anyway:
-        n = len(test) * project.trials + sum(
-            len(g.cases) * (g.trials or project.trials) for g in project.guards
+    if report.stopped == "power":
+        power = report.power
+        n = len(project.splits().test) * (a.trials or project.trials) + sum(
+            len(g.cases) * (g.trials or a.trials or project.trials) for g in project.guards
         )
         print(f"INSUFFICIENT_EVIDENCE: {power.summary()}")
         print(f"The candidate was not run ({n} runs saved): on this test split no change could be "
@@ -503,29 +491,13 @@ def cmd_gate(a) -> int:
                        change=change, power=power.to_dict())  # fmt: skip
         _write_gate(a, {"accepted": False, "verdict": "INSUFFICIENT_EVIDENCE", "power": power.to_dict()})
         return 3
-    cand_run = opt.run_suite(project.primary, candidate, test)
-    guards = {
-        g.name: (opt.run_suite(g, project.base_config), opt.run_suite(g, candidate), g.cases)
-        for g in project.guards
-    }
-    from fiden.optimize.engine import record_uses
-
-    uses = record_uses(GateLedger(project.workdir), actual, candidate, project.guards)
-    result = gate(
-        base_run,
-        cand_run,
-        test,
-        policy,
-        guards=guards,
-        test_uses=uses,
-        expected_fingerprint=expected,
-        actual_fingerprint=actual,
-    )
+    result, base_run, cand_run = report.result, report.base_run, report.candidate_run
+    candidate = {**project.base_config, **changes}
     for c in result.checks:
         print(f"{'PASS' if c.passed else 'FAIL'}  {c.name}: {c.detail}")
     if expected is None:
         print(
-            f"NOTE  tests untouched: not checked (fingerprint {actual}); pass --expect-fingerprint from the base branch"
+            f"NOTE  tests untouched: not checked (fingerprint {report.fingerprint}); pass --expect-fingerprint from the base branch"
         )
     for metric, r in result.costs.items():
         print(f"COST  {describe(metric, r, policy.confidence)}")

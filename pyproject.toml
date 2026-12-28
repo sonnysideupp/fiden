@@ -35,6 +35,9 @@ Issues = "https://github.com/sonnysideupp/fiden/issues"
 [project.scripts]
 fiden = "fiden.cli:main"
 
+[project.entry-points.pytest11]
+fiden = "fiden.pytest_plugin"  # fixtures, marks and the gate summary; inert in suites that don't use them
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
