@@ -256,6 +256,44 @@ def run_case(
     return score_run(t, case, output, scorer, scorer_retries) if needs_score else t
 
 
+def score_outputs(
+    traces: list[Trace],
+    cases: list[Case],
+    scorer: Scorer,
+    workers: int = 1,
+    on_trace: Callable[[Trace], None] | None = None,
+) -> list[Trace]:
+    """Score runs made without a scorer (`evaluate(..., scorer=None)`), in place, `workers` at a
+    time; runs that need no score (crashed, not run) pass through. Each output is rebuilt from its
+    encoding: one that cannot be (an object with no faithful encoding) is unscored, not guessed."""
+    from fiden.tracing.codec import OpaqueValue, decode
+
+    by_id = {c.id: c for c in cases}
+    version = scorer_version(scorer)
+
+    def one(t: Trace) -> Trace:
+        if t.meta.pop("needs_score", None):
+            case = by_id[t.case_id]
+            try:
+                output = decode(t.output)
+            except (OpaqueValue, ImportError, AttributeError, TypeError) as exc:
+                t.outcome = {"score": None, "passed": None, "expected": case.expected, "scorer_error": True,
+                             "detail": f"unscored: the output could not be passed to the scorer ({exc})"[:500]}  # fmt: skip
+            else:
+                score_run(t, case, output, scorer)
+                t.output = encode(output)  # stored as any run's output is
+                if version and t.outcome.get("passed") is not None and not t.error:
+                    t.outcome["scorer"] = version
+        if on_trace is not None:
+            on_trace(t)
+        return t
+
+    if max(1, workers) == 1 or len(traces) <= 1:
+        return [one(t) for t in traces]
+    with ThreadPoolExecutor(max(1, workers), thread_name_prefix="fiden-score") as pool:
+        return list(pool.map(one, traces))
+
+
 def scorer_version(scorer: Scorer) -> str | None:
     """A short hash of the scorer's code and data (as the gate's fingerprint reads them), stamped on
     each outcome as `outcome["scorer"]`."""
@@ -280,7 +318,7 @@ def evaluate(
     build: Callable[[dict], Callable[..., Any]],
     config: dict,
     cases: list[Case],
-    scorer: Scorer,
+    scorer: Scorer | None,
     trials: int = 1,
     workers: int = 1,
     cassettes: dict[str, Cassette] | Callable[[Case], Cassette | None] | None = None,
@@ -295,7 +333,9 @@ def evaluate(
 ) -> RunResult:
     """Run `config` on every case `trials` times (or on exactly `jobs`, (case, trial) pairs) and score
     each run. `cassettes` maps case id -> recording (or builds one per case) so runs replay recorded
-    tool calls.
+    tool calls. With `scorer` None the runs are not scored: a run that needs a score comes back with
+    its whole output (`encode` with no string cut) and `meta["needs_score"]`, for `score_outputs` to
+    score elsewhere (certify scores both sides with the base side's scorer).
 
     Concurrency: `workers` agent runs at a time (use more than 1 only if the target is thread-safe)
     and `score_workers` scorer calls at a time (default: `workers`). With more than one of either,
@@ -317,7 +357,7 @@ def evaluate(
     jobs = list(jobs) if jobs is not None else [(c, k) for c in cases for k in range(trials)]
     workers = max(1, workers or 1)
     score_workers = workers if score_workers is None else max(1, score_workers)
-    version = scorer_version(scorer)
+    version = scorer_version(scorer) if scorer is not None else None
     lock = threading.Lock()
     held: dict[int, Trace] = {}  # job -> unscored by a limit that will be waited out; emitted at the end
     limit: list[tuple[float, str]] = []  # (reset time, detail) of the limit hit in this round, if any
@@ -356,7 +396,10 @@ def evaluate(
 
     def finish(i: int, t: Trace, output: Any, needs_score: bool) -> Trace:
         case, _ = jobs[i]
-        if needs_score:
+        if needs_score and scorer is None:  # scored elsewhere: keep the output whole for it
+            t.output = encode(output, max_str=None)
+            t.meta["needs_score"] = True
+        elif needs_score:
             busy("scoring", 1)
             t0 = time.monotonic()
             try:
@@ -387,9 +430,9 @@ def evaluate(
 
             def stage(i: int) -> Trace | Future:
                 t, output, needs_score = run_one(i)
-                if needs_score:  # hand it to the scorers; this worker starts its next run now
+                if needs_score and scorer is not None:  # to the scorers; this worker starts its next run now
                     return scoring.submit(finish, i, t, output, True)
-                return finish(i, t, output, False)
+                return finish(i, t, output, needs_score)
 
             staged = [running.submit(stage, i) for i in indices]
             out = []

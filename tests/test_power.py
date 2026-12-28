@@ -15,6 +15,7 @@ from fiden.evals.runner import Progress, RunResult, evaluate
 from fiden.evals.sanity import scorer_warnings
 from fiden.evals.stats import paired_compare
 from fiden.optimize import Optimizer, Param, SearchSpace, SweepProposer
+from fiden.optimize.cache import ResultCache
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
 
@@ -259,7 +260,7 @@ def test_cli_gate_decides_before_running_what_it_can(tmp_path, monkeypatch, caps
     assert cli.main([*args, "--expect-fingerprint", "0" * 16]) == 1
     out = capsys.readouterr().out
     assert "FAIL  tests untouched" in out and "no test case was run" in out
-    assert not (tmp_path / ".fiden" / "cache").exists()
+    assert ResultCache(tmp_path / ".fiden").count() == 0
 
     # one failing case of ten: no candidate could be accepted, so it is not run
     assert cli.main(args) == 3
@@ -361,7 +362,7 @@ def test_cli_optimize_stops_on_an_earlier_gate_of_the_same_test_set(tmp_path, mo
     (tmp_path / "cand.json").write_text('{"mode": "fix"}')
     assert cli.main(["gate", "known_proj.py:project", "--candidate", "cand.json", "--quiet"]) == 3
     capsys.readouterr()
-    assert (tmp_path / ".fiden" / "gate_base.json").exists()
+    assert GateLedger(tmp_path / ".fiden").base_results()
 
     assert cli.main(["optimize", "known_proj.py:project", "--quiet", "--out", "o"]) == 4
     out = capsys.readouterr().out

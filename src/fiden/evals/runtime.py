@@ -1,0 +1,316 @@
+"""Running suites for a project: the result cache, timing, the run budget's accounting, and the record
+of every look at the test split.
+
+`EvalRuntime.run_suite` is the one place agent runs are made or read from the cache, so it is where a
+look at a test set is recorded (`fiden.evals.evidence`), whichever command made the runs: a gate, an
+eval on the test split, an optimizer's gate. A look is a non-base config's runs on the test cases
+(or on a guard suite that is itself a test set, `Suite.ledger`) that bring fresh evidence: runs made
+now, or runs no earlier look counted. Re-reading runs an earlier look counted is no new look. Inside
+`looking(...)` every run_suite call counts toward one look per test set (a gate's batches), and a
+continuation can pass the look it extends.
+
+`scorers` pins what scores the runs: the project whose scorers score them, instead of the runs' own.
+Certify (`fiden gate --base/--head`) runs the head's agent and scores its outputs with the base
+side's scorer, so a change cannot loosen what judges it. When the project runs elsewhere
+(`Project.runner`, a checkout in a subprocess), its runs come back unscored and are scored by the
+scoring project's runner, in that project's own checkout, or here when it has none.
+
+`fiden.optimize.Optimizer` is an EvalRuntime with a search on top; the gate (`fiden.actions.run_gate`)
+takes one."""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import json
+from collections.abc import Callable, Iterator
+
+from fiden.evals.cases import Case
+from fiden.evals.evidence import EvidenceStore, candidate_id
+from fiden.evals.runner import Progress, RunResult, evaluate, score_outputs
+from fiden.evals.timing import Timing
+from fiden.limits import UsageWait
+from fiden.optimize.cache import ResultCache
+from fiden.project import Project, Suite
+from fiden.tracing.span import Trace
+
+
+def config_text(config: dict) -> str:
+    return json.dumps(config, sort_keys=True, default=str)
+
+
+def _job(t: Trace) -> tuple[str, int]:
+    return (t.case_id or "", int(t.meta.get("trial", 0) or 0))
+
+
+class EvalRuntime:
+    def __init__(
+        self,
+        project: Project,
+        *,
+        cache: bool = True,
+        max_runs: int | None = None,
+        progress: bool = False,
+        usage_wait: UsageWait | None = None,
+        score_workers: int | None = None,
+        on_trace: Callable[[Trace], None] | None = None,
+        race_chunk: int | None = None,  # case groups per look; default max(4, workers)
+        scorers: Project | None = None,  # whose scorers score the runs (default: the project's own)
+        reference: bool = True,  # False: the project is a candidate (a code change), even its base config
+    ):
+        self.project = project
+        # each command takes its own snapshot of the project's code: files edited since the last
+        # command (in a long-running process: a notebook, the MCP server) are seen
+        project.__dict__.pop("_code_digest", None)
+        self.race_chunk = race_chunk or max(4, project.workers)
+        self.cache = ResultCache(project.workdir) if cache else None
+        self._keying = self.cache or ResultCache(project.workdir)  # run keys, for looks, with no cache
+        self.store = EvidenceStore(project.workdir)
+        self.on_trace = on_trace
+        self.evaluations = 0  # target runs actually executed (cache hits excluded)
+        self.reused = 0  # runs read from the result cache: charged to max_runs like fresh ones
+        self._charged_keys: set[str] = set()  # cache entries already charged
+        self.judged = 0  # scorer calls that ran (cache_verdicts scorers only)
+        self.verdict_hits = 0  # verdicts reused from the verdict cache
+        self.max_runs = max_runs
+        self.progress = progress
+        self.usage_wait = usage_wait
+        self.score_workers = score_workers
+        self.by_proposer: dict[str, dict[str, int]] = {}  # origin -> phase -> agent runs charged
+        self.cached_by_proposer: dict[str, int] = {}  # origin -> runs of those reused from the cache
+        self._charge: tuple[str, str] = ("base", "base")
+        self.timing = Timing()  # wall time, runs made and reused, judge calls, concurrency: per phase
+        self.scorers = scorers
+        self.reference = reference
+        self.looks: list[dict] = []  # the looks this runtime's runs counted toward, in order
+        self._session: dict[str, int] | None = None  # inside looking(): test set -> its look
+        self._source = "eval"
+        self._test: tuple[str, frozenset[str]] | None = None
+
+    # -- looks ----------------------------------------------------------------------------------
+    @contextlib.contextmanager
+    def looking(self, source: str, continues: dict[str, int] | None = None) -> Iterator[dict[str, int]]:
+        """Every run_suite call inside counts toward one look per test set, recorded as `source`;
+        `continues` (test-set fingerprint -> look id) extends earlier looks instead of opening new
+        ones. Yields the looks (fingerprint -> id) as they are recorded."""
+        outer = (self._session, self._source)
+        self._session, self._source = dict(continues or {}), source
+        try:
+            yield self._session
+        finally:
+            self._session, self._source = outer
+
+    def test_set(self, suite: Suite) -> tuple[str, frozenset[str]] | None:
+        """(fingerprint, case ids) of the test set `suite`'s runs would look at, or None."""
+        if suite.ledger:
+            return suite.ledger, frozenset(c.id for c in suite.cases)
+        if suite.name != "primary":
+            return None
+        if self._test is None:
+            from fiden.evals.gate import project_fingerprint
+
+            test = self.project.splits().test
+            self._test = (project_fingerprint(self.project, test), frozenset(c.id for c in test))
+        return self._test
+
+    def _is_candidate(self, config: dict) -> bool:
+        return not self.reference or config_text(config) != config_text(self.project.base_config)
+
+    def _record_look(self, suite: Suite, config: dict, keys: dict, seen: set, fresh: list[Trace]) -> None:
+        target = self.test_set(suite)
+        if target is None or not self._is_candidate(config):
+            return
+        fp, ids = target
+        run_keys = [k for job, k in keys.items() if job[0] in ids and job in seen]
+        made = sum(t.case_id in ids for t in fresh)
+        if not run_keys and not made:
+            return
+        prior = self._session.get(fp) if self._session is not None else None
+        look = self.store.record_look(
+            fp, candidate_id(config, self.project.code()), run_keys, fresh=made, source=self._source, look=prior,
+            detail={"config": config, "code": self.project.code(), "suite": suite.name, "made": made,
+                    "read": len(run_keys) - made},
+        )  # fmt: skip
+        if look is None:
+            return
+        if self._session is not None:
+            self._session[fp] = look
+        self.looks.append({"fingerprint": fp, "look": look, "new": prior is None, "made": made,
+                           "runs": len(run_keys)})  # fmt: skip
+
+    def count_fresh(self, suite: Suite, config: dict, traces: list[Trace]) -> None:
+        """Runs made outside run_suite (re-runs of failures, never cached) are fresh evidence too."""
+        self._record_look(suite, config, {}, set(), [t for t in traces if not t.outcome.get("unavailable")])
+
+    # -- evaluation -------------------------------------------------------------------------------
+    def scoring_suite(self, suite: Suite) -> Suite:
+        """`suite` with the scorer that scores its runs here: the pinned one, when `scorers` is set."""
+        if self.scorers is None or self.scorers is self.project:
+            return suite
+        if suite.name == "primary":
+            return dataclasses.replace(suite, scorer=self.scorers.scorer)
+        for g in self.scorers.guards:
+            if g.name == suite.name:
+                return dataclasses.replace(suite, scorer=g.scorer)
+        raise ValueError(f"the scoring side has no guard suite {suite.name!r}")
+
+    def run_suite(
+        self,
+        suite: Suite,
+        config: dict,
+        cases: list[Case] | None = None,
+        name: str | None = None,
+        progress: Progress | None = None,
+    ) -> RunResult:
+        """`config` on `cases` (default: the suite's), every trial: runs the result cache has are reused
+        (and charged to `max_runs` once), the rest are made and cached as each finishes. Runs that
+        never happened (budget, outage) or were never scored are made again. A candidate's runs on
+        test cases are recorded as a look (see the module doc)."""
+        cases = suite.cases if cases is None else cases
+        trials = suite.trials or self.project.trials
+        jobs = [(c, k) for c in cases for k in range(trials)]
+        scoring = self.scoring_suite(suite)
+        hits, keys = {}, {}
+        if self.cache is not None and jobs:
+            hits, keys = self.cache.lookup(self.project, scoring, config, cases, trials)
+        elif jobs and (t := self.test_set(suite)) is not None and any(c.id in t[1] for c in cases):
+            keys = self._keying.keys(self.project, scoring, config, cases, trials)
+        self._reuse([keys[j] for j in hits])
+        todo = [(c, k) for c, k in jobs if (c.id, k) not in hits]
+        made = RunResult(config)
+        if todo:
+            made = self._evaluate(
+                suite, config, cases, name or suite.name, jobs=todo, keys=keys, progress=progress
+            )
+        if progress is not None and hits:
+            progress.skip(len(hits))
+        by_job = dict(hits)
+        by_job.update({_job(t): t for t in made.traces})
+        result = RunResult(config, [by_job[(c.id, k)] for c, k in jobs if (c.id, k) in by_job])
+        result.stats = made.stats
+        self.timing.add(made.traces, len(hits), made.stats)
+        fresh = [t for t in made.traces if not t.outcome.get("unavailable")]
+        self._record_look(suite, config, keys, set(hits) | {_job(t) for t in fresh}, fresh)
+        self._observe(result)
+        return result
+
+    def _observe(self, result: RunResult) -> None:
+        """Called with every suite result (the optimizer learns which cases are settled)."""
+
+    def all_cached(self, suite: Suite, config: dict, cases: list[Case]) -> bool:
+        if self.cache is None or not cases:
+            return False
+        trials = suite.trials or self.project.trials
+        return self.cache.missing(self.project, self.scoring_suite(suite), config, cases, trials) == 0
+
+    def cached(self, suite: Suite, config: dict, cases: list[Case]) -> RunResult | None:
+        """The cached result of `config` on `cases`, if every run in it was made and scored; never
+        runs anything and charges nothing."""
+        if self.cache is None or not cases:
+            return None
+        return self.cache.cached_result(self.project, self.scoring_suite(suite), config, cases)
+
+    @property
+    def charged(self) -> int:
+        """Runs counted against `max_runs`: made now, or reused from the cache."""
+        return self.evaluations + self.reused
+
+    def _affordable(self, runs: int, reserve: int) -> bool:
+        return self.max_runs is None or self.charged + runs + reserve <= self.max_runs
+
+    def _reuse(self, keys: list[str]) -> None:
+        """Charge runs read from the cache, once per run."""
+        new = [k for k in keys if k not in self._charged_keys]
+        if not new:
+            return
+        self._charged_keys.update(new)
+        n = len(new)
+        self.reused += n
+        who, phase = self._charge
+        spent = self.by_proposer.setdefault(who, {})
+        spent[phase] = spent.get(phase, 0) + n
+        self.cached_by_proposer[who] = self.cached_by_proposer.get(who, 0) + n
+
+    def _evaluate(
+        self,
+        suite: Suite,
+        config: dict,
+        cases: list[Case],
+        name: str,
+        jobs: list[tuple[Case, int]] | None = None,
+        keys: dict | None = None,
+        progress: Progress | None = None,
+    ) -> RunResult:
+        """Make these runs (all of `cases`' trials, or `jobs`), never from the cache; with `keys`, each
+        run is stored in the result cache as it finishes."""
+        trials = suite.trials or self.project.trials
+        total = len(jobs) if jobs is not None else len(cases) * trials
+        own = progress is None and self.progress and total
+        if own:
+            progress = Progress(name, total, wait=self.usage_wait)
+        on_trace = self._on_trace(progress)
+        if keys and self.cache is not None:
+            cache, inner = self.cache, on_trace
+
+            def on_trace(t: Trace, inner=inner) -> None:
+                cache.store(keys, [t])
+                if inner is not None:
+                    inner(t)
+
+        scoring = self.scoring_suite(suite)
+        label = f"{self.project.name}:{name}"
+        runner = self.project.runner
+        if runner is not None and callable(getattr(runner, "score", None)):
+            # elsewhere (fiden.certify): the runs come back unscored, and the scoring side scores them
+            ran = (lambda t: progress.ran()) if progress is not None else None
+            part = runner(suite, config, cases, trials=trials, name=label, on_trace=ran, wait=self.usage_wait,
+                          jobs=jobs, score_workers=self.score_workers, score=False)  # fmt: skip
+            judge = (self.scorers or self.project).runner
+            if judge is not None and callable(getattr(judge, "score", None)):
+                part = judge.score(scoring, part, cases, name=label, on_trace=on_trace,
+                                   score_workers=self.score_workers)  # fmt: skip
+            else:
+                workers = self.score_workers or self.project.workers
+                part = RunResult(config, score_outputs(part.traces, cases, scoring.scorer, workers, on_trace))
+        elif runner is not None:  # a runner of the project's own, scoring its own runs
+            part = runner(suite, config, cases, trials=trials, name=label, on_trace=on_trace, wait=self.usage_wait,
+                          jobs=jobs, score_workers=self.score_workers)  # fmt: skip
+        else:
+            part = evaluate(
+                suite.build or self.project.build,
+                config,
+                cases,
+                scoring.scorer,
+                trials=trials,
+                workers=self.project.workers,
+                cassettes=suite.cassettes,
+                name=label,
+                on_trace=on_trace,
+                replay=suite.replay,
+                wait=self.usage_wait,
+                jobs=jobs,
+                score_workers=self.score_workers,
+                on_ran=progress.ran if progress is not None else None,
+            )
+        if own:
+            progress.done()
+        if keys:  # made now: charged as they were made, never again as a reuse
+            self._charged_keys.update(keys.values())
+        self.evaluations += len(part.traces)
+        who, phase = self._charge
+        spent = self.by_proposer.setdefault(who, {})
+        spent[phase] = spent.get(phase, 0) + len(part.traces)
+        self.judged += sum(t.meta.get("verdict") == "judged" for t in part.traces)
+        self.verdict_hits += sum(t.meta.get("verdict") == "cached" for t in part.traces)
+        return part
+
+    def _on_trace(self, progress: Progress | None):
+        if progress is None:
+            return self.on_trace
+
+        def both(t: Trace) -> None:
+            progress.tick(t)
+            if self.on_trace is not None:
+                self.on_trace(t)
+
+        return both

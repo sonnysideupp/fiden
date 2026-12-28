@@ -200,7 +200,7 @@ def test_improve_cli_plan_then_run(tmp_path, monkeypatch, capsys):
     assert "has judged 0 candidate(s) of 10; 10 look(s) left; this plan spends up to 2" in out
     assert "blame first: 24 failing train runs, 48 swap runs planned" in out
     assert "plan only: nothing was run" in out
-    assert not (tmp_path / ".fiden" / "test_ledger.json").exists()
+    assert GateLedger(tmp_path / ".fiden").looks() == []
     assert main([*base, "--out", "imp"]) == 0
     out = capsys.readouterr().out
     assert "1. reviewer: ACCEPTED" in out and "2. drafter: ACCEPTED" in out

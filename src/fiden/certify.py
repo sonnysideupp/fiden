@@ -8,13 +8,18 @@ pinned test set:
 1. Each side is materialized: a git ref in a temporary `git worktree` (removed afterwards with
    `git worktree remove`), a path as it is.
 2. The project is loaded from each side, in that side's checkout, so each has its own build, config,
-   guards and code version (the result cache keys runs on it).
-3. A head whose test set (cases, scorer, guard suites) differs from the base's is refused before
-   anything runs: a change must not edit the tests that judge it.
+   guards and code version (the content of the checkout's files, `fiden.provenance`: the result cache
+   keys runs on it).
+3. A head whose test set (cases, scorer with the code it imports, guard suites) differs from the
+   base's is refused before anything runs: a change must not edit the tests that judge it.
 4. `fiden.actions.run_gate` pairs base and head on the test cases and every guard suite. Every agent
    run happens in a subprocess inside its side's checkout (`WorktreeRunner`), so the code runs as
-   committed: its own imports, files and module state, never the other side's.
-5. Each distinct head spends one look at the test set (the gate ledger), as a candidate config does.
+   committed: its own imports, files and module state, never the other side's. The runs come back
+   unscored, and every output, the head's and the base's alike, is scored by the base side's scorer
+   in a subprocess inside the base checkout: what the fingerprint cannot see (a gold file the scorer
+   reads when called, a helper it reaches at run time) is still the base's.
+5. Each head with fresh test runs spends one look at the test set (`fiden.evals.evidence`), as a
+   candidate config does.
 
 The report says what changed: files, and the prompts, models and parameters that changed where they
 can be found (the config, prompt files, string and number constants in Python files)."""
@@ -79,7 +84,7 @@ class Side:
         return {
             "ref": self.ref,
             "commit": self.commit,
-            "code_version": self.project.code_version if self.project else None,
+            "code_version": self.project.code() if self.project else None,
         }
 
 
@@ -232,6 +237,7 @@ def load_side(side: Side, spec: str, caller: Path | None) -> Project:
             raise ChangeError(f"--{side.name} {side.ref}: the project sets its own runner")
         # computed here, while this side's modules are importable: splitting may embed case text
         project.splits()
+        project.code()  # the checkout's content, taken once
     return project
 
 
@@ -253,31 +259,52 @@ class WorktreeRunner:
         )
 
     def __call__(self, suite, config: dict, cases: list, *, trials: int, name: str, on_trace=None, wait=None,
-                 jobs=None, score_workers=None):  # fmt: skip
+                 jobs=None, score_workers=None, score: bool = True):  # fmt: skip
+        """Run `config` on these cases in the checkout. `score=False` leaves the runs unscored (each
+        with its whole output), for `score` (of this side or another) to score."""
+        request = {
+            "mode": "evaluate" if score else "run",
+            "suite": suite.name,
+            "config": config,
+            "cases": [c.id for c in cases],
+            "trials": trials,
+            # only these (case, trial) runs, when the result cache holds the others
+            "jobs": [[c.id, k] for c, k in jobs] if jobs is not None else None,
+            "score_workers": score_workers,
+            "name": name,
+            "max_wait": wait.max_wait if wait is not None else None,
+        }
+        return self._spawn(request, config, on_trace)
+
+    def score(self, suite, result, cases: list, *, name: str, on_trace=None, score_workers=None):
+        """Score unscored runs (`__call__(..., score=False)`, of any side) with this checkout's scorer
+        for `suite`, in a subprocess inside this checkout."""
+        request = {"mode": "score", "suite": suite.name, "cases": [c.id for c in cases], "name": name,
+                   "score_workers": score_workers}  # fmt: skip
+        return self._spawn(request, result.config, on_trace, traces=result.traces)
+
+    def _spawn(self, request: dict, config: dict, on_trace, traces: list | None = None):
         from fiden.evals.runner import RunResult
         from fiden.tracing.span import Trace
 
         with tempfile.TemporaryDirectory(prefix="fiden-run-") as tmp:
             t = Path(tmp)
             request = {
+                **request,
                 "spec": self.spec,
                 "dir": str(self.side.dir),
                 "top": str(self.side.top),
                 "caller": str(self.caller) if self.caller else None,
                 "workdir": self.workdir,
-                "suite": suite.name,
-                "config": config,
-                "cases": [c.id for c in cases],
-                "trials": trials,
-                # only these (case, trial) runs, when the result cache holds the others
-                "jobs": [[c.id, k] for c, k in jobs] if jobs is not None else None,
-                "score_workers": score_workers,
-                "name": name,
-                "max_wait": wait.max_wait if wait is not None else None,
                 "events": str(t / "events.jsonl"),
                 "result": str(t / "result.jsonl"),
                 "error": str(t / "error.txt"),
             }
+            if traces is not None:
+                request["traces"] = str(t / "traces.jsonl")
+                Path(request["traces"]).write_text(
+                    "".join(json.dumps(x.to_dict(), default=str) + "\n" for x in traces)
+                )
             (t / "request.json").write_text(json.dumps(request, default=str))
             proc = subprocess.Popen([self.python, "-m", "fiden.certify", str(t / "request.json")],
                                     cwd=self.side.dir, stdin=subprocess.DEVNULL)  # fmt: skip
@@ -323,7 +350,6 @@ def _child(request_file: str) -> int:
     os.dup2(2, 1)  # the agent's prints go to stderr
     req = json.loads(Path(request_file).read_text())
     try:
-        from fiden.evals.runner import evaluate
         from fiden.limits import UsageWait
 
         top, caller = Path(req["top"]), Path(req["caller"]) if req["caller"] else None
@@ -348,22 +374,18 @@ def _child(request_file: str) -> int:
                 events.write(json.dumps(t.to_dict(), default=str) + "\n")
                 events.flush()
 
-        wait = UsageWait(max_wait=req["max_wait"]) if req["max_wait"] is not None else None
-        result = evaluate(
-            suite.build or project.build,
-            req["config"],
-            [by_id[i] for i in req["cases"]],
-            suite.scorer,
-            trials=req["trials"],
-            workers=project.workers,
-            cassettes=suite.cassettes,
-            name=req["name"],
-            on_trace=emit,
-            replay=suite.replay,
-            wait=wait,
-            jobs=[(by_id[i], k) for i, k in req["jobs"]] if req.get("jobs") is not None else None,
-            score_workers=req.get("score_workers"),
-        )
+        if req.get("mode") == "score":  # another run's outputs, scored with this checkout's scorer
+            from fiden.evals.runner import RunResult, score_outputs
+            from fiden.tracing.span import Trace
+
+            lines = Path(req["traces"]).read_text().splitlines()
+            todo = [Trace.from_dict(json.loads(x)) for x in lines if x]
+            workers = req.get("score_workers") or project.workers
+            scored = score_outputs(todo, [by_id[i] for i in req["cases"]], suite.scorer, workers, emit)
+            result = RunResult({}, scored)
+        else:
+            wait = UsageWait(max_wait=req["max_wait"]) if req["max_wait"] is not None else None
+            result = _run(req, project, suite, by_id, emit, wait)
         events.close()
         body = "".join(json.dumps(t.to_dict(), default=str) + "\n" for t in result.traces)
         tmp = Path(req["result"] + ".tmp")
@@ -376,6 +398,27 @@ def _child(request_file: str) -> int:
         Path(req["error"]).write_text(f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()[-4000:]}")
         print(traceback.format_exc(), file=sys.stderr)
         return 1
+
+
+def _run(req: dict, project, suite, by_id: dict, emit, wait):
+    """The runs of one request: scored by this checkout's scorer, or (mode "run") left unscored."""
+    from fiden.evals.runner import evaluate
+
+    return evaluate(
+        suite.build or project.build,
+        req["config"],
+        [by_id[i] for i in req["cases"]],
+        None if req.get("mode") == "run" else suite.scorer,
+        trials=req["trials"],
+        workers=project.workers,
+        cassettes=suite.cassettes,
+        name=req["name"],
+        on_trace=emit,
+        replay=suite.replay,
+        wait=wait,
+        jobs=[(by_id[i], k) for i, k in req["jobs"]] if req.get("jobs") is not None else None,
+        score_workers=req.get("score_workers"),
+    )
 
 
 # -- what changed ---------------------------------------------------------------------------------
@@ -635,7 +678,7 @@ def certify(
             side.files = tree(side)
             side.project = load_side(side, side_spec(spec, caller, side), caller)
         b, h = sides
-        if b.project.code_version == h.project.code_version and b.files != h.files:
+        if b.project.code() == h.project.code() and b.files != h.files:
             # a code version the project declares itself, the same on both sides of a change: the cache
             # would answer the head with the base's runs. Make each side's its own.
             for side in sides:

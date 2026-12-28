@@ -316,7 +316,21 @@ def test_cli_eval_waits_and_no_wait_opts_out(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(time, "time", lambda: real() + offset["s"])
     monkeypatch.setattr(time, "sleep", lambda s: offset.__setitem__("s", offset["s"] + s))
 
-    assert cli.main(["eval", "wait_proj.py:project", "--no-cache", "--quiet", "--no-wait"]) == 0
+    assert (
+        cli.main(
+            [
+                "eval",
+                "wait_proj.py:project",
+                "--split",
+                "all",
+                "--spend-test-look",
+                "--no-cache",
+                "--quiet",
+                "--no-wait",
+            ]
+        )
+        == 0
+    )
     out = capsys.readouterr()
     assert "3/3 passed" in out.out and "5 not run" in out.out and "waiting" not in out.err
     assert "scorer error" not in out.out and "crash" not in out.out  # not run is neither
@@ -324,7 +338,22 @@ def test_cli_eval_waits_and_no_wait_opts_out(tmp_path, monkeypatch, capsys):
     import wait_proj
 
     wait_proj.STATE.update(calls=0, resets=None)
-    assert cli.main(["eval", "wait_proj.py:project", "--no-cache", "--quiet", "--traces", "t.jsonl"]) == 0
+    assert (
+        cli.main(
+            [
+                "eval",
+                "wait_proj.py:project",
+                "--split",
+                "all",
+                "--spend-test-look",
+                "--no-cache",
+                "--quiet",
+                "--traces",
+                "t.jsonl",
+            ]
+        )
+        == 0
+    )
     out = capsys.readouterr()
     assert "8/8 passed" in out.out and "not run" not in out.out
     assert "usage limit: waiting until" in out.err and "(32m), then resuming 5 unscored runs" in out.err
@@ -332,7 +361,22 @@ def test_cli_eval_waits_and_no_wait_opts_out(tmp_path, monkeypatch, capsys):
     assert json.loads((tmp_path / "t.jsonl").read_text().splitlines()[-1])["outcome"]["passed"] is True
 
     wait_proj.STATE.update(calls=0, resets=None)
-    assert cli.main(["eval", "wait_proj.py:project", "--no-cache", "--quiet", "--max-wait", "10m"]) == 0
+    assert (
+        cli.main(
+            [
+                "eval",
+                "wait_proj.py:project",
+                "--split",
+                "all",
+                "--spend-test-look",
+                "--no-cache",
+                "--quiet",
+                "--max-wait",
+                "10m",
+            ]
+        )
+        == 0
+    )
     out = capsys.readouterr()
     assert "5 not run" in out.out and "past --max-wait 10m" in out.err
     with pytest.raises(SystemExit, match="--max-wait"):

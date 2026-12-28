@@ -148,8 +148,8 @@ def test_a_rejection_that_is_certain_skips_the_rest_and_the_guards(tmp_path):
     assert not [c for c in CALLS if c.get("bad_on") and len(CALLS) > 40 + run.early.groups_run]
     assert run.not_run >= 2 * 5 and "gate: guards" not in [ph["name"] for ph in run.timing["phases"]]
     assert any(c.name == "guards" and "not run" in c.detail for c in run.checks)
-    ledger = json.loads((tmp_path / ".fiden" / "test_ledger.json").read_text())
-    assert list(ledger.values()) == [[ledger[project_fingerprint(p)][0]]]  # one look
+    looks = GateLedger(tmp_path / ".fiden").looks()
+    assert [x["fingerprint"] for x in looks] == [project_fingerprint(p)]  # one look, however many batches
 
 
 def test_sequential_mode_stops_on_clear_evidence_and_reports_its_boundary(tmp_path):
@@ -178,32 +178,33 @@ def test_the_optimizers_gate_is_run_gate(tmp_path):
 
 
 def test_runs_and_scoring_overlap_as_a_pipeline():
+    """A run that finishes goes to the scorers and its worker starts the next run at once. With one
+    agent worker, the first run's scorer waits until the next run is under way, which only a pipeline
+    lets happen (run-then-score would wait for it in vain). Events, not wall time: never flaky."""
     cases = [fd.Case(f"c{i}", {"i": i}) for i in range(8)]
-    active, peak, lock = [0], [0], threading.Lock()
+    started_while_scoring = threading.Event()
+    scoring = threading.Event()
+    overlapped = []
 
     def slow_score(case, output, trace=None):
-        with lock:
-            active[0] += 1
-            peak[0] = max(peak[0], active[0])
-        time.sleep(0.1)
-        with lock:
-            active[0] -= 1
+        if case.id == "c0":
+            scoring.set()
+            overlapped.append(started_while_scoring.wait(timeout=30))
         return True
 
     def target_of(config):
         def agent(i):
-            time.sleep(0.05)
+            if i == 1 and scoring.wait(timeout=30):  # the next run, while the first is being scored
+                started_while_scoring.set()
             return i
 
         return agent
 
-    t0 = time.monotonic()
-    r = evaluate(target_of, {}, cases, slow_score, workers=4)
-    wall = time.monotonic() - t0
+    r = evaluate(target_of, {}, cases, slow_score, workers=1, score_workers=2)
     assert [t.case_id for t in r.traces] == [c.id for c in cases]  # in job order
-    assert wall < 0.75 * (8 * 0.15)  # far below serial run-then-score
-    assert r.stats["peak_runs"] >= 2 and peak[0] >= 2 and r.stats["agent_s"] > 0 and r.stats["score_s"] > 0
-    serial = evaluate(target_of, {}, cases[:2], slow_score)  # one worker: in the calling thread
+    assert overlapped == [True]  # a run started while the first run was being scored
+    assert r.stats["agent_s"] > 0 and r.stats["score_s"] > 0
+    serial = evaluate(target_of, {}, cases[:2], lambda case, output, trace=None: True)  # one worker
     assert serial.stats["peak_runs"] == 1
 
 

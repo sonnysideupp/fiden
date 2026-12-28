@@ -61,7 +61,7 @@ def test_cli_end_to_end(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(Path(__file__).resolve().parents[1])
     tiny_project.project.workdir = str(tmp_path / "wd")
     traces = tmp_path / "t.jsonl"
-    assert main(["eval", SPEC, "--traces", str(traces)]) == 0
+    assert main(["eval", SPEC, "--split", "all", "--spend-test-look", "--traces", str(traces)]) == 0
     assert "passed" in capsys.readouterr().out and len(TraceStore(traces).load()) == 48
 
     assert main(["clusters", str(traces)]) == 0

@@ -50,12 +50,15 @@ jobs:
           fetch-depth: 0 # the base commit too: the gate checks out both sides
       - uses: astral-sh/setup-uv@v6
       - run: uv sync # the head's dependencies; the base side runs in the same environment
-      - name: Restore the result cache
-        uses: actions/cache@v4
+      - name: Restore the evidence store
+        id: cache
+        uses: actions/cache/restore@v4
         with:
+          # .fiden/cache holds the runs and, beside them, every look at the test set and every gate
+          # (runs.sqlite): restoring it is what lets "test set fresh" count this PR's earlier pushes.
+          # Runs are keyed on each side's content: the base's are reused across pull requests on it.
           path: .fiden/cache
-          # runs are keyed on each side's commit: the base's are reused across pull requests on it
-          key: fiden-${{ github.event.pull_request.base.sha }}-${{ github.sha }}
+          key: fiden-${{ github.event.pull_request.base.sha }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             fiden-${{ github.event.pull_request.base.sha }}-
             fiden-
@@ -78,6 +81,13 @@ jobs:
           if [ -n "$FIDEN_MAX_RUNS" ]; then args+=(--max-runs "$FIDEN_MAX_RUNS"); fi
           uv run fiden "${args[@]}"
           echo "code=$?" >> "$GITHUB_OUTPUT"
+      - name: Save the evidence store
+        # always, and under a key of its own: a rejected or failed gate's looks must count next time
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .fiden/cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Comment on the pull request
         if: always() && hashFiles('.fiden/gate/comment.md') != ''
         continue-on-error: true # a fork's read-only token cannot comment; the verdict below still holds

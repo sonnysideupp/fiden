@@ -16,6 +16,7 @@ import pytest
 from fiden import cli
 from fiden.certify import ChangeError, _python_facts, _side_paths, certify, describe_change, inside, tree
 from fiden.evals.gate import GateLedger
+from fiden.optimize.cache import ResultCache
 
 PROJECT = """
 from pathlib import Path
@@ -148,10 +149,11 @@ def test_each_head_spends_one_look_at_the_test_set(repo):
     certify("main", "fix", spec)
     certify("main", "regress", spec)
     certify("main", "fix", spec)  # the same head again: not a new look
-    (looks,) = json.loads(ledger.path.read_text()).values()
-    assert len(looks) == 2 and all("@" in k for k in looks)
+    looks = ledger.looks()
+    assert len(looks) == 2 and all("@" in x["candidate"] for x in looks)  # the third: its runs were cached
     record = [json.loads(x) for x in (repo / ".fiden" / "history.jsonl").read_text().splitlines()][-1]
-    assert record["kind"] == "gate" and record["code_change"]["head"] == git(repo, "rev-parse", "fix")[:12]
+    change = record["code_change"]  # each side's code is its checkout's content (fiden.provenance)
+    assert record["kind"] == "gate" and change["head"].startswith("src-") and change["head"] != change["base"]
 
 
 def test_a_head_that_edits_the_test_set_is_refused_before_any_run(repo):
@@ -159,8 +161,9 @@ def test_a_head_that_edits_the_test_set_is_refused_before_any_run(repo):
     assert run.verdict == "REJECTED" and run.stopped == "fingerprint" and run.result is None
     assert run.runs == 0 and run.not_run > 0
     assert "edits its own test set" in run.headline and "Land the test change on its own first" in run.note
-    assert not (repo / ".fiden" / "cache").exists()  # nothing ran
-    assert not GateLedger(repo / ".fiden").path.exists()  # and no look was spent
+    assert ResultCache(repo / ".fiden").count() == 0  # nothing ran
+    assert GateLedger(repo / ".fiden").looks() == []  # and no look was spent
+    assert [g["verdict"] for g in GateLedger(repo / ".fiden").gates()] == ["REJECTED"]  # the gate is kept
     assert [f["path"] for f in run.diff["files"]] == ["fiden_project.py"]
     assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
 
@@ -209,7 +212,8 @@ def test_a_path_side_and_uncommitted_changes(repo):
     (repo / "agent.py").write_text(_agent("Answer in uppercase."))
     run = certify("main", ".", "fiden_project.py:project")
     assert run.verdict == "ACCEPTED"
-    assert run.diff["head"]["commit"] is None and "+" in run.diff["head"]["code_version"]
+    assert run.diff["head"]["commit"] is None
+    assert run.diff["head"]["code_version"] != run.diff["base"]["code_version"]  # the uncommitted edit counts
     assert [f["path"] for f in run.diff["files"]] == ["agent.py"]
 
 
@@ -328,4 +332,4 @@ def test_a_change_gate_with_push_and_no_keys_stops_before_running(repo, monkeypa
         cli.main(["gate", "fiden_project.py:project", "--base", "main", "--head", "fix", "--quiet",
                   "--push", "langfuse"])  # fmt: skip
     assert "LANGFUSE_PUBLIC_KEY" in str(e.value)
-    assert not (repo / ".fiden" / "cache").exists()
+    assert ResultCache(repo / ".fiden").count() == 0

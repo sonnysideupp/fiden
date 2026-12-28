@@ -300,7 +300,7 @@ def component_project(
         trials=1,  # each recorded run is its own case: more runs of a case are more cases
         workers=project.workers,
         cassettes=suite.cassettes,
-        code_version=project.code_version,
+        code_version=project.code(),
         workdir=project.workdir,
         behavior=project.behavior,
     )

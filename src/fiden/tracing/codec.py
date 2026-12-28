@@ -32,7 +32,9 @@ def _import(path: str) -> Any:
     return obj
 
 
-def encode(value: Any, _depth: int = 0) -> Any:
+def encode(value: Any, _depth: int = 0, max_str: int | None = MAX_STR) -> Any:
+    """`value` tagged for JSON. Strings longer than `max_str` are cut (None: never, for a value that
+    must come back whole, such as an output passed to a scorer in another process)."""
     if _depth > 40:
         return {OPAQUE: "<max depth>"}
     if value is None or isinstance(value, bool | int):
@@ -44,17 +46,25 @@ def encode(value: Any, _depth: int = 0) -> Any:
             else {"__float__": repr(value)}
         )
     if isinstance(value, str):
-        return value if len(value) <= MAX_STR else value[:MAX_STR] + f"... [{len(value) - MAX_STR} chars cut]"
+        return (
+            value
+            if max_str is None or len(value) <= max_str
+            else value[:max_str] + f"... [{len(value) - max_str} chars cut]"
+        )
     if isinstance(value, list):
-        return [encode(v, _depth + 1) for v in value]
+        return [encode(v, _depth + 1, max_str) for v in value]
     if isinstance(value, tuple):
-        return {"__tuple__": [encode(v, _depth + 1) for v in value]}
+        return {"__tuple__": [encode(v, _depth + 1, max_str) for v in value]}
     if isinstance(value, set | frozenset):
-        return {"__set__": [encode(v, _depth + 1) for v in sorted(value, key=repr)]}
+        return {"__set__": [encode(v, _depth + 1, max_str) for v in sorted(value, key=repr)]}
     if isinstance(value, dict):
         if all(isinstance(k, str) for k in value):
-            return {"__dict__": {k: encode(v, _depth + 1) for k, v in value.items()}}
-        return {"__pairs__": [[encode(k, _depth + 1), encode(v, _depth + 1)] for k, v in value.items()]}
+            return {"__dict__": {k: encode(v, _depth + 1, max_str) for k, v in value.items()}}
+        return {
+            "__pairs__": [
+                [encode(k, _depth + 1, max_str), encode(v, _depth + 1, max_str)] for k, v in value.items()
+            ]
+        }
     if isinstance(value, dt.datetime):
         return {"__datetime__": value.isoformat()}
     if isinstance(value, dt.date):
@@ -66,12 +76,17 @@ def encode(value: Any, _depth: int = 0) -> Any:
     if isinstance(value, enum.Enum):
         return {"__enum__": _type_path(value), "name": value.name}
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        fields = {f.name: encode(getattr(value, f.name), _depth + 1) for f in dataclasses.fields(value)}
+        fields = {
+            f.name: encode(getattr(value, f.name), _depth + 1, max_str) for f in dataclasses.fields(value)
+        }
         return {"__dataclass__": _type_path(value), "fields": fields}
     dump = getattr(value, "model_dump", None)  # a pydantic model: its data, rebuilt with model_validate
     if callable(dump) and not isinstance(value, type):
         try:
-            return {"__pydantic__": _type_path(value), "fields": encode(dump(mode="json"), _depth + 1)}
+            return {
+                "__pydantic__": _type_path(value),
+                "fields": encode(dump(mode="json"), _depth + 1, max_str),
+            }
         except Exception:  # noqa: BLE001 - a model that can't dump is kept as its repr
             pass
     return {OPAQUE: repr(value)[:2000], "type": _type_path(value)}
