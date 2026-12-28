@@ -1,4 +1,5 @@
-"""Read traces out of Langfuse's public API (v4), for `fiden import langfuse`.
+"""Read traces out of Langfuse's public API (v4), for `fiden import langfuse` (and write fiden's
+results back, for `fiden push langfuse`: `fiden.sinks.langfuse`).
 
 Credentials come only from the environment: LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and
 LANGFUSE_HOST (default https://cloud.langfuse.com, the EU region). They are sent as HTTP Basic auth,
@@ -42,6 +43,11 @@ SCORE_FIELDS = "subject,details"
 EXPERIMENT_ITEM_FIELDS = "core,dataset,io"
 OBSERVATION_PAGE, SCORE_PAGE, EXPERIMENT_PAGE = 1000, 100, 100
 
+# What fiden writes back (`fiden push langfuse`): scores named fiden.*, and experiment traces in the
+# `fiden` environment. The importer skips both, so fiden never reads its own output as feedback.
+FIDEN_SCORE_PREFIX = "fiden."
+FIDEN_ENVIRONMENT = "fiden"
+
 __all__ = ["LangfuseAPI", "LangfuseError", "fetch", "iso"]
 
 
@@ -50,7 +56,8 @@ class LangfuseError(APIError):
 
 
 class LangfuseAPI(JSONAPI):
-    """A read-only client for the endpoints above (pacing and retries: `fiden.tracing.http_api`)."""
+    """A client for the endpoints above, and through `send` for the ones `fiden.sinks.langfuse` writes
+    to (pacing, retries and write safety: `fiden.tracing.http_api`)."""
 
     error = LangfuseError
     name = "Langfuse"
@@ -78,7 +85,7 @@ class LangfuseAPI(JSONAPI):
         detail = error_detail(exc)
         hint = {
             401: f"check {ENV_PUBLIC} and {ENV_SECRET}, and that {ENV_HOST} is your project's region",
-            403: "this API key may not read this project",
+            403: "this API key may not read (or write) this project",
             404: "this Langfuse does not serve this endpoint (v4 API needed; self-hosted: upgrade)",
             429: "rate limited, and still after retrying: lower --rate or try later",
         }.get(exc.code)

@@ -2,8 +2,9 @@
 
 Standard library only. Requests are spaced to a per-minute budget, a 429 is retried after its
 Retry-After (or Retry-After-Ms) header, and server errors and dropped connections are retried with
-exponential backoff. Credentials live only in the headers a subclass builds: they appear in no
-message, log line, exception or repr, and one a server echoes back in an error is masked.
+exponential backoff; for a write, only when it is idempotent (`JSONAPI.send`). Credentials live
+only in the headers a subclass builds: they appear in no message, log line, exception or repr, and
+one a server echoes back in an error is masked.
 """
 
 from __future__ import annotations
@@ -14,7 +15,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, NamedTuple
 
 from fiden import __version__
 from fiden.limits import retry_after
@@ -26,6 +28,32 @@ class APIError(RuntimeError):
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
         self.status = status
+
+
+class Response(NamedTuple):
+    status: int
+    body: Any
+
+
+@dataclass
+class BatchResult:
+    """What a batch write did. HTTP 207 (multi-status) carries `{accepted, rejected, errors}`: some
+    rows were taken and some refused. It is reported, never retried blindly (the accepted rows are
+    already in, and the refused ones will be refused again)."""
+
+    accepted: int
+    rejected: int = 0
+    errors: list[str] = field(default_factory=list)
+
+    @classmethod
+    def of(cls, response: Response, sent: int) -> BatchResult:
+        body = response.body if isinstance(response.body, dict) else {}
+        if response.status == 207 or {"accepted", "rejected"} <= set(body):
+            errors = [
+                str(e.get("message", e) if isinstance(e, dict) else e)[:300] for e in body.get("errors") or []
+            ]
+            return cls(int(body.get("accepted") or 0), int(body.get("rejected") or 0), errors)
+        return cls(sent)
 
 
 class JSONAPI:
@@ -68,40 +96,59 @@ class JSONAPI:
                 self._sleep(wait)
         self._last = self._clock()
 
-    def request(
-        self, method: str, path: str, params: Mapping[str, Any] | None = None, body: Any = None
-    ) -> Any:
+    def send(
+        self,
+        method: str,
+        path: str,
+        params: Mapping[str, Any] | None = None,
+        body: Any = None,
+        *,
+        headers: Mapping[str, str] | None = None,
+        idempotent: bool = True,
+    ) -> Response:
         """One JSON request, with `params` in the query string (a list is a repeated parameter) and
-        `body` sent as JSON."""
+        `body` sent as JSON; the status and the parsed body. A 429 is always retried: the request was
+        refused, not applied. Server errors and dropped connections are retried only when sending it
+        again cannot apply it twice (`idempotent`): a read, or a write keyed on ids the caller chose.
+        A create the server numbers (a new prompt version) passes `idempotent=False`."""
         query = urllib.parse.urlencode(
             {k: _param(v) for k, v in (params or {}).items() if v is not None and v != "" and v != []},
             doseq=True,
         )
         url = f"{self.host}{path}" + (f"?{query}" if query else "")
-        headers = dict(self._headers)
+        sent = {**self._headers, **(headers or {})}
         data = None
         if body is not None:
-            data = json.dumps(body).encode()
-            headers["Content-Type"] = "application/json"
+            data = json.dumps(body, default=str).encode()
+            sent["Content-Type"] = "application/json"
         for attempt in range(self.retries + 1):
             self._pace()
             self.requests += 1
-            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            req = urllib.request.Request(url, data=data, headers=sent, method=method)
             try:
                 with self._urlopen(req, timeout=self.timeout) as resp:
-                    return json.loads(resp.read() or b"{}")
+                    raw = resp.read()
+                    status = getattr(resp, "status", None) or resp.getcode()
+                    return Response(status, json.loads(raw) if raw and raw.strip() else {})
             except urllib.error.HTTPError as exc:
-                if exc.code in RETRY_STATUSES and attempt < self.retries:
+                retry = exc.code == 429 or (idempotent and exc.code in RETRY_STATUSES)
+                if retry and attempt < self.retries:
                     self._sleep(self._backoff(attempt, exc))
                     continue
                 raise self.error(self._mask(self._http_message(path, exc)), exc.code) from None
             except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-                if attempt < self.retries:
+                if idempotent and attempt < self.retries:
                     self._sleep(min(60.0, 2.0**attempt))
                     continue
                 reason = getattr(exc, "reason", exc)
                 raise self.error(f"{self.host}{path}: could not connect ({reason})") from None
         raise AssertionError("unreachable")
+
+    def request(
+        self, method: str, path: str, params: Mapping[str, Any] | None = None, body: Any = None
+    ) -> Any:
+        """One JSON request, retried as a read is (`send`); the parsed body."""
+        return self.send(method, path, params, body).body
 
     def get(self, path: str, params: Mapping[str, Any] | None = None) -> Any:
         return self.request("GET", path, params)

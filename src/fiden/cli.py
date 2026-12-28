@@ -22,6 +22,7 @@
   fiden comment  GATE.md           (post / update the gate's pull-request comment in CI)
   fiden import    EXPORT.json [--feedback NAME]   (OTLP/JSON, LangSmith runs, Langfuse traces)
   fiden import    langfuse | langsmith [--since 7d]   (read the service's API)
+  fiden push langfuse --run DIR | --scores T.jsonl [--dry-run]   (scores, experiments, certified prompts)
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
   fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
   fiden power     [PROJECT]     (could a gate decide at all? from earlier runs; runs nothing; exit 3: no)
@@ -425,6 +426,7 @@ def _write_gate(a, payload: dict, comment: str | None = None) -> None:
 def cmd_gate(a) -> int:
     from fiden.actions import fingerprint_beside, run_gate
     from fiden.evals.gate import GatePolicy
+    from fiden.sinks.cli import gate_sink, gate_writeback
 
     if a.base or a.head:
         return _gate_change(a)
@@ -440,18 +442,24 @@ def cmd_gate(a) -> int:
     if expected is None:  # a candidate from `fiden optimize --out`: its own record
         expected = fingerprint_beside(a.candidate)
     policy = GatePolicy()
+    sink = gate_sink(a, _settings(a))  # --push: missing keys fail before anything runs
     try:
         run = run_gate(project, candidate, expected_fingerprint=expected, run_anyway=a.run_anyway, policy=policy,
                        max_runs=a.max_runs, usage_wait=_usage_wait(a), progress=not a.quiet)  # fmt: skip
     except ValueError as exc:  # the candidate changes something the search space doesn't declare
         raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
-    return _report_gate(a, project.name, project.base_config, run, policy, expected)
+    code = _report_gate(a, project.name, project.base_config, run, policy, expected)
+    gate_writeback(
+        a, project.name, run, sink
+    )  # --out: gate_run.json; --push: the run and verdict, written back
+    return code
 
 
 def _gate_change(a) -> int:
     """`fiden gate --base REF [--head REF]`: the change between two checkouts (fiden.certify)."""
     from fiden.certify import ChangeError, certify, change_lines
     from fiden.evals.gate import GatePolicy
+    from fiden.sinks.cli import gate_sink, gate_writeback
 
     if a.candidate:
         raise SystemExit("fiden gate: --candidate and --base/--head are two ways to name the change: pass one. "
@@ -466,6 +474,7 @@ def _gate_change(a) -> int:
         raise SystemExit("no project: pass PROJECT (module:attr) or set `project` in fiden.toml")
     from_settings = st.path is not None and a.project is None
     policy = GatePolicy()
+    sink = gate_sink(a, st)  # --push: missing keys fail before anything runs
     try:
         run = certify(a.base, a.head or "HEAD", spec, start=st.root if from_settings else None,
                       workdir=st.workdir if from_settings else None, expected_fingerprint=a.expect_fingerprint,
@@ -476,7 +485,9 @@ def _gate_change(a) -> int:
     for line in change_lines(run.diff):
         print(line)
     # the base side is the reference: its fingerprint is the one the head is checked against
-    return _report_gate(a, run.diff["project"], None, run, policy, run.fingerprint)
+    code = _report_gate(a, run.diff["project"], None, run, policy, run.fingerprint)
+    gate_writeback(a, run.diff["project"], run, sink)
+    return code
 
 
 def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) -> int:
@@ -1715,6 +1726,13 @@ def cmd_import(a) -> int:
     return 0 if traces else 1
 
 
+def cmd_push(a) -> int:
+    """Write fiden's results back to the tool the traces came from (Langfuse)."""
+    from fiden.sinks.cli import cmd_push as push
+
+    return push(a, _settings(a))
+
+
 def cmd_collect(a) -> int:
     from fiden.tracing.collector import Collector, serve
 
@@ -1840,6 +1858,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     _component_flags(p, optimize=False)
     _wait_flags(p)
+    from fiden.sinks.cli import add_gate_flags, add_push_parser
+
+    add_gate_flags(p)
     p.set_defaults(fn=cmd_gate)
 
     p = sub.add_parser("fingerprint", help="print the fingerprint of the test cases, scorer and guards")
@@ -2188,6 +2209,9 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--dataset", help="also read this dataset's examples (their expected outputs)")
     g.add_argument("--no-annotations", action="store_true", help="skip span, trace and session annotations")
     p.set_defaults(fn=cmd_import)
+
+    add_push_parser(sub)
+    sub.choices["push"].set_defaults(fn=cmd_push)
 
     p = sub.add_parser("collect", help="receive traces from any OpenTelemetry exporter (OTLP/HTTP)")
     p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
