@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import os
 import sys
-import unicodedata
 
 from fiden.compare import fmt
 from fiden.compare.model import CaseRow, Comparison, Side
+from fiden.text import clip, display_width
 
 _ANSI = {"good": "32", "bad": "31", "warn": "33", "dim": "2", "bold": "1"}
 _VERDICT_TONE = {
@@ -48,27 +48,6 @@ def wants_color(stream=None) -> bool:
     if os.environ.get("FORCE_COLOR"):
         return True
     return bool(getattr(stream, "isatty", lambda: False)()) and os.environ.get("TERM") != "dumb"
-
-
-def _width(text: str) -> int:
-    return sum(
-        2 if unicodedata.east_asian_width(ch) in "WF" else 0 if unicodedata.combining(ch) else 1
-        for ch in text
-    )
-
-
-def _cut(text: str, n: int) -> str:
-    """At most n columns, with … when cut."""
-    text = " ".join(str(text).split())
-    if _width(text) <= n:
-        return text
-    out, w = "", 0
-    for ch in text:
-        cw = _width(ch)
-        if w + cw > n - 1:
-            break
-        out, w = out + ch, w + cw
-    return out + "…"
 
 
 class _Paint:
@@ -160,7 +139,7 @@ def table(comp: Comparison, rows: list[CaseRow], width: int = 100, color: bool =
     paint = _Paint(color)
     cols = columns(comp, width)
     data = [case_cells(r, comp) for r in rows]
-    widths = {k: max([_width(_head(k, comp)), *(_width(d[k][0]) for d in data)]) for k in cols}
+    widths = {k: max([display_width(_head(k, comp)), *(display_width(d[k][0]) for d in data)]) for k in cols}
     gap = 2
     fixed = sum(widths[k] for k in cols if k not in ("case", "group")) + gap * (len(cols) - 1) + 2
     room = max(12, width - fixed)
@@ -174,8 +153,8 @@ def table(comp: Comparison, rows: list[CaseRow], width: int = 100, color: bool =
         parts = []
         for k in cols:
             text, tone = cells[k]
-            text = _cut(text, widths[k])
-            pad = " " * (widths[k] - _width(text))
+            text = clip(text, widths[k], columns=True)
+            pad = " " * (widths[k] - display_width(text))
             text = pad + text if k in _RIGHT else text + pad
             parts.append(paint(text, "bold" if head else tone))
         return "  " + (" " * gap).join(parts).rstrip()
@@ -212,7 +191,7 @@ def summary(comp: Comparison, color: bool = False, width: int | None = None) -> 
         import textwrap
 
         lines = textwrap.wrap(text, room, break_on_hyphens=False) or [""]
-        name = _cut(name, label - 1)
+        name = clip(name, label - 1, columns=True)
         for i, part in enumerate(lines):
             out.append(f"  {(name if i == 0 else ''):<{label}}{paint(part, t)}")
 

@@ -33,6 +33,7 @@ from typing import Any
 from fiden.evals.stats import wilson
 from fiden.onboard import platforms as registry
 from fiden.onboard.platforms import Platform, Window
+from fiden.text import clip
 from fiden.tracing.span import Trace
 from fiden.tracing.store import TraceStore
 
@@ -401,7 +402,7 @@ def _label(c) -> str:
     label = c.label.removeprefix("labelled: ")
     if label.startswith("wrong: ") and c.example:
         label = "wrong: " + c.example
-    return label if len(label) <= 110 else label[:109] + "…"
+    return clip(label, 110, one_line=False)
 
 
 def render(r: Report) -> str:

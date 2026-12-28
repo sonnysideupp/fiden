@@ -332,8 +332,9 @@ def test_429_is_retried_after_retry_after_and_requests_are_paced():
         api = LangfuseAPI(f.url, PUBLIC, SECRET, per_minute=30, sleep=sleep, clock=lambda: now[0])
         assert len(list(api.scores())) == len(SCORES)
         assert api.requests == 4 and [r["path"] for r in f.requests].count("/api/public/v3/scores") == 4
-        # two Retry-After: 0 waits, each followed by the 2 s spacing of 30 requests a minute
-        assert waits == [0.0, 2.0, 0.0, 2.0, 2.0]
+        # two 429s with Retry-After: 0 wait the backoff (1 s, then 2 s: never less than exponential),
+        # which the 2 s spacing of 30 requests a minute tops up to 2 s each
+        assert waits == [1.0, 1.0, 2.0, 2.0]
     finally:
         f.close()
 

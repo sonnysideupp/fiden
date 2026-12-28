@@ -60,6 +60,7 @@ from fiden.evals.scoring import as_score
 from fiden.judge.session import group_sessions, session_of, session_trace, turns_key
 from fiden.loop import FailureTypes, LeaseLost, read_new
 from fiden.monitor import cancelled
+from fiden.text import clip
 from fiden.tracing.codec import plain
 from fiden.tracing.http_api import safe_urlopen
 from fiden.tracing.span import Trace
@@ -1049,7 +1050,7 @@ def item_view(t: Trace, redact_keys: tuple[str, ...] = (), limit: int = 4000) ->
 
     def cut(v: Any, n: int) -> str:
         text = v if isinstance(v, str) else json.dumps(v, indent=1, default=str, ensure_ascii=False)
-        return text if len(text) <= n else text[:n] + f" … [{len(text) - n} more characters]"
+        return clip(text, n, one_line=False, more=True)
 
     if (t.meta or {}).get("unit") == "session":
         turns = [{"user": cut(r.get("user"), limit // 2), "agent": cut(r.get("agent"), limit // 2)}

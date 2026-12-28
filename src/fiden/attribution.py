@@ -47,6 +47,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
+from fiden.text import clip
 from fiden.tracing import tree
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Span, Trace
@@ -161,7 +162,7 @@ class Finding:
         if self.attempt:
             where += f" (retry {self.attempt})"
         what = f"{self.error_type}: {self.message}" if self.error_type else self.message
-        return f"{self.label} at {where}: {_cut(what, 120)}"
+        return f"{self.label} at {where}: {clip(what, 120)}"
 
 
 @dataclass
@@ -483,29 +484,29 @@ def output_error(s: Span, rules: ErrorRules = DEFAULT) -> tuple[str, str] | None
         v = next(iter(v.values()))  # LangSmith's {"output": ...}
     if isinstance(v, dict):
         if v.get("is_error") is True or v.get("isError") is True:
-            return "error_result", _cut(_texts(v.get("content", v)) or "isError", 160)
+            return "error_result", clip(_texts(v.get("content", v)) or "isError", 160)
         if str(v.get("status") or "").lower() == "error":  # LangChain's ToolMessage(status="error")
-            return "error_result", _cut(_texts(v.get("content", v)) or "status error", 160)
+            return "error_result", clip(_texts(v.get("content", v)) or "status error", 160)
         for key in ("status_code", "statusCode", "status", "http_status"):
             code = _status_code(v.get(key))
             if code is not None and 400 <= code <= 599:
-                return "error_result", _cut(
+                return "error_result", clip(
                     f"HTTP {code} " + _texts({k: x for k, x in v.items() if k != key}), 160
                 )
         err = v.get("error", v.get("errors"))
         if err and not isinstance(err, bool):
-            return "error_result", _cut(_texts(err) if not isinstance(err, str) else err, 160)
+            return "error_result", clip(_texts(err) if not isinstance(err, str) else err, 160)
     if isinstance(v, str):
         text = v.strip()
         if _ERROR_TEXT.match(text) or (len(text) < 300 and _HTTP_TEXT.match(text)):
-            return "error_result", _cut(text, 160)
+            return "error_result", clip(text, 160)
         if len(text) <= 200 and _NOT_FOUND.search(text):
-            return "error_result", _cut(text, 160)
+            return "error_result", clip(text, 160)
     if rules.error_patterns:
         body = v if isinstance(v, str) else json.dumps(v, default=str)[:4000]
         for p in rules.error_patterns:
             if re.search(p, body or "", re.IGNORECASE):
-                return "error_result", _cut(str(body), 160)
+                return "error_result", clip(str(body), 160)
     if rules.expect_data and any(fnmatch.fnmatch(s.name, pat) for pat in rules.expect_data) and _empty(v):
         return "empty_result", "empty result"
     return None
@@ -665,7 +666,7 @@ def findings(t: Trace, rules: ErrorRules = DEFAULT) -> list[Finding]:
                 and (x.parent_id == s.parent_id or _masked(x.name) == _masked(s.name))
             )
             recovered = next(later, None) is not None
-        out.append(Finding(cls, kind, s.span_id, _span_label(s), etype, _cut(msg, 300), recovered,
+        out.append(Finding(cls, kind, s.span_id, _span_label(s), etype, clip(msg, 300), recovered,
                            nodes.get(s.span_id) or comps.get(s.span_id), tries.get(s.span_id, 0),
                            s.span_id in retries))  # fmt: skip
     return out
@@ -692,23 +693,23 @@ def _crash_origin(t: Trace, found: list[Finding]) -> Finding:
         if same or (f.message and f.message[:60] in (t.error or "")):
             return f
     if (cls, kind) != ("harness", "exception") or not open_:
-        return Finding(cls, kind, None, "run", etype, _cut(msg, 300))
+        return Finding(cls, kind, None, "run", etype, clip(msg, 300))
     return open_[0]  # wrapped beyond recognition: the first error the run did not get past
 
 
 def _outcome_infra(o: dict) -> Finding | None:
     detail = str(o.get("detail") or "")
     if o.get("infra"):
-        return Finding("infra", str(o["infra"]), None, "run", None, _cut(detail, 300))
+        return Finding("infra", str(o["infra"]), None, "run", None, clip(detail, 300))
     if o.get("scorer_error"):
-        return Finding("infra", "scorer", None, "scorer", None, _cut(detail, 300))
+        return Finding("infra", "scorer", None, "scorer", None, clip(detail, 300))
     if o.get("unavailable"):
         kind = (
             "budget" if "budget:" in detail else "scorer" if "the scorer stopped" in detail else "unavailable"
         )
         if "did not finish" in detail or "still running" in detail:
             kind = "not_finished"
-        return Finding("infra", kind, None, "run", None, _cut(detail, 300))
+        return Finding("infra", kind, None, "run", None, clip(detail, 300))
     return None
 
 
@@ -757,7 +758,7 @@ def attribute(t: Trace, rules: ErrorRules = DEFAULT) -> Attribution:
         return Attribution(open_[0].cls, open_[0].kind, open_[0], found, ungrounded)
     if passed is False:
         detail = str(o.get("detail") or "failed")
-        return Attribution("quality", "failed", Finding("quality", "failed", None, "scorer", None, _cut(detail, 300)),
+        return Attribution("quality", "failed", Finding("quality", "failed", None, "scorer", None, clip(detail, 300)),
                            found)  # fmt: skip
     return Attribution(None, None, None, found)
 
@@ -942,8 +943,3 @@ def compare_lines(base: dict, cand: dict) -> list[str]:
     return [f"{'class':<10} {'base':>5} {'cand':>5}  kinds"] + [
         f"{r[0]:<10} {r[1]:5d} {r[2]:5d}  {r[3]}" for r in rows
     ]
-
-
-def _cut(text: str, n: int) -> str:
-    text = " ".join(str(text).split())
-    return text if len(text) <= n else text[: n - 1] + "…"

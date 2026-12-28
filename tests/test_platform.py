@@ -403,7 +403,7 @@ def test_queue_titles_are_readable(served):
 
 
 def test_intent_drafts_show_their_source_and_clip_titles_at_words(tmp_path):
-    from fiden.review import _clip
+    from fiden.text import clip
 
     tests = ExpectationStore(tmp_path / "tests.jsonl")
     long = "You are Ava Li, zip 10001. " + "You want to return the bottle from your last order please. " * 4
@@ -418,7 +418,7 @@ def test_intent_drafts_show_their_source_and_clip_titles_at_words(tmp_path):
     assert len(q["s1"]["title"]) <= 120 and q["s2"]["title"] == "Cancel o1."
     d = app.test_detail("s1")
     assert d["source"] == "scenario" and d["trace"] is None
-    assert _clip("alpha beta gamma", 12) == "alpha beta…"
+    assert clip("alpha beta gamma", 12, words=True) == "alpha beta…"
 
 
 def test_pii_never_reaches_the_drafting_model_unless_turned_off(repo, monkeypatch):

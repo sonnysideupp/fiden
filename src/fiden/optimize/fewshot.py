@@ -64,6 +64,7 @@ from fiden.llm import ChatModel, extract_json
 from fiden.optimize.proposers import Candidate
 from fiden.optimize.space import Param, SearchSpace, config_key
 from fiden.optimize.text import EXAMPLES, feedback, strip_block, text_params, vet_text, with_block
+from fiden.text import clip
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
 
@@ -116,9 +117,7 @@ class Demo:
 
 def _short(value, n: int) -> str:
     value = plain(value)
-    text = value if isinstance(value, str) else json.dumps(value, default=str)
-    text = " ".join(text.split())
-    return text if len(text) <= n else text[: n - 3] + "..."
+    return clip(value if isinstance(value, str) else json.dumps(value, default=str), n)
 
 
 def _label(span) -> str:

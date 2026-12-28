@@ -2,9 +2,10 @@
 `langsmith_api`, `phoenix_api`, `braintrust_api`), the sinks and the GitHub comment, and the
 transport under fiden's model adapters (`fiden.llm`), worker, loop webhook and sign-in.
 
-Standard library only. Requests are spaced to a per-minute budget, a 429 is retried after its
-Retry-After (or Retry-After-Ms) header, and server errors and dropped connections are retried with
-exponential backoff; for a write, only when it is idempotent (`JSONAPI.send`). Every failure,
+Standard library only. Requests are spaced to a per-minute budget, a 429 is retried, and server
+errors and dropped connections are retried, for a write only when it is idempotent (`JSONAPI.send`),
+all through the one retry loop (`retrying`: exponential backoff, or the Retry-After or
+Retry-After-Ms header when it asks for longer). Every failure,
 including a body cut short or one that is not JSON, comes out as the client's `APIError`.
 
 What every request here gets (`safe_urlopen`):
@@ -148,7 +149,54 @@ def retry_after_seconds(headers: Any, now: float | None = None) -> float | None:
     return x if math.isfinite(x) and x >= 0 else None
 
 
-RETRY_STATUSES = (429, 500, 502, 503, 504)
+# HTTP statuses worth sending a request again for: rate limited, or the server's (or a gateway's)
+# failure; 529 is Anthropic's "overloaded". The one list for every client here and in fiden.llm.
+RETRY_STATUSES = (429, 500, 502, 503, 504, 529)
+# A request that failed with one of these may or may not have reached the server: only an
+# idempotent one is sent again. (urllib.error.HTTPError is a URLError: test for it first.)
+CONNECTION_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException, OSError)
+
+
+class RetryAfterTooLong(Exception):
+    """The server asked to wait `asked` seconds (Retry-After), more than the client waits out by
+    itself; the HTTP error it came with is `__cause__`."""
+
+    def __init__(self, asked: float):
+        super().__init__(f"Retry-After {asked:,.0f} s")
+        self.asked = asked
+
+
+def backoff(attempt: int, asked: float | None = None, *, cap: float = 60.0) -> float:
+    """Seconds to wait before sending again after try `attempt` (0 is the first) failed: 1, 2, 4, ...
+    up to `cap`, or what the server asked (Retry-After) when that is longer."""
+    wait = min(cap, 2.0**attempt)
+    return wait if asked is None else max(wait, asked)
+
+
+def retrying[T](
+    call: Callable[[int], T],
+    *,
+    retries: int,
+    retry_on: Callable[[Exception], bool],
+    max_retry_after: float = MAX_RETRY_AFTER,
+    sleep: Callable[[float], None] | None = None,
+) -> T:
+    """`call(attempt)`, sent again up to `retries` times while it raises an exception `retry_on`
+    accepts, after `backoff` (honoring an HTTP error's Retry-After). The last exception is raised
+    as it is; a Retry-After over `max_retry_after` is not waited out but raised at once as
+    `RetryAfterTooLong` (from the HTTP error), so a long limit is the caller's to report or wait for.
+    This is fiden's one retry loop: `JSONAPI.send` and the model adapters (`fiden.llm`) use it."""
+    for attempt in range(retries + 1):
+        try:
+            return call(attempt)
+        except Exception as exc:
+            if attempt >= retries or not retry_on(exc):
+                raise
+            asked = retry_after_seconds(exc.headers) if isinstance(exc, urllib.error.HTTPError) else None
+            if asked is not None and asked > max_retry_after:
+                raise RetryAfterTooLong(asked) from exc
+            (sleep or time.sleep)(backoff(attempt, asked))
+    raise AssertionError("unreachable")
 
 
 class APIError(RuntimeError):
@@ -253,39 +301,48 @@ class JSONAPI:
             data = json.dumps(body, default=str).encode()
             sent["Content-Type"] = "application/json"
         check_url(url)
-        for attempt in range(self.retries + 1):
+
+        def once(attempt: int) -> tuple[int, bytes, dict[str, str]]:
             self._pace()
             self.requests += 1
             req = urllib.request.Request(url, data=data, headers=sent, method=method)  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
-            try:
-                with self._urlopen(req, timeout=self.timeout) as resp:
-                    raw = resp.read()
-                    status = getattr(resp, "status", None) or resp.getcode()
-                    got = {k.lower(): v for k, v in (getattr(resp, "headers", None) or {}).items()}
-            except urllib.error.HTTPError as exc:
-                retry = exc.code == 429 or (idempotent and exc.code in RETRY_STATUSES)
-                if retry and attempt < self.retries:
-                    self._sleep(self._backoff(attempt, exc, path))
-                    continue
-                raise self.error(self._mask(self._http_message(path, exc)), exc.code) from None
-            except (
-                urllib.error.URLError,
-                TimeoutError,
-                ConnectionError,
-                http.client.HTTPException,
-                OSError,
-            ) as exc:
-                # refused, reset, timed out, or a body cut short (IncompleteRead): the request may or
-                # may not have been applied, so only an idempotent one is sent again
-                if idempotent and attempt < self.retries:
-                    self._sleep(min(60.0, 2.0**attempt))
-                    continue
-                reason = getattr(exc, "reason", None) or f"{type(exc).__name__}: {exc}"
-                raise self.error(
-                    self._mask(f"{self.name} {path}: could not connect or read the response ({reason})")
-                ) from None
-            return Response(status, self._parse(path, status, raw), got)
-        raise AssertionError("unreachable")
+            with self._urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read()
+                status = getattr(resp, "status", None) or resp.getcode()
+                got = {k.lower(): v for k, v in (getattr(resp, "headers", None) or {}).items()}
+            return status, raw, got
+
+        def retry_on(exc: Exception) -> bool:
+            if isinstance(exc, urllib.error.HTTPError):  # refused, not applied: a 429 is always sent again
+                return exc.code == 429 or (idempotent and exc.code in RETRY_STATUSES)
+            # refused, reset, timed out, or a body cut short (IncompleteRead): the request may or
+            # may not have been applied, so only an idempotent one is sent again
+            return idempotent and isinstance(exc, CONNECTION_ERRORS)
+
+        try:
+            status, raw, got = retrying(
+                once,
+                retries=self.retries,
+                retry_on=retry_on,
+                max_retry_after=self.max_retry_after,
+                sleep=self._sleep,
+            )
+        except RetryAfterTooLong as long:
+            code = getattr(long.__cause__, "code", None)
+            what = "rate limited" if code == 429 else "unavailable"
+            raise self.error(
+                f"{self.name} {path}: HTTP {code}, {what} for {long.asked:,.0f} s (Retry-After), more "
+                f"than the {self.max_retry_after:,.0f} s this client waits; try again later",
+                code,
+            ) from None
+        except urllib.error.HTTPError as exc:
+            raise self.error(self._mask(self._http_message(path, exc)), exc.code) from None
+        except CONNECTION_ERRORS as exc:
+            reason = getattr(exc, "reason", None) or f"{type(exc).__name__}: {exc}"
+            raise self.error(
+                self._mask(f"{self.name} {path}: could not connect or read the response ({reason})")
+            ) from None
+        return Response(status, self._parse(path, status, raw), got)
 
     def _parse(self, path: str, status: int, raw: bytes) -> Any:
         if not raw or not raw.strip():
@@ -307,23 +364,6 @@ class JSONAPI:
 
     def post(self, path: str, body: Any, params: Mapping[str, Any] | None = None) -> Any:
         return self.request("POST", path, params, body)
-
-    def _backoff(self, attempt: int, exc: urllib.error.HTTPError, path: str = "") -> float:
-        """Seconds before retrying `exc`: what a 429's Retry-After asks (the server knows when its
-        window reopens), else exponential. A Retry-After over `max_retry_after` is not waited out
-        here: the error is raised at once, saying how long the server asked for."""
-        wait = min(60.0, 2.0**attempt)
-        if exc.code == 429:
-            asked = retry_after_seconds(exc.headers)
-            if asked is not None:
-                if asked > self.max_retry_after:
-                    raise self.error(
-                        f"{self.name} {path}: HTTP 429, rate limited for {asked:,.0f} s (Retry-After), more "
-                        f"than the {self.max_retry_after:,.0f} s this client waits; try again later",
-                        429,
-                    ) from None
-                return asked
-        return wait
 
     def _mask(self, text: str) -> str:
         """`text` with every credential replaced by ***: a server may echo a header in its error."""

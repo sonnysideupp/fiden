@@ -126,7 +126,7 @@ def test_a_rate_limit_is_waited_out_and_the_key_never_printed(bt):
     b = fetch(
         BraintrustAPI(bt.url, KEY, per_minute=0, sleep=slept.append), PROJECT_NAME, T0 - WEEK, T0 + 3600
     )
-    assert b["logs"] and slept == [0.0, 0.0]  # Retry-After: 0
+    assert b["logs"] and slept == [1.0, 2.0]  # Retry-After: 0, so the backoff
     with pytest.raises(BraintrustError) as e:
         fetch(BraintrustAPI(bt.url, "wrong-" + KEY, per_minute=0), PROJECT_NAME, T0 - WEEK)
     assert e.value.status == 401 and KEY not in str(e.value) and "BRAINTRUST_API_KEY" in str(e.value)

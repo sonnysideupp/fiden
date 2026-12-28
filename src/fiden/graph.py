@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fiden.cluster import span_name
+from fiden.text import clip
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Span, Trace
 from fiden.tracing.tree import components
@@ -747,7 +748,7 @@ class SystemGraph:
             if n is None:
                 lines.append(f"  {text}")
                 continue
-            cut = text if len(text) <= width - 1 else text[: width - 2] + "…"
+            cut = clip(text, width - 1, one_line=False)
             b = n.blame
             blame = f"{b['rate']:.0%} [{b['ci'][0]:.0%}, {b['ci'][1]:.0%}] of {b['tried']}" if b else ""
             if n.params is not None and n.blame:
