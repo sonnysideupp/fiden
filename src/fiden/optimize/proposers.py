@@ -3,8 +3,11 @@
 - SweepProposer: change one discrete knob of the current best (coordinate search). Cheap, and it covers
   retrieval settings, retry budgets and model choice per component.
 - ReflectiveProposer: show an LLM the failing training traces, grouped by failure type, plus the current
-  config, and ask for a targeted edit (GEPA-style reflective mutation). It may rewrite text params and
-  change knobs; its rationale is kept for the report. With `rules=True` it also turns the failure
+  config, and ask for a targeted edit (GEPA-style reflective mutation). It edits text params (append,
+  or replace one exact span; fiden applies the edits to the current text, so the model never has to
+  copy a long prompt back out) or writes a short one in full, and changes knobs; its rationale is kept
+  for the report. Every proposed text passes `fiden.optimize.text.vet_text` (no placeholder for the
+  text, no accidental drastic cut) before it is raced. With `rules=True` it also turns the failure
   types into numbered rules appended to one instruction (`fiden.optimize.rules`).
 - GEPAProposer (`fiden.optimize.gepa`): full GEPA, a Pareto pool evolved on training minibatches.
 - FewShotProposer (`fiden.optimize.fewshot`): MIPROv2-style demos plus instruction variants.
@@ -21,6 +24,7 @@ from fiden.behavior import section
 from fiden.cluster import cluster_failures
 from fiden.llm import ChatModel, extract_json
 from fiden.optimize.space import SearchSpace, config_key
+from fiden.optimize.text import apply_edits, vet_config
 
 if TYPE_CHECKING:
     from fiden.optimize.engine import OptState
@@ -85,8 +89,16 @@ reword the rules that address a failure; keep everything else verbatim.
 ## Failure groups
 {clusters}
 
+## How to write an edit
+- A knob, or a short text written out in full: `"changes": {{"<param>": <new value>}}`.
+- A text parameter: `"edits": {{"<param>": [...]}}`, applied in order to its current text, which stays \
+as it is everywhere you do not edit it. `{{"append": "<text>"}}` adds text at the end; \
+`{{"replace": "<span copied exactly from the current text, occurring once>", "with": "<new text>"}}` \
+rewrites that span (`"with": ""` deletes it). Do not copy the rest of the text out, and never write a \
+placeholder such as "<existing text>" or "rest unchanged" in a value: it would replace the whole text.
+
 Reply with JSON only:
-[{{"changes": {{"<param>": <new value>, ...}}, "targets": "<failure group(s) addressed>", "rationale": "<why this fixes it>"}}]"""
+[{{"changes": {{...}}, "edits": {{...}}, "targets": "<failure group(s) addressed>", "rationale": "<why this fixes it>"}}]"""
 
 
 class ReflectiveProposer:
@@ -146,34 +158,64 @@ class ReflectiveProposer:
             return out
         items = spec if isinstance(spec, list) else [spec]
         for item in items:
-            changes = item.get("changes") if isinstance(item, dict) else None
-            if not isinstance(changes, dict) or not changes:
-                state.log(f"reflect: dropped a proposal with no changes: {str(item)[:200]}")
+            proposal = self._proposal(state, space, item)
+            if proposal is None:
                 continue
-            unknown = sorted(set(changes) - set(space.names))
-            if unknown:
-                state.log(f"reflect: ignored changes to non-parameters {unknown}")
-            changes = {k: v for k, v in changes.items() if k in space.names}
-            if not changes:
-                continue
-            cfg = {**state.best.config, **changes}
-            if cfg == state.best.config:
-                state.log("reflect: dropped a proposal identical to the current config")
-                continue
-            try:
-                state.space.validate(cfg, state.base_config)
-            except ValueError as exc:
-                state.log(f"reflect: rejected proposal ({exc})")
-                continue
-            rationale = f"{item.get('targets', '')}: {item.get('rationale', '')}".strip(": ")
-            out.append(Candidate(cfg, self.name, rationale, state.best.key, {"prompt_chars": len(prompt)}))
+            cfg, rationale, edited = proposal
+            meta = {"prompt_chars": len(prompt), **({"edits": edited} if edited else {})}
+            out.append(Candidate(cfg, self.name, rationale, state.best.key, meta))
         state.log(f"reflect: {len(out)} usable of {len(items)} proposed")
         return out
+
+    def _proposal(self, state: OptState, space: SearchSpace, item) -> tuple[dict, str, list[str]] | None:
+        """One reply item as (config, rationale, text params changed by edits), or None (logged why)."""
+        changes = item.get("changes") if isinstance(item, dict) else None
+        edits = item.get("edits") if isinstance(item, dict) else None
+        changes = changes if isinstance(changes, dict) else {}
+        edits = edits if isinstance(edits, dict) else {}
+        if not changes and not edits:
+            state.log(f"reflect: dropped a proposal with no changes: {str(item)[:200]}")
+            return None
+        unknown = sorted((set(changes) | set(edits)) - set(space.names))
+        if unknown:
+            state.log(f"reflect: ignored changes to non-parameters {unknown}")
+        changes = {k: v for k, v in changes.items() if k in space.names}
+        rationale = f"{item.get('targets', '')}: {item.get('rationale', '')}".strip(": ")
+        edited = []
+        for name, ops in edits.items():
+            if name not in space.names:
+                continue
+            if not space[name].text:
+                state.log(f"reflect: rejected proposal: {name} is not a text parameter, so it takes no edits")
+                return None
+            if name in changes:
+                state.log(f"reflect: {name} has both a new value and edits; the edits are applied")
+            try:
+                changes[name] = apply_edits(str(state.best.config.get(name) or ""), ops)
+            except ValueError as exc:
+                state.log(f"reflect: rejected proposal: edit of {name} can't be applied ({exc})")
+                return None
+            edited.append(name)
+        if not changes:
+            return None
+        cfg = {**state.best.config, **changes}
+        if cfg == state.best.config:
+            state.log("reflect: dropped a proposal identical to the current config")
+            return None
+        try:
+            state.space.validate(cfg, state.base_config)
+        except ValueError as exc:
+            state.log(f"reflect: rejected proposal ({exc})")
+            return None
+        if (why := vet_config(state.space, state.best.config, cfg, rationale)) is not None:
+            state.log(f"reflect: rejected proposal: {why}")
+            return None
+        return cfg, rationale, edited
 
     def _rules(self, state: OptState, space: SearchSpace, clusters) -> list[Candidate]:
         """Rule induction: the failure types as numbered rules in the most implicated instruction."""
         from fiden.optimize.rules import induce_rules
-        from fiden.optimize.text import implicated, text_params
+        from fiden.optimize.text import implicated, text_params, vet_text
 
         params = text_params(space)
         if not params:
@@ -200,6 +242,9 @@ class ReflectiveProposer:
             state.log(f"reflect: rejected rules ({exc})")
             return []
         if cfg == state.best.config:
+            return []
+        if (bad := vet_text(current, text, why)) is not None:
+            state.log(f"reflect: rejected rules for {p.name}: {bad}")
             return []
         return [Candidate(cfg, self.name, f"rules for {p.name}: {why}".strip(": "), state.best.key,
                           {"op": "rules"})]  # fmt: skip

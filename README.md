@@ -346,9 +346,21 @@ Proposers:
   model each component uses.
 - **`reflect`** shows an LLM the failing *training* traces, grouped by failure type, and asks for
   targeted edits to text and knobs: one reflective mutation of the current best per round.
-  Proposals outside the search space are dropped.
+  Proposals outside the search space are dropped. A text parameter is edited, not retyped: the
+  model returns `{"append": ...}` or `{"replace": <exact span>, "with": ...}` and fiden applies the
+  edits to the current text, so a 15k-char prompt stays intact around a one-line change. An edit
+  whose span is not in the text exactly once is rejected; the model may still write a short text
+  out in full.
 - **`gepa`** is full GEPA (below): a pool of prompts evolved on training minibatches.
 - **`fewshot`** is MIPROv2's demos plus instruction proposal (below), searched together.
+
+Every proposed text (reflect and its rules, GEPA rewrites, few-shot instruction variants) is checked
+before it is raced. It is rejected, with the reason in the log, when it holds a placeholder instead of
+the text (`<EXISTING system_prompt verbatim, with this bullet added>`, "rest unchanged", "... same as
+before") that the original does not contain, or when it cuts a text over 1,000 chars to under half
+its length and its rationale (for a few-shot variant, the prompting tip it was written under) does
+not say it means to shorten it: "reflect: rejected proposal: system_prompt shrinks the text from
+15,400 to 991 chars (6%) without saying it means to shorten it".
 
 Proposers only see training data. Each gets a view of the search with every validation result
 removed, and the searching ones (`gepa`, `fewshot`) run candidates through `state.train`, which

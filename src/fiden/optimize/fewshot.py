@@ -63,7 +63,7 @@ from fiden.errors import Unavailable
 from fiden.llm import ChatModel, extract_json
 from fiden.optimize.proposers import Candidate
 from fiden.optimize.space import Param, SearchSpace, config_key
-from fiden.optimize.text import EXAMPLES, feedback, strip_block, text_params, with_block
+from fiden.optimize.text import EXAMPLES, feedback, strip_block, text_params, vet_text, with_block
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
 
@@ -314,11 +314,16 @@ class FewShotProposer:
         except (Unavailable, ValueError, RuntimeError) as exc:
             state.log(f"fewshot: no instruction variants for {param.name} ({exc})")
             return variants
-        for v in spec if isinstance(spec, list) else []:
+        for i, v in enumerate(spec if isinstance(spec, list) else [], 1):
             text = v.get("instruction") if isinstance(v, dict) else v
             ok = isinstance(text, str) and text.strip() and len(text) <= param.max_chars
-            if ok and text.strip() not in variants:
-                variants.append(text.strip())
+            if not ok or text.strip() in variants:
+                continue
+            # the tip it was written under is its intent ("clear and concise" may cut a long prompt)
+            if (why := vet_text(current, text.strip(), tips[i - 1] if i <= len(tips) else "")) is not None:
+                state.log(f"fewshot: dropped instruction variant {i} for {param.name}: {why}")
+                continue
+            variants.append(text.strip())
         return variants[: self.n_instructions + 1]
 
     # -- the search ------------------------------------------------------------------------------
