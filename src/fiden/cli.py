@@ -22,6 +22,7 @@
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
   fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
   fiden power     [PROJECT]     (could a gate decide at all? from earlier runs; runs nothing; exit 3: no)
+  fiden mcp       [--transport stdio|streamable-http]   (fiden's tools for coding agents; needs fiden[mcp])
   fiden clusters  TRACES.jsonl [--llm SPEC] [--min-fail-rate 0.5] [--blame BLAME.json]
   fiden blame     PROJECT --traces T.jsonl [--component NAME ...] [--stronger-config NAME:KEY=VALUE]
                              [--max-runs N]  (which component caused each failure: counterfactual swaps)
@@ -1435,6 +1436,20 @@ def cmd_show(a) -> int:
     return 0
 
 
+def cmd_mcp(a) -> int:
+    """fiden's tools over MCP, for coding agents: stdio for a local agent, or streamable HTTP."""
+    try:
+        from fiden.mcp import serve
+    except ImportError as exc:
+        if (exc.name or "").split(".")[0] not in ("mcp", "pydantic"):
+            raise
+        raise SystemExit(
+            "fiden mcp needs the MCP SDK: pip install 'fiden[mcp] @ git+https://github.com/sonnysideupp/fiden'"
+        ) from None
+    serve(a.settings, a.transport, a.host, a.port)
+    return 0
+
+
 def cmd_fingerprint(a) -> int:
     print(project_fingerprint(_project(a)))
     return 0
@@ -1648,6 +1663,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("power", help="could a gate on this project accept any change? (runs nothing)")
     p.add_argument("project", nargs="?")
     p.set_defaults(fn=cmd_power)
+
+    p = sub.add_parser("mcp", help="serve fiden's tools to coding agents over MCP (needs fiden[mcp])")
+    p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
+    p.add_argument("--host", default="127.0.0.1", help="streamable-http only")
+    p.add_argument("--port", type=int, default=8000, help="streamable-http only")
+    p.set_defaults(fn=cmd_mcp)
 
     p = sub.add_parser("splits", help="show how cases split into train / val / test")
     p.add_argument("project", nargs="?")
