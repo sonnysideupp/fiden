@@ -235,7 +235,7 @@ def _improve_components(view, loop, out: Path, max_steps: int | None, emit, judg
     from fiden.tracing.store import TraceStore
 
     traces = TraceStore(loop.s.traces).load() if getattr(loop.s, "traces", None) else []
-    own = component_scorers(view, loop.llm, log=lambda s: emit("note", s))
+    own = component_scorers(view, loop.llm, log=lambda s: emit("needs_review", s))
     imp = Improver(view, traces, lambda node: judges.get(node) or own(node),
                    lambda: [SweepProposer(), ReflectiveProposer(loop.llm)], max_runs=loop.policy.max_runs,
                    max_steps=max_steps, rounds=loop.policy.rounds, out=out, blame_kw=dict(blame_kw or {}),
