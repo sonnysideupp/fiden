@@ -126,6 +126,14 @@ def test_a_replayed_component_brings_its_recorded_steps_with_it():
     # a judge reading tool results still sees the upstream's; cost counts only what ran
     assert fd.tracing.plain(copied[0].output) == "doc for x"
     assert run_metrics(again)["llm_calls"] == 0 and again.meta["replay"]["hits"] == 1
+    # a swapped-in call from another run brings that run's steps, under the swapped call
+    with fd.trace() as other:
+        Agent().run("y")
+    swap = Swap.from_trace(other, "drafter")
+    with fd.trace(cassette=Cassette.upstream(t, "drafter").with_swap("drafter", swap)) as swapped:
+        assert Agent().run("x") == "DOC FOR Y!"
+    steps = [fd.tracing.plain(s.output) for s in swapped.spans if s.attrs.get("replayed")]
+    assert steps == ["doc for y", "DOC FOR Y"]
 
 
 # -- swaps ----------------------------------------------------------------------------------------
@@ -133,7 +141,7 @@ def test_swap_matches_calls_by_order_per_caller():
     passing, failing = _recorded("dogs"), _recorded("cats")
     cs.LIVE.update(drafter=0, reviewer=0)
     swap = Swap.from_trace(passing, "researcher")
-    assert [p for p, _, _ in swap.outputs] == ["manager", "manager", "writer"]
+    assert [o[0] for o in swap.outputs] == ["manager", "manager", "writer"]
     with fd.trace(cassette=Cassette.upstream(failing, "researcher").with_swap("researcher", swap)) as t:
         out = Manager().run("cats")
     assert out == "report(facts about dogs facts about dogs again|facts about a detail)"

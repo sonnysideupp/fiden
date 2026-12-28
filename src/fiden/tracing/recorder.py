@@ -64,14 +64,19 @@ class Swap:
     call from one place all line up; a call with no counterpart runs live and is marked. With
     match="key" a call gets the output recorded for exactly its inputs instead (for known-good runs
     that saw the same inputs). Outputs given without a parent (`Swap.of`) match calls from anywhere,
-    in order."""
+    in order. Outputs taken from a run bring that call's recorded sub-steps (its tool results) into
+    the new trace, as a replayed call does."""
 
     def __init__(
-        self, outputs: list[tuple[str | None, Any, Any]], match: str = "order", wildcard: bool = False
+        self,
+        outputs: list[tuple[str | None, Any, Any, list]],
+        match: str = "order",
+        wildcard: bool = False,
     ):
         if match not in ("order", "key"):
             raise ValueError(f"match must be 'order' or 'key', not {match!r}")
-        self.outputs = list(outputs)  # (parent component name, encoded inputs, encoded output)
+        # (parent component name, encoded inputs, encoded output, recorded sub-steps as span dicts)
+        self.outputs = list(outputs)
         self.match, self.wildcard = match, wildcard
         self._used: set[int] = set()
 
@@ -79,21 +84,25 @@ class Swap:
     def from_trace(cls, trace: Trace, component: str, match: str = "order") -> Swap:
         """The outputs `component` returned in `trace` (a passing run), with where each call came from."""
         by_id = {s.span_id: s for s in trace.spans}
-        out = []
+        children: dict[str | None, list[Span]] = defaultdict(list)
         for s in trace.spans:
-            if s.name == component and not s.error and not s.attrs.get("observed"):
+            children[s.parent_id].append(s)
+        out = []
+        for s in component_spans(trace, component):
+            if not s.error:
                 parent = by_id.get(s.parent_id) if s.parent_id else None
-                out.append((parent.name if parent else None, s.inputs, s.output))
+                out.append((parent.name if parent else None, s.inputs, s.output, _descendants(s, children)))
         return cls(out, match)
 
     @classmethod
     def of(cls, outputs: list, match: str = "order") -> Swap:
         """Plain values (a fixture), used in order for calls from anywhere."""
-        return cls([(None, None, encode(o)) for o in outputs], match, wildcard=True)
+        return cls([(None, None, encode(o), []) for o in outputs], match, wildcard=True)
 
-    def take(self, parent: str | None, encoded_inputs: Any) -> tuple[bool, Any]:
-        """(True, encoded output) for this call, or (False, None) when none is left for it."""
-        for i, (p, inputs, output) in enumerate(self.outputs):
+    def take(self, parent: str | None, encoded_inputs: Any) -> tuple[bool, Any, list]:
+        """(True, encoded output, recorded sub-steps) for this call, or (False, None, []) when none
+        is left for it."""
+        for i, (p, inputs, output, recorded) in enumerate(self.outputs):
             if i in self._used:
                 continue
             if self.match == "key":
@@ -102,8 +111,8 @@ class Swap:
                 ok = self.wildcard or p == parent
             if ok:
                 self._used.add(i)
-                return True, output
-        return False, None
+                return True, output, recorded
+        return False, None, []
 
     def copy(self) -> Swap:
         return Swap(self.outputs, self.match, self.wildcard)
@@ -531,11 +540,13 @@ def _wrap(
         if swap is None:
             return False, None
         parent = s.spans.get(span.parent_id) if span.parent_id else None
-        found, output = swap.take(parent.name if parent else None, span.inputs)
+        found, output, recorded = swap.take(parent.name if parent else None, span.inputs)
         if not found:
             span.attrs["swap"] = "no known-good output for this call: ran live"
             return False, None
         span.replay, span.output, span.end = "swap", output, time.time()
+        if recorded:
+            _copy_recorded(s.trace, span, recorded)
         try:
             return True, decode(output)
         except OpaqueValue:
