@@ -20,6 +20,8 @@ KINDS = ("agent", "llm", "tool", "retriever", "component")
 # keys out of the free-form `attrs`; traces stored before the fields existed carry them in `attrs` and are
 # lifted the same way when read.
 TYPED = ("status", "error_type", "finish_reason", "model", "usage")
+# Where a span sits in a multi-agent system, set the same way: `component` and `attempt` (see `Span`).
+PLACED = ("component", "attempt")
 _STATUS = {"success": "ok", "completed": "ok", "ok": "ok", "error": "error", "canceled": "cancelled"}
 
 
@@ -56,18 +58,31 @@ class Span:
     usage: Any = (
         None  # a model call's token counts (encoded): {"input_tokens", "output_tokens"} or the provider's
     )
+    # the logical agent or role the span belongs to in a multi-agent system ("researcher", a LangGraph
+    # node, a CrewAI agent's role), as its source says; None where it says nothing. A span with none
+    # belongs to the component of its nearest ancestor that has one (`fiden.tracing.tree.components`).
+    component: str | None = None
+    # the retry index: 0 for the first try of a call, n for its n-th retry, where the source says
+    # (LangGraph's node attempt, an HTTP resend count, fiden's own export). Sources that don't say are
+    # read by `fiden.tracing.tree.attempts`: a call that repeats a failed sibling's exact inputs.
+    attempt: int = 0
 
     def __post_init__(self) -> None:
         if self.attrs is None:
             self.attrs = {}
-        elif any(k in self.attrs for k in TYPED):
+        elif any(k in self.attrs for k in TYPED + PLACED):
             attrs, self.attrs = self.attrs, {}
             self.set(attrs)
+        if not isinstance(self.attempt, int) or isinstance(self.attempt, bool) or self.attempt < 0:
+            self.attempt = _attempt(self.attempt) or 0
 
     def set(self, attrs: dict) -> None:
-        """Record these (encoded) attributes: the typed ones (`TYPED`) into their fields, unless already
-        set there, the rest into `attrs`."""
+        """Record these (encoded) attributes: the typed ones (`TYPED`, `PLACED`) into their fields,
+        unless already set there, the rest into `attrs`."""
         for k, v in attrs.items():
+            if k in PLACED:
+                self._place(k, v)
+                continue
             if k not in TYPED:
                 self.attrs[k] = v
                 continue
@@ -81,6 +96,23 @@ class Span:
             else:
                 self.attrs[k] = v  # not a value this field holds: kept as it came
 
+    def _place(self, k: str, v: Any) -> None:
+        v = plain(v)
+        if k == "component":
+            if (
+                self.component is None
+                and isinstance(v, (str, int))
+                and not isinstance(v, bool)
+                and str(v).strip()
+            ):
+                self.component = str(v).strip()
+            elif self.component is None and v is not None:
+                self.attrs[k] = v  # not a name: kept as it came
+        elif (n := _attempt(v)) is not None:
+            self.attempt = self.attempt or n
+        elif v is not None:
+            self.attrs[k] = v
+
     @property
     def duration_s(self) -> float:
         return max(0.0, self.end - self.start)
@@ -90,11 +122,26 @@ class Span:
         for k in TYPED:  # unset typed fields are left out: records stay as small as before they existed
             if d[k] is None:
                 del d[k]
+        if d["component"] is None:
+            del d["component"]
+        if not d["attempt"]:
+            del d["attempt"]
         return d
 
     @classmethod
     def from_dict(cls, d: dict) -> Span:
         return cls(**{f.name: d.get(f.name) for f in dataclasses.fields(cls) if f.name in d})
+
+
+def _attempt(v: Any) -> int | None:
+    """A retry index from a source's value: a non-negative whole number (or its text)."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, str) and v.strip().isdigit():
+        v = int(v.strip())
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return v if isinstance(v, int) and v >= 0 else None
 
 
 @dataclass

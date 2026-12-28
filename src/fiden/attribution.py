@@ -47,6 +47,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
+from fiden.tracing import tree
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Span, Trace
 
@@ -131,17 +132,23 @@ class Finding:
     message: str
     recovered: bool = False
     component: str | None = None  # its node in the system graph (fiden.graph): "searcher/web_search"
+    attempt: int = 0  # which try of its call this was (`Span.attempt`): 0 the first, n its n-th retry
+    retried: bool = False  # the same call was tried again after it (`fiden.tracing.tree.retried`)
 
     def to_dict(self) -> dict:
         d = asdict(self)
         if d["component"] is None:
             del d["component"]
+        for k in ("attempt", "retried"):  # left out at their defaults: records stay as they were
+            if not d[k]:
+                del d[k]
         return d
 
     @classmethod
     def from_dict(cls, d: dict) -> Finding:
         return cls(**{k: d.get(k) for k in ("cls", "kind", "span_id", "span", "error_type", "message", "component")},
-                   recovered=bool(d.get("recovered")))  # fmt: skip
+                   recovered=bool(d.get("recovered")), attempt=int(d.get("attempt") or 0),
+                   retried=bool(d.get("retried")))  # fmt: skip
 
     @property
     def label(self) -> str:
@@ -151,6 +158,8 @@ class Finding:
         where = f"{self.span} [{self.span_id}]" if self.span_id else self.span
         if self.component and self.span.split(":", 1)[-1] != self.component:
             where += f" in {self.component}"
+        if self.attempt:
+            where += f" (retry {self.attempt})"
         what = f"{self.error_type}: {self.message}" if self.error_type else self.message
         return f"{self.label} at {where}: {_cut(what, 120)}"
 
@@ -601,7 +610,10 @@ def _masked(name: str) -> str:
 
 def findings(t: Trace, rules: ErrorRules = DEFAULT) -> list[Finding]:
     """Every error the run's spans show, where it started (an error a parent span re-raises is the
-    child's), and whether the run got past it: a later span of the same kind, from the same parent
+    child's), and whether the run got past it. A call that was tried again (`Span.attempt`, or the
+    same call repeated after it failed: `fiden.tracing.tree`) got past it only if a later try of it
+    succeeded: a retried-then-succeeded call is recovered, one whose every try failed is not, whatever
+    else ran. Any other error was got past when a later span of the same kind, from the same parent
     or with the same name, ended well. Replay misses that ran live without error are not errors."""
     spans = t.spans
     errored = {s.span_id for s in spans if s.error or s.replay == "miss"}
@@ -636,21 +648,26 @@ def findings(t: Trace, rules: ErrorRules = DEFAULT) -> list[Finding]:
             bad[i] = ("model", sig, None, f"stopped: {sig}")
     if not bad:
         return []
-    nodes = _graph_nodes(t)
+    nodes, comps = _graph_nodes(t), tree.components(t)
+    tries, retries = tree.attempts(t), tree.retried(t)
     failed_ids = {spans[i].span_id for i in bad} | errored
     out = []
     for i, (cls, kind, etype, msg) in sorted(bad.items()):
         s = spans[i]
-        later = (
-            x
-            for x in spans[i + 1 :]
-            if x.kind == s.kind
-            and x.span_id not in failed_ids
-            and (x.parent_id == s.parent_id or _masked(x.name) == _masked(s.name))
-        )
-        recovered = next(later, None) is not None
+        if s.span_id in retries:  # tried again: the retries say whether the call got through
+            recovered = tree.recovered(t, s, retries)
+        else:
+            later = (
+                x
+                for x in spans[i + 1 :]
+                if x.kind == s.kind
+                and x.span_id not in failed_ids
+                and (x.parent_id == s.parent_id or _masked(x.name) == _masked(s.name))
+            )
+            recovered = next(later, None) is not None
         out.append(Finding(cls, kind, s.span_id, _span_label(s), etype, _cut(msg, 300), recovered,
-                           nodes.get(s.span_id)))  # fmt: skip
+                           nodes.get(s.span_id) or comps.get(s.span_id), tries.get(s.span_id, 0),
+                           s.span_id in retries))  # fmt: skip
     return out
 
 

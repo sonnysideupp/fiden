@@ -34,6 +34,7 @@ from fiden.tracing import state as _state
 from fiden.tracing.codec import OpaqueValue, decode, encode
 from fiden.tracing.span import Span, Trace, error_type
 from fiden.tracing.store import TraceStore
+from fiden.tracing.tree import assign
 
 REPLAYABLE_BY_DEFAULT = {"tool", "retriever"}
 
@@ -501,6 +502,7 @@ def trace(
         _parent.reset(tok_p)
         _finish_states(session)
         t.end = time.time()
+        assign(t)  # each span's component and attempt (fiden.tracing.tree), stored with the run
         t.meta["replay"] = {
             "hits": sum(s.replay == "hit" for s in t.spans),
             "misses": sum(s.replay in ("live", "miss") for s in t.spans),

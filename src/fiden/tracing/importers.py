@@ -40,6 +40,7 @@ from fiden.tracing.codec import encode
 from fiden.tracing.langfuse_api import FIDEN_ENVIRONMENT, FIDEN_SCORE_PREFIX
 from fiden.tracing.own import FIDEN_EXPERIMENT_PREFIX, FIDEN_RUN_KEY
 from fiden.tracing.span import KINDS, Span, Trace
+from fiden.tracing.tree import assign
 
 # -- shared --------------------------------------------------------------------------------------------
 
@@ -98,7 +99,34 @@ def _finish(trace: Trace) -> Trace:
     if trace.spans:
         trace.start = trace.start or min(s.start for s in trace.spans)
         trace.end = trace.end or max(s.end for s in trace.spans)
-    return trace
+    return assign(trace)  # each span's component and attempt, where its own record left them out
+
+
+# Run metadata that says which agent or role a step belongs to, and which try of it this is, in the
+# platforms' row metadata (LangSmith, Langfuse, Braintrust): LangGraph's node (`langgraph_node`, which
+# LangChain's callbacks pass down to every model and tool call inside the node), an agent's name, and
+# fiden's own keys. First found wins.
+META_COMPONENT = ("fiden.component", "fiden_component", "langgraph_node", "agent_name", "gen_ai.agent.name",
+                  "agent.name")  # fmt: skip
+META_ATTEMPT = ("fiden.attempt", "fiden_attempt", "attempt")
+
+
+def placement(meta: Any) -> dict[str, Any]:
+    """`{"component": ..., "attempt": ...}` from a row's metadata, with what it says (see
+    META_COMPONENT); `Span.set` routes them to the span's fields."""
+    meta = _maybe_json(meta)
+    if not isinstance(meta, dict):
+        return {}
+    out: dict[str, Any] = {}
+    comp = next((meta[k] for k in META_COMPONENT if isinstance(meta.get(k), str) and meta[k].strip()), None)
+    if comp is not None:
+        out["component"] = comp.strip()
+    for k in META_ATTEMPT:
+        v = meta.get(k)
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+            out["attempt"] = v
+            break
+    return out
 
 
 # -- OpenTelemetry: OpenInference and the GenAI conventions ---------------------------------------------
@@ -531,10 +559,35 @@ def otel_span_attrs(attrs: dict, kind: str) -> dict[str, Any]:
     for k in GRAPH_KEYS:
         if attrs.get(k) not in (None, ""):
             out[k] = str(attrs[k])
+    out.update(otel_placement(attrs))
     reasons = _maybe_json(attrs.get("gen_ai.response.finish_reasons"))
     if reasons and model_call:  # why the model stopped: max tokens, a content filter (fiden.attribution)
         first = reasons[0] if isinstance(reasons, (list, tuple)) else reasons
         out["finish_reason"] = str(first)
+    return out
+
+
+def otel_placement(attrs: dict) -> dict[str, Any]:
+    """The component and attempt a span's attributes give: fiden's own export (`fiden.component`,
+    `fiden.attempt`), the agent's execution-graph node (OpenInference `graph.node.name`, else its id),
+    the agent it ran in (GenAI `gen_ai.agent.name`, OpenInference `agent.name`), LangGraph's node in
+    the run's `metadata` (OpenInference's LangChain instrumentor), and an HTTP call's resend count
+    (`http.request.resend_count`: the attempt of a request that was sent again)."""
+    out: dict[str, Any] = {}
+    for k in ("fiden.component", "graph.node.name", "graph.node.id", "gen_ai.agent.name", "agent.name",
+              "agent_name"):  # fmt: skip
+        v = attrs.get(k)
+        if isinstance(v, (str, int)) and not isinstance(v, bool) and str(v).strip():
+            out["component"] = str(v).strip()
+            break
+    else:
+        if comp := placement(attrs.get("metadata")).get("component"):
+            out["component"] = comp
+    for k in ("fiden.attempt", "http.request.resend_count"):
+        v = attrs.get(k)
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+            out["attempt"] = v
+            break
     return out
 
 
@@ -1130,6 +1183,7 @@ def _lf_span(o: dict, parent: str | None) -> Span:
         attrs["warning"] = o.get("statusMessage") or "warning"
     if o.get("promptName"):
         attrs["prompt"] = {"name": o["promptName"], "version": o.get("promptVersion")}
+    attrs.update(placement(o.get("metadata")))
     return Span(
         span_id=str(o.get("id")),
         parent_id=parent,
@@ -1609,6 +1663,7 @@ def _ls_span(r: dict, parent: str | None) -> Span:
         first = _time(r.get("first_token_time"))
         if first and start and first >= start:
             attrs["ttft_s"] = first - start
+    attrs.update(placement(_ls_metadata(r)))
     return Span(
         span_id=str(r.get("id")),
         parent_id=parent,
@@ -1901,7 +1956,7 @@ def _bt_span(r: dict, parent: str | None) -> Span:
     kind = _BRAINTRUST_KIND.get(btype, "component")
     start = _lf_num(m.get("start")) or _time(r.get("created"))
     end = _lf_num(m.get("end")) or start
-    attrs: dict[str, Any] = {"braintrust_type": btype or None}
+    attrs: dict[str, Any] = {"braintrust_type": btype or None, **placement(meta)}
     if meta.get("model"):
         attrs["model"] = str(meta["model"])
     if kind == "llm":
