@@ -5,10 +5,9 @@
 from __future__ import annotations
 
 import asyncio
-import glob
+import itertools
 import json
 import operator
-import sys
 from pathlib import Path
 from typing import Annotated, TypedDict
 
@@ -53,21 +52,31 @@ def _output_messages(span):
 
 
 def _sqlite_saver_class():
-    """SqliteSaver from langgraph-checkpoint-sqlite: installed, or from a local uv cache (not installed
-    in fiden's dev environment)."""
+    """SqliteSaver from langgraph-checkpoint-sqlite, when it is installed (fiden's dev environment does
+    not pin it: it pulls in sqlite-vec). The durable checkpointer below covers the same path always."""
     try:
         from langgraph.checkpoint.sqlite import SqliteSaver
     except ImportError:
-        found = glob.glob(str(Path.home() / ".cache/uv/archive-v0/*/langgraph/checkpoint/sqlite/__init__.py"))
-        if not found:
-            pytest.skip("langgraph-checkpoint-sqlite is not installed (nor in a local uv cache)")
-        where = str(Path(found[0]).parents[3])
-        sys.path.append(where)  # for this import only: the module stays loaded, the path does not
-        try:
-            from langgraph.checkpoint.sqlite import SqliteSaver
-        finally:
-            sys.path.remove(where)
+        pytest.skip("langgraph-checkpoint-sqlite is not installed (the file checkpointer case covers this)")
     return SqliteSaver
+
+
+def _file_saver(directory: Path) -> InMemorySaver:
+    """A checkpointer that keeps its checkpoints in files, from langgraph-checkpoint itself: the
+    in-memory saver over its `PersistentDict`s, read back when they exist. Written out when closed,
+    so a saver made later (another process) forks from what this one saved."""
+    from langgraph.checkpoint.memory import PersistentDict
+
+    directory.mkdir(parents=True, exist_ok=True)
+    n = itertools.count()
+
+    def factory(*args):
+        d = PersistentDict(*args, filename=str(directory / f"part-{next(n)}.pickle"))
+        if Path(d.filename).exists():
+            d.load()
+        return d
+
+    return InMemorySaver(factory=factory)
 
 
 # -- instrumentation ---------------------------------------------------------------------------------
@@ -173,31 +182,45 @@ def test_downstream_false_stops_after_the_node():
     assert _output_messages(_nodes(again)[-1]) == _output_messages(_nodes(t)[4]) == ["The answer is 15."]
 
 
-def test_forks_work_across_processes_with_a_sqlite_checkpointer(tmp_path):
-    saver_cls = _sqlite_saver_class()
+@pytest.mark.parametrize("store", ["file", "sqlite"])
+def test_forks_work_across_processes_with_a_durable_checkpointer(tmp_path, store):
     import sqlite3
 
-    db = tmp_path / "checkpoints.sqlite"
-    t, _ = _record(
-        fl.instrument(lgs.graph, checkpointer=saver_cls(sqlite3.connect(db, check_same_thread=False)))
-    )
+    if store == "sqlite":
+        saver_cls = _sqlite_saver_class()
+        db = tmp_path / "checkpoints.sqlite"
+        saver = lambda: saver_cls(sqlite3.connect(db, check_same_thread=False))  # noqa: E731
+    else:
+        saver = lambda: _file_saver(tmp_path / "checkpoints")  # noqa: E731
+    first = saver()
+    t, _ = _record(fl.instrument(lgs.graph, checkpointer=first))
+    if store == "file":
+        first.__exit__(None, None, None)  # written out, and gone from memory: only the files remain
     recorded = fd.TraceStore(str(tmp_path / "runs.jsonl"))
     recorded.save(t)
     (t,) = recorded.load()  # as a later `fiden optimize` reads it
     lgs.reset()
-    fresh = fl.instrument(
-        lgs.build_graph(), checkpointer=saver_cls(sqlite3.connect(db, check_same_thread=False))
-    )
+    fresh = fl.instrument(lgs.build_graph(), checkpointer=saver())
     with fd.trace("run", cassette=Cassette.upstream(t, "summarize")) as again:
         out = fresh.invoke(lgs.ask("add 2 and 3, then 10"))
     assert out["messages"][-1].content == "Summary: 15" and len(lgs.CALLS) == 1
     assert plain(next(s for s in again.spans if s.kind == "agent").attrs["fork"]) == "checkpoint"
 
 
-def test_checkpointer_helper_is_sqlite_when_available(tmp_path):
-    _sqlite_saver_class()
+def test_checkpointer_helper_is_sqlite_when_available(tmp_path, capsys):
+    try:
+        import langgraph.checkpoint.sqlite  # noqa: F401
+
+        sqlite = True
+    except ImportError:
+        sqlite = False
     saver = fl.checkpointer(tmp_path / "a" / "cp.sqlite")
-    assert type(saver).__name__ == "SqliteSaver" and fl.checkpointer(tmp_path / "a" / "cp.sqlite") is saver
+    assert fl.checkpointer(tmp_path / "a" / "cp.sqlite") is saver  # one per path per process
+    if sqlite:
+        assert type(saver).__name__ == "SqliteSaver"
+    else:  # in memory, and said so: forks then work only within one process
+        assert isinstance(saver, InMemorySaver)
+        assert "langgraph-checkpoint-sqlite is not installed" in capsys.readouterr().err
 
 
 def test_without_the_checkpoint_the_test_falls_back_to_upstream_replay():
