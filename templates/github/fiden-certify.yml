@@ -1,0 +1,119 @@
+# Template: certify every pull request with fiden's held-out gate, whoever wrote the change: a
+# person, a coding agent, or another platform's optimizer (LangSmith, Arize, Braintrust).
+#
+# Copy into the agent's repository as .github/workflows/fiden-certify.yml. The gate checks out the
+# pull request's base commit and the commit under test in two temporary git worktrees, runs each
+# side's own code on the base's pinned test set, and judges the difference (`fiden gate --base
+# --head`). A pull request that also edits the test cases, the scorer or a guard suite is rejected
+# before anything runs: land test changes on their own first.
+#
+# The verdict is posted on the pull request as one comment that later pushes update in place, the
+# full output (gate.json, comment.md) is uploaded as an artifact, and the job's result is:
+#   ACCEPTED                              pass
+#   REJECTED, or the gate did not finish  fail
+#   INCONCLUSIVE, INSUFFICIENT_EVIDENCE   neutral: the job passes with a warning that says why
+#                                         (FIDEN_UNDECIDED: fail makes them fail instead)
+#
+# Secrets: the agent's own model provider keys, as repository secrets (Settings > Secrets and
+# variables > Actions). Add the ones your agent and judge read; nothing else is needed:
+#   ANTHROPIC_API_KEY     anthropic:<model> judges and agents on the Anthropic API
+#   OPENAI_API_KEY        openai:<model> (and OpenAI-compatible endpoints)
+#   GOOGLE_API_KEY, AZURE_OPENAI_API_KEY, ...: add them to the gate step's env the same way
+# GITHUB_TOKEN is provided by Actions; it posts the comment. Pull requests from forks get no secrets
+# and a read-only token: the gate cannot run the agent there, so run it on branches of this repo.
+name: fiden certify
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write # the verdict comment
+
+concurrency: # a new push replaces the gate of the one before
+  group: fiden-certify-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  FIDEN_PROJECT: "" # module:attr or path/file.py:attr; empty when fiden.toml names the project
+  FIDEN_MAX_WAIT: 30m # longest wait for a model usage limit to reset; longer leaves the gate INCONCLUSIVE
+  FIDEN_MAX_RUNS: "" # agent runs the gate may make (cached ones are free); empty: no cap. Over it: nothing runs, INCONCLUSIVE
+  FIDEN_UNDECIDED: neutral # INCONCLUSIVE and INSUFFICIENT_EVIDENCE: neutral (pass, with a warning) or fail
+
+jobs:
+  certify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the base commit too: the gate checks out both sides
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync # the head's dependencies; the base side runs in the same environment
+      - name: Restore the result cache
+        uses: actions/cache@v4
+        with:
+          path: .fiden/cache
+          # runs are keyed on each side's commit: the base's are reused across pull requests on it
+          key: fiden-${{ github.event.pull_request.base.sha }}-${{ github.sha }}
+          restore-keys: |
+            fiden-${{ github.event.pull_request.base.sha }}-
+            fiden-
+      - name: Can the gate decide?
+        # runs nothing: from earlier gates and cached runs, could any change be accepted here?
+        run: uv run fiden power ${FIDEN_PROJECT:+"$FIDEN_PROJECT"} || true
+      - name: Certify the change
+        id: gate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          set +e
+          args=(gate)
+          if [ -n "$FIDEN_PROJECT" ]; then args+=("$FIDEN_PROJECT"); fi
+          args+=(--base "$BASE_SHA" --head "$HEAD_SHA" --out .fiden/gate --comment .fiden/gate/comment.md)
+          args+=(--max-wait "$FIDEN_MAX_WAIT")
+          if [ -n "$FIDEN_MAX_RUNS" ]; then args+=(--max-runs "$FIDEN_MAX_RUNS"); fi
+          uv run fiden "${args[@]}"
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+      - name: Comment on the pull request
+        if: always() && hashFiles('.fiden/gate/comment.md') != ''
+        continue-on-error: true # a fork's read-only token cannot comment; the verdict below still holds
+        run: uv run fiden comment .fiden/gate/comment.md
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fiden-gate
+          path: .fiden/gate
+          if-no-files-found: ignore
+      - name: Verdict
+        if: always()
+        env:
+          GATE_CODE: ${{ steps.gate.outputs.code }}
+        run: |
+          summary=""
+          if [ -f .fiden/gate/gate.json ]; then
+            summary=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("summary", ""))' .fiden/gate/gate.json)
+          fi
+          if [ -f .fiden/gate/comment.md ] && [ -n "$GITHUB_STEP_SUMMARY" ]; then
+            cat .fiden/gate/comment.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          case "$GATE_CODE" in
+            0) echo "fiden gate: ${summary:-ACCEPTED}"; exit 0 ;;
+            1) echo "::error title=fiden gate: rejected::${summary:-REJECTED}"; exit 1 ;;
+            2|3)
+              if [ "$GATE_CODE" = 2 ]; then
+                why="no verdict either way: test cases went unscored (a usage limit past FIDEN_MAX_WAIT, an outage), too many calls ran live, or the gate needed more than FIDEN_MAX_RUNS runs. Re-run once that is fixed"
+              else
+                why="the test split could not have shown any change to be better (too few test cases the base fails). Add test cases; this is not evidence against the change"
+              fi
+              if [ "$FIDEN_UNDECIDED" = fail ]; then
+                echo "::error title=fiden gate: undecided::${summary}: ${why}"; exit 1
+              fi
+              echo "::warning title=fiden gate: neutral::${summary}: ${why}"; exit 0 ;;
+            *) echo "::error title=fiden gate did not finish::exit code ${GATE_CODE:-none}; see the gate step's log"; exit 1 ;;
+          esac
