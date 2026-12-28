@@ -42,7 +42,7 @@ import urllib.parse
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
-from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso
+from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso, paginate
 from fiden.tracing.own import FIDEN_EXPERIMENT_PREFIX, FIDEN_RUN_KEY
 
 DEFAULT_URL = "https://api.braintrust.dev"
@@ -120,15 +120,15 @@ class BraintrustAPI(JSONAPI):
     def objects(self, path: str, params: Mapping[str, Any]) -> Iterator[dict]:
         """Every object of a list endpoint, `starting_after` the last one until a short page."""
         params = {"limit": LIST_PAGE, **params, **({"org_name": self.org_name} if self.org_name else {})}
-        seen: set[str] = set()
-        while True:
-            rows = [o for o in (self.get(path, params).get("objects") or []) if isinstance(o, dict)]
-            yield from rows
-            last = str(rows[-1].get("id")) if rows else ""
-            if len(rows) < params["limit"] or not last or last in seen:
-                return
-            seen.add(last)
-            params["starting_after"] = last
+
+        def next_after(page, rows):  # a short page is the last
+            return str(rows[-1].get("id") or "") if len(rows) >= params["limit"] else None
+
+        return paginate(
+            lambda last: self.get(path, {**params, **({"starting_after": last} if last else {})}),
+            lambda page: [o for o in (page.get("objects") or []) if isinstance(o, dict)],
+            next_after, error=self.error, what=f"Braintrust {path}",
+        )  # fmt: skip
 
     def project(self, name_or_id: str) -> dict:
         """A project by id, else by its exact name."""
@@ -157,37 +157,34 @@ class BraintrustAPI(JSONAPI):
         """Every current row of an experiment or dataset (`kind`), via POST /v1/{kind}/{id}/fetch."""
         path = f"/v1/{kind}/{urllib.parse.quote(object_id, safe='')}/fetch"
         body: dict[str, Any] = {"limit": FETCH_PAGE}
-        rows: list[dict] = []
-        seen: set[str] = set()
-        while True:
-            page = self.post(path, body)
-            got = [e for e in page.get("events") or [] if isinstance(e, dict)]
-            rows += got
-            cursor = page.get("cursor")
-            if not got or not cursor or cursor in seen or (max_rows is not None and len(rows) >= max_rows):
-                break
-            seen.add(cursor)
-            body["cursor"] = cursor
+        rows = list(
+            paginate(
+                lambda cursor: self.post(path, {**body, **({"cursor": cursor} if cursor else {})}),
+                lambda page: [e for e in page.get("events") or [] if isinstance(e, dict)],
+                lambda page, got: page.get("cursor") if got else None,  # an empty page is the last
+                max_rows=max_rows, error=self.error, what=f"Braintrust {path}",
+            )
+        )  # fmt: skip
         return latest(rows)[:max_rows] if max_rows is not None else latest(rows)
 
     def sql(self, query: str, max_rows: int | None = None) -> Iterator[dict]:
         """Every row of a SQL query, page by page (`OFFSET '<cursor>'`, from the x-bt-cursor header)."""
-        n, cursor, seen = 0, None, set()
-        while True:
+
+        def fetch(cursor):
             q = query + (f" OFFSET {sql_string(cursor)}" if cursor else "")
-            resp = self.send("POST", "/btql", body={"query": q, "fmt": "json"})
-            body = resp.body if isinstance(resp.body, dict) else {}
-            rows = [r for r in body.get("data") or [] if isinstance(r, dict)]
-            for row in rows:
-                yield row
-                n += 1
-                if max_rows is not None and n >= max_rows:
-                    return
+            return self.send("POST", "/btql", body={"query": q, "fmt": "json"})
+
+        def body(resp) -> dict:
+            return resp.body if isinstance(resp.body, dict) else {}
+
+        def next_cursor(resp, rows):
+            if not rows:
+                return None
             cursor = next((resp.headers[h] for h in CURSOR_HEADERS if resp.headers.get(h)), None)
-            cursor = cursor or body.get("cursor")  # the structured-query form answers in the body
-            if not rows or not cursor or cursor in seen:  # a repeated cursor would loop forever
-                return
-            seen.add(cursor)
+            return cursor or body(resp).get("cursor")  # the structured-query form answers in the body
+
+        return paginate(fetch, lambda resp: [r for r in body(resp).get("data") or [] if isinstance(r, dict)],
+                        next_cursor, max_rows=max_rows, error=self.error, what="Braintrust /btql")  # fmt: skip
 
     def logs(
         self,
@@ -206,7 +203,7 @@ class BraintrustAPI(JSONAPI):
         if until is not None and not trace:
             where.append(f"created < {sql_string(iso(until))}")
         query = (
-            f"SELECT * FROM project_logs({sql_string(project_id)}, shape => 'traces')"
+            f"SELECT * FROM project_logs({sql_string(project_id)}, shape => 'traces')"  # noqa: S608 - only ? placeholders or sql_string-quoted values are interpolated
             + (f" WHERE {' AND '.join(where)}" if where else "")
             + f" ORDER BY _trace_pagination_key DESC LIMIT {TRACE_PAGE}"
         )

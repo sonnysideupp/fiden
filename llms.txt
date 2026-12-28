@@ -60,6 +60,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 ## Reference
 
 - [CLI](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/reference/cli.md): Every command reads fiden.toml from the nearest parent directory (--settings FILE names another).
+- [Exit codes](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/reference/exit-codes.md): 0 accepted, 1 rejected, 2 inconclusive, 3 insufficient evidence; 64 usage and 70 internal errors are never a verdict.
 - [Worker protocol](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/worker-protocol.md): fiden worker runs inside your infrastructure, next to your agent.
 
 ## Optional

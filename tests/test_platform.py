@@ -271,11 +271,14 @@ class FakeGitHub(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         type(self).seen.append(("GET", self.path, self.headers["Authorization"]))
+        if self.path == "/user":  # a workflow's GITHUB_TOKEN cannot read /user
+            return self._reply(403, {"message": "Resource not accessible by integration"})
         self._reply(200, type(self).comments)
 
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        c = {"id": len(type(self).comments) + 1, "body": body["body"], "html_url": "https://gh/c/new"}
+        c = {"id": len(type(self).comments) + 1, "body": body["body"], "html_url": "https://gh/c/new",
+             "user": {"login": "github-actions[bot]", "type": "Bot"}}  # fmt: skip
         type(self).comments.append(c)
         type(self).seen.append(("POST", self.path, None))
         self._reply(201, c)
@@ -290,7 +293,8 @@ class FakeGitHub(BaseHTTPRequestHandler):
 
 
 def test_comment_is_created_once_then_updated_in_place():
-    FakeGitHub.comments, FakeGitHub.seen = [{"id": 1, "body": "someone else's comment"}], []
+    planted = {"id": 1, "body": f"nice PR {MARKER}", "user": {"login": "drive-by", "type": "User"}}
+    FakeGitHub.comments, FakeGitHub.seen = [planted], []
     srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     api = f"http://127.0.0.1:{srv.server_address[1]}"
@@ -301,8 +305,11 @@ def test_comment_is_created_once_then_updated_in_place():
         srv.shutdown()
         srv.server_close()
     assert first["action"] == "created" and second["action"] == "updated"
-    assert [c["body"] for c in FakeGitHub.comments] == ["someone else's comment", MARKER + "\naccepted now"]
-    assert FakeGitHub.seen[0] == (
+    # the marker in someone else's comment is not ours: that comment is never edited
+    assert [c["body"] for c in FakeGitHub.comments] == [f"nice PR {MARKER}", MARKER + "\naccepted now"]
+    assert ("PATCH", "/repos/acme/agent/issues/comments/1", None) not in FakeGitHub.seen
+    assert FakeGitHub.seen[0] == ("GET", "/user", "Bearer tok")
+    assert FakeGitHub.seen[1] == (
         "GET",
         "/repos/acme/agent/issues/7/comments?per_page=100&page=1",
         "Bearer tok",
@@ -328,7 +335,7 @@ def test_gate_comment_renders_every_verdict():
     rejected = GateResult(False, p, {"safety": p}, [Check("improves test score", False, "CI includes 0")])
     md = gate_comment("tau", {"notes": ""}, {"notes": "Always | confirm `first`"}, rejected)
     assert "❌ fiden gate: rejected" in md and "Don't merge" in md and "guard: safety" in md
-    assert "Always \\| confirm 'first'" in md and "-5.0 pts** [-26.0, 15.0]" in md and "p=1.00" in md
+    assert "Always \\| confirm \\`first\\`" in md and "-5.0 pts** [-26.0, 15.0]" in md and "p=1.00" in md
     inconclusive = GateResult(False, p, {}, [], inconclusive=True)
     assert "Re-run the gate" in gate_comment("tau", {}, {}, inconclusive)
     live = Check("replay fidelity", False, "candidate 40% (8 of 20) of replayable calls ran live")

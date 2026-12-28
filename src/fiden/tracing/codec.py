@@ -87,7 +87,7 @@ def encode(value: Any, _depth: int = 0, max_str: int | None = MAX_STR) -> Any:
                 "__pydantic__": _type_path(value),
                 "fields": encode(dump(mode="json"), _depth + 1, max_str),
             }
-        except Exception:  # noqa: BLE001 - a model that can't dump is kept as its repr
+        except Exception:  # noqa: BLE001, S110 - a model that can't dump is kept as its repr, below
             pass
     return {OPAQUE: repr(value)[:2000], "type": _type_path(value)}
 

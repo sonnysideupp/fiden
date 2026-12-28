@@ -312,7 +312,7 @@ class Doctor:
                         ).fetchone()
                     )  # (the evidence store alone, before any run was cached)
                     rows = (
-                        (con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] if has else 0)
+                        (con.execute("SELECT COUNT(*) FROM runs").fetchone()[0] if has else 0)
                         if table
                         else None
                     )

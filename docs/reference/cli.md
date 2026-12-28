@@ -175,6 +175,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--candidate CANDIDATE` | a config change: config.json (only the changed keys, or all of them) |
 | `--base REF` | certify any change: the commit (or a checkout's directory) it is judged against |
 | `--head REF` | with --base: the change, as a commit or a checkout's directory (default HEAD) |
+| `--copy-ignored PATH` | with --base: a git-ignored file or directory both sides need (.env, a local database), copied from this checkout into each worktree; repeat for more |
 | `--max-runs MAX_RUNS` | agent runs the gate may make (cached ones are free); more needed: INCONCLUSIVE, nothing run |
 | `--out OUT` |  |
 | `--comment COMMENT` | also write the verdict as a pull-request comment (markdown) here |
@@ -239,7 +240,8 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | Argument | |
 | --- | --- |
 | `--transport {stdio,streamable-http}` |  |
-| `--host HOST` | streamable-http only |
+| `--host HOST` | streamable-http only; an address other than loopback needs --token-env |
+| `--token-env NAME` | streamable-http: the environment variable holding a bearer token every request must send |
 | `--port PORT` | streamable-http only |
 
 ## fiden splits

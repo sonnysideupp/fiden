@@ -510,6 +510,7 @@ def prompt_versions(
             continue
         evidence = {
             "run": record["run_id"],
+            "at": record.get("at"),  # when the gate ran: a version is never replaced by an older run's
             "verdict": record["verdict"],
             "fingerprint": record["fingerprint"],
             "config_key": key,

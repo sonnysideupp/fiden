@@ -16,7 +16,7 @@ from fiden.ship.github import _request
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=check)
+    return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=check)  # noqa: S603, S607 - argument list, no shell; the program is fiden's own choice; git/claude from PATH, as the user's shell finds them
 
 
 def _title(report) -> str:

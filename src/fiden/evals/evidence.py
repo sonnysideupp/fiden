@@ -196,7 +196,7 @@ class EvidenceStore:
             for i in range(0, len(keys), 500):
                 part = keys[i : i + 500]
                 rows = db.execute(
-                    f"SELECT run_key FROM look_runs WHERE fingerprint = ? AND run_key IN ({','.join('?' * len(part))})",
+                    f"SELECT run_key FROM look_runs WHERE fingerprint = ? AND run_key IN ({','.join('?' * len(part))})",  # noqa: S608 - only ? placeholders and fixed SQL are interpolated
                     (fingerprint, *part),
                 ).fetchall()
                 known.update(r[0] for r in rows)
@@ -235,7 +235,7 @@ class EvidenceStore:
         """Every look (at one test set, or all), oldest first, with how many runs each counted."""
         where, args = ("WHERE l.fingerprint = ?", (test_fingerprint,)) if test_fingerprint else ("", ())
         rows = self._read(
-            "SELECT l.id, l.fingerprint, l.candidate, l.source, l.at, l.detail, "
+            "SELECT l.id, l.fingerprint, l.candidate, l.source, l.at, l.detail, "  # noqa: S608 - only ? placeholders and fixed SQL are interpolated
             "(SELECT COUNT(*) FROM look_runs r WHERE r.look = l.id) "
             f"FROM looks l {where} ORDER BY l.id",
             args,
@@ -294,7 +294,7 @@ class EvidenceStore:
 
     def gates(self, test_fingerprint: str | None = None) -> list[dict]:
         where, args = ("WHERE fingerprint = ?", (test_fingerprint,)) if test_fingerprint else ("", ())
-        rows = self._read(f"SELECT record FROM gates {where} ORDER BY at", args)
+        rows = self._read(f"SELECT record FROM gates {where} ORDER BY at", args)  # noqa: S608 - only ? placeholders and fixed SQL are interpolated
         return [json.loads(r[0]) for r in rows]
 
     # -- the looks of one gate, and test-set lineage (`fiden.evals.continuation`) ---------------

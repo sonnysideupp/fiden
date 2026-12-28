@@ -69,7 +69,7 @@ def test_the_report_has_a_claims_section(tiny, tmp_path):
     md = render_report(report)
     section = md.split("### New factual claims introduced by this change", 1)[1].split("\n## ", 1)[0]
     assert (
-        "- `instructions`: “Filter with `status = 'active'` in 1 query.” (`status = 'active'`, `1`)"
+        "- `instructions`: “Filter with \\`status = 'active'\\` in 1 query.” (`status = 'active'`, `1`)"
         in section
     )
     assert RULE not in section  # nothing specific in it

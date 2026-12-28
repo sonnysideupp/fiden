@@ -333,3 +333,69 @@ def test_a_change_gate_with_push_and_no_keys_stops_before_running(repo, monkeypa
                   "--push", "langfuse"])  # fmt: skip
     assert "LANGFUSE_PUBLIC_KEY" in str(e.value)
     assert ResultCache(repo / ".fiden").count() == 0
+
+
+# -- the worktrees' environment -------------------------------------------------------------------
+THREADS_AGENT = (
+    _agent("Answer in uppercase.")
+    + """
+
+import os, threading, time
+_inner = make
+
+
+def make(config):
+    agent = _inner(config)
+
+    def recorded(question):
+        time.sleep(0.005)
+        with open(os.environ["FIDEN_TEST_THREADS"], "a") as f:
+            f.write(threading.current_thread().name + "\\n")
+        return agent(question)
+
+    return recorded
+"""
+)
+
+
+def test_concurrency_applies_inside_each_sides_subprocess(repo, tmp_path, monkeypatch):
+    log = tmp_path / "threads.txt"
+    monkeypatch.setenv("FIDEN_TEST_THREADS", str(log))
+    git(repo, "checkout", "-q", "-b", "threads", "main")
+    (repo / "agent.py").write_text(THREADS_AGENT)
+    git(repo, "commit", "-qam", "threads")
+    git(repo, "checkout", "-q", "main")
+    run = certify("main", "threads", "fiden_project.py:project", concurrency=4)
+    assert run.verdict == "ACCEPTED"
+    names = set(log.read_text().split())
+    assert len(names) > 1 and all(n.startswith("fiden-run") for n in names)  # --concurrency, not workers=1
+
+
+DATA_AGENT = _agent("{mode}").replace(
+    'INSTRUCTIONS = "{mode}"',
+    'INSTRUCTIONS = open(__import__("pathlib").Path(__file__).parent / "data" / "mode.txt").read()',
+)
+
+
+def test_git_ignored_runtime_files_are_copied_only_when_named(repo):
+    git(repo, "checkout", "-q", "-b", "data", "main")
+    (repo / "agent.py").write_text(DATA_AGENT)
+    (repo / ".gitignore").write_text(".fiden/\n__pycache__/\ndata/\n")
+    git(repo, "commit", "-qam", "data")
+    (repo / "data").mkdir()
+    (repo / "data" / "mode.txt").write_text("Answer in uppercase.")
+    with pytest.raises(ChangeError, match="No such file"):  # a worktree holds only what git tracks
+        certify("main", "data", "fiden_project.py:project")
+    run = certify("main", "data", "fiden_project.py:project", copy_ignored=["data"])
+    assert run.verdict == "ACCEPTED"
+    assert (repo / "data" / "mode.txt").read_text() == "Answer in uppercase."  # the original is untouched
+    with pytest.raises(ChangeError, match="git tracks it"):
+        certify("main", "data", "fiden_project.py:project", copy_ignored=["agent.py"])
+    with pytest.raises(ChangeError, match="outside the checkout"):
+        certify("main", "data", "fiden_project.py:project", copy_ignored=["../elsewhere"])
+    (repo / "notes.txt").write_text("x")
+    with pytest.raises(ChangeError, match="not ignored by git"):
+        certify("main", "data", "fiden_project.py:project", copy_ignored=["notes.txt"])
+    assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
+    with pytest.raises(SystemExit, match="--copy-ignored is for --base/--head"):
+        cli.main(["gate", "fiden_project.py:project", "--candidate", "c.json", "--copy-ignored", "data"])

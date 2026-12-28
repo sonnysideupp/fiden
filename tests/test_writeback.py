@@ -359,7 +359,8 @@ def test_pushing_a_gate_run_again_duplicates_nothing(proj, fake, keys, capsys):
     assert cli.main(args) == 0
     out = capsys.readouterr().out
     assert fake.scores == scores and fake.spans == spans and len(fake.prompts["support/system"]) == n_prompts
-    assert f"experiment fiden-gate-{rec['run_id']}-candidate is already in Langfuse" in out
+    # the item traces were sent again under the same ids: Langfuse has each once (a failed push repairs)
+    assert rec["run_id"] in out
     assert "already certified by run" in out
     # the scores were sent again under the same ids and timestamps: Langfuse updates them in place
     batches = [b for r in fake.posts("/api/public/scores") for b in r["body"]]

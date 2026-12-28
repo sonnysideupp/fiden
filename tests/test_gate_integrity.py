@@ -739,3 +739,33 @@ def test_b3_eval_on_an_empty_validation_split_says_what_to_pass(tmp_path, monkey
         SystemExit, match=r"the val split has no cases \(train 0, val 0, test 6\).*--spend-test-look"
     ):
         cli.main(["eval", "emptyval.py:project", "--quiet"])
+
+
+# -- Ctrl-C (main's hardening) and the evidence store -----------------------------------------------
+def test_an_interrupted_gate_records_no_look_and_the_next_gate_counts_one(tmp_path):
+    state = {"interrupt": True, "cand": 0}
+
+    def build(config):
+        def agent(q, i):
+            if config["label"] == 1:
+                state["cand"] += 1
+                if state["interrupt"] and state["cand"] == 3:
+                    raise KeyboardInterrupt
+            return "right" if config["label"] == 1 else "wrong"
+
+        return agent
+
+    p = null_project(tmp_path, build=build)
+    p.workers = 4
+    fp = project_fingerprint(p)
+    store = GateLedger(p.workdir)
+    with pytest.raises(KeyboardInterrupt):
+        run_gate(p, {"label": 1}, early_stop="off")
+    assert store.looks(fp) == []  # cancelled: the runs it made are no look
+    made = ResultCache(p.workdir).count()
+    assert 40 <= made < 80  # the base's runs, and only the candidate runs finished before the interrupt
+    state["interrupt"] = False
+    run = run_gate(p, {"label": 1}, early_stop="off")
+    assert run.verdict == "ACCEPTED" and store.uses(fp) == 1
+    (look,) = store.looks(fp)
+    assert look["runs"] == 40  # the cached runs and the fresh ones: one look at all of them

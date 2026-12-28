@@ -201,9 +201,8 @@ def _repo(directory: Path) -> Path | None:
         if key in _repos:
             top = _repos[key]
             return Path(top) if top else None
-    out = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"], cwd=directory, capture_output=True, text=True
-    )
+    git = ["git", "rev-parse", "--show-toplevel"]  # git from PATH, as the user's shell finds it
+    out = subprocess.run(git, cwd=directory, capture_output=True, text=True)  # noqa: S603
     top = str(Path(out.stdout.strip()).resolve()) if out.returncode == 0 and out.stdout.strip() else None
     with _lock:
         _repos[key] = top
@@ -241,7 +240,7 @@ def _skipped(rel: str, root: Path, exclude: list[Path]) -> bool:
 def repo_files(root: Path) -> list[str] | None:
     """The files of `root` git tracks or would track (tracked, plus untracked files not ignored),
     relative to it; None when `root` is not a git checkout's top level."""
-    out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],  # noqa: S607 - git from PATH, as the user's shell finds it
                          cwd=root, capture_output=True)  # fmt: skip
     if out.returncode != 0:
         return None
