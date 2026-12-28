@@ -606,12 +606,23 @@ def label(chat: Any) -> str:
 
 # -- resolving spec strings ----------------------------------------------------------------------------
 
-_PROVIDERS: dict[str, Callable[[str], ChatModel]] = {}
-
 
 def register(provider: str, factory: Callable[[str], ChatModel]) -> None:
-    """Make `provider:<rest>` resolve to `factory(rest)`."""
-    _PROVIDERS[provider] = factory
+    """Make `provider:<rest>` resolve to `factory(rest)` (`fiden.plugins.MODELS`)."""
+    from fiden.plugins import MODELS
+
+    MODELS.register(provider, factory)
+
+
+# the built-in providers, which `fiden.plugins.MODELS` names
+
+
+def _anthropic(rest: str) -> ChatModel:
+    return AnthropicChat(rest or "claude-sonnet-5-5")
+
+
+def _claude_code(rest: str) -> ChatModel:
+    return ClaudeCodeChat(rest or "haiku")  # billed to the signed-in plan
 
 
 def _openai(rest: str) -> ChatModel:
@@ -619,32 +630,14 @@ def _openai(rest: str) -> ChatModel:
     return OpenAICompatChat(model, url or "https://api.openai.com/v1")
 
 
-register("anthropic", lambda rest: AnthropicChat(rest or "claude-sonnet-5-5"))
-register("claude-code", lambda rest: ClaudeCodeChat(rest or "haiku"))  # billed to the signed-in plan
-register("openai", _openai)
-register("fiden", lambda rest: FidenChat(rest or "judge"))  # hosted, with FIDEN_API_KEY
+def _fiden(rest: str) -> ChatModel:
+    return FidenChat(rest or "judge")  # hosted, with FIDEN_API_KEY
 
 
 def _local(rest: str) -> ChatModel:
     from fiden.train.local import make_local_chat  # an open model served on this machine
 
     return make_local_chat(rest)
-
-
-register("local", _local)
-_ENTRY_POINTS_LOADED = False
-
-
-def _load_entry_points() -> None:
-    global _ENTRY_POINTS_LOADED
-    if _ENTRY_POINTS_LOADED:
-        return
-    _ENTRY_POINTS_LOADED = True
-    from importlib.metadata import entry_points
-
-    for ep in entry_points(group="fiden.llm"):
-        if ep.name not in _PROVIDERS:
-            _PROVIDERS[ep.name] = ep.load()
 
 
 def _adapter(obj: Any, spec: str) -> ChatModel:
@@ -665,12 +658,13 @@ def make_llm(spec: str | None) -> ChatModel | None:
     """The adapter a spec string names (see the module docstring), or None for an empty spec."""
     if not spec:
         return None
+    from fiden.plugins import MODELS
+
     provider, sep, rest = spec.partition(":")
-    if provider not in _PROVIDERS:
-        _load_entry_points()
-    if provider in _PROVIDERS:
-        return _adapter(_PROVIDERS[provider](rest), spec)
+    factory = MODELS.find(provider)
+    if factory is not None:
+        return _adapter(factory(rest), spec)
     if sep and (provider.endswith(".py") or "." in provider or rest[:1].isupper()):
         return _load_reference(spec)
-    known = ", ".join(f"{p}:<model>" for p in sorted(_PROVIDERS))
+    known = ", ".join(f"{p}:<model>" for p in sorted(MODELS.names()))
     raise ValueError(f"unknown LLM {spec!r}: use {known}, or your adapter as module:Class or file.py:factory")

@@ -1,4 +1,5 @@
-"""The built-in platforms: Langfuse, LangSmith and Phoenix, read through their importers' API clients
+"""The built-in platforms: Langfuse, LangSmith and Phoenix (`LANGFUSE`, `LANGSMITH`, `PHOENIX`, which
+`fiden.plugins.PLATFORMS` names), read through their importers' API clients
 (`fiden.tracing.langfuse_api`, `langsmith_api`, `phoenix_api`); Braintrust comes in through the
 `fiden.platforms` entry point, as any other package's platform would (`fiden.onboard.braintrust`).
 Experiments are read the way each platform stores them:
@@ -16,7 +17,7 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping
 
-from fiden.onboard.platforms import Platform, PlatformError, Window, register
+from fiden.onboard.platforms import Platform, PlatformError, Window
 from fiden.tracing.span import Trace
 
 # -- Langfuse ---------------------------------------------------------------------------------------------
@@ -93,19 +94,17 @@ def _langfuse_where(env: Mapping[str, str]) -> str:
     return (env.get(ENV_HOST) or "").strip() or DEFAULT_HOST
 
 
-register(
-    Platform(
-        name="langfuse",
-        title="Langfuse",
-        secrets=("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"),
-        settings=("LANGFUSE_HOST",),
-        required=(("LANGFUSE_PUBLIC_KEY",), ("LANGFUSE_SECRET_KEY",)),
-        setup="export LANGFUSE_PUBLIC_KEY=pk-lf-... LANGFUSE_SECRET_KEY=sk-lf-... [LANGFUSE_HOST=https://us.cloud.langfuse.com]",
-        experiment_syntax="langfuse:<experiment name or id>",
-        recent=langfuse_recent,
-        experiment=langfuse_experiment,
-        where=_langfuse_where,
-    )
+LANGFUSE = Platform(
+    name="langfuse",
+    title="Langfuse",
+    secrets=("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"),
+    settings=("LANGFUSE_HOST",),
+    required=(("LANGFUSE_PUBLIC_KEY",), ("LANGFUSE_SECRET_KEY",)),
+    setup="export LANGFUSE_PUBLIC_KEY=pk-lf-... LANGFUSE_SECRET_KEY=sk-lf-... [LANGFUSE_HOST=https://us.cloud.langfuse.com]",
+    experiment_syntax="langfuse:<experiment name or id>",
+    recent=langfuse_recent,
+    experiment=langfuse_experiment,
+    where=_langfuse_where,
 )
 
 
@@ -162,19 +161,17 @@ def _langsmith_where(env: Mapping[str, str]) -> str:
     return f"{host}, project {_langsmith_project(env)}"
 
 
-register(
-    Platform(
-        name="langsmith",
-        title="LangSmith",
-        secrets=("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"),
-        settings=("LANGSMITH_ENDPOINT", "LANGSMITH_PROJECT", "LANGSMITH_WORKSPACE_ID"),
-        required=(("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"),),
-        setup="export LANGSMITH_API_KEY=lsv2_... [LANGSMITH_PROJECT=my-project LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com]",
-        experiment_syntax="langsmith:<experiment name or id>",
-        recent=langsmith_recent,
-        experiment=langsmith_experiment,
-        where=_langsmith_where,
-    )
+LANGSMITH = Platform(
+    name="langsmith",
+    title="LangSmith",
+    secrets=("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"),
+    settings=("LANGSMITH_ENDPOINT", "LANGSMITH_PROJECT", "LANGSMITH_WORKSPACE_ID"),
+    required=(("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"),),
+    setup="export LANGSMITH_API_KEY=lsv2_... [LANGSMITH_PROJECT=my-project LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com]",
+    experiment_syntax="langsmith:<experiment name or id>",
+    recent=langsmith_recent,
+    experiment=langsmith_experiment,
+    where=_langsmith_where,
 )
 
 
@@ -244,17 +241,15 @@ def _phoenix_where(env: Mapping[str, str]) -> str:
     return f"{url}, project {project_from_env(env)}"
 
 
-register(
-    Platform(
-        name="phoenix",
-        title="Phoenix",
-        secrets=("PHOENIX_API_KEY",),
-        settings=("PHOENIX_ENDPOINT", "PHOENIX_COLLECTOR_ENDPOINT", "PHOENIX_BASE_URL", "PHOENIX_PROJECT"),
-        required=(("PHOENIX_ENDPOINT", "PHOENIX_COLLECTOR_ENDPOINT", "PHOENIX_BASE_URL"),),
-        setup="export PHOENIX_COLLECTOR_ENDPOINT=https://app.phoenix.arize.com/s/my-space [PHOENIX_API_KEY=... PHOENIX_PROJECT=...]",
-        experiment_syntax="phoenix:<dataset>/<experiment> or phoenix:<experiment id>",
-        recent=phoenix_recent,
-        experiment=phoenix_experiment,
-        where=_phoenix_where,
-    )
+PHOENIX = Platform(
+    name="phoenix",
+    title="Phoenix",
+    secrets=("PHOENIX_API_KEY",),
+    settings=("PHOENIX_ENDPOINT", "PHOENIX_COLLECTOR_ENDPOINT", "PHOENIX_BASE_URL", "PHOENIX_PROJECT"),
+    required=(("PHOENIX_ENDPOINT", "PHOENIX_COLLECTOR_ENDPOINT", "PHOENIX_BASE_URL"),),
+    setup="export PHOENIX_COLLECTOR_ENDPOINT=https://app.phoenix.arize.com/s/my-space [PHOENIX_API_KEY=... PHOENIX_PROJECT=...]",
+    experiment_syntax="phoenix:<dataset>/<experiment> or phoenix:<experiment id>",
+    recent=phoenix_recent,
+    experiment=phoenix_experiment,
+    where=_phoenix_where,
 )

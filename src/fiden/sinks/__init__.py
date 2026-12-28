@@ -11,29 +11,21 @@ prompt versions (`fiden.sinks.braintrust`)."""
 
 from __future__ import annotations
 
-import importlib
 from typing import Any
 
+from fiden.plugins import SINKS  # name -> sink class: the built-ins, then `fiden.sinks` entry points
 from fiden.sinks.base import PromptVersion, PushResult, Score, Scrub, Sink
 from fiden.sinks.records import load_gate_record, prompt_versions, trace_scores
-
-# name -> "module:class"; a class has from_env(dry_run=..., scrub=..., **kw)
-SINKS = {
-    "braintrust": "fiden.sinks.braintrust:BraintrustSink",
-    "langfuse": "fiden.sinks.langfuse:LangfuseSink",
-    "langsmith": "fiden.sinks.langsmith:LangSmithSink",
-    "phoenix": "fiden.sinks.phoenix:PhoenixSink",
-}
 
 __all__ = ["SINKS", "PromptVersion", "PushResult", "Score", "Scrub", "Sink", "load_gate_record",
            "make_sink", "push_gate", "sink_class", "trace_scores"]  # fmt: skip
 
 
 def sink_class(name: str) -> type:
-    if name not in SINKS:
-        raise ValueError(f"unknown sink {name!r}; one of {sorted(SINKS)}")
-    module, cls = SINKS[name].split(":")
-    return getattr(importlib.import_module(module), cls)
+    cls = SINKS.find(name)
+    if cls is None:
+        raise ValueError(f"unknown sink {name!r}; one of {sorted(SINKS.names())}")
+    return cls
 
 
 def make_sink(

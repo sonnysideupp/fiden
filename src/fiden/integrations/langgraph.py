@@ -874,9 +874,10 @@ def make_model(spec: str):
     """A LangChain chat model for a provider:model spec: fiden's own adapters (claude-code:haiku, ...)
     through `PromptedToolChat`, anything else through LangChain's `init_chat_model`."""
     from fiden import llm as fl
+    from fiden.plugins import MODELS
 
     provider = spec.partition(":")[0]
-    if provider in fl._PROVIDERS:
+    if provider in MODELS:
         from fiden.integrations.langchain import PromptedToolChat
 
         return PromptedToolChat(chat=fl.make_llm(spec))

@@ -40,6 +40,7 @@ another). `fiden --version` prints the version.
 | [`fiden push`](#fiden-push) | write fiden's results back to Langfuse, LangSmith, Phoenix or Braintrust: scores, experiments, certified prompts |
 | [`fiden collect`](#fiden-collect) | receive traces from any OpenTelemetry exporter (OTLP/HTTP) |
 | [`fiden otlp`](#fiden-otlp) | export traces as OTLP/JSON |
+| [`fiden plugins`](#fiden-plugins) | list the platforms, sinks, trainers and model providers fiden can use |
 
 ## fiden start
 
@@ -776,3 +777,13 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | --- | --- |
 | `traces` |  |
 | `out` |  |
+
+## fiden plugins
+
+Every plugin by kind: the built-ins and those installed packages add through entry points (source: the distribution's name). Imports nothing unless --check. A plugin named like a built-in is shown as shadowed: the built-in is used.
+
+| Argument | |
+| --- | --- |
+| `--kind {platform,sink,backend,provider}` | only this kind (backend: training backends; provider: model providers) |
+| `--check` | import every plugin and report the ones that fail (exit 64) |
+| `--json` | print the list as JSON |

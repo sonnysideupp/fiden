@@ -153,6 +153,7 @@ REAL = {
     "import": (["import", "{otlp}", "--out", "{tmp}/imp.jsonl"], 0, "imported 14 traces from otlp"),
     "push": (["push", "langfuse", "--run", "{gate}", "--dry-run"], 0, "fiden.verdict"),
     "otlp": (["otlp", "{traces}", "{tmp}/o.json"], 0, "wrote 42 spans from 14 traces"),
+    "plugins": (["plugins", "--check"], 0, "fiden.onboard.braintrust:PLATFORM"),
 }
 # the rest serve until stopped, or need a model or training dependencies to get past their arguments
 NOT_RUN = {

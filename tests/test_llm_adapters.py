@@ -59,7 +59,10 @@ def test_installed_packages_register_through_entry_points(monkeypatch):
         def load(self):
             return lambda rest: type("P", (), {"complete": lambda self, m: "plugin " + rest})()
 
-    monkeypatch.setattr(llm, "_ENTRY_POINTS_LOADED", False)
+    from fiden.plugins import MODELS
+
+    monkeypatch.setattr(MODELS, "_eps", None)  # read the (patched) entry points again
+    monkeypatch.setattr(MODELS, "_loaded", dict(MODELS._loaded))
     monkeypatch.setattr(
         "importlib.metadata.entry_points", lambda group: [EP()] if group == "fiden.llm" else []
     )

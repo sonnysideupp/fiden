@@ -545,7 +545,10 @@ def test_a_registered_platform_is_found_and_used(monkeypatch, capsys):
         "old": [_trace(f"o{i}", [], passed=i < 3, case_id=f"c{i}") for i in range(8)],
         "new": [_trace(f"n{i}", [], passed=True, case_id=f"c{i}") for i in range(8)],
     }
-    monkeypatch.setattr(registry, "_REGISTRY", dict(registry._REGISTRY))
+    from fiden.plugins import PLATFORMS
+
+    monkeypatch.setattr(PLATFORMS, "_registered", {})
+    monkeypatch.setattr(PLATFORMS, "_loaded", dict(PLATFORMS._loaded))
     registry.register(Platform("acme", "Acme Traces", secrets=("ACME_KEY",), required=(("ACME_KEY",),),
                                setup="export ACME_KEY=...", experiment_syntax="acme:<run>",
                                recent=lambda w: rows, experiment=lambda name, w: exp[name]))  # fmt: skip

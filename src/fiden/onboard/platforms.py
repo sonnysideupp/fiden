@@ -8,16 +8,14 @@ only ever checked for presence), and up to two readers built on its importer's A
 - `experiment(name, window)`: one experiment's runs with their scores (`fiden verify`), as traces
   whose `meta` names the dataset item each run was for.
 
-Langfuse, LangSmith and Phoenix are built in. Another importer registers itself with `register(...)`
-when its module is imported (add the module to `_BUILTINS`), or from an installed package through the
-`fiden.platforms` entry point group, whose entry points name a `Platform` or a function returning one.
+Langfuse, LangSmith and Phoenix are built in (`fiden.onboard.builtin`). Others come from an installed
+package through the `fiden.platforms` entry point group, whose entry points name a `Platform` or a
+function returning one, or from `register(...)` at run time; `fiden.plugins.PLATFORMS` holds them all.
 Nothing here sends anything anywhere: the readers only read, with the clients' pacing and retries."""
 
 from __future__ import annotations
 
-import importlib
 import os
-import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
@@ -94,47 +92,27 @@ def _set(env: Mapping[str, str], key: str) -> bool:
     return bool((env.get(key) or "").strip())
 
 
-_REGISTRY: dict[str, Platform] = {}
-_LOADED = False
-# Modules that register a platform when imported, in the order `fiden start` prefers them.
-_BUILTINS = ("fiden.onboard.builtin",)
-
-
 def register(platform: Platform) -> Platform:
-    """Make a platform available to `fiden start`, `doctor` and `verify` (a later one of the same
-    name replaces it)."""
-    _REGISTRY[platform.name] = platform
+    """Make a platform available to `fiden start`, `doctor` and `verify` (it replaces a built-in or
+    installed one of the same name)."""
+    from fiden.plugins import PLATFORMS
+
+    PLATFORMS.register(platform.name, platform)
     return platform
 
 
-def _load() -> None:
-    global _LOADED
-    if _LOADED:
-        return
-    _LOADED = True
-    for mod in _BUILTINS:
-        importlib.import_module(mod)
-    from importlib.metadata import entry_points
-
-    for ep in entry_points(group=ENTRY_POINT_GROUP):
-        if ep.name in _REGISTRY:
-            continue
-        try:
-            obj = ep.load()
-            register(obj() if callable(obj) and not isinstance(obj, Platform) else obj)
-        except Exception as exc:  # a broken plugin must not break fiden's own commands
-            print(f"[fiden] could not load platform {ep.name!r} ({ep.value}): {exc}", file=sys.stderr)
-
-
 def platforms() -> list[Platform]:
-    """Every registered platform, built-ins first."""
-    _load()
-    return list(_REGISTRY.values())
+    """Every platform, built-ins first. One that fails to load is left out, with a warning."""
+    from fiden.plugins import PLATFORMS
+
+    return PLATFORMS.load_all()
 
 
 def get(name: str) -> Platform | None:
-    _load()
-    return _REGISTRY.get(name)
+    """The platform `name`, or None; `fiden.plugins.PluginError` when it is installed but broken."""
+    from fiden.plugins import PLATFORMS
+
+    return PLATFORMS.find(name)
 
 
 def detect(env: Mapping[str, str] | None = None) -> list[Platform]:

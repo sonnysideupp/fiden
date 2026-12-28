@@ -57,6 +57,7 @@
   fiden rescore   [PROJECT] TRACES.jsonl [--out F | --in-place]   (current scorer, recorded outputs)
   fiden show      TRACES.jsonl [--failed] [--limit N]
   fiden otlp      TRACES.jsonl OUT.json
+  fiden plugins   [--kind K] [--check]   (platforms, sinks, trainers, model providers)
 
 eval, optimize and gate wait out a usage limit that says when it resets, then rerun what it left
 unscored (--no-wait leaves it unscored; --max-wait caps a wait, default 6h).
@@ -88,6 +89,7 @@ from fiden.cli import (
     monitor,
     onboard,
     optimize,
+    plugins,
     review,
     reviewers,
     ship,
@@ -137,4 +139,5 @@ def build() -> argparse.ArgumentParser:
     improve.register(sub)
     train.register(sub)
     traces.register(sub)
+    plugins.register(sub)
     return ap
