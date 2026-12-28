@@ -1,0 +1,585 @@
+"""The operations behind `fiden eval`, `fiden gate` and `fiden power`, as functions that return data.
+
+The command line prints what they return and the MCP server (`fiden mcp`) sends it as JSON, so an
+agent calling a tool gets the same verdict, by the same procedure, as a person running the command:
+
+- `run_gate`: the held-out gate for one candidate config, including the decisions made before the
+  candidate runs (a changed test set fails at once; more runs than `max_runs` allows is INCONCLUSIVE
+  with nothing run, results already cached being free; a split that could not accept any change is
+  INSUFFICIENT_EVIDENCE without running the candidate). Writes the history record. `fiden gate`, the
+  MCP server and `fd.assert_gate` all call it. With `head`, the candidate is a code change: its config
+  runs on the head's own code (`fiden gate --base/--head`, see `fiden.certify`).
+- `run_eval`: score a config on a split, optionally re-running failures, and sort failures into types.
+- `power_check`: could a gate on this project accept anything? From an earlier gate's base results,
+  else from cached base-config runs on train and validation, else from the split sizes alone. Never
+  runs the agent.
+- `optimize_estimate`: the most agent runs an optimization could take, and what a run costs, from
+  cached runs. Never runs the agent or a model.
+
+None of them print: progress lines, when asked for, go to stderr."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from fiden import history
+from fiden.cluster import Cluster, cluster_failures, failure_rates
+from fiden.evals.gate import Check, GateLedger, GatePolicy, GateResult, gate, project_fingerprint
+from fiden.evals.power import Power, best_case, needed_groups
+from fiden.evals.runner import RunResult
+from fiden.limits import UsageWait
+from fiden.optimize.engine import Optimizer, record_uses
+from fiden.project import Project, load_project
+from fiden.tracing.span import Trace
+
+VERDICT_EXIT = {"ACCEPTED": 0, "REJECTED": 1, "INCONCLUSIVE": 2, "INSUFFICIENT_EVIDENCE": 3}
+
+
+def configured_project(settings, spec: str | None = None, fresh: bool = False) -> Project:
+    """The project `spec` names, else the one fiden.toml names, with fiden.toml's work dir. `fresh`
+    re-imports the project file, so a long-running process sees edited cases and configs."""
+    named = spec or settings.project
+    if not named:
+        raise ValueError("no project: pass PROJECT (module:attr) or set `project` in fiden.toml")
+    project = load_project(named, fresh=fresh)
+    if settings.path is not None and spec is None:
+        project.workdir = str(settings.workdir)  # the project file says where the work dir is
+        for scorer in [project.scorer, *(g.scorer for g in project.guards)]:
+            bind = getattr(scorer, "bind_workdir", None)
+            if bind is not None:
+                bind(project.workdir)
+    return project
+
+
+def full_config(project: Project, changes: dict) -> dict:
+    """A candidate given as only its changes, completed with the base config and checked against the
+    search space (ValueError when it changes something undeclared or out of range)."""
+    config = {**project.base_config, **changes}
+    project.space.validate(config, project.base_config)
+    return config
+
+
+def change_of(project: Project, config: dict) -> dict:
+    return {k: v for k, v in config.items() if project.base_config.get(k) != v}
+
+
+def fingerprint_beside(candidate_file: str | Path) -> str | None:
+    """The fingerprint in run.json next to a candidate from `fiden optimize --out`, if there is one:
+    the test set that candidate was searched against."""
+    run_file = Path(candidate_file).with_name("run.json")
+    if not run_file.exists():
+        return None
+    return json.loads(run_file.read_text()).get("fingerprint")
+
+
+def _sanity(traces) -> list[str]:
+    from fiden.evals.sanity import scorer_warnings
+
+    return scorer_warnings(traces)
+
+
+# -- the gate -------------------------------------------------------------------------------------
+def gate_runs(project: Project) -> int:
+    """The agent runs a gate takes at most: base and candidate on every test case and guard case."""
+    return Optimizer(project, [], verbose=False, progress=False).estimate()["gate"]
+
+
+@dataclass
+class GateRun:
+    verdict: str  # ACCEPTED, REJECTED, INCONCLUSIVE or INSUFFICIENT_EVIDENCE
+    candidate: dict  # the full config judged
+    change: dict  # what it changes from the base config
+    fingerprint: str  # the test set, scorer and guards it was judged on
+    expected_fingerprint: str | None = None
+    result: GateResult | None = None  # None when the verdict was decided before the candidate ran
+    power: Power | None = None
+    checks: list[Check] = field(default_factory=list)
+    not_run: int = 0  # candidate and guard runs skipped because the verdict was already decided
+    runs: int = 0  # agent runs made (cached ones excluded)
+    cached: int = 0  # runs read from the result cache
+    warnings: list[str] = field(default_factory=list)
+    record: dict | None = None  # the history record
+    stopped: str | None = None  # "fingerprint", "budget" or "power": why nothing (more) was run
+    headline: str | None = None  # why it stopped, short
+    note: str | None = None  # what stopping means and what to do about it
+    confidence: float = 0.95
+    diff: dict | None = None  # a code change's base and head, files and detected changes (fiden.certify)
+    base_run: RunResult | None = field(default=None, repr=False)
+    candidate_run: RunResult | None = field(default=None, repr=False)
+
+    @property
+    def accepted(self) -> bool:
+        return self.verdict == "ACCEPTED"
+
+    @property
+    def failed_checks(self) -> list[Check]:
+        return [c for c in self.checks if not c.passed]
+
+    @property
+    def reasons(self) -> list[str]:
+        """Why the candidate was not accepted: each failed check, then what stopping meant."""
+        return [f"{c.name}: {c.detail}" for c in self.failed_checks] + ([self.note] if self.note else [])
+
+    @property
+    def line(self) -> str:
+        """The verdict with the test change and its confidence interval, in one line (pytest's summary)."""
+        r = self.result
+        if r is None:
+            return f"{self.verdict}: {self.headline or '; '.join(self.reasons)}"
+        p = r.primary
+        if p.n == 0:
+            return f"{self.verdict}: no test case was scored on both sides"
+        return (
+            f"{self.verdict}: test {p.baseline:.1%} -> {p.candidate:.1%}, Δ {p.delta:+.3f}, {self.confidence:.0%} "
+            f"CI [{p.ci_low:+.3f}, {p.ci_high:+.3f}] over {p.n} case groups; {p.wins} better, {p.losses} worse"
+        )
+
+    @property
+    def exit_code(self) -> int:
+        return VERDICT_EXIT[self.verdict]
+
+    def payload(self) -> dict:
+        """What `fiden gate --out` writes to gate.json."""
+        if self.result is not None:
+            return self.result.to_dict()
+        out: dict = {"accepted": False, "verdict": self.verdict}
+        if self.power is not None and self.verdict == "INSUFFICIENT_EVIDENCE":
+            out["power"] = self.power.to_dict()
+        else:
+            out["checks"] = [c.__dict__ for c in self.checks]
+        if self.stopped == "budget":
+            out["reason"] = self.note
+        return out
+
+    def report(self) -> dict:
+        """What `fiden gate --out` writes to gate.json: the payload, the one-line summary, and the code
+        change when the candidate is one."""
+        return {**self.payload(), "summary": self.summary(), **({"diff": self.diff} if self.diff else {})}
+
+    def summary(self) -> str:
+        if self.result is None and self.verdict == "INSUFFICIENT_EVIDENCE" and self.power is not None:
+            return f"INSUFFICIENT_EVIDENCE: {self.power.summary()}; the candidate was not run"
+        if self.result is None and self.headline and self.stopped == "budget":
+            return f"{self.verdict}: {self.headline}"
+        if self.result is None:
+            failed = next((c for c in self.checks if not c.passed), None)
+            return f"{self.verdict}: {failed.name}: {failed.detail}" if failed else self.verdict
+        p = self.result.primary
+        line = (
+            f"{self.verdict}: test mean {p.baseline:.3f} -> {p.candidate:.3f} "
+            f"(delta {p.delta:+.3f}, 95% CI {p.ci_low:+.3f} to {p.ci_high:+.3f}, {p.n} groups)"
+        )
+        failed = [c.name for c in self.result.checks if not c.passed]
+        line += f"; failed: {', '.join(failed)}" if failed else ""
+        return line + (f"; {self.result.reason}" if self.result.reason else "")
+
+    def to_dict(self) -> dict:
+        return {
+            **self.payload(),
+            "verdict": self.verdict,
+            "change": self.change,
+            "fingerprint": self.fingerprint,
+            "expected_fingerprint": self.expected_fingerprint,
+            "fingerprint_checked": self.expected_fingerprint is not None,
+            "not_run": self.not_run,
+            "runs": self.runs,
+            "cached": self.cached,
+            "warnings": self.warnings,
+            "summary": self.summary(),
+            **({"diff": self.diff} if self.diff else {}),
+        }
+
+
+def planned_runs(opt: Optimizer, project: Project, suites: list[tuple]) -> int:
+    """Agent runs the (suite, config, cases[, project]) would make: every run, less those the result
+    cache answers. A fourth item is the project whose code runs them (a code change's head)."""
+    seen, total = set(), 0
+    for suite, config, cases, *side in suites:
+        owner = side[0] if side else project
+        key = opt.cache.key(owner, suite, config, cases) if opt.cache is not None else None
+        if key is not None and key in seen:
+            continue  # the same config twice (a candidate equal to the base): run once
+        seen.add(key)
+        hit = opt.cache.get(key) if key is not None else None
+        if hit is None:
+            total += (suite.trials or project.trials) * len(cases)
+        else:  # runs that never happened or were never scored are made again
+            total += sum(
+                1 for t in hit.traces if t.outcome.get("unavailable") or t.outcome.get("scorer_error")
+            )
+    return total
+
+
+def run_gate(
+    project: Project,
+    candidate: dict,
+    *,
+    expected_fingerprint: str | None = None,
+    run_anyway: bool = False,
+    policy: GatePolicy | None = None,
+    trials: int | None = None,
+    max_runs: int | None = None,
+    usage_wait: UsageWait | None = None,
+    progress: bool = False,
+    run_id: str | None = None,
+    head: Project | None = None,
+) -> GateRun:
+    """Judge `candidate` (the full config or only its changes) against the base config on the test
+    cases and every guard suite, and write the history record (under `run_id`, if given). `trials`
+    overrides the project's runs per case; `max_runs` caps the agent runs the gate may make (results
+    already in the result cache are free): a gate that needs more runs nothing and is INCONCLUSIVE.
+
+    `head` makes the candidate a code change: `project` is the base side as its commit has it, `head`
+    the same project as the change has it (its build, guards and code version; `candidate` completes
+    and is checked against the head's config). The test set is the base's: a head whose test cases,
+    scorer or guards differ is REJECTED before anything runs, whatever `run_anyway` says."""
+    if trials:
+        project = dataclasses.replace(project, trials=trials)
+        head = dataclasses.replace(head, trials=trials) if head is not None else None
+    side = head or project  # whose code the candidate runs on
+    candidate = full_config(side, candidate)
+    policy = policy or GatePolicy()
+    test = project.splits().test
+    actual = project_fingerprint(project, test)
+    change = change_of(project, candidate)
+    code = {"code_change": {"base": project.code_version, "head": head.code_version}} if head else {}
+    run = GateRun("REJECTED", candidate, change, actual, expected_fingerprint, confidence=policy.confidence)
+    head_fp = project_fingerprint(head, head.splits().test) if head is not None else actual
+    if head_fp != actual:  # the change edits the tests that would judge it: never run, never overridden
+        run.checks = [
+            Check("tests untouched", False, f"the change's test set is {head_fp}, the base's is {actual}")
+        ]
+        run.not_run = gate_runs(project)
+        run.stopped, run.headline = "fingerprint", "the change edits its own test set; no test case was run"
+        run.note = ("the head changes the test cases, the scorer or a guard suite, so a verdict would be "
+                    "about tests the change chose. Land the test change on its own first, then gate this "
+                    "change against it")  # fmt: skip
+        run.record = history.record(project.workdir, "gate", run_id=run_id, project=project.name, verdict="REJECTED",
+                                    change=change, checks=[c.__dict__ for c in run.checks], **code)  # fmt: skip
+        return run
+    if head is not None and expected_fingerprint is None:
+        run.expected_fingerprint = actual  # checked above: the head's tests are the base's
+    if expected_fingerprint is not None and expected_fingerprint != actual and not run_anyway:
+        # decided before any run: a gate on different tests can only fail "tests untouched"
+        run.checks = [Check("tests untouched", False, f"fingerprint {actual} != {expected_fingerprint}")]
+        run.not_run = gate_runs(project)
+        run.stopped, run.headline = "fingerprint", "the tests changed; no test case was run"
+        run.note = ("the test cases, scorer or a guard suite differ from the ones this candidate is judged "
+                    "against; no test case was run")  # fmt: skip
+        run.record = history.record(project.workdir, "gate", run_id=run_id, project=project.name, verdict="REJECTED",
+                                    change=change, checks=[c.__dict__ for c in run.checks], **code)  # fmt: skip
+        return run
+    opt = Optimizer(project, [], policy=policy, verbose=False, progress=progress, usage_wait=usage_wait)
+    cand_opt = opt if head is None else Optimizer(head, [], policy=policy, verbose=False, progress=progress,
+                                                  usage_wait=usage_wait)  # fmt: skip
+    side_guards = {g.name: g for g in side.guards}  # the same suites (the fingerprints agree), head's code
+    suites = [(project.primary, project.base_config, test), (side.primary, candidate, test, side)]
+    suites += [s for g in project.guards for s in ((g, project.base_config, g.cases),
+                                                   (side_guards[g.name], candidate, g.cases, side))]  # fmt: skip
+    if max_runs is not None and (need := planned_runs(opt, project, suites)) > max_runs:
+        run.verdict, run.stopped, run.not_run = "INCONCLUSIVE", "budget", need
+        run.headline = f"the gate needs {need} agent runs and max_runs is {max_runs}; nothing was run"
+        run.note = (f"{run.headline}. Results already in the result cache are free: allow more runs "
+                    "(max_runs, --fiden-max-runs), or run the gate once without a cap")  # fmt: skip
+        run.record = history.record(project.workdir, "gate", run_id=run_id, project=project.name,
+                                    verdict="INCONCLUSIVE", change=change, reason=run.note, **code)  # fmt: skip
+        return run
+    base_run = opt.run_suite(project.primary, project.base_config, test)
+    run.base_run = base_run
+    run.power = best_case(base_run.scores(), {c.id: c.group for c in test}, policy)
+    complete = {c.id for c in test} <= set(base_run.scores())
+    if complete:  # the base config's own test results: what `fiden optimize` checks before searching
+        GateLedger(project.workdir).save_base(actual, project.base_config, base_run.scores(),
+                                              project.code_version)  # fmt: skip
+    if run.power.possible is False and complete and not run_anyway:
+        run.verdict, run.stopped = "INSUFFICIENT_EVIDENCE", "power"
+        run.headline = f"{run.power.summary()}; the candidate was not run"
+        run.note = ("on this test split no change could be accepted, so a verdict would say nothing about "
+                    "the candidate: add test cases the base config fails")  # fmt: skip
+        run.not_run = len(test) * project.trials + sum(
+            len(g.cases) * (g.trials or project.trials) for g in project.guards
+        )
+        run.runs, run.cached = opt.evaluations, opt.reused
+        run.record = history.record(project.workdir, "gate", run_id=run_id, project=project.name,
+                                    verdict="INSUFFICIENT_EVIDENCE", change=change,
+                                    power=run.power.to_dict(), **code)  # fmt: skip
+        return run
+    cand_run = cand_opt.run_suite(side.primary, candidate, test)
+    run.candidate_run = cand_run
+    guards = {
+        g.name: (
+            opt.run_suite(g, project.base_config),
+            cand_opt.run_suite(side_guards[g.name], candidate),
+            g.cases,
+        )
+        for g in project.guards
+    }
+    # one more look at the test set per distinct candidate: per config, or per config and head code
+    uses = record_uses(GateLedger(project.workdir), actual, candidate, project.guards,
+                       head.code_version if head is not None else None)  # fmt: skip
+    result = gate(base_run, cand_run, test, policy, guards=guards, test_uses=uses,
+                  expected_fingerprint=run.expected_fingerprint, actual_fingerprint=head_fp)  # fmt: skip
+    run.result, run.verdict, run.checks, run.power = result, result.verdict, result.checks, result.power
+    run.runs, run.cached = _spent(opt, cand_opt)
+    run.warnings = _sanity(base_run.traces + cand_run.traces)
+    from fiden.graph import fingerprint_of
+
+    run.record = history.record(
+        project.workdir,
+        "gate",
+        run_id=run_id,
+        project=project.name,
+        graph={"base": fingerprint_of(base_run.traces), "candidate": fingerprint_of(cand_run.traces)},
+        verdict=result.verdict,
+        base_mean=result.primary.baseline,
+        cand_mean=result.primary.candidate,
+        delta=result.primary.delta,
+        ci=[result.primary.ci_low, result.primary.ci_high],
+        groups=result.primary.n,
+        change=change,
+        checks=[{"name": c.name, "passed": c.passed, "detail": c.detail} for c in result.checks],
+        **code,
+    )
+    return run
+
+
+def _spent(*opts: Optimizer) -> tuple[int, int]:
+    """(agent runs made, runs read from the cache) over the gate's optimizers, each counted once."""
+    unique = list({id(o): o for o in opts}.values())
+    return sum(o.evaluations for o in unique), sum(o.reused for o in unique)
+
+
+# -- evaluation -----------------------------------------------------------------------------------
+@dataclass
+class EvalRun:
+    split: str
+    config: dict
+    result: RunResult  # the config on the split's cases
+    traces: list[Trace]  # those, plus the re-runs of failing cases
+    rates: dict[str, tuple[int, int]]  # case -> (failed runs, runs), when failures were re-run
+    clusters: list[Cluster]
+    runs: int = 0
+    cached: int = 0
+    record: dict | None = None
+
+    @property
+    def passed(self) -> int:
+        return sum(bool(t.passed) for t in self.result.scored)
+
+    @property
+    def n(self) -> int:
+        return len(self.result.scored)
+
+    @property
+    def flaky(self) -> list[str]:
+        return sorted(k for k, (f, r) in self.rates.items() if f / r < 0.5)
+
+    @property
+    def repeating(self) -> list[str]:
+        return sorted(k for k, (f, r) in self.rates.items() if f / r >= 0.5)
+
+
+def run_eval(
+    project: Project,
+    config: dict | None = None,
+    split: str = "all",
+    *,
+    repeat_failures: int = 0,
+    cache: bool = True,
+    on_trace=None,
+    usage_wait: UsageWait | None = None,
+    progress: bool = False,
+    run_id: str | None = None,
+) -> EvalRun:
+    """Score `config` (the base config when None; a dict of changes is completed with it) on a split.
+    With `repeat_failures`, each failing case runs that many more times, never from the cache, and
+    failure types keep only the cases that fail at least half their runs."""
+    config = full_config(project, config or {})
+    cases = project.cases if split == "all" else project.splits()[split]
+    opt = Optimizer(project, [], verbose=False, cache=cache, progress=progress, on_trace=on_trace,
+                    usage_wait=usage_wait)  # fmt: skip
+    result = opt.run_suite(project.primary, config, cases)
+    traces = list(result.traces)
+    rates: dict = {}
+    if repeat_failures:
+        failing = {t.case_id for t in result.traces if t.error or t.passed is False}
+        again = [c for c in cases if c.id in failing]
+        if again:  # never from the cache: the point is a fresh run
+            suite = dataclasses.replace(project.primary, trials=repeat_failures)
+            traces += opt._evaluate(suite, config, again, "repeat").traces
+            rates = failure_rates(traces)
+    clusters = cluster_failures(traces, min_fail_rate=0.5 if rates else None)
+    run = EvalRun(split, config, result, traces, rates, clusters, opt.evaluations, opt.reused)
+    run.record = history.record(
+        project.workdir,
+        "eval",
+        run_id=run_id,
+        project=project.name,
+        split=split,
+        n=run.n,
+        passed=run.passed,
+        mean=result.mean,
+        unscored=result.unscored,
+        config=config,
+        failure_types=[
+            {"label": c.label, "size": c.size, "cases": c.case_ids[:20], "fail_rate": c.fail_rate}
+            for c in clusters[:30]
+        ],
+        repeat_failures=repeat_failures,
+        flaky=run.flaky,
+    )
+    return run
+
+
+# -- before spending ------------------------------------------------------------------------------
+@dataclass
+class PowerCheck:
+    power: Power
+    source: str  # "earlier gate", "cached base runs" or "split sizes"
+    test_groups: int
+    total_groups: int
+    splits: list[str]
+    fingerprint: str
+    note: str | None = None
+
+    @property
+    def can_decide(self) -> str:
+        """no: no change could be accepted. unlikely: under a 5% chance that the test split has room.
+        yes: the base config's own test results leave room for a good change. possible: the estimate
+        leaves room. unknown: nothing has run yet (only the minimum number of improved groups is known)."""
+        if self.power.possible is False:
+            return "no"
+        if self.power.possible is True:
+            return "yes"
+        if self.power.unlikely:
+            return "unlikely"
+        return "possible" if self.power.chance is not None else "unknown"
+
+    @property
+    def advice(self) -> str | None:
+        if self.can_decide in ("no", "unlikely"):
+            return self.power.advice(self.total_groups)
+        if self.can_decide == "unknown":
+            return "run the base config on train and validation (an eval) to estimate the chance"
+        return None
+
+    def summary(self) -> str:
+        line = f"can the gate decide? {self.can_decide} ({self.source}): {self.power.summary()}"
+        return line + (f"; {self.advice}" if self.advice else "")
+
+    def to_dict(self) -> dict:
+        return {
+            "can_decide": self.can_decide,
+            "source": self.source,
+            "test_groups": self.test_groups,
+            "total_groups": self.total_groups,
+            "splits": self.splits,
+            "fingerprint": self.fingerprint,
+            "power": self.power.to_dict(),
+            "advice": self.advice,
+            "note": self.note,
+            "summary": self.summary(),
+        }
+
+
+def power_check(project: Project, policy: GatePolicy | None = None) -> PowerCheck:
+    """Could a gate on this project accept anything? Reads only what earlier runs left (the gate's
+    saved base results, the result cache); runs nothing."""
+    opt = Optimizer(project, [], policy=policy, verbose=False, progress=False)
+    splits = project.splits()
+    test = splits.test
+    fp = project_fingerprint(project, test)
+    groups = len({c.group for c in test})
+    total = len({c.group for c in splits.train + splits.val + test})
+    info = dict(test_groups=groups, total_groups=total, splits=splits.summary(), fingerprint=fp)
+    known = opt.known_power(fp, test)
+    if known is not None:
+        return PowerCheck(known, "earlier gate", note=known.known_note, **info)
+    train = opt.cached(project.primary, project.base_config, splits.train)
+    val = opt.cached(project.primary, project.base_config, splits.val)
+    if train is not None and val is not None:
+        return PowerCheck(opt.estimated_power(train, val, splits), "cached base runs", **info)
+    power = Power(groups, needed_groups(groups, opt.policy), min_delta=opt.policy.min_delta)
+    return PowerCheck(power, "split sizes", **info)
+
+
+def _per_run(traces: list[Trace], price: dict) -> dict:
+    from fiden import monitor
+    from fiden.evals.costs import run_metrics
+
+    runs = [t for t in traces if not t.outcome.get("unavailable")]
+    if not runs:
+        return {}
+    m = [run_metrics(t) for t in runs]
+    out = {
+        "from_runs": len(runs),
+        "latency_s": sum(r["latency_s"] for r in m) / len(m),
+        "llm_calls": sum(r["llm_calls"] for r in m) / len(m),
+        "tokens": sum(r["tokens"] for r in m) / len(m),
+        "usd": None,
+    }
+    costs = [c for t in runs if (c := monitor.cost(t)) is not None]
+    if costs:
+        out["usd"] = sum(costs) / len(costs)
+    elif price and out["tokens"]:
+        from fiden.evals.costs import span_tokens
+
+        tok = [span_tokens(s) for t in runs for s in t.spans if s.kind == "llm"]
+        i, o = sum(x for x, _ in tok) / len(runs), sum(y for _, y in tok) / len(runs)
+        out["usd"] = (i * price.get("input", 0) + o * price.get("output", 0)) / 1e6
+        out["usd_from"] = "[budget] price"
+    return out
+
+
+SEARCHING = ("gepa", "fewshot")  # proposers that run their own search on train, within max_runs
+NEED_LLM = ("reflect", "gepa")
+
+
+def optimize_estimate(
+    project: Project,
+    *,
+    rounds: int = 3,
+    max_candidates: int = 8,
+    proposers: list[str] | None = None,
+    max_runs: int | None = None,
+    settings=None,
+) -> dict:
+    """The most agent runs `fiden optimize` could take with these settings, the budget that would cap
+    it, and per-run cost from cached base-config runs. Runs nothing and calls no model."""
+    proposers = proposers or ["sweep"]
+    opt = Optimizer(project, [], rounds=rounds, max_candidates=max_candidates, verbose=False, progress=False)
+    est = opt.estimate()
+    splits = project.splits()
+    cap = max_runs or (settings.budget_agent_runs if settings is not None else None)
+    seen = [
+        r
+        for cases in (splits.train, splits.val)
+        if (r := opt.cached(project.primary, project.base_config, cases))
+    ]
+    per_run = _per_run([t for r in seen for t in r.traces], settings.budget_price if settings else {})
+    bound = est["max_total"] if cap is None else min(est["max_total"], cap)
+    searching = [p for p in proposers if p in SEARCHING]
+    out = {
+        "agent_runs": {**est, "trials": project.trials},
+        "max_runs": cap,
+        "runs_at_most": None if searching and cap is None else bound,
+        "searching_proposers": searching,
+        "model_calls": {
+            "proposers_needing_llm": [p for p in proposers if p in NEED_LLM],
+            "llm_calls_cap": settings.budget_llm_calls if settings is not None else None,
+            "llm_usd_cap": settings.budget_llm_usd if settings is not None else None,
+        },
+        "per_run": per_run or None,
+        "agent_usd_at_most": per_run["usd"] * bound
+        if per_run and per_run.get("usd") is not None and bound
+        else None,
+        "power": power_check(project, opt.policy).to_dict(),
+    }
+    if cap is not None and est["base"] + est["gate"] > cap:
+        out["too_small"] = (
+            f"max_runs={cap} is below what the base config ({est['base']}) and the gate ({est['gate']}) need"
+        )
+    return out

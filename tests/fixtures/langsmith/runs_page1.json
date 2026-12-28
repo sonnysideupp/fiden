@@ -1,0 +1,298 @@
+{
+ "items": [
+  {
+   "id": "01940000-0000-7000-8000-0000000000e1",
+   "name": "support",
+   "run_type": "CHAIN",
+   "status": "CANCELLED",
+   "start_time": "2026-12-20T10:04:00.000Z",
+   "end_time": "2026-12-20T10:04:01.000Z",
+   "latency_seconds": 1,
+   "trace_id": "01940000-0000-7000-8000-0000000000e1",
+   "parent_run_ids": [],
+   "is_root": true,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": null,
+   "dotted_order": "20261220T100400000000Z01940000-0000-7000-8000-0000000000e1",
+   "inputs": {
+    "question": "never mind"
+   },
+   "outputs": null,
+   "error": null,
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {},
+   "tags": [],
+   "feedback_stats": null,
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": null,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:04:01.000Z"
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000d2",
+   "name": "lookup",
+   "run_type": "TOOL",
+   "status": "SUCCESS",
+   "start_time": "2026-12-20T10:03:00.200Z",
+   "end_time": "2026-12-20T10:03:00.500Z",
+   "latency_seconds": 0.3,
+   "trace_id": "01940000-0000-7000-8000-0000000000d1",
+   "parent_run_ids": [
+    "01940000-0000-7000-8000-0000000000d1",
+    "01940000-0000-7000-8000-0000000000d3"
+   ],
+   "is_root": false,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": null,
+   "dotted_order": "20261220T100300000000Z01940000-0000-7000-8000-0000000000d1.20261220T100300100000Z01940000-0000-7000-8000-0000000000d3.20261220T100300200000Z01940000-0000-7000-8000-0000000000d2",
+   "inputs": {},
+   "outputs": null,
+   "error": null,
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {},
+   "tags": [],
+   "feedback_stats": null,
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": null,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:03:00.500Z"
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000d1",
+   "name": "support",
+   "run_type": "CHAIN",
+   "status": "ERROR",
+   "start_time": "2026-12-20T10:03:00.000Z",
+   "end_time": "2026-12-20T10:03:01.000Z",
+   "latency_seconds": 1,
+   "trace_id": "01940000-0000-7000-8000-0000000000d1",
+   "parent_run_ids": [],
+   "is_root": true,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": null,
+   "dotted_order": "20261220T100300000000Z01940000-0000-7000-8000-0000000000d1",
+   "inputs": {
+    "question": "hi"
+   },
+   "outputs": null,
+   "error": "RateLimitError: upstream 429",
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {},
+   "tags": [],
+   "feedback_stats": null,
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": null,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:03:01.000Z"
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000c2",
+   "name": "ChatAnthropic",
+   "run_type": "LLM",
+   "status": "SUCCESS",
+   "start_time": "2026-12-20T10:02:01.000Z",
+   "end_time": "2026-12-20T10:02:02.000Z",
+   "latency_seconds": 1,
+   "trace_id": "01940000-0000-7000-8000-0000000000c1",
+   "parent_run_ids": [
+    "01940000-0000-7000-8000-0000000000c1"
+   ],
+   "is_root": false,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": null,
+   "dotted_order": "20261220T100200000000Z01940000-0000-7000-8000-0000000000c1.20261220T100201000000Z01940000-0000-7000-8000-0000000000c2",
+   "inputs": {},
+   "outputs": null,
+   "error": null,
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {
+    "session_id": "sess-9"
+   },
+   "tags": [],
+   "feedback_stats": null,
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": null,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:02:02.000Z"
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000c1",
+   "name": "support",
+   "run_type": "CHAIN",
+   "status": "INTERRUPTED",
+   "start_time": "2026-12-20T10:02:00.000Z",
+   "end_time": "2026-12-20T10:02:05.000Z",
+   "latency_seconds": 5,
+   "trace_id": "01940000-0000-7000-8000-0000000000c1",
+   "parent_run_ids": [],
+   "is_root": true,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": null,
+   "dotted_order": "20261220T100200000000Z01940000-0000-7000-8000-0000000000c1",
+   "inputs": {
+    "question": "cancel my plan"
+   },
+   "outputs": null,
+   "error": null,
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {
+    "session_id": "sess-9"
+   },
+   "tags": [],
+   "feedback_stats": {
+    "thumbs": {
+     "n": 1,
+     "avg": 0.0
+    }
+   },
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": null,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:02:05.000Z"
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000b1",
+   "name": "ChatAnthropic",
+   "run_type": "LLM",
+   "status": "SUCCESS",
+   "start_time": "2026-12-20T10:01:00.000Z",
+   "end_time": "2026-12-20T10:01:01.000Z",
+   "latency_seconds": 1,
+   "trace_id": "01940000-0000-7000-8000-0000000000b1",
+   "parent_run_ids": [],
+   "is_root": true,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": "0193f000-aaaa-7000-8000-000000000001",
+   "dotted_order": "20261220T100100000000Z01940000-0000-7000-8000-0000000000b1",
+   "inputs": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "and order 8?"
+     }
+    ]
+   },
+   "outputs": {
+    "generations": [
+     {
+      "text": "Order 8 is refunded."
+     }
+    ]
+   },
+   "error": null,
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {
+    "ls_model_name": "claude-x",
+    "thread_id": "0193f000-aaaa-7000-8000-000000000001"
+   },
+   "tags": [],
+   "feedback_stats": null,
+   "prompt_tokens": 200,
+   "completion_tokens": 12,
+   "total_tokens": 212,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": 0.001,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:01:01.000Z"
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000a3",
+   "name": "refund",
+   "run_type": "TOOL",
+   "status": "PENDING",
+   "start_time": "2026-12-20T10:00:02.000Z",
+   "end_time": null,
+   "latency_seconds": null,
+   "trace_id": "01940000-0000-7000-8000-0000000000a1",
+   "parent_run_ids": [
+    "01940000-0000-7000-8000-0000000000a1",
+    "01940000-0000-7000-8000-0000000000a2"
+   ],
+   "is_root": false,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": "0193f000-aaaa-7000-8000-000000000001",
+   "dotted_order": "20261220T100000000000Z01940000-0000-7000-8000-0000000000a1.20261220T100001000000Z01940000-0000-7000-8000-0000000000a2.20261220T100002000000Z01940000-0000-7000-8000-0000000000a3",
+   "inputs": {
+    "order": 7
+   },
+   "outputs": null,
+   "error": null,
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {},
+   "tags": [],
+   "feedback_stats": null,
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": null,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:00:02.000Z"
+  }
+ ],
+ "next_cursor": "Y3Vyc29yLTE="
+}

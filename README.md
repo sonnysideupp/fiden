@@ -17,7 +17,7 @@ trace ──► re-run failures ──► cluster what repeats ──► propose
 ```bash
 pip install git+https://github.com/sonnysideupp/fiden     # not on PyPI yet
 fiden init                                                 # writes fiden.toml: set `project` and `traces` in it
-fiden import export.jsonl                                  # or bring traces from LangSmith, Langfuse or OpenTelemetry
+fiden import export.jsonl                                  # or from Phoenix, LangSmith, Langfuse or OpenTelemetry
 
 fiden eval --repeat-failures 2 --traces traces.jsonl       # score; which failures repeat, which were chance
 fiden clusters traces.jsonl --min-fail-rate 0.5            # the failure types that repeat
@@ -29,6 +29,8 @@ fiden optimize --out out                                   # search for a better
 fiden gate --candidate out/config.json --comment gate.md   # the verdict, as a pull-request comment
 fiden graph traces.jsonl                                   # the system graph: components, calls, data flow
 fiden improve --traces runs.jsonl --llm SPEC --plan        # optimize one component at a time, in blame order
+fiden gate --base main --head my-branch                    # or certify any change between two commits
+fiden mcp                                                  # or let a coding agent do it (section 7)
 ```
 
 Every command reads `fiden.toml` from the nearest parent directory. The example in
@@ -162,9 +164,10 @@ No re-instrumenting: import from where your traces already live, or point an Ope
 exporter at fiden.
 
 ```bash
-fiden import langsmith_runs.jsonl --feedback user_score   # LangSmith runs (Client.list_runs)
+fiden import langsmith --since 7d --feedback thumbs       # LangSmith's API (v2), see below
 fiden import langfuse --since 7d --feedback thumbs        # Langfuse's API (v4), see below
-fiden import otel_export.json                             # OTLP/JSON: OTel GenAI, OpenInference, OpenLLMetry
+fiden import phoenix --since 7d --feedback thumbs         # Arize Phoenix's REST API, see below
+fiden import otel_export.json                             # OTLP/JSON: OpenInference, OTel GenAI, OpenLLMetry
 fiden collect --port 4318                                 # live OTLP/HTTP endpoint, any language
 ```
 
@@ -215,6 +218,139 @@ Files keep importing too. That covers API pages saved as JSON or JSON Lines, row
 exports of the old v3 API, which are traces with observations nested in them or passed with
 `--observations obs.json`. The format is detected row by row.
 
+#### LangSmith
+
+`fiden import langsmith` reads LangSmith's v2 API, which replaces `Client.list_runs` (deprecated,
+removed from the SDK after 2027-02-15) and the server's `POST /runs/query`. It resolves the project,
+pages through its runs (`POST /api/v2/runs/query`) by cursor, reads the feedback given since
+`--since` (`GET /api/v1/feedback`), and rebuilds each trace:
+
+```bash
+export LANGSMITH_API_KEY=lsv2_...                               # or LANGCHAIN_API_KEY
+export LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com    # default https://api.smith.langchain.com
+fiden import langsmith --project support-bot --since 7d --feedback thumbs --save-raw langsmith.json
+fiden import langsmith --thread 0193f000-... --max-runs 5000    # one conversation, at most 5,000 runs
+fiden import langsmith.json                                     # the saved rows again, offline
+```
+
+- **Keys.** The key is read only from `LANGSMITH_API_KEY` (or `LANGCHAIN_API_KEY`) and sent as
+  `X-API-Key`; it is never printed, logged or saved with `--save-raw`. An org-scoped key also needs
+  `LANGSMITH_WORKSPACE_ID`. `--project` takes a name or an id, defaulting to `LANGSMITH_PROJECT`, else
+  `default`.
+- **The window.** Runs that started in `[--since, --until)` are read. Both bounds are always sent,
+  because the API reads only the last day by default and at most 401 days at a time.
+- **Pacing.** Requests are spaced to `--rate`, default 60 a minute. LangSmith Cloud's published limit
+  for the old run query is 15 requests per 10 s per key. A 429 waits for its `Retry-After` when it has
+  one, and otherwise backs off.
+- **The tree.** It is rebuilt from `parent_run_ids` (the ancestors, root first), or `dotted_order`, or
+  `parent_run_id`, whatever order the rows come in. A run whose parent was not read hangs off its
+  nearest ancestor that was, counted in `meta.orphan_spans`.
+- **Span kinds.** Run types are read in any case (v2 writes `LLM`, `TOOL`): LLM calls are model calls,
+  tools and retrievers keep their kind, embeddings count as retrievers, and chains, prompts and
+  parsers are components. The run type stays in `attrs.langsmith_type`.
+- **Span details.** Tokens (with their cache and reasoning breakdowns), cost (`cost_usd`), model, time
+  to first token and timing are carried over for model calls. A chain's subtree totals are not counted
+  again.
+- **Errors and runs that did not finish.** An `ERROR` run is a failed span, and an `ERROR` root is a
+  crashed run. A `CANCELLED` or `INTERRUPTED` run (a stop button, a graph waiting for a human) is not
+  an error: such a root leaves the trace not run, like a case stopped by a usage limit. It is never
+  counted as a failure and never drafted into a test, whatever its feedback. So is a root still
+  `PENDING` when read.
+- **Feedback.** Numeric and boolean feedback is the trace's feedback, from most specific to least: the
+  root run's, then its other runs', then its thread's. Within each level the newest wins; the runs'
+  `feedback_stats` count as oldest. Categorical feedback lands in `outcome.feedback_labels`. A
+  correction becomes the expected value of a test drafted from the trace.
+- **Threads.** A thread is one unit, kept in `meta.group`: the run's `thread_id`, else the `thread_id`,
+  `session_id` or `conversation_id` metadata LangSmith groups threads by. Its turns land in the same
+  split and are resampled together by the gate's bootstrap. A `list_runs` row's top-level
+  `session_id` is its project, not a thread.
+
+Dumps of `Client.list_runs` keep importing (lower-case types, `parent_run_id`, `extra.metadata`), as
+do saved v2 pages and rows one per line. The format is detected row by row, so one file may mix them.
+
+#### OpenInference and the OpenTelemetry GenAI conventions
+
+OpenTelemetry traces say what each span is in one of two vocabularies, and fiden reads both: an
+OTLP/JSON file, `fiden collect`, the live `fd.instrument()` processor and `fiden import phoenix` all
+map spans the same way. Each span's convention is detected and kept in `attrs.semconv`
+(`openinference`, `genai`, or both). A span carrying both, as Phoenix stores converted GenAI spans,
+is read OpenInference first, as Phoenix does on a conflict.
+
+- **Span kinds.** fiden reads every kind of the current
+  [OpenInference spec](https://github.com/Arize-ai/openinference/blob/main/spec/general/span-kinds.md):
+  - Model calls are `LLM` and `DECISION` (a decision model answers typed questions).
+  - `TOOL` and `AGENT` keep their kind.
+  - Retrievers are `RETRIEVER`, `RERANKER` and `EMBEDDING`.
+  - Components are `CHAIN`, `PROMPT`, `GUARDRAIL` and `EVALUATOR`.
+
+  `UNKNOWN` is left to the other attributes. GenAI's `gen_ai.operation.name` maps the same way:
+  `chat`, `execute_tool`, `invoke_agent`, `retrieval`, `embeddings`, and so on. The original kind
+  stays in `attrs["openinference.span.kind"]` or `attrs["gen_ai.operation.name"]`. When the run's
+  root is the run itself, its kind moves to the trace's `meta`.
+- **Sessions.** `session.id` (GenAI: `gen_ai.conversation.id`) becomes `meta.session`, and
+  `meta.group` is `session:<id>`. A conversation's turns land in the same split and are resampled
+  together by the gate's bootstrap. `user.id` and `tag.tags` are kept too.
+- **The execution graph.** `graph.node.id`, `graph.node.parent_id` and `graph.node.name` are kept
+  in the span's attributes under the same names, for the system graph.
+- **Span details.** fiden carries over:
+  - the model, the provider and token counts (`usage`, with cache reads and reasoning tokens);
+  - cost (`llm.cost.*` as `cost_usd`, summed into the trace's `meta.cost_usd`);
+  - the messages, rebuilt from OpenInference's flattened `llm.input_messages.0.message.*`, and
+    GenAI's system instructions, put in front of the messages;
+  - the tool calls a model asked for (`tool_calls`), and each tool's name, arguments, result and
+    call id;
+  - retrieved and reranked documents (`documents`), and the prompt template, its version and
+    variables (`prompt`);
+  - embedded texts, but never their vectors.
+- **Errors.** A failed span's error is its status message, or else the recorded exception
+  (`RefundError: order 7 already refunded`), or else `error.type`.
+- **Feedback on spans.** OpenInference annotations and evaluations are scores. That covers span,
+  trace and session scope (`annotations.0.annotation.*`, `trace.evaluations.*`, and so on) and GenAI
+  `gen_ai.evaluation.result` events. A post-hoc carrier, an `EVALUATOR` span linked to a span of
+  another trace, scores the linked trace and is not imported as a trace of its own. The most
+  specific result of a name wins: the trace's own, then its spans', then its session's. Within a
+  level, the newest wins. Numeric scores are `outcome.feedback`, labels are
+  `outcome.feedback_labels`, and who judged (`HUMAN`, `LLM`, `CODE`) is `meta.annotators`.
+
+#### Phoenix
+
+`fiden import phoenix` reads a Phoenix server's REST API: self-hosted or Phoenix Cloud. It pages
+through the project's spans (`GET /v1/projects/{project}/spans`) with their cursor, in a time
+range. Then it reads the span, trace and session annotations of what it read. Phoenix stores
+OpenInference spans, so everything above applies.
+
+```bash
+export PHOENIX_COLLECTOR_ENDPOINT=https://app.phoenix.arize.com/s/my-space   # default http://localhost:6006
+export PHOENIX_API_KEY=...                                                    # if auth is on
+fiden import phoenix --project support --since 7d --feedback thumbs --save-raw phoenix.json
+fiden import phoenix --session sess-42                  # one session; or --trace ID
+fiden import phoenix --dataset refunds --experiments    # also a dataset and its experiments' runs
+fiden import phoenix.json                               # the saved rows again, offline
+```
+
+- **Configuration.** It is read only from the environment, as Phoenix's own client reads it:
+  - the server: `PHOENIX_ENDPOINT`, else `PHOENIX_COLLECTOR_ENDPOINT` (a trailing `/v1/traces` is
+    dropped), else `PHOENIX_BASE_URL`;
+  - the key: `PHOENIX_API_KEY`, sent as a bearer token and never printed, logged or saved;
+  - the project: `--project`, else `PHOENIX_PROJECT` or `PHOENIX_PROJECT_NAME`, else `default`.
+- **Pacing.** Requests are spaced to `--rate`, default 60 a minute. A 429 waits as long as its
+  `Retry-After` says. The ids whose annotations are read go in batches small enough for any URL
+  limit.
+- **The window.** `--since` and `--until` bound the spans' start times. A trace that began before
+  `--since` brings only its later spans. A span whose parent was not read becomes top-level, and is
+  counted in `meta.orphan_spans`.
+- **Annotations.** They are the traces' feedback, as above: a trace annotation, then its spans'
+  annotations, then its session's. A note, an explanation without a score or label, is no verdict.
+  `--no-annotations` skips them.
+- **Datasets and experiments.** `--dataset NAME` reads the dataset's examples. An example curated
+  from a production span gives that span's trace its expected output (`outcome.expected`) and
+  `meta.dataset`. `--experiments` also reads every run of the dataset's experiments
+  (`GET /v1/experiments/{id}/json`), with the runs' spans from each experiment's own project. Each
+  run's trace gets `meta.experiment`, the reference output as its expected output, and the run's
+  evaluations as feedback. A run with no trace, such as one that failed, becomes a trace of its own.
+- **License.** Phoenix is under the Elastic License 2.0. fiden only talks to a Phoenix you run, or
+  to Phoenix Cloud, over its public API, and includes none of Phoenix's code.
+
 `fiden collect` is how agents in other languages send traces: set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses
 OpenTelemetry. JSON works out of the box; protobuf exporters need `pip install 'fiden[otlp] @ git+https://github.com/sonnysideupp/fiden'`.
@@ -236,7 +372,9 @@ with fd.trace("run", question, case_id=case.id):
 
 Model calls (messages, tool calls, token usage), tool calls (arguments and results), retriever calls,
 the graph and its named nodes all become spans. Callbacks can only observe, so these tool spans are
-not replayable; to replay, wrap the tool functions with `fd.tool` before building the tools.
+not replayable; to replay, wrap the tool functions with `fd.tool` before building the tools. For a
+LangGraph graph, `fiden.integrations.langgraph` does more: replayable tool calls, nodes as components,
+and per-node tests from a checkpoint (see [LangGraph](#langgraph)).
 `PromptedToolChat(chat=...)` runs a LangChain agent on any fiden `ChatModel` (tool calls in
 text, see below), e.g. on the local Claude Code CLI during development.
 
@@ -383,6 +521,7 @@ few-shot demo blocks are left out, since they are copied from passing runs.
 
 `gate --out DIR` writes `gate.json` with every check, each test case's score on both sides with its
 trace ids (changed cases first), and paired intervals for latency, model calls and tokens per run.
+The same gate runs as a test with `fd.assert_gate` (see [pytest](#pytest)).
 
 Proposers:
 
@@ -586,7 +725,54 @@ progress line on stderr (`--quiet` turns it off).
 - `run.json`: everything, machine-readable.
 
 `fiden.ship.commit_branch` commits the config on a new **local** branch. Pushing is left to you.
-`templates/github/fiden-gate.yml` is a CI template (copy it into your agent repo's `.github/workflows/`) that runs the gate on pull requests.
+`templates/github/fiden-gate.yml` is a CI template (copy it into your agent repo's `.github/workflows/`) that runs the gate on pull requests that change the config file.
+
+### Certify any PR
+
+Every observability platform now proposes fixes (LangSmith, Arize, Braintrust, Langfuse), and coding
+agents write them too. Whoever wrote a pull request, fiden can certify it with the same held-out
+gate, on the base branch's test set:
+
+```bash
+fiden gate app.py:project --base main --head my-branch --out gate --comment gate/comment.md
+```
+
+- **Any change.** `--base` and `--head` are git refs (or directories holding a checkout; `--head .`
+  is the working tree, uncommitted edits included). Each ref is checked out in a temporary
+  `git worktree`, removed with `git worktree remove` afterwards. The project is loaded from each
+  side as that commit has it, with its own build, config and code version, so a prompt edited in
+  code, a new verifier, a model swap and a config edit are all just a change.
+- **Each side runs its own code.** Every agent run happens in a subprocess inside its side's
+  checkout (`fiden.certify.WorktreeRunner`): its own imports, files and module state, never the
+  other side's. Results are cached per commit, so the base's runs are reused by every pull request
+  on it.
+- **The test set is pinned to the base.** A head whose test cases, scorer or guard suites differ
+  from the base's is rejected before anything runs, and `--run-anyway` does not override it: a
+  change must not edit the tests that judge it. Land test changes in their own pull request first.
+- **Each head is one look.** The test-set ledger counts a code change as the head's config on the
+  head's code: every distinct head spends one of the test set's looks, the same head gated again
+  does not.
+- **The report says what changed:** the files, and the prompts, models and parameters found
+  changed, in the config, in prompt files, and in string and number constants in Python files
+  (`SYSTEM_PROMPT = ...`, `model="..."`, `temperature=0.2`). A prompt built at run time is only a
+  changed file. The terminal, `gate.json` (`diff`) and the pull-request comment all show it.
+- `--candidate` stays the way to gate a config-only change on the current checkout. `--max-runs N`
+  caps the agent runs either gate may make: a gate that needs more runs nothing and is INCONCLUSIVE.
+
+Both sides run in the current Python environment, so a head that adds a dependency needs it
+installed. The agent code is imported from each side's checkout, including a `src/` layout
+installed in editable mode from the caller's checkout.
+
+**In CI**, `templates/github/fiden-certify.yml` runs on every pull request: `fiden power` first (it
+runs nothing), then `fiden gate --base <the PR's base commit> --head <the commit under test>`, posts
+the verdict as one pull-request comment that updates in place, and uploads `gate.json`. ACCEPTED
+passes the check, REJECTED fails it, and INCONCLUSIVE and INSUFFICIENT_EVIDENCE are neutral: the
+job passes with a warning that says why (`FIDEN_UNDECIDED: fail` fails them instead). The model
+usage-limit wait is capped at `FIDEN_MAX_WAIT` (30m) and the runs at `FIDEN_MAX_RUNS`. Nothing is
+hardcoded: the agent's provider keys come from repository secrets (`ANTHROPIC_API_KEY`,
+`OPENAI_API_KEY`, or whichever your agent and judge read; add them to the gate step's `env`), and
+the comment is posted with the workflow's own `GITHUB_TOKEN`. Pull requests from forks get neither,
+so the gate runs on branches of the repository itself.
 
 ## 4. Ground truth from traces
 
@@ -878,6 +1064,75 @@ Everything goes into one experiment record (`history.jsonl`, kind `improve`) and
 `report.md` for one pull request, the accepted component changes in the order they were made, each
 step's own optimizer report beside it.
 
+## LangGraph
+
+`fiden init --from-langgraph my_agent.graph:graph` sets up a LangGraph project in one step. It writes
+three files:
+
+- `fiden_project.py`, which wraps the compiled graph;
+- `agent_config.json`, with the prompts and models found in the nodes as params;
+- a `BEHAVIOR.md` stub that lists the nodes and tools.
+
+Tool I/O is recorded from the first run, so there is no wiring to write by hand. In your own code,
+wrap the compiled graph:
+
+```python
+from fiden.integrations import langgraph as fl
+
+graph = fl.instrument(compiled, checkpointer=fl.checkpointer(".fiden/checkpoints.sqlite"))
+with fd.trace("run", {"question": q}, case_id=case.id):
+    graph.invoke({"messages": [("user", q)]})
+```
+
+`instrument` returns a copy of the graph of the same class, so every LangGraph API still works. It
+records three things:
+
+- **Nodes.** Each node call is a component span named by the node, with its step and the checkpoint
+  it started from. So `--component NODE` works for `fiden blame`, `optimize`, `gate` and `judge`.
+  Some nodes write to the state directly (`CONFIG_KEY_SEND`; deepagents writes files this way)
+  instead of returning an update. Those writes are recorded under the node too, and made again when
+  the node is replayed.
+- **Tools.** Each `ToolNode` call is keyed by the tool name and the arguments the model wrote, and it
+  is replayable. A replayed result gets the new call's `tool_call_id`. A tool that reads the graph
+  state, the store or the runtime (`InjectedState`, `ToolRuntime`) is recorded but runs live, since
+  its result depends on more than its arguments. To replay it anyway, pass `replay_tools={...}`.
+- **Model calls.** Each one is an observed span under its node, with its messages and tokens.
+
+**Per-node tests fork from the checkpoint.** A component test of node N at call k
+(`Cassette.upstream(trace, "N", k)`, which `--component` builds per case) starts from the checkpoint
+just before that call. It uses LangGraph time travel, `invoke(None, {thread_id, checkpoint_id})`.
+Nothing upstream runs, not even replayed, and N gets its exact recorded state. The recorded upstream
+spans are copied into the new trace, marked replayed, so judges read the same run. N runs live, and so
+do the nodes after it; their tool calls come from the cassette where the arguments match. With
+`instrument(..., downstream=False)`, the test stops after N's step.
+
+If the graph has no checkpointer, or the checkpointer no longer holds the checkpoint, the test falls
+back to upstream replay: the graph runs from the start, with the earlier nodes replayed by name and
+exact input state. The graph span's `fork` attribute says which of the two happened.
+
+- **Checkpointer.** Forking needs a checkpointer that outlives the process that recorded the run, so a
+  later `fiden optimize` can read it. `fl.checkpointer(path)` gives SQLite (`pip install
+  langgraph-checkpoint-sqlite`); Postgres works the same. `MemorySaver` works within one process. A
+  graph with no checkpointer gets an in-memory one.
+- **Subgraphs.** A subgraph is one opaque node: its own nodes get no spans, and a test forks at the
+  parent's checkpoint before it. A subgraph compiled with its own checkpointer (`checkpointer=True`)
+  keeps checkpoints of its own steps. So its inner nodes get spans (`inner/agent`), and a test of one
+  forks inside the subgraph. A graph that a node or tool invokes (a deepagents sub-agent behind its
+  `task` tool) is part of that call.
+- **Params.** `fl.knobs(graph)` finds the system prompts and chat models that nodes use, as closure
+  variables or module globals. `fl.configure(graph, config)` returns a copy that uses other values.
+  A model spec goes through `fl.make_model`: fiden's own adapters (`claude-code:haiku`) or LangChain's
+  `init_chat_model`. Call `configure` before `instrument`.
+
+On the deepagents research agent (`create_deep_agent`, LangGraph 1.3.6), we replayed a cached Haiku
+run into the instrumented graph, with every model call answered from the recording. The report came
+out identical, and checkpoints went into SQLite. Forking at the orchestrator's last `model` call then
+gave the node its exact recorded input state; with the replayed model, it returned the same output.
+On live Haiku, that one-node test took 8.0 s and 1 model call. The full run had taken 70.9 s and 12
+model calls, so the test was 8.9× faster in wall time and used 12× fewer calls. On four cached runs
+(11 to 22 model calls each), the replayed reports matched and every forked node got its exact input
+state. The upstream-replay fallback reached the same node with no replay misses.
+
 ## 6. On its own: `fiden loop`
 
 `fiden loop` runs the whole cycle next to your production agent, with nobody running commands:
@@ -918,6 +1173,139 @@ production judge's model and its view (for the audit); a project with no agent t
 `name` instead of `project` and only monitor. The protocol is in
 [docs/worker-protocol.md](docs/worker-protocol.md).
 
+## 7. From a coding agent: `fiden mcp`
+
+`fiden mcp` serves fiden to coding agents (Claude Code, Cursor, and any other MCP host) as tools,
+and `skills/fiden/SKILL.md` teaches an agent the loop: check power, read the failure types, propose
+a change, try it on validation, then gate it once. It never claims an improvement without an
+ACCEPTED verdict.
+
+```bash
+pip install 'fiden[mcp] @ git+https://github.com/sonnysideupp/fiden'   # the MCP SDK; the core stays stdlib-only
+claude mcp add fiden -- fiden mcp                                      # Claude Code, in the agent's repository
+claude mcp add --scope project fiden -- uv run fiden mcp               # or shared with the team in .mcp.json
+mkdir -p .claude/skills && cp -r path/to/fiden/skills/fiden .claude/skills/   # the skill
+```
+
+Cursor and other hosts take the same command, e.g. in `.cursor/mcp.json`:
+`{"mcpServers": {"fiden": {"command": "fiden", "args": ["mcp"]}}}`. The server reads the nearest
+`fiden.toml` from the directory it starts in (`fiden --settings path/to/fiden.toml mcp` names
+another), and it reads settings and the project again on every call, so edits are seen without a
+restart. `fiden mcp --transport streamable-http --port 8000` serves the same tools over HTTP.
+
+| Tool | |
+|---|---|
+| `power_check` | Can a gate decide on this test split: `yes`, `possible`, `unknown`, `unlikely` or `no`? It uses an earlier gate's base results, else cached base runs, else the split sizes. |
+| `failure_clusters` | Failure types, largest first: counts, case ids, example trace ids, and the span evidence that separates them from passing runs. |
+| `show_trace` | One run as readable lines, spans trimmed; `raw=true` returns all of it. |
+| `show_project` | The base config, the parameters a candidate may change, and the gate's run count. |
+| `evaluate` | Score a candidate on `train` or `val` (never `test`). |
+| `gate` | The held-out gate for one candidate, the same procedure and verdict as `fiden gate`. |
+| `show_report`, `list_runs` | Gate, optimize and eval reports and their history; `wait_seconds` waits for a running run. |
+| `judge_audit`, `judge_agreement` | Is the LLM judge shown the facts the agent saw, and does it agree with people's labels? |
+| `optimize_dry_run` | The most agent runs `fiden optimize` could take, by phase, and the cost per run from cached runs. |
+
+What the tools hold to:
+
+- **Read-only by default.** Only `evaluate` and `gate` run the agent. Both refuse without
+  `confirm=true` and a `max_runs` that covers the most runs they could make, and the refusal says
+  how many that is. Nothing calls a model to cluster, draft or propose.
+- **Background runs.** `evaluate` and `gate` return a run id at once. The run's record is kept in
+  `.fiden/mcp/runs/`, under the same id as its history entry, so it outlives the server. One run
+  goes at a time.
+- **Summaries and ids, not raw traces.** Excerpts from traces go through the `[privacy]` filter
+  (the agent reading them is a model too), and a whole trace is returned only when asked for.
+- **Structured results.** Every tool has an output schema. Each result carries the JSON, plus a
+  one-line summary for the model to read first.
+
+A session on `examples/tiny_sql_agent` (summaries as the agent sees them):
+
+```
+> power_check()
+  can the gate decide? unknown (split sizes): the gate needs at least 5 of 10 test groups to improve;
+  run the base config on train and validation (an eval) to estimate the chance
+> failure_clusters(limit=3)
+  36 failed of 48 traces in 3 failure types; largest: 12 after: tool TinySQLAgent.execute returned
+  '[[8]]', 12 tool:TinySQLAgent.execute OperationalError: no such column:…, 12 wrong: result ...
+> show_trace(trace_id='9b2f02d0abf0')
+  trace 9b2f02d0abf04190 (tiny-sql:primary) failed, 3 spans, 0.0s, case count-0-Engineering
+> show_project()
+  tiny-sql: 3 parameters a candidate may change (instructions, few_shot_k, max_attempts); ...
+> evaluate(candidate={'few_shot_k': 4}, confirm=True, max_runs=14)
+  evaluate abf164ce3a4c started on val (14 runs at most); read it with show_report(...)
+> show_report(run_id='abf164ce3a4c', wait_seconds=60)
+  val: 10/14 passed = 71.4% (95% CI 45.4%-88.3%); 1 failure type; 14 runs made, 0 cached
+> gate(candidate={'few_shot_k': 4})
+  Error executing tool gate: the gate runs the agent up to 26 times, spending its model calls (and
+  an LLM judge's). Call again with confirm=true and max_runs=26 (or more) to start it.
+> gate(candidate={'few_shot_k': 4}, confirm=True, max_runs=26)
+  gate b6f831e6edc6 started (26 runs at most); read the verdict with show_report(...)
+> show_report(run_id='b6f831e6edc6', wait_seconds=60)
+  ACCEPTED: test mean 0.300 -> 0.900 (delta +0.600, 95% CI +0.300 to +0.900, 10 groups)
+```
+
+The same checks are available without an MCP host: `fiden power` says whether a gate could
+decide (exit 3 when it can't) and runs nothing.
+
+## Writing results back
+
+fiden's results can land in the tool a team already watches. `fiden push langfuse` writes them to
+Langfuse; the design keeps one small interface (`fiden.sinks`: `post_scores`, `post_experiment`,
+`post_prompt_version`) so LangSmith, Phoenix and Braintrust can follow. It is opt-in and uses the same
+keys as `fiden import langfuse`: `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST`,
+read from the environment and never printed.
+
+```bash
+fiden gate --candidate c.json --out g --push langfuse --push-prompt support/system=system_prompt
+fiden push langfuse --run g --prompt support/system=system_prompt --report-url "$PR_URL"   # later, or again
+fiden push langfuse --scores traces.jsonl --audit --blame .fiden/blame.json               # production traces
+fiden push langfuse --run g --dry-run     # each request with its ids; sends nothing, reads no key
+```
+
+What lands where:
+
+- **A gate run becomes two experiments.** These are `fiden-gate-<run>-baseline` and
+  `fiden-gate-<run>-candidate`. Each test run is one item, on the same dataset id, so Langfuse's
+  compare view lines the two up case by case. Each item carries `fiden.score` and `fiden.verdict` on
+  its root observation. The verdict, the confidence interval and the sign-test p are in each
+  experiment's metadata. They are also a `fiden.gate` score (`accepted`, `rejected`, ...) on the
+  candidate's experiment. Langfuse v4 has no endpoint that creates an experiment, so fiden sends the
+  item traces over OpenTelemetry with Langfuse's experiment attributes. They go to the `fiden`
+  environment, away from production traffic. `fiden gate --out DIR` keeps the run in
+  `DIR/gate_run.json`, which `fiden push --run DIR` reads.
+- **An accepted prompt becomes a certified version.** On ACCEPTED, `--prompt NAME=KEY` adds a version
+  of the Langfuse prompt `NAME` with the candidate's `KEY` as its text, labeled `fiden-certified`.
+  Its commit message names the gate run and the verdict. `config.fiden` holds the evidence: the run,
+  the CI, p, the experiment ids and `--report-url`. The rest of `config` is copied from the current
+  version, so model settings stay. fiden never sets `production`: promoting the version is your
+  step, in Langfuse. The prompt must already exist there. A prompt with anything the `[privacy]`
+  filter catches is not written: a certified version is the exact text that was gated.
+- **Production traces get fiden's verdicts.** `--scores` takes traces imported from Langfuse and
+  writes:
+  - `fiden.verdict`: the corrected pass/fail. A person's label wins, then the reference judge's
+    majority, then fiden's own scorer.
+  - `fiden.judge_disagrees`: whether that correction overturns the evaluator the trace came with.
+  - `fiden.audit_flag`: what the judge was not shown (`--audit`, or `--view file.py:fn`), such as
+    `judge_missing_input` or `judge_calls_dropped`.
+  - `fiden.failure_type`: the failure type.
+  - `fiden.blame`: the component whose swap fixed the run (`--blame`).
+
+  With `--component NAME`, the verdicts are about that component's call and land on its
+  observation.
+
+Running a push twice changes nothing. Each score's id is derived from what it is about and its name,
+with a fixed timestamp, and Langfuse updates a score sent again with the same id and timestamp. An
+experiment that is already there is not sent again, and a version certified by the same run is not
+added twice. Requests are paced (`--rate`, default 30 a minute) and a 429 waits for its
+`Retry-After`. A partly rejected batch (HTTP 207) is reported and not retried. A failed push never
+changes `fiden gate`'s exit code: the verdict stands. Missing keys stop the gate before it runs
+anything.
+
+fiden writes ids, numbers and short reasons by default, never a run's inputs or outputs
+(`--include-content` sends them, capped). Every text it sends goes through the `[privacy]` filter
+first. `fiden import langfuse` skips fiden's own `fiden.*` scores and its `fiden` environment, so
+fiden never reads its own output back as feedback.
+
 ## Privacy
 
 Traces hold customer data, and drafting, clustering, proposing and judging send parts of them to a
@@ -935,7 +1323,8 @@ patterns = { account = "ACC-\\d{8}" }                     # your own formats
 
 Pattern matching is a floor, not a guarantee: names and street addresses are not caught. For data
 that must not leave your infrastructure, use a model you host (`openai:<model>@http://...` works
-with vLLM, Ollama and other OpenAI-compatible servers). Traces themselves stay in your own files.
+with vLLM, Ollama and other OpenAI-compatible servers). Traces themselves stay in your own files;
+`fiden push` sends ids, numbers and short reasons, through this same filter (see Writing results back).
 
 ## Cost
 
@@ -1066,6 +1455,70 @@ and those belong in a free check that runs on every pull request.
   `templates/github/fiden-checks.yml`.
 
 
+## pytest
+
+fiden installs a pytest plugin (it loads itself, and does nothing in tests that don't use it).
+`fd.assert_gate(project, config)` runs the held-out gate, the same as `fiden gate`: the base config
+and the candidate on the test split and every guard suite, the paired confidence interval, the sign
+test, the tamper and replay checks. The test fails, with the gate's reasons, unless the verdict is
+ACCEPTED:
+
+```python
+import fiden as fd
+import pytest
+
+
+def test_prompt_fix_is_proven():
+    fd.assert_gate("fiden_project.py:project", ".fiden/latest/config.json")
+
+
+@pytest.mark.fiden_gate(project="fiden_project.py:project", allow_insufficient=True)
+def test_retry_budget(fiden_gate):
+    fiden_gate({"max_attempts": 3})  # a dict of changes, or a config.json path
+```
+
+```
+E       fiden.testing.GateFailed: fiden gate on support: REJECTED: test 61.5% -> 69.2%, Δ +0.077, 95% CI [-0.038, +0.192] over 13 case groups; 2 better, 1 worse
+E         change: system_prompt
+E         - test improvement: Δ +0.077, 95% CI [-0.038, +0.192], n=13; 2 better / 1 worse, one-sided sign-test p=0.5 (must be <= 0.05)
+```
+
+- INCONCLUSIVE (unscored test cases, replays that ran live, a run cap too small for the gate) and
+  INSUFFICIENT_EVIDENCE (no change could be accepted on this test split) fail the test by default.
+  `allow_inconclusive=True` and `allow_insufficient=True` let them pass.
+- `expected_fingerprint=` (from `fiden fingerprint` on the base branch) fails a change that also edits
+  the tests or the scorer. A `config.json` from `fiden optimize --out` brings its own fingerprint.
+- `--fiden-max-runs N` caps the agent runs each gate may make. Cached results are free, and a gate
+  that needs more runs runs nothing and is INCONCLUSIVE. `--fiden-no-wait` leaves runs that a usage
+  limit stopped unscored, instead of waiting for the limit to reset.
+- The fixtures are `fiden_project` and `fiden_gate`. The project comes from the mark's `project=`,
+  else `--fiden-project`, else `fiden_project` in the pytest ini, else `project` in `fiden.toml`. Tests
+  that use `fiden_gate` are marked `fiden_gate`, so `-m "not fiden_gate"` skips them.
+- At the end of the run, the terminal summary prints each gate's verdict with its confidence interval:
+
+```
+================================== fiden gate ==================================
+test_agent.py::test_retry_budget
+  ACCEPTED: test 38.5% -> 76.9%, Δ +0.385, 95% CI [+0.154, +0.615] over 13 case groups; 5 better, 0 worse
+```
+
+**Per-case checks are not a gate.** `@pytest.mark.fiden_case` runs a test once per case, the way
+DeepEval's `assert_test` does, and hands it the case already run and scored. Each pass means one
+output passed one scorer. A per-case check has no baseline, no interval and no held-out split, so a
+row of green cases does not show that a change is better. Use these checks to see failures while you
+work; `assert_gate` is the check that means something statistically. They run on the training split
+by default (`split="val"`, `"test"` or `"all"` to change it): looking at test cases one at a time leaks
+the test set the gate depends on.
+
+```python
+from fiden.testing import assert_case
+
+
+@pytest.mark.fiden_case(project="fiden_project.py:project", scorer=correctness, config={"max_attempts": 3})
+def test_case(fiden_case):  # test_case[refund-07], test_case[refund-12], ...
+    assert_case(fiden_case)  # fails with the scorer's reason
+```
+
 ## An LLM judge
 
 When there is no checkable answer, `fd.llm_judge` is a ready scorer:
@@ -1134,7 +1587,8 @@ people. `fiden.judge` keeps it honest with a small number of human labels:
 - `fiden judge audit` needs no labels. It checks whether the judge sees what the agent saw: for
   each judged trace it compares the facts in the tool results and the output (numbers, ids) with
   the text the judge was given, and counts the failed verdicts that say support was missing where
-  the judge's view lacked the evidence. The view defaults to `fd.llm_judge`'s own prompt; for an
+  the judge's view lacked the evidence. The view defaults to `fd.llm_judge`'s own prompt (for a
+  [DeepEval metric](#use-deepeval-metrics), the test case fields it reads); for another
   outside judge, pass `--view file.py:fn`, a function that renders a trace the way that judge's code
   does. On a production chat agent whose judge cut tool results to 900 characters, the audit found
   that the judge saw on average 55% of the facts in the tool results, and that 172 of its 262
@@ -1150,6 +1604,62 @@ people. `fiden.judge` keeps it honest with a small number of human labels:
   agreement` then estimates each grader's agreement with people over all outputs from the weighted
   labels, so oversampling the hard cases does not bias it. A reference judge that agrees with people
   well (kappa >= 0.8) can grade from then on, with a small random spot-check.
+
+## Use DeepEval metrics
+
+Any single-turn [DeepEval](https://github.com/confident-ai/deepeval) metric can be a fiden scorer:
+GEval, DAG, tool correctness, task completion, the RAG metrics, or your own `BaseMetric`. Install the
+extra with `pip install 'fiden[deepeval]'`.
+
+```python
+from deepeval.metrics import GEval, ToolCorrectnessMetric
+from deepeval.test_case import SingleTurnParams
+from fiden.integrations.deepeval import metric_scorer
+
+correctness = metric_scorer(
+    GEval(
+        name="Correctness",
+        criteria="The answer agrees with the expected output and every figure in it comes from a tool result.",
+        evaluation_params=[
+            SingleTurnParams.INPUT,
+            SingleTurnParams.ACTUAL_OUTPUT,
+            SingleTurnParams.EXPECTED_OUTPUT,
+            SingleTurnParams.TOOLS_CALLED,
+        ],
+        evaluation_steps=[
+            "Compare the figures in the answer with the expected output.",
+            "Check each figure against the tool outputs.",
+        ],
+        threshold=0.7,
+    )
+)
+project = fd.Project(..., scorer=correctness)
+guards = [fd.Suite("tools", tool_cases, metric_scorer(ToolCorrectnessMetric()))]
+```
+
+- **The test case** is built from the case and the run: `input` from the case's inputs, `actual_output`
+  from the output, `expected_output` from `case.expected`, `retrieval_context` from the run's
+  `@fd.retriever` spans, and `tools_called` from its tool spans (name, arguments, output or error).
+  `expected_tools` comes from `case.expected["expected_tools"]`, given as names or as dicts with
+  `name`, `input_parameters` and `output`. `fields=(case, output, trace) -> dict` sets or replaces any
+  `LLMTestCase` field.
+- **The verdict is the metric's.** The score comes from `measure()`, pass or fail from
+  `is_successful()` against the metric's `threshold`, and the reason from `reason`. Each run measures a
+  fresh copy of the metric (DeepEval's `evaluate()` copies metrics the same way), so parallel runs don't
+  share state. A metric that errs or skips leaves the run unscored, not failed.
+- **It is part of the tamper check.** The metric's class, its configuration (criteria, evaluation
+  steps, rubric, DAG, threshold, strict mode, evaluation params), its judge model and the DeepEval
+  version all go into the gate's fingerprint. A pull request that loosens the metric fails the gate. When
+  GEval has no `evaluation_steps`, it drafts new steps from `criteria` at every measurement, so pass
+  them explicitly to keep the judge fixed between runs. GEval without `evaluation_params` grades a
+  DeepEval trace, which fiden does not produce, so it is refused when the scorer is built.
+- **It is checked like any judge.** Verdicts are cached in `.fiden/verdicts.sqlite`. `fiden judge
+  calibrate`, `audit`, `reference` and `agreement` work with `--project` as they do for `fd.llm_judge`
+  (see [Checking the judge](#checking-the-judge)). For the audit, the metric's view is the test case
+  fields it reads (GEval's `evaluation_params`, otherwise the fields the metric requires), so it shows
+  whether a metric that ignores the tool calls is grading claims it cannot check.
+
+Conversational and arena metrics are not supported yet: they grade a whole conversation, not one run.
 
 ## License
 

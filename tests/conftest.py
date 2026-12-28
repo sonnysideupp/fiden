@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+pytest_plugins = ["pytester"]  # the pytest plugin's tests run pytest on generated test files
+
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "tiny_sql_agent"
 sys.path.insert(0, str(EXAMPLE))
 

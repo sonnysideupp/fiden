@@ -1,0 +1,474 @@
+{
+ "source": "https://cloud.langfuse.com/generated/api/openapi.yml",
+ "info.version": "4",
+ "fetched": "2026-12-28",
+ "paths": {
+  "POST /api/public/scores": "CreateScoresRequest (an array of CreateScoreRequest)",
+  "POST /api/public/otel/v1/traces": "OtelTraceRequest",
+  "POST /api/public/v2/prompts": "CreatePromptRequest",
+  "GET /api/public/experiments": "ExperimentsResponse",
+  "GET /api/public/v2/prompts/{promptName}": "Prompt"
+ },
+ "security": {
+  "BasicAuth": {
+   "type": "http",
+   "scheme": "basic"
+  }
+ },
+ "schemas": {
+  "CreateScoreRequest": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "nullable": true
+    },
+    "traceId": {
+     "type": "string",
+     "nullable": true
+    },
+    "sessionId": {
+     "type": "string",
+     "nullable": true
+    },
+    "observationId": {
+     "type": "string",
+     "nullable": true
+    },
+    "datasetRunId": {
+     "type": "string",
+     "nullable": true
+    },
+    "name": {
+     "type": "string"
+    },
+    "value": {
+     "$ref": "#/components/schemas/CreateScoreValue"
+    },
+    "comment": {
+     "type": "string",
+     "nullable": true
+    },
+    "metadata": {
+     "type": "object",
+     "additionalProperties": true,
+     "nullable": true
+    },
+    "environment": {
+     "type": "string",
+     "nullable": true
+    },
+    "queueId": {
+     "type": "string",
+     "nullable": true
+    },
+    "dataType": {
+     "$ref": "#/components/schemas/ScoreDataType",
+     "nullable": true
+    },
+    "configId": {
+     "type": "string",
+     "nullable": true
+    },
+    "source": {
+     "$ref": "#/components/schemas/CreateScoreSource",
+     "nullable": true
+    },
+    "timestamp": {
+     "type": "string",
+     "format": "date-time",
+     "nullable": true
+    }
+   },
+   "required": [
+    "name",
+    "value"
+   ]
+  },
+  "CreateScoreValue": {
+   "oneOf": [
+    {
+     "type": "number",
+     "format": "double"
+    },
+    {
+     "type": "string"
+    }
+   ]
+  },
+  "ScoreDataType": {
+   "type": "string",
+   "enum": [
+    "NUMERIC",
+    "BOOLEAN",
+    "CATEGORICAL",
+    "CORRECTION",
+    "TEXT"
+   ]
+  },
+  "CreateScoreSource": {
+   "type": "string",
+   "enum": [
+    "API",
+    "ANNOTATION"
+   ]
+  },
+  "CreateScoreBatchResults": {
+   "type": "object",
+   "properties": {
+    "accepted": {
+     "type": "integer"
+    },
+    "rejected": {
+     "type": "integer"
+    },
+    "errors": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/CreateScoreBatchError"
+     }
+    }
+   },
+   "required": [
+    "accepted",
+    "rejected",
+    "errors"
+   ]
+  },
+  "CreateScoreBatchResponse": {
+   "type": "object",
+   "properties": {
+    "message": {
+     "type": "string",
+     "const": "Accepted"
+    }
+   },
+   "required": [
+    "message"
+   ]
+  },
+  "CreateScoreBatchError": {
+   "type": "object",
+   "properties": {
+    "message": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "message"
+   ]
+  },
+  "CreatePromptRequest": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/CreateChatPromptRequest"
+    },
+    {
+     "$ref": "#/components/schemas/CreateTextPromptRequest"
+    }
+   ]
+  },
+  "CreateTextPromptRequest": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "prompt": {
+     "type": "string"
+    },
+    "config": {
+     "nullable": true
+    },
+    "type": {
+     "$ref": "#/components/schemas/CreateTextPromptType",
+     "nullable": true
+    },
+    "labels": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "nullable": true
+    },
+    "tags": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "nullable": true
+    },
+    "commitMessage": {
+     "type": "string",
+     "nullable": true
+    }
+   },
+   "required": [
+    "name",
+    "prompt"
+   ]
+  },
+  "CreateChatPromptRequest": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "prompt": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/ChatMessageWithPlaceholders"
+     }
+    },
+    "config": {
+     "nullable": true
+    },
+    "type": {
+     "$ref": "#/components/schemas/CreateChatPromptType"
+    },
+    "labels": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "nullable": true
+    },
+    "tags": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "nullable": true
+    },
+    "commitMessage": {
+     "type": "string",
+     "nullable": true
+    }
+   },
+   "required": [
+    "name",
+    "prompt",
+    "type"
+   ]
+  },
+  "CreateTextPromptType": {
+   "type": "string",
+   "enum": [
+    "text"
+   ]
+  },
+  "CreateChatPromptType": {
+   "type": "string",
+   "enum": [
+    "chat"
+   ]
+  },
+  "ChatMessageWithPlaceholders": {
+   "oneOf": [
+    {
+     "$ref": "#/components/schemas/ChatMessage"
+    },
+    {
+     "$ref": "#/components/schemas/PlaceholderMessage"
+    }
+   ]
+  },
+  "ChatMessage": {
+   "type": "object",
+   "properties": {
+    "role": {
+     "type": "string"
+    },
+    "content": {
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/components/schemas/ChatMessageType",
+     "nullable": true
+    }
+   },
+   "required": [
+    "role",
+    "content"
+   ]
+  },
+  "PlaceholderMessage": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "type": {
+     "$ref": "#/components/schemas/PlaceholderMessageType",
+     "nullable": true
+    }
+   },
+   "required": [
+    "name"
+   ]
+  },
+  "ChatMessageType": {
+   "type": "string",
+   "enum": [
+    "chatmessage"
+   ]
+  },
+  "PlaceholderMessageType": {
+   "type": "string",
+   "enum": [
+    "placeholder"
+   ]
+  },
+  "OtelResourceSpan": {
+   "type": "object",
+   "properties": {
+    "resource": {
+     "$ref": "#/components/schemas/OtelResource",
+     "nullable": true
+    },
+    "scopeSpans": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/OtelScopeSpan"
+     },
+     "nullable": true
+    }
+   }
+  },
+  "OtelResource": {
+   "type": "object",
+   "properties": {
+    "attributes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/OtelAttribute"
+     },
+     "nullable": true
+    }
+   }
+  },
+  "OtelScopeSpan": {
+   "type": "object",
+   "properties": {
+    "scope": {
+     "$ref": "#/components/schemas/OtelScope",
+     "nullable": true
+    },
+    "spans": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/OtelSpan"
+     },
+     "nullable": true
+    }
+   }
+  },
+  "OtelScope": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "nullable": true
+    },
+    "version": {
+     "type": "string",
+     "nullable": true
+    },
+    "attributes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/OtelAttribute"
+     },
+     "nullable": true
+    }
+   }
+  },
+  "OtelSpan": {
+   "type": "object",
+   "properties": {
+    "traceId": {
+     "nullable": true
+    },
+    "spanId": {
+     "nullable": true
+    },
+    "parentSpanId": {
+     "nullable": true
+    },
+    "name": {
+     "type": "string",
+     "nullable": true
+    },
+    "kind": {
+     "type": "integer",
+     "nullable": true
+    },
+    "startTimeUnixNano": {
+     "nullable": true
+    },
+    "endTimeUnixNano": {
+     "nullable": true
+    },
+    "attributes": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/OtelAttribute"
+     },
+     "nullable": true
+    },
+    "status": {
+     "nullable": true
+    }
+   }
+  },
+  "OtelAttribute": {
+   "type": "object",
+   "properties": {
+    "key": {
+     "type": "string",
+     "nullable": true
+    },
+    "value": {
+     "$ref": "#/components/schemas/OtelAttributeValue",
+     "nullable": true
+    }
+   }
+  },
+  "OtelAttributeValue": {
+   "type": "object",
+   "properties": {
+    "stringValue": {
+     "type": "string",
+     "nullable": true
+    },
+    "intValue": {
+     "type": "integer",
+     "nullable": true
+    },
+    "doubleValue": {
+     "type": "number",
+     "format": "double",
+     "nullable": true
+    },
+    "boolValue": {
+     "type": "boolean",
+     "nullable": true
+    }
+   }
+  },
+  "OtelTraceRequest": {
+   "type": "object",
+   "properties": {
+    "resourceSpans": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/OtelResourceSpan"
+     }
+    }
+   },
+   "required": [
+    "resourceSpans"
+   ]
+  }
+ }
+}
