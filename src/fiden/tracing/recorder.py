@@ -129,7 +129,11 @@ class Cassette:
     For component tests and counterfactual runs it can also say which non-replayable components it
     holds fixed (`replay`, as a trace's `replay_names` would), when holding stops (`until`: name ->
     k, so from the (k+1)-th call to that component on, the run is downstream of it: held components
-    run live and are not replay misses), and which components' outputs are swapped (`swaps`)."""
+    run live and are not replay misses), and which components' outputs are swapped (`swaps`).
+
+    `start` is the recorded call a component test starts at (set by `upstream`: the source trace and
+    that call's span). An integration that can restart a run just before that call (LangGraph, from
+    the checkpoint the span names) starts there instead of re-running the upstream at all."""
 
     def __init__(
         self,
@@ -138,12 +142,14 @@ class Cassette:
         replay: set[str] | frozenset[str] | None = None,
         until: dict[str, int] | None = None,
         swaps: dict[str, Swap] | None = None,
+        start: tuple[Trace, Span] | None = None,
     ):
         self._entries: dict[str, deque] = entries or defaultdict(deque)
         self.states: dict[str, Any] = dict(states or {})
         self.replay: frozenset[str] = frozenset(replay or ())
         self.until: dict[str, int] = dict(until or {})
         self.swaps: dict[str, Swap] = dict(swaps or {})
+        self.start = start
 
     @classmethod
     def from_trace(
@@ -192,6 +198,7 @@ class Cassette:
         cas = cls.from_trace(trace, include=held, snapshots=snapshots)
         cas.replay = frozenset(held)
         cas.until = {component: call}
+        cas.start = (trace, component_spans(trace, component)[call])
         return cas
 
     def with_swap(self, component: str, swap: Swap) -> Cassette:
@@ -208,6 +215,7 @@ class Cassette:
             self.replay,
             self.until,
             {k: v.copy() for k, v in self.swaps.items()},
+            self.start,
         )
 
     def take(self, name: str, encoded_inputs: Any):
