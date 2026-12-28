@@ -381,7 +381,7 @@ def next_commands(r: Report) -> list[str]:
     if r.failed:
         cmds.append(f"fiden tests draft --traces {saved} --failed --llm SPEC   # failures -> reviewed tests")
     if r.source.startswith("the bundled demo"):
-        cmds.append("fiden verify --demo   # recheck an A/B: a dashboard's +6 pts, verified")
+        cmds.append("fiden verify --demo   # recheck an A/B: is a dashboard's +6 pts real?")
     elif r.platform is not None and r.platform.experiment is not None:
         ds = "DATASET/" if "<dataset>/" in r.platform.experiment_syntax else ""
         name = r.platform.name
@@ -431,7 +431,8 @@ def render(r: Report) -> str:
         if c.evidence:
             lines.append(f"       seen {c.evidence[0][:150]}")
     if len(r.clusters) > 3:
-        lines.append(f"  ... {len(r.clusters) - 3} more types: fiden clusters {r.saved}")
+        more = len(r.clusters) - 3
+        lines.append(f"  ... {more} more type{'s' if more != 1 else ''}: fiden clusters {r.saved}")
 
     lines.append("")
     lines.append("Judge trust (no labels needed)")
