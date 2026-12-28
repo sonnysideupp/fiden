@@ -135,7 +135,7 @@ def test_langsmith_runs_become_a_trace_with_feedback():
     (t,) = from_langsmith(LANGSMITH, feedback="user_score")
     assert t.name == "support" and plain(t.inputs) == {"q": "refund 7"} and t.meta["tags"] == ["prod"]
     llm, tool = t.spans
-    assert (llm.kind, llm.attrs, llm.parent_id) == ("llm", {"model": "gpt-x"}, None)
+    assert (llm.kind, llm.attrs, llm.parent_id) == ("llm", {"model": "gpt-x", "langsmith_type": "llm"}, None)
     assert (tool.kind, tool.parent_id, tool.error) == ("tool", "l1", "already refunded")
     assert t.passed is False and t.outcome["feedback"] == {"user_score": 0.0}
     assert t.end - t.start == 4

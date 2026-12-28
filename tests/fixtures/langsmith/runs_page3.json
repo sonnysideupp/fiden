@@ -1,0 +1,285 @@
+{
+ "items": [
+  {
+   "id": "01940000-0000-7000-8000-0000000000a6",
+   "name": "lookup",
+   "run_type": "TOOL",
+   "status": "CANCELLED",
+   "start_time": "2026-12-20T10:00:02.000Z",
+   "end_time": "2026-12-20T10:00:02.200Z",
+   "latency_seconds": 0.2,
+   "trace_id": "01940000-0000-7000-8000-0000000000a1",
+   "parent_run_ids": [
+    "01940000-0000-7000-8000-0000000000a1"
+   ],
+   "is_root": false,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": "0193f000-aaaa-7000-8000-000000000001",
+   "dotted_order": "20261220T100000000000Z01940000-0000-7000-8000-0000000000a1.20261220T100002000000Z01940000-0000-7000-8000-0000000000a6",
+   "inputs": {},
+   "outputs": null,
+   "error": "Cancelled",
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {},
+   "tags": [],
+   "feedback_stats": null,
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": null,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:00:02.200Z"
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000a3",
+   "name": "refund",
+   "run_type": "TOOL",
+   "status": "ERROR",
+   "start_time": "2026-12-20T10:00:02.000Z",
+   "end_time": "2026-12-20T10:00:03.000Z",
+   "latency_seconds": 1,
+   "trace_id": "01940000-0000-7000-8000-0000000000a1",
+   "parent_run_ids": [
+    "01940000-0000-7000-8000-0000000000a1",
+    "01940000-0000-7000-8000-0000000000a2"
+   ],
+   "is_root": false,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": "0193f000-aaaa-7000-8000-000000000001",
+   "dotted_order": "20261220T100000000000Z01940000-0000-7000-8000-0000000000a1.20261220T100001000000Z01940000-0000-7000-8000-0000000000a2.20261220T100002000000Z01940000-0000-7000-8000-0000000000a3",
+   "inputs": {
+    "order": 7
+   },
+   "outputs": null,
+   "error": "order 7 already refunded",
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {},
+   "tags": [],
+   "feedback_stats": null,
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": null,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:00:03.000Z"
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000a5",
+   "name": "parse",
+   "run_type": "PARSER",
+   "status": "SUCCESS",
+   "start_time": "2026-12-20T10:00:01.950Z",
+   "end_time": "2026-12-20T10:00:01.990Z",
+   "latency_seconds": 0.04,
+   "trace_id": "01940000-0000-7000-8000-0000000000a1",
+   "parent_run_ids": null,
+   "is_root": false,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": "0193f000-aaaa-7000-8000-000000000001",
+   "dotted_order": "20261220T100000000000Z01940000-0000-7000-8000-0000000000a1.20261220T100001000000Z01940000-0000-7000-8000-0000000000a2.20261220T100001950000Z01940000-0000-7000-8000-0000000000a5",
+   "inputs": {},
+   "outputs": null,
+   "error": null,
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {},
+   "tags": [],
+   "feedback_stats": null,
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": null,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:00:01.990Z"
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000a2",
+   "name": "ChatAnthropic",
+   "run_type": "LLM",
+   "status": "SUCCESS",
+   "start_time": "2026-12-20T10:00:01.000Z",
+   "end_time": "2026-12-20T10:00:01.900Z",
+   "latency_seconds": 0.9,
+   "trace_id": "01940000-0000-7000-8000-0000000000a1",
+   "parent_run_ids": [
+    "01940000-0000-7000-8000-0000000000a1"
+   ],
+   "is_root": false,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": "0193f000-aaaa-7000-8000-000000000001",
+   "dotted_order": "20261220T100000000000Z01940000-0000-7000-8000-0000000000a1.20261220T100001000000Z01940000-0000-7000-8000-0000000000a2",
+   "inputs": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "refund order 7"
+     }
+    ]
+   },
+   "outputs": {
+    "generations": [
+     {
+      "text": "call refund"
+     }
+    ]
+   },
+   "error": null,
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {
+    "ls_model_name": "claude-x",
+    "ls_provider": "anthropic",
+    "thread_id": "0193f000-aaaa-7000-8000-000000000001"
+   },
+   "tags": [],
+   "feedback_stats": null,
+   "prompt_tokens": 120,
+   "completion_tokens": 30,
+   "total_tokens": 150,
+   "prompt_cost": 0.0012,
+   "completion_cost": 0.0009,
+   "total_cost": 0.0021,
+   "first_token_time": "2026-12-20T10:00:01.250Z",
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:00:01.900Z",
+   "prompt_token_details": {
+    "raw": {
+     "cache_read": 100
+    }
+   }
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000a4",
+   "name": "kb",
+   "run_type": "RETRIEVER",
+   "status": "SUCCESS",
+   "start_time": "2026-12-20T10:00:00.500Z",
+   "end_time": "2026-12-20T10:00:00.900Z",
+   "latency_seconds": 0.4,
+   "trace_id": "01940000-0000-7000-8000-0000000000a1",
+   "parent_run_ids": [
+    "01940000-0000-7000-8000-0000000000a1"
+   ],
+   "is_root": false,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": "0193f000-aaaa-7000-8000-000000000001",
+   "dotted_order": "20261220T100000000000Z01940000-0000-7000-8000-0000000000a1.20261220T100000500000Z01940000-0000-7000-8000-0000000000a4",
+   "inputs": {
+    "query": "refund"
+   },
+   "outputs": {
+    "documents": [
+     {
+      "page_content": "refund policy"
+     }
+    ]
+   },
+   "error": null,
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {},
+   "tags": [],
+   "feedback_stats": null,
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": null,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:00:00.900Z"
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000a1",
+   "name": "support",
+   "run_type": "CHAIN",
+   "status": "SUCCESS",
+   "start_time": "2026-12-20T10:00:00.000Z",
+   "end_time": "2026-12-20T10:00:04.000Z",
+   "latency_seconds": 4,
+   "trace_id": "01940000-0000-7000-8000-0000000000a1",
+   "parent_run_ids": [],
+   "is_root": true,
+   "project_id": "b3f1c0de-0000-4000-8000-000000000001",
+   "thread_id": "0193f000-aaaa-7000-8000-000000000001",
+   "dotted_order": "20261220T100000000000Z01940000-0000-7000-8000-0000000000a1",
+   "inputs": {
+    "question": "refund order 7"
+   },
+   "outputs": {
+    "answer": "Refund issued."
+   },
+   "error": null,
+   "extra": {
+    "runtime": {
+     "sdk": "langsmith-py",
+     "sdk_version": "0.18.3"
+    }
+   },
+   "metadata": {
+    "thread_id": "0193f000-aaaa-7000-8000-000000000001",
+    "env": "production"
+   },
+   "tags": [
+    "prod"
+   ],
+   "feedback_stats": {
+    "thumbs": {
+     "n": 1,
+     "avg": 0.0,
+     "values": {}
+    },
+    "topic": {
+     "n": 3,
+     "avg": null,
+     "values": {
+      "refunds": 2,
+      "billing": 1
+     }
+    }
+   },
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": 150,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "total_cost": 0.0021,
+   "first_token_time": null,
+   "reference_example_id": null,
+   "inserted_at": "2026-12-20T10:00:04.000Z"
+  }
+ ],
+ "next_cursor": null
+}
