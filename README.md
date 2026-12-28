@@ -154,7 +154,7 @@ exporter at fiden.
 
 ```bash
 fiden import langsmith_runs.jsonl --feedback user_score   # LangSmith runs (Client.list_runs)
-fiden import langfuse_traces.json --observations obs.json # Langfuse traces (+ observations)
+fiden import langfuse --since 7d --feedback thumbs        # Langfuse's API (v4), see below
 fiden import otel_export.json                             # OTLP/JSON: OTel GenAI, OpenInference, OpenLLMetry
 fiden collect --port 4318                                 # live OTLP/HTTP endpoint, any language
 ```
@@ -163,6 +163,48 @@ The format is detected. `--feedback NAME` turns production feedback into verdict
 score of that name is below `--threshold` (default 0.5; thumbs down is 0) fails, so failure types
 come from what users actually disliked. Crashed traces fail regardless; the rest stay unscored
 rather than counted as passes. Re-importing skips traces already in the file.
+
+#### Langfuse
+
+`fiden import langfuse` reads Langfuse's v4 public API (Langfuse Cloud removed the v3 trace and
+session endpoints on 2026-11-16). It pages through observation rows
+(`/api/public/v2/observations`) and scores (`/api/public/v3/scores`) with their cursors, and
+rebuilds each trace:
+
+```bash
+export LANGFUSE_PUBLIC_KEY=pk-lf-... LANGFUSE_SECRET_KEY=sk-lf-...
+export LANGFUSE_HOST=https://us.cloud.langfuse.com   # default https://cloud.langfuse.com (EU)
+fiden import langfuse --since 7d --feedback thumbs --save-raw langfuse.json
+fiden import langfuse --session sess-42 --experiments   # one session; experiment items' expected outputs
+fiden import langfuse.json                              # the saved rows again, offline
+```
+
+- **Keys.** They are read only from those three variables and are never printed or logged.
+- **Pacing.** Requests are spaced for Langfuse's General rate limit: `--rate`, default 30 a minute,
+  which is the Hobby plan's limit. A 429 waits as long as its `Retry-After` says.
+- **The tree.** It is rebuilt from `parentObservationId`, whatever order the rows come in. A row
+  whose parent was not exported becomes a top-level span, counted in `meta.orphan_spans`. That
+  happens to a trace that began before `--since`.
+- **Inputs and outputs.** The trace's input and output are its root observation's.
+- **Span kinds.** Generations are model calls; agents, tools and retrievers keep their kind. Embeddings
+  count as retrievers. Spans, chains, events, evaluators and guardrails are components. The Langfuse
+  type stays in `attrs.langfuse_type`.
+- **Span details.** Tokens, cost (`cost_usd`), model, prompt name and version, time to first token
+  and timing are carried over.
+- **Errors.** An `ERROR` row is a failed span. An `ERROR` root is a crashed run. A `WARNING` is kept as
+  an attribute.
+- **Scores.** Numeric and boolean scores are the trace's feedback, from most specific to least: the
+  trace's own scores, then its observations' scores, then its session's scores. Within each level
+  the newest score of a name wins. Categorical and text scores land in `outcome.feedback_labels`. A
+  correction score, or an experiment item's expected output, becomes the expected value of a test
+  drafted from the trace.
+- **Sessions.** Each session is one unit, kept in `meta.group`. A conversation's turns land in the
+  same train, validation or test split and are resampled together by the gate's bootstrap. They are
+  never counted as independent cases.
+
+Files keep importing too. That covers API pages saved as JSON or JSON Lines, rows one per line, and
+exports of the old v3 API, which are traces with observations nested in them or passed with
+`--observations obs.json`. The format is detected row by row.
 
 `fiden collect` is how agents in other languages send traces: set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses

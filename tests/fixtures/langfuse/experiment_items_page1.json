@@ -1,0 +1,21 @@
+{
+ "data": [
+  {
+   "id": "ei-1",
+   "traceId": "T2",
+   "startTime": "2026-12-20T10:01:00.000Z",
+   "endTime": "2026-12-20T10:01:02.000Z",
+   "level": "DEFAULT",
+   "environment": "production",
+   "experimentId": "exp-1",
+   "experimentName": "prompt v5",
+   "experimentItemId": "item-8",
+   "experimentDatasetId": "ds-1",
+   "experimentItemVersion": null,
+   "input": "\"and order 8?\"",
+   "output": "\"Order 8 is refunded too.\"",
+   "expectedOutput": "\"Order 8 was refunded on Dec 3.\""
+  }
+ ],
+ "meta": {}
+}
