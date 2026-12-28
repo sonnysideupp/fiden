@@ -467,26 +467,51 @@ def write_outputs(r: OptimizationReport, outdir: str | Path) -> dict[str, Path]:
 
 
 def commit_branch(repo: str | Path, branch: str, files: dict[str, str], message: str) -> str:
-    """Write `files` (repo-relative path -> content) on a new local branch and commit. Never pushes.
-    Refuses to run on a dirty tree, so unrelated work is never swept into the commit."""
+    """Commit `files` (repo-relative path -> content) on top of HEAD as a new local branch, and
+    return the commit. Never pushes.
+
+    The working tree, the index and HEAD are never touched: the commit is built with git plumbing
+    (`hash-object`, a temporary index, `write-tree`, `commit-tree`) and the branch is created last,
+    in one step that fails if it already exists. So it works on a detached HEAD (a CI checkout), never
+    sweeps uncommitted work into the commit, and a failure at any point (no identity, a bad path)
+    leaves nothing behind but unreferenced objects git collects itself. No hooks run: nothing is
+    checked out to run them on."""
+    import os
+    import tempfile
+
     repo = Path(repo)
 
-    def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", *args], cwd=repo, capture_output=True, text=True, check=True
-        ).stdout.strip()
+    def git(*args: str, input: str | None = None, env: dict | None = None) -> str:
+        out = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, input=input,
+                             env={**os.environ, **(env or {})})  # fmt: skip
+        if out.returncode != 0:
+            raise RuntimeError(f"git {args[0]}: {(out.stderr or out.stdout).strip()[:500]}")
+        return out.stdout.strip()
 
-    if git("status", "--porcelain", "--untracked-files=no"):
-        raise RuntimeError(f"{repo} has uncommitted changes; commit or stash them first")
-    start = git("rev-parse", "--abbrev-ref", "HEAD")
-    git("switch", "-c", branch)
-    try:
+    ref = f"refs/heads/{branch}"
+    git("check-ref-format", ref)
+    if (
+        subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", ref], cwd=repo, capture_output=True
+        ).returncode
+        == 0
+    ):
+        raise RuntimeError(f"branch {branch} already exists in {repo}")
+    head = git("rev-parse", "--verify", "HEAD^{commit}")
+    top = Path(git("rev-parse", "--show-toplevel")).resolve()
+    with tempfile.TemporaryDirectory(prefix="fiden-index-") as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        git("read-tree", head, env=env)
         for rel, content in files.items():
-            path = repo / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content)
-            git("add", "--", rel)
-        git("commit", "-m", message)
-        return git("rev-parse", "HEAD")
-    finally:
-        git("switch", start)
+            path = (repo / rel).resolve()
+            if not path.is_relative_to(top):
+                raise RuntimeError(f"{rel} is outside the repository {top}")
+            name = path.relative_to(top).as_posix()
+            blob = git("hash-object", "-w", "--stdin", f"--path={name}", input=content)
+            mode = (git("ls-tree", head, "--", name).split(" ", 1) or [""])[0]
+            git("update-index", "--add", "--cacheinfo", f"{mode if mode in ('100644', '100755') else '100644'},{blob},{name}",
+                env=env)  # fmt: skip
+        tree = git("write-tree", env=env)
+    commit = git("commit-tree", tree, "-p", head, "-F", "-", input=message)
+    git("update-ref", "-m", "fiden: commit_branch", ref, commit, "")  # "": only if it does not exist yet
+    return commit

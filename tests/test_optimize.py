@@ -147,9 +147,13 @@ def test_outputs_and_local_branch(tiny, tmp_path):
     git("commit", "-qm", "init")
     sha = commit_branch(repo, "fiden/fix", {"agent_config.json": paths["config"].read_text()}, "fiden fix")
     assert git("rev-parse", "fiden/fix") == sha and git("rev-parse", "--abbrev-ref", "HEAD") == "main"
+    # uncommitted work is never swept into the commit, and the tree is left as it was
     (repo / "a.txt").write_text("dirty")
-    with pytest.raises(RuntimeError, match="uncommitted"):
-        commit_branch(repo, "fiden/fix2", {"x": "y"}, "m")
+    sha2 = commit_branch(repo, "fiden/fix2", {"x": "y"}, "m")
+    assert git("show", f"{sha2}:a.txt") == "a" and git("show", f"{sha2}:x") == "y"
+    assert (repo / "a.txt").read_text() == "dirty" and not (repo / "x").exists()
+    with pytest.raises(RuntimeError, match="already exists"):
+        commit_branch(repo, "fiden/fix2", {"x": "z"}, "m")
 
 
 def test_proposers_are_interleaved_under_the_cap(tiny):
