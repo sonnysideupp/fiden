@@ -112,3 +112,15 @@ def test_judge_commands_see_one_component(tmp_path, monkeypatch, capsys):
     # without it, labels match only the runs whose reply is the draft unchanged (not the picky ones)
     assert main(["judge", "calibrate", "--traces", "runs.jsonl", "--labels", "labels.jsonl"]) == 0
     assert "4 labeled outputs" in capsys.readouterr().out
+
+
+def test_a_budget_too_small_stops_before_scoring_the_recorded_runs(tmp_path, monkeypatch, capsys):
+    import pytest
+
+    _setup(tmp_path, monkeypatch)
+    calls = []
+    monkeypatch.setattr("fiden.components.seed_base", lambda *a, **k: calls.append(1) or 0)
+    with pytest.raises(SystemExit, match="too small"):
+        main(["optimize", "proj.py:project", "--component", "reviewer", "--component-traces", "runs.jsonl",
+              "--judge", "judge.py:make", "--proposers", "sweep", "--max-runs", "10", "--quiet"])  # fmt: skip
+    assert calls == []

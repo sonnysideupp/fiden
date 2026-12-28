@@ -361,6 +361,12 @@ def cmd_optimize(a) -> int:
             )
         print("cached results, racing and settled cases usually cut this a lot; cap it with --max-runs")
         return 0
+    from fiden.optimize.engine import BudgetTooSmall
+
+    try:
+        opt.check_budget()  # before seeding: scoring the recorded runs is not free
+    except BudgetTooSmall as exc:
+        raise SystemExit(f"fiden: {exc}") from None
     if recorded is not None and not a.rerun_base:
         from fiden.components import seed_base
 

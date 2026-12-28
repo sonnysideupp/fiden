@@ -59,6 +59,10 @@ from fiden.project import Project, Suite
 from fiden.tracing.span import Trace
 
 
+class BudgetTooSmall(ValueError):
+    """`max_runs` can't pay for the base config's runs and the gate."""
+
+
 class ResultCache:
     def __init__(self, root: str | Path):
         self.root = Path(root) / "cache"
@@ -660,6 +664,16 @@ class Optimizer:
             "max_total": per * (1 + cands) + simplify + gate_runs,
         }
 
+    def check_budget(self) -> None:
+        """Raise BudgetTooSmall when `max_runs` can't pay for the base config and the gate (cached runs
+        count, as they do during the run). Cheap: call it before any expensive setup."""
+        est = self.estimate()
+        if self.max_runs is not None and est["base"] + est["gate"] > self.max_runs:
+            raise BudgetTooSmall(
+                f"budget.agent_runs={self.max_runs} is too small: the base config needs {est['base']} runs "
+                f"and the gate {est['gate']} (cached runs count too)"
+            )
+
     def _affordable(self, runs: int, reserve: int) -> bool:
         return self.max_runs is None or self.charged + runs + reserve <= self.max_runs
 
@@ -678,11 +692,7 @@ class Optimizer:
         fp = project_fingerprint(p, test)
         est = self.estimate()
         reserve = est["gate"]  # the gate's runs are set aside: a verdict on half a test set is no verdict
-        if self.max_runs is not None and est["base"] + reserve > self.max_runs:
-            raise ValueError(
-                f"budget.agent_runs={self.max_runs} is too small: the base config needs {est['base']} runs "
-                f"and the gate {reserve}"
-            )
+        self.check_budget()
         tgroups = {c.id: c.group for c in train}
         vgroups = {c.id: c.group for c in val}
         base = Candidate(dict(p.base_config), "base")
