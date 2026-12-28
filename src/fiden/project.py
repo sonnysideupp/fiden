@@ -59,6 +59,7 @@ class Project:
     code_version: str | None = None  # part of the result-cache key; defaults to the git HEAD of cwd
     workdir: str = ".fiden"
     groundtruth: Any = None  # a fiden.groundtruth.GroundTruthSpec: drafting brief, extra keys, verify
+    testgen: Any = None  # a fiden.evals.testsets.CaseSpec: how `tests generate --to-power` writes a case
     behavior: str | None = None  # intended behavior; default: BEHAVIOR.md (see fiden.behavior)
     # Where the agent runs: None runs it in this process; a `fiden.certify.WorktreeRunner` runs each
     # evaluation in a subprocess inside the project's own checkout (`fiden gate --base/--head`). Called
