@@ -4,10 +4,13 @@ One entry per run, keyed by what the run's outcome depends on:
 - the case (its id, inputs, expected outcome, tags and meta) and the trial number;
 - the config (which carries the models the agent uses: put a model in the config, or in the code
   version, never only in an environment variable the build reads);
-- the project's code version (git HEAD plus uncommitted changes, unless the project sets one);
+- the project's code version (the content of the source it loads, tracked and untracked files alike,
+  unless the project declares one: `Project.code()`, see `fiden.provenance`);
+- the recording the run replays from (the case's cassette, hashed), so re-recording re-runs;
 - the suite: "primary" for any suite that runs the project's own build with nothing replayed (so an
   end-to-end guard and the primary suite share runs), else the suite's name;
-- the scorer's fingerprint (its code, the data it reads, a judge's model and rubric).
+- the scorer's fingerprint (its code, the data it reads, a judge's model and rubric);
+- fiden's version.
 
 So a gate's base side is the same runs as the last gate's, whichever command or optimizer made them;
 adding a test case runs only that case; a sequential gate that ran half the test groups leaves those
@@ -32,6 +35,7 @@ from typing import TYPE_CHECKING
 from fiden.evals.cases import Case
 from fiden.evals.gate import fingerprint
 from fiden.evals.runner import RunResult
+from fiden.provenance import error_rules_version, fiden_version, recording_digest
 from fiden.tracing.span import Trace
 
 if TYPE_CHECKING:
@@ -43,10 +47,10 @@ Job = tuple[str, int]  # (case id, trial)
 def _usable(t: Trace) -> bool:
     """Worth keeping: made and scored, or spoiled by an infra error a rerun would hit again (a replay
     miss). Runs a usage limit, a scorer failure or a transient infra error left unscored are made
-    again next time."""
+    again next time, and so are runs made unscored for another side to score (`needs_score`)."""
     from fiden.attribution import rerun_worthy
 
-    return not rerun_worthy(t)
+    return not (rerun_worthy(t) or t.meta.get("needs_score"))
 
 
 class ResultCache:
@@ -80,38 +84,44 @@ class ResultCache:
         h = hashlib.sha256()
         h.update(json.dumps(config, sort_keys=True, default=str).encode())
         h.update(
-            f"|{project.code_version}|{self.suite_name(suite)}|{self.scorer_fingerprint(suite)}".encode()
+            f"|{project.code()}|{self.suite_name(suite)}|{self.scorer_fingerprint(suite)}|{fiden_version()}".encode()
         )
-        rules = getattr(project, "errors", None)
-        if rules is not None and rules.version:  # failing ungrounded passes changes scores
-            h.update(f"|{rules.version}".encode())
+        if rules := error_rules_version(project):  # failing ungrounded passes changes scores
+            h.update(f"|{rules}".encode())
         return h.hexdigest()
 
     @staticmethod
-    def run_key(prefix: str, case: Case, trial: int) -> str:
+    def run_key(prefix: str, case: Case, trial: int, recording: str | None = None) -> str:
         """A case's run is keyed on everything about the case except fiden's own record of where it
         came from (`meta["fiden_testset"]`, see `fiden.evals.testsets`): the agent and scorer never
-        read it, and a case added to a new test-set version runs exactly as it would anywhere else."""
+        read it, and a case added to a new test-set version runs exactly as it would anywhere else. `recording` is the digest of the recording it replays from."""
         h = hashlib.sha256(prefix.encode())
         body = case.to_dict()
         if "fiden_testset" in body["meta"]:
             body["meta"] = {k: v for k, v in body["meta"].items() if k != "fiden_testset"}
         h.update(json.dumps(body, sort_keys=True, default=str).encode())
         h.update(f"|{trial}".encode())
+        if recording is not None:
+            h.update(f"|recording {recording}".encode())
         return h.hexdigest()[:32]
 
     def keys(
         self, project: Project, suite: Suite, config: dict, cases: list[Case], trials: int
     ) -> dict[Job, str]:
         prefix = self.prefix(project, suite, config)
-        return {(c.id, k): self.run_key(prefix, c, k) for c in cases for k in range(trials)}
+        out = {}
+        for c in cases:
+            rec = recording_digest(suite, c)
+            out.update({(c.id, k): self.run_key(prefix, c, k, rec) for k in range(trials)})
+        return out
 
     # -- storage --------------------------------------------------------------------------------
     def _conn(self) -> sqlite3.Connection:
         if self._db is None:
             self.root.mkdir(parents=True, exist_ok=True)
-            db = sqlite3.connect(self.root / "runs.sqlite", check_same_thread=False, timeout=60)
-            db.execute("PRAGMA journal_mode=WAL")
+            from fiden.evals.evidence import open_db
+
+            db = open_db(self.root / "runs.sqlite")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS runs (key TEXT PRIMARY KEY, case_id TEXT, trial INTEGER, "
                 "trace TEXT NOT NULL, at REAL)"
@@ -135,6 +145,26 @@ class ResultCache:
                 sql = f"SELECT key, trace FROM runs WHERE key IN ({marks})"  # noqa: S608 - ? placeholders only
                 rows = db.execute(sql, part).fetchall()
                 out.update({k: Trace.from_dict(json.loads(body)) for k, body in rows})
+        return out
+
+    def count(self) -> int:
+        """How many runs are stored."""
+        if not self._exists():
+            return 0
+        with self._lock:
+            return self._conn().execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
+    def has_many(self, keys: list[str]) -> set[str]:
+        """Which of these runs are stored."""
+        if not keys or not self._exists():
+            return set()
+        out: set[str] = set()
+        with self._lock:
+            db = self._conn()
+            for i in range(0, len(keys), 500):
+                part = keys[i : i + 500]
+                rows = db.execute(f"SELECT key FROM runs WHERE key IN ({','.join('?' * len(part))})", part)  # noqa: S608 - only ? placeholders and fixed SQL are interpolated
+                out.update(r[0] for r in rows.fetchall())
         return out
 
     def put_many(self, items: list[tuple[str, Trace]]) -> int:
@@ -211,7 +241,7 @@ class ResultCache:
         h = hashlib.sha256()
         h.update(json.dumps(config, sort_keys=True, default=str).encode())
         h.update(fingerprint(cases, suite.scorer).encode())
-        h.update(f"{project.code_version}|{self.suite_name(suite)}|{trials}".encode())
+        h.update(f"{project.code()}|{self.suite_name(suite)}|{trials}".encode())
         return h.hexdigest()[:20]
 
     def legacy(

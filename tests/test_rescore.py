@@ -66,7 +66,22 @@ def test_cli_rescore_writes_a_new_file(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
     (tmp_path / "rs_proj.py").write_text(PROJECT_PY.format(strict=False))
-    assert main(["eval", "rs_proj:project", "--traces", "runs.jsonl", "--quiet", "--no-cache"]) == 0
+    assert (
+        main(
+            [
+                "eval",
+                "rs_proj:project",
+                "--split",
+                "all",
+                "--spend-test-look",
+                "--traces",
+                "runs.jsonl",
+                "--quiet",
+                "--no-cache",
+            ]
+        )
+        == 0
+    )
     (tmp_path / "rs_proj.py").write_text(PROJECT_PY.format(strict=True))
     import importlib
     import sys

@@ -56,7 +56,18 @@ def test_eval_repeat_failures_separates_repeating_failures_from_chance(tmp_path,
     monkeypatch.chdir(tmp_path)
     (tmp_path / "proj.py").write_text(PROJECT_PY)
     code = cli.main(
-        ["eval", "proj.py:project", "--repeat-failures", "2", "--traces", "t.jsonl", "--no-cache"]
+        [
+            "eval",
+            "proj.py:project",
+            "--split",
+            "all",
+            "--spend-test-look",
+            "--repeat-failures",
+            "2",
+            "--traces",
+            "t.jsonl",
+            "--no-cache",
+        ]
     )
     out = capsys.readouterr().out
     assert code == 0 and "2/4 passed" in out
@@ -76,7 +87,9 @@ def test_dashboard_shows_which_failures_repeat(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "proj_dash.py").write_text(PROJECT_PY)  # its own module: SEEN starts empty
     (tmp_path / "fiden.toml").write_text('project = "proj_dash.py:project"\ntraces = "t.jsonl"\n')
-    assert cli.main(["eval", "--repeat-failures", "2", "--no-cache"]) == 0
+    assert (
+        cli.main(["eval", "--split", "all", "--spend-test-look", "--repeat-failures", "2", "--no-cache"]) == 0
+    )
     d = App(settings.load(tmp_path)).dashboard()
     assert d["repeated"] and d["flaky"] == ["once"]
     (ft,) = d["failure_types"]

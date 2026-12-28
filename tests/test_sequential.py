@@ -138,13 +138,18 @@ def test_the_order_is_random_but_fixed_by_the_seed():
     assert a != GroupSequential(base, groups, POLICY, seed=2).state.order and a != sorted(a)
 
 
-def test_a_score_above_the_known_scale_turns_early_stopping_off():
-    """Best and worst completions need the score range: 0..1 (or the base's own top). A candidate
-    scoring above it means the range is unknown, so nothing stops early."""
+def test_a_score_outside_the_declared_scale_is_an_error_not_a_guess():
+    """Best and worst completions need the score range: the scorer's declared scale ([0, 1] by
+    default). A score outside it would make them wrong, so it raises instead of deciding."""
+    from fiden.evals.scoring import ScaleError
+
     base = {f"c{i}": 0.0 for i in range(12)}
     g = GroupSequential(base, {k: k for k in base}, POLICY, mode="sequential", batch=4)
     first = g.batches()[0]
-    assert g.look(dict.fromkeys(first, 5.0)) is None
+    with pytest.raises(ScaleError, match="outside the scorer's scale"):
+        g.look(dict.fromkeys(first, 5.0))
+    wide = GroupSequential(base, {k: k for k in base}, POLICY, mode="exact", batch=4, scale=(0.0, 5.0))
+    assert wide.look(dict.fromkeys(wide.batches()[0], 5.0)) is None  # in scale: a look like any other
 
 
 def test_the_e_process_needs_the_score_scale():

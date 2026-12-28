@@ -53,7 +53,22 @@ def _setup(tmp_path, monkeypatch):
 
 def test_eval_and_show_print_each_runs_error_class(tmp_path, monkeypatch, capsys):
     _setup(tmp_path, monkeypatch)
-    assert cli.main(["eval", "shop_proj.py:project", "--traces", "t.jsonl", "--quiet", "--no-cache"]) == 0
+    assert (
+        cli.main(
+            [
+                "eval",
+                "shop_proj.py:project",
+                "--split",
+                "all",
+                "--spend-test-look",
+                "--traces",
+                "t.jsonl",
+                "--quiet",
+                "--no-cache",
+            ]
+        )
+        == 0
+    )
     out = capsys.readouterr().out
     # 30 runs: 3 tool outages (1, 11, 21), 1 rate limit left out (29), the rest right or wrong
     assert "shop [all]: 9/29 passed" in out and "; 1 not run" in out
@@ -106,7 +121,22 @@ def test_gate_reports_error_classes_per_side_in_its_output_gate_json_and_history
 
 def test_clusters_and_blame_by_error_class(tmp_path, monkeypatch, capsys):
     _setup(tmp_path, monkeypatch)
-    assert cli.main(["eval", "shop_proj.py:project", "--traces", "t.jsonl", "--quiet", "--no-cache"]) == 0
+    assert (
+        cli.main(
+            [
+                "eval",
+                "shop_proj.py:project",
+                "--split",
+                "all",
+                "--spend-test-look",
+                "--traces",
+                "t.jsonl",
+                "--quiet",
+                "--no-cache",
+            ]
+        )
+        == 0
+    )
     capsys.readouterr()
     assert cli.main(["clusters", "t.jsonl"]) == 0
     out = capsys.readouterr().out

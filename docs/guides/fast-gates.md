@@ -3,13 +3,18 @@
 A gate on a cached base and an early stop takes seconds of fiden's time; the rest is your agent.
 
 - **Every run is cached once and reused everywhere.** `.fiden/cache/runs.sqlite` keys each run on
-  the case, the trial, the config, `code_version`, the suite and the scorer's fingerprint. The model
-  is part of the config or the code version, so put it in one of them. A gate's base side reuses the
-  base runs any earlier gate, `eval` or optimizer made, and a test set with one new case runs only
-  that case. Runs that did not happen (a usage limit, a scorer error) are never cached. Within
-  `fiden optimize`, a reused run is still charged to `--max-runs`, once per run, so a search's reach
-  does not depend on what the cache held. Cache files from earlier fiden versions are read and
-  copied in on first use.
+  the case, the trial, the config, the code version, the case's recording, the suite, the scorer's
+  fingerprint, the error rules and fiden's version. The code version is the project's declared
+  `code_version`, or else a digest of the content of the source your build and scorers load: every
+  file git tracks or would track (untracked files that are not ignored included) in their
+  repositories, wherever fiden runs from (`fiden.provenance`). So an edited prompt file or helper
+  makes new runs, committed or not. The model is part of the config or the code, so put it in one
+  of them; installed packages and environment variables are not, so pin them in the config or a
+  declared `code_version`. A gate's base side reuses the base runs any earlier gate, `eval` or
+  optimizer made, and a test set with one new case runs only that case. Runs that did not happen (a
+  usage limit, a scorer error) are never cached. Within `fiden optimize`, a reused run is still
+  charged to `--max-runs`, once per run, so a search's reach does not depend on what the cache held.
+  Cache files from earlier fiden versions are read and copied in on first use.
 - **Runs and scoring overlap.** Agent runs go to `runs` workers (`--concurrency N`, or the project's
   `workers`), and each finished run is scored on a scoring pool while the next one runs. With one
   worker, everything stays in the calling thread. Model calls have one limit per provider:

@@ -262,13 +262,14 @@ class Doctor:
         limit = GatePolicy().max_test_uses
         try:
             fp = project_fingerprint(project, project.splits().test)
-            uses = len(GateLedger(project.workdir)._load().get(fp, []))
-        except (OSError, ValueError) as exc:
+            uses = GateLedger(project.workdir).uses(fp)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            store = Path(project.workdir) / "cache" / "runs.sqlite"
             self.add("test-set ledger", FAIL, f"cannot be read: {exc}",
-                     f"move {Path(project.workdir) / 'test_ledger.json'} aside (the count starts again)")  # fmt: skip
+                     f"move {store} aside (the looks and cached runs start again)")  # fmt: skip
             return
         if limit is None:
-            self.add("test-set ledger", PASS, f"{uses} candidates judged on this test set (no limit set)")
+            self.add("test-set ledger", PASS, f"{uses} looks at this test set (no limit set)")
             return
         left = limit - uses
         detail = f"{uses} of {limit} looks used on this test set ({max(left, 0)} left)"
@@ -304,7 +305,17 @@ class Doctor:
                 try:
                     ok = con.execute("PRAGMA quick_check").fetchone()[0]
                     table = "runs" if name.startswith("cache") else None
-                    rows = con.execute("SELECT COUNT(*) FROM runs").fetchone()[0] if table else None
+                    has = (
+                        table
+                        and con.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+                        ).fetchone()
+                    )  # (the evidence store alone, before any run was cached)
+                    rows = (
+                        (con.execute("SELECT COUNT(*) FROM runs").fetchone()[0] if has else 0)
+                        if table
+                        else None
+                    )
                 finally:
                     con.close()
             except sqlite3.Error as exc:
@@ -318,7 +329,7 @@ class Doctor:
         legacy = list((workdir / "cache").glob("*.jsonl")) if (workdir / "cache").exists() else []
         if legacy:
             notes.append(f"{len(legacy)} cache files from earlier fiden versions (read and copied in on use)")
-        for name in ("test_ledger.json", "gate_base.json"):
+        for name in ("test_ledger.json", "gate_base.json", "gate_looks.json"):  # earlier versions' (migrated)
             f = workdir / name
             if f.exists():
                 try:

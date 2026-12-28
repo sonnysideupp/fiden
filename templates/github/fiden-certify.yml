@@ -109,12 +109,15 @@ jobs:
           uv sync --frozen # the head's dependencies: both sides run in this one environment
           uv pip install --reinstall-package fiden "$REQUIREMENT" # then the base side's fiden over them
           echo "FIDEN=$PWD/.venv/bin/fiden" >> "$GITHUB_ENV"
-      - name: Restore the result cache
-        uses: actions/cache@v4
+      - name: Restore the evidence store
+        id: cache
+        uses: actions/cache/restore@v4
         with:
+          # .fiden/cache holds the runs and, beside them, every look at the test set and every gate
+          # (runs.sqlite): restoring it is what lets "test set fresh" count this PR's earlier pushes.
+          # Runs are keyed on each side's content: the base's are reused across pull requests on it.
           path: .fiden/cache
-          # runs are keyed on each side's commit: the base's are reused across pull requests on it
-          key: fiden-${{ github.event.pull_request.base.sha }}-${{ github.sha }}
+          key: fiden-${{ github.event.pull_request.base.sha }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             fiden-${{ github.event.pull_request.base.sha }}-
             fiden-
@@ -139,6 +142,13 @@ jobs:
           "$FIDEN" "${args[@]}"
           code=$?
           echo "code=$code" >> "$GITHUB_OUTPUT"
+      - name: Save the evidence store
+        # always, and under a key of its own: a rejected or failed gate's looks must count next time
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .fiden/cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:

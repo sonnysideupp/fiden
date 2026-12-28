@@ -157,12 +157,15 @@ class _Policy:
     confidence: float = 0.95
 
 
-def estimate(test_groups: int, base_scores: dict[str, float], groups: dict[str, str], policy) -> Power:
+def estimate(
+    test_groups: int, base_scores: dict[str, float], groups: dict[str, str], policy, top: float = 1.0
+) -> Power:
     """Before any test run: `base_scores` are the base config's scores on train and validation cases
-    (case id -> mean score), `groups` maps case id -> group. A group fails when its mean is below 1."""
+    (case id -> mean score), `groups` maps case id -> group. A group fails when its mean is below
+    `top`, the scorer's highest score."""
     needed = needed_groups(test_groups, policy)
     means = group_means(base_scores, groups)
-    share = sum(v < 1.0 - 1e-9 for v in means.values()) / len(means) if means else None
+    share = sum(v < top - 1e-9 for v in means.values()) / len(means) if means else None
     chance = _at_least(needed, test_groups, share) if needed is not None and share is not None else None
     return Power(test_groups, needed, share, chance, min_delta=policy.min_delta, confidence=policy.confidence)
 

@@ -17,12 +17,17 @@ fiden gate app.py:project --base main --head my-branch --out gate --comment gate
   checkout (`fiden.certify.WorktreeRunner`): its own imports, files and module state, never the
   other side's. Results are cached per commit, so the base's runs are reused by every pull request
   on it.
-- **The test set is pinned to the base.** A head whose test cases, scorer or guard suites differ
-  from the base's is rejected before anything runs, and `--run-anyway` does not override it: a
-  change must not edit the tests that judge it. Land test changes in their own pull request first.
-- **Each head is one look.** The test-set ledger counts a code change as the head's config on the
-  head's code: every distinct head spends one of the test set's looks, the same head gated again
-  does not.
+- **The test set is pinned to the base.** A head whose test cases, scorer (with every helper,
+  class and data it reaches in your modules) or guard suites differ from the base's is rejected
+  before anything runs, and the report names the part that changed; `--run-anyway` does not
+  override it: a change must not edit the tests that judge it. Land test changes in their own pull
+  request first.
+- **The base scores both sides.** Each side's agent runs in its own checkout, unscored; then the
+  base side's scorer, in the base checkout, scores both sides' outputs. A file the scorer reads at
+  run time (a gold answers file) is the base's too, so a change cannot loosen what judges it.
+- **Each head is one look.** A head's fresh runs on the test cases are one look at the test set
+  ([the test-set ledger](../concepts/test-set-ledger.md)); the same head gated again from the cache
+  is not.
 - **The report says what changed:** the files, and the prompts, models and parameters found
   changed, in the config, in prompt files, and in string and number constants in Python files
   (`SYSTEM_PROMPT = ...`, `model="..."`, `temperature=0.2`). A prompt built at run time is only a
