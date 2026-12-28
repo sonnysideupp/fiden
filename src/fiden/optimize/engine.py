@@ -634,12 +634,13 @@ class Optimizer(EvalRuntime):
             round_best: Evaluated | None = None
             out_of_budget = False
             for c in cands:
-                # the run, plus completing a win; a candidate a proposer ran on all of train needs only val
-                need = trials * len(val) if c.key in self._full_train else 2 * est["per_candidate"]
+                # at most every train case and every val case (validating, then completing a win, together
+                # run each val case once); a candidate a proposer ran on all of train needs only val
+                need = trials * len(val) if c.key in self._full_train else est["per_candidate"]
                 if not self._affordable(need, reserve):
                     state.log(
                         f"budget: stopping the search after {self.charged} of {self.max_runs} agent runs; "
-                        f"{reserve} are kept for the gate"
+                        f"{reserve} are kept for the gate, and the next candidate needs up to {need}"
                     )
                     out_of_budget = True
                     break
@@ -704,6 +705,12 @@ class Optimizer(EvalRuntime):
             state.log(f"test gate: {verdict} ({gate_line(pr, base_test, best_test)})")
             if gate_result.reason:
                 state.log(f"test gate: no verdict: {gate_result.reason}")
+        elif not any(e.candidate.origin != "base" and e.result.traces for e in state.history):
+            short = est["per_candidate"] + reserve + self.charged
+            state.log(
+                "no candidate was evaluated: the budget ran out before the first one"
+                + (f" (--max-runs {short} would evaluate one)" if self.max_runs is not None else "")
+            )
         else:
             state.log("no candidate beat the base config on validation")
         return OptimizationReport(
