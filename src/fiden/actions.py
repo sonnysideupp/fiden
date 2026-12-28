@@ -120,6 +120,8 @@ class GateRun:
     candidate_run: RunResult | None = field(default=None, repr=False)
     guard_runs: dict = field(default_factory=dict, repr=False)  # guard name -> (base run, candidate run)
     early: EarlyStop | None = None  # how the candidate's test groups were run, and whether it stopped early
+    test_cases: list = field(default_factory=list, repr=False)  # the test cases it was judged on
+    base_values: dict = field(default_factory=dict)  # the base config's value of each key `change` sets
     timing: dict = field(
         default_factory=dict
     )  # per phase: wall time, runs made/reused, judge calls, concurrency
@@ -331,6 +333,8 @@ def run_gate(
     change = change_of(project, candidate)
     code = {"code_change": {"base": project.code_version, "head": head.code_version}} if head else {}
     run = GateRun("REJECTED", candidate, change, actual, expected_fingerprint, confidence=policy.confidence)
+    run.test_cases = list(test)
+    run.base_values = {k: project.base_config.get(k) for k in change}
 
     def history_record(**kw) -> dict | None:
         if not record:
