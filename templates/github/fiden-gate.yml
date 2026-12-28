@@ -33,11 +33,13 @@ jobs:
         run: |
           git worktree add ../fiden-base "${{ github.event.pull_request.base.sha }}"
           cd ../fiden-base && uv sync -q && echo "fp=$(uv run fiden fingerprint "$PROJECT")" >> "$GITHUB_OUTPUT"
-      - name: Restore result cache
-        uses: actions/cache@v4
+      - name: Restore the evidence store
+        id: cache
+        uses: actions/cache/restore@v4
         with:
+          # the runs and every look at the test set (runs.sqlite): without it each push is look one
           path: .fiden/cache
-          key: fiden-${{ github.base_ref }}-${{ hashFiles('**/*.py') }}
+          key: fiden-${{ github.base_ref }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fiden-${{ github.base_ref }}-
       - run: uv sync
       - name: Gate
@@ -47,6 +49,12 @@ jobs:
           --comment .fiden/gate/comment.md --max-wait 30m --expect-fingerprint "${{ steps.base.outputs.fp }}"
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: Save the evidence store
+        if: always() # a rejected gate's look must count on the next push too
+        uses: actions/cache/save@v4
+        with:
+          path: .fiden/cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Comment on the pull request
         if: always() && hashFiles('.fiden/gate/comment.md') != ''
         run: uv run fiden comment .fiden/gate/comment.md

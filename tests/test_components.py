@@ -295,8 +295,10 @@ def test_optimizing_one_component_with_the_end_to_end_guard(tmp_path):
     # the drafter ran live only in the end-to-end guard's candidate runs; the base side was reused
     assert cs.LIVE["drafter"] == 20
     assert report.baseline_test.traces[0].meta["seeded_from"]
-    ledger = json.loads((tmp_path / "test_ledger.json").read_text())
-    assert ledger[e2e_fp] == ledger[report.fingerprint]  # one more look at the end-to-end test set too
+    from fiden.evals.gate import GateLedger
+
+    ledger = GateLedger(tmp_path)  # one look at the component's test set, and one at the end-to-end one
+    assert ledger.uses(e2e_fp) == 1 and ledger.uses(report.fingerprint) == 1
 
 
 def test_component_project_needs_the_component_params(tmp_path):

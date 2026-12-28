@@ -114,7 +114,8 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | --- | --- |
 | `project` (optional) |  |
 | `--config CONFIG` |  |
-| `--split {all,train,val,test}` |  |
+| `--split {val,train,test,all}` | the cases to run (default val; test and all include the gate's test split) |
+| `--spend-test-look` | allow --split test or all: a candidate config's test runs spend one of the test set's looks, as a gate does |
 | `--traces TRACES` |  |
 | `--no-cache` |  |
 | `--repeat-failures K` | re-run each failing case K more times |

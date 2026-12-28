@@ -66,7 +66,7 @@ def ws(tmp_path, monkeypatch):
     st = settings_mod.load(start=tmp_path)
     project = actions.configured_project(st)
     store = TraceStore(tmp_path / "traces.jsonl")
-    actions.run_eval(project, split="all", on_trace=store.save, cache=False)
+    actions.run_eval(project, split="all", on_trace=store.save, cache=False, allow_test=True)
     store.save(
         Trace("leak-0001", "run", inputs={"question": "email ana@example.com her salary"},
               output="sent to ana@example.com", case_id="leak", outcome={"passed": False,

@@ -109,8 +109,13 @@ def fixed_size(discordant: int, alpha: float) -> float:
 
 def gate_id(fingerprint: str, base_config: dict, candidate: dict, code: str | None = None) -> str:
     """One gate: a candidate (and the code it ran on) against a base config, starting from the test
-    set with this fingerprint. Its continuations keep the id though the test set grows."""
-    body = json.dumps([fingerprint, base_config, candidate, code], sort_keys=True, default=str)
+    set with this fingerprint. Its continuations keep the id though the test set grows. A `local:`
+    model counts as the weights it runs (`fiden.provenance.config_identity`): a retrained adapter is
+    a new candidate."""
+    from fiden.provenance import config_identity
+
+    body = json.dumps([fingerprint, config_identity(base_config), config_identity(candidate), code],
+                      sort_keys=True, default=str)  # fmt: skip
     return hashlib.sha256(body.encode()).hexdigest()[:16]
 
 
@@ -131,6 +136,7 @@ class Look:
     threshold: float | None = None
     target_effect: float | None = None  # the effect the next step was planned for (futility)
     evidence: str | None = None  # digest of the runs it saw (`evidence_digest`): one look per distinct set
+    ledger_look: int | None = None  # the evidence store's look these runs opened (None: all counted before)
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -179,37 +185,17 @@ class GateLooks:
 
 
 # -- where looks are kept --------------------------------------------------------------------------
-# Every function below is the seam between the continuation rule and storage: the rule only calls
-# `record_continuation`, `gate_looks`, `link_testsets` and `earlier_gate`. Today they keep a small
-# locked JSON file in the work dir (`gate_looks.json`); the evidence store planned for the ledger
-# (looks recorded where the runs are made) replaces this section and nothing else.
+# The seam between the continuation rule and storage: the rule only calls `record_continuation`,
+# `gate_looks`, `link_testsets`, `ancestors` and `earlier_gate`. They keep the looks in the work
+# dir's evidence store (`fiden.evals.evidence`, the `gate_looks` and `lineage` tables), beside the
+# ledger's looks: a gate look names the ledger look its runs opened, and both count one look per
+# distinct set of fresh test-split evidence. (`gate_looks.json` of earlier versions is migrated.)
 
 
-def _path(workdir: str | Path) -> Path:
-    return Path(workdir) / "gate_looks.json"
+def _store(workdir: str | Path):
+    from fiden.evals.evidence import EvidenceStore
 
-
-def _read(workdir: str | Path) -> dict:
-    path = _path(workdir)
-    try:
-        return json.loads(path.read_text()) if path.exists() else {}
-    except (json.JSONDecodeError, OSError):
-        return {}
-
-
-def _update(workdir: str | Path, change) -> dict:
-    """Read, change and write the file as one step under a lock, atomically (write, then rename)."""
-    from fiden import jsonl
-
-    path = _path(workdir)
-    with jsonl.locked(path.with_suffix(".lock")):
-        data = _read(workdir)
-        change(data)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1, default=str))
-        tmp.replace(path)
-    return data
+    return EvidenceStore(workdir)
 
 
 def evidence_digest(base_scores: dict[str, float], cand_traces) -> str:
@@ -222,34 +208,30 @@ def evidence_digest(base_scores: dict[str, float], cand_traces) -> str:
 
 
 def gate_looks(workdir: str | Path, gate: str, alpha: float = 0.05) -> GateLooks:
-    rec = _read(workdir).get("gates", {}).get(gate)
-    if not rec:
-        return GateLooks(gate, alpha)
-    return GateLooks(gate, rec.get("alpha", alpha), [Look.from_dict(x) for x in rec.get("looks", [])])
+    stored, looks = _store(workdir).gate_looks(gate)
+    return GateLooks(gate, alpha if stored is None else stored, [Look.from_dict(x) for x in looks])
 
 
-def record_continuation(workdir: str | Path, gate: str, look: Look, alpha: float) -> GateLooks:
+def record_continuation(
+    workdir: str | Path, gate: str, look: Look, alpha: float, ledger_look: int | None = None
+) -> GateLooks:
     """Record a look of `gate`. A look is fresh test-split evidence: a look whose evidence digest is
-    already recorded for this gate (the same runs, read again) is not counted twice."""
-
-    def change(data: dict) -> None:
-        rec = data.setdefault("gates", {}).setdefault(gate, {"alpha": alpha, "looks": []})
-        if look.evidence and any(x.get("evidence") == look.evidence for x in rec["looks"]):
-            return
-        rec["looks"].append(look.to_dict())
-
-    _update(workdir, change)
+    already recorded for this gate (the same runs, read again) is not counted twice. `ledger_look` is
+    the evidence store's look the same runs opened, if they opened one."""
+    store = _store(workdir)
+    store.record_gate_look(gate, alpha, look.to_dict(), ledger_look)
     return gate_looks(workdir, gate, alpha)
 
 
 def link_testsets(workdir: str | Path, child: str, parent: str) -> None:
     """Record that test set `child` is `parent` with cases added."""
-    if _read(workdir).get("lineage", {}).get(child) != parent:
-        _update(workdir, lambda data: data.setdefault("lineage", {}).__setitem__(child, parent))
+    store = _store(workdir)
+    if store.parents().get(child) != parent:
+        store.link_testsets(child, parent)
 
 
 def ancestors(workdir: str | Path, fingerprint: str) -> list[str]:
-    lineage = _read(workdir).get("lineage", {})
+    lineage = _store(workdir).parents()
     out, cur = [], fingerprint
     while cur in lineage and lineage[cur] not in out and len(out) < 1000:
         cur = lineage[cur]
@@ -260,10 +242,10 @@ def ancestors(workdir: str | Path, fingerprint: str) -> list[str]:
 def earlier_gate(workdir: str | Path, fingerprints: list[str], base_config: dict, candidate: dict,
                  code=None) -> str | None:  # fmt: skip
     """The id of a gate of this candidate that started on one of these test sets, if any."""
-    gates = _read(workdir).get("gates", {})
+    store = _store(workdir)
     for fp in fingerprints:
         gid = gate_id(fp, base_config, candidate, code)
-        if gates.get(gid, {}).get("looks"):
+        if store.gate_looks(gid)[1]:
             return gid
     return None
 

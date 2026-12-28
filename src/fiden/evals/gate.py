@@ -26,45 +26,127 @@ be worse, the test split could not show anything (see `fiden.evals.power`)."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import inspect
 import json
-import time
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from fiden import attribution
 from fiden.attribution import ErrorRules
 from fiden.evals.cases import Case
+from fiden.evals.evidence import EvidenceStore, config_hash  # noqa: F401 - config_hash: its old home
 from fiden.evals.power import Power, best_case
 from fiden.evals.runner import RunResult
-from fiden.evals.scoring import Scorer
+from fiden.evals.scoring import Scorer, check_scale
 from fiden.evals.sequential import EarlyStop
 from fiden.evals.stats import PairedResult, paired_compare, shows_improvement, sign_alpha
+from fiden.provenance import error_rules_version
 
 _DATA = (str, int, float, bool, type(None), tuple, list, dict, set, frozenset)
+_MAX_OBJECTS = 20_000  # objects one fingerprint follows at most (a guard against pathological graphs)
 
 
 def _data_text(value) -> str | None:
-    """A stable text for plain data a scorer reads (gold answers, thresholds), or None for anything else
-    (connections, modules, models): those are not part of what can be fingerprinted."""
+    """A stable text for plain data a scorer reads (gold answers, thresholds), whole, or None for
+    anything else (connections, modules, models): those are not part of what can be fingerprinted."""
     if not isinstance(value, _DATA):
         return None
     if isinstance(value, (set, frozenset)):
         value = sorted(value, key=repr)
     try:
-        return json.dumps(value, sort_keys=True, default=repr)[:1_000_000]
+        return json.dumps(value, sort_keys=True, default=repr)
     except (TypeError, ValueError):
-        return repr(value)[:1_000_000]
+        return repr(value)
+
+
+def _user(obj) -> bool:
+    """Code of the user's own (not the standard library, an installed package or fiden): its source
+    is read, and what it reaches is followed."""
+    from fiden.provenance import user_file
+
+    code = getattr(inspect.unwrap(obj) if inspect.isfunction(obj) else obj, "__code__", None)
+    if code is not None:
+        return user_file(code.co_filename) is not None
+    if inspect.ismodule(obj):
+        return user_file(getattr(obj, "__file__", None)) is not None
+    if inspect.isclass(obj):
+        return any(_user(v) for v in vars(obj).values() if inspect.isfunction(v))
+    return False
+
+
+def _source(fn) -> str:
+    """A function's source, or (no source file: exec'd, a notebook cell gone) its bytecode and
+    constants, which are as deterministic."""
+    try:
+        return inspect.getsource(fn)
+    except (OSError, TypeError):
+        code = getattr(fn, "__code__", None)
+        return _bytecode(code) if code is not None else f"{type(fn).__module__}.{type(fn).__qualname__}"
+
+
+def _bytecode(code) -> str:
+    consts = [(_bytecode(c) if inspect.iscode(c) else repr(c)) for c in code.co_consts]
+    return f"{code.co_name}:{code.co_code.hex()}:{consts}:{code.co_names}"
+
+
+def _class_text(cls, seen: set) -> str:
+    """A class read through its own and its user base classes' methods and class-level data (each
+    method's source and what it reaches), so a helper method or a class-level table counts."""
+    parts = [f"class {cls.__module__}.{cls.__qualname__}"]
+    for klass in cls.__mro__:
+        if klass is object or not _user(klass):
+            continue
+        for name, value in sorted(vars(klass).items()):
+            if name.startswith("__") and name not in ("__call__", "__init__"):
+                continue
+            target = value.__func__ if isinstance(value, (staticmethod, classmethod)) else value
+            if inspect.isfunction(target):
+                parts.append(f"{klass.__qualname__}.{name}: " + _code_text(target, seen=seen))
+            elif isinstance(target, property):
+                parts += [f"{klass.__qualname__}.{name}: " + _code_text(f, seen=seen)
+                          for f in (target.fget, target.fset) if f is not None]  # fmt: skip
+            elif (text := _data_text(target)) is not None:
+                parts.append(f"{klass.__qualname__}.{name} = {text}")
+    return "\n".join(parts)
+
+
+def _value_text(name: str, value, seen: set, names: set[str]) -> str | None:
+    """What a global, closure cell or attribute a scorer reads contributes: user functions and
+    classes read whole, a user module through the attributes the code uses, plain data as data."""
+    if inspect.isfunction(value) or isinstance(value, functools.partial):
+        return f"def {name}: " + _code_text(value, seen=seen) if _user(value) or isinstance(
+            value, functools.partial) else f"{name} = {value.__module__}.{value.__qualname__}"  # fmt: skip
+    if inspect.isclass(value):
+        return f"{name} = " + (
+            _class_text(value, seen) if _user(value) else f"{value.__module__}.{value.__qualname__}"
+        )
+    if inspect.ismodule(value):
+        if not _user(value) or id(value) in seen:
+            return f"import {value.__name__}"
+        attrs = [a for a in sorted(names) if a in vars(value)]
+        return "\n".join([f"import {value.__name__}"] + [
+            t for a in attrs if (t := _value_text(f"{value.__name__}.{a}", vars(value)[a], seen, names)) is not None
+        ])  # fmt: skip
+    if (text := _data_text(value)) is not None:
+        return f"{name} = {text}"
+    if _user(type(value)):  # an object of the user's: its class and its data
+        return f"{name} = " + _code_text(value, seen=seen)
+    return None
 
 
 def _code_text(fn, depth: int = 0, seen: set | None = None) -> str:
-    """A function's source plus the plain data and helper functions it reads through globals and
-    closures, so changing a module-level GOLD table changes the fingerprint too."""
+    """A scorer's source plus everything of the user's it reaches (see `fiden.provenance`): helper
+    functions, methods and classes in any module, through globals, closures and imported modules,
+    the plain data they read, a class scorer's instance data and a partial's arguments, so changing
+    a module-level GOLD table, a helper in another file or a threshold changes the fingerprint."""
     seen = set() if seen is None else seen
-    if id(fn) in seen or depth > 3:
+    if id(fn) in seen or len(seen) > _MAX_OBJECTS:
         return ""
     seen.add(id(fn))
+    if isinstance(fn, functools.partial):
+        return "\n".join([f"partial {_code_text(fn.func, seen=seen)}", f"args = {_data_text(list(fn.args))}",
+                          f"keywords = {_data_text(dict(fn.keywords))}"])  # fmt: skip
     inner = getattr(fn, "__wrapped__", None)
     if inner is not None and inspect.isfunction(fn):
         # A wrapper (cache_verdicts, with_checks): what it wraps, read whole, plus the wrapper's own
@@ -77,34 +159,42 @@ def _code_text(fn, depth: int = 0, seen: set | None = None) -> str:
             if _has_contents(c) and isinstance(c.cell_contents, (str, int, float, bool, tuple, type(None)))
         ]
         return "\n".join([f"wrapper {fn.__module__}.{fn.__qualname__}", *own, _code_text(inner, depth, seen)])
-    target = (
-        fn
-        if inspect.isfunction(fn) or inspect.ismethod(fn)
-        else inspect.getattr_static(type(fn), "__call__", fn)
-    )
-    try:
-        parts = [inspect.getsource(target)]
-    except (OSError, TypeError):
-        parts = [repr(fn)]
-    func = getattr(target, "__func__", target)
-    code, glb = getattr(func, "__code__", None), getattr(func, "__globals__", {})
-    if code is None:
-        return parts[0]
+    if inspect.isclass(fn):
+        return _class_text(fn, seen)
+    if not (inspect.isfunction(fn) or inspect.ismethod(fn)):  # an object with __call__
+        parts = [_class_text(type(fn), seen)]
+        if not _user(type(fn)):  # fiden's or a library's scorer: what it declares (scorer_version) says
+            return parts[0]  # what it measures; its attributes are its running state (counters, stores)
+        try:
+            state = sorted(vars(fn).items())
+        except TypeError:  # __slots__
+            state = [
+                (n, getattr(fn, n)) for n in sorted(getattr(type(fn), "__slots__", ())) if hasattr(fn, n)
+            ]
+        for name, value in state:
+            if (text := _value_text(f"self.{name}", value, seen, set())) is not None:
+                parts.append(text)
+        return "\n".join(parts)
+    func = getattr(fn, "__func__", fn)
+    bound = _code_text(fn.__self__, seen=seen) if inspect.ismethod(fn) and _user(type(fn.__self__)) else ""
+    user = _user(func)
+    parts = [_source(func) if user else f"{func.__module__}.{func.__qualname__}"]
+    if bound:
+        parts.append(bound)
+    code, glb = func.__code__, func.__globals__
     names, stack = set(), [code]
     while stack:  # names used by the function and by any lambdas/comprehensions inside it
         co = stack.pop()
         names.update(co.co_names)
         stack.extend(c for c in co.co_consts if inspect.iscode(c))
     cells = dict(zip(code.co_freevars, func.__closure__ or (), strict=False))
-    values = [(n, glb[n]) for n in sorted(names) if n in glb]
+    # globals only for the user's code (fiden's and installed code are covered by their version);
+    # closure cells always: they are this scorer's own settings (a judge's rubric and model)
+    values = [(n, glb[n]) for n in sorted(names) if n in glb] if user else []
     values += [(n, c.cell_contents) for n, c in sorted(cells.items()) if _has_contents(c)]
     for name, value in values:
-        if inspect.isfunction(value) and getattr(value, "__module__", None) == getattr(
-            func, "__module__", None
-        ):
-            parts.append(f"def {name}: " + _code_text(value, depth + 1, seen))
-        elif (text := _data_text(value)) is not None:
-            parts.append(f"{name} = {text}")
+        if (text := _value_text(name, value, seen, names)) is not None:
+            parts.append(text)
     return "\n".join(parts)
 
 
@@ -116,20 +206,40 @@ def _has_contents(cell) -> bool:
         return False
 
 
-def fingerprint(cases: list[Case], scorer: Scorer) -> str:
-    """Hash of the cases, the scorer's source code (with the data and helpers it reads) and any
-    deterministic checks it applies. Data behind a connection (a database the scorer queries) is not
-    covered: pin it with a case field or a version string the scorer reads."""
+def scorer_text(scorer: Scorer) -> str:
+    """Everything the fingerprint reads about a scorer: its closure (`_code_text`), the version of
+    its deterministic checks, and what it declares (`version`, `scale`, a judge's `scorer_version`)."""
+    parts = [_code_text(scorer)]
+    checks = getattr(scorer, "checks", None)  # deterministic checks are part of the scorer
+    if checks is not None and getattr(checks, "version", None) is not None:
+        parts.append(f"checks {checks.version}")
+    for attr in ("scorer_version", "version", "scale"):  # what source cannot show: a judge's model, rubric
+        value = getattr(scorer, attr, None)
+        if value is not None and not callable(value):
+            parts.append(f"{attr} {value!r}")
+    return "\n".join(parts)
+
+
+def _cases_hash(cases: list[Case]) -> str:
     h = hashlib.sha256()
     for c in sorted(cases, key=lambda c: c.id):
         h.update(json.dumps(c.to_dict(), sort_keys=True, default=str).encode())
-    h.update(_code_text(scorer).encode())
-    checks = getattr(scorer, "checks", None)  # deterministic checks are part of the scorer
-    if checks is not None:
-        h.update(checks.version.encode())
-    version = getattr(scorer, "scorer_version", None)  # what source cannot show: a judge's model, rubric
-    if version is not None:
-        h.update(str(version).encode())
+    return h.hexdigest()[:16]
+
+
+def _scorer_hash(scorer: Scorer) -> str:
+    return hashlib.sha256(scorer_text(scorer).encode()).hexdigest()[:16]
+
+
+def fingerprint(cases: list[Case], scorer: Scorer) -> str:
+    """Hash of the cases and the scorer (`scorer_text`). Data behind a connection (a database the
+    scorer queries) or a file it reads when called is not covered: pin it with a case field or a
+    version the scorer declares. (Certify scores both sides with the base side's scorer, so a head
+    cannot change what scores it even there.)"""
+    h = hashlib.sha256()
+    for c in sorted(cases, key=lambda c: c.id):
+        h.update(json.dumps(c.to_dict(), sort_keys=True, default=str).encode())
+    h.update(scorer_text(scorer).encode())
     return h.hexdigest()[:16]
 
 
@@ -153,70 +263,9 @@ class GatePolicy:
         return sign_alpha(self.confidence)
 
 
-def config_hash(config: dict) -> str:
-    return hashlib.sha256(json.dumps(config, sort_keys=True, default=str).encode()).hexdigest()[:16]
-
-
-class GateLedger:
-    """Which candidate configs each test set (by fingerprint) has judged, kept in the project work dir;
-    and the base config's own test results from the latest gate on that test set (`gate_base.json`),
-    which `fiden optimize` reads to know, before searching, whether any change could pass."""
-
-    def __init__(self, workdir: str | Path):
-        self.path = Path(workdir) / "test_ledger.json"
-        self.base_path = Path(workdir) / "gate_base.json"
-
-    def _load(self) -> dict[str, list[str]]:
-        return json.loads(self.path.read_text()) if self.path.exists() else {}
-
-    def save_base(
-        self,
-        test_fingerprint: str,
-        base_config: dict,
-        scores: dict[str, float],
-        code_version: str | None = None,
-    ) -> None:
-        """Keep the base config's per-case test scores (mean over trials) from a gate, keyed on the
-        test set's fingerprint and the base config: a different base config makes them stale. Only
-        the base config's outcomes are kept, never a candidate's."""
-        data = self.base_results()
-        data[f"{test_fingerprint}:{config_hash(base_config)}"] = {
-            "at": time.time(),
-            "scores": dict(sorted(scores.items())),
-            "code_version": code_version,
-        }
-        self.base_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.base_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1))
-        tmp.replace(self.base_path)
-
-    def base_results(self, test_fingerprint: str | None = None, base_config: dict | None = None) -> dict:
-        """Everything saved, or (with both arguments) the record for this test set and base config,
-        {} when there is none: {"at": unix time, "scores": {case id: score}, "code_version": ...}."""
-        try:
-            data = json.loads(self.base_path.read_text()) if self.base_path.exists() else {}
-        except (json.JSONDecodeError, OSError):
-            data = {}
-        if test_fingerprint is None or base_config is None:
-            return data
-        return data.get(f"{test_fingerprint}:{config_hash(base_config)}") or {}
-
-    def uses(self, test_fingerprint: str) -> int:
-        """How many distinct candidate configs this test set has judged (its looks so far)."""
-        return len(self._load().get(test_fingerprint, []))
-
-    def record(self, test_fingerprint: str, config: dict, code: str | None = None) -> int:
-        """Record that `config` was judged on this test set; returns how many distinct candidates
-        have been. A candidate that is a code change (`fiden gate --base/--head`) is the config and
-        the code it ran on (`code`, the head's code version): each distinct head is one more look."""
-        data = self._load()
-        key = config_hash(config) if code is None else f"{config_hash(config)}@{code}"
-        seen = data.setdefault(test_fingerprint, [])
-        if key not in seen:
-            seen.append(key)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(data, indent=1))
-        return len(seen)
+class GateLedger(EvidenceStore):
+    """The test-set ledger and the base config's saved test results: the evidence store of the work
+    dir (`fiden.evals.evidence`), under the name earlier versions gave it."""
 
 
 @dataclass
@@ -263,7 +312,7 @@ class GateResult:
         """Why there is no verdict (the failed checks that make it INCONCLUSIVE), or None."""
         if not self.inconclusive:
             return None
-        why = [f"{c.name}: {c.detail}" for c in self.checks if not c.passed and c.name in _NO_VERDICT]
+        why = [f"{c.name}: {c.detail}" for c in self.checks if not c.passed and _no_verdict(c)]
         return "; ".join(why) or None
 
     @property
@@ -293,8 +342,12 @@ class GateResult:
         }
 
 
-# failing any of these leaves no verdict
-_NO_VERDICT = ("all test cases scored", "replay fidelity", "infra noise")
+_NO_VERDICT = ("all test cases scored", "replay fidelity", "infra noise")  # failing any leaves no verdict
+_EMPTY_GUARD = "the guard suite has no cases"  # nor does a guard suite with nothing in it
+
+
+def _no_verdict(c: Check) -> bool:
+    return c.name in _NO_VERDICT or c.detail.startswith(_EMPTY_GUARD)
 
 
 def _unscored_reason(*runs: RunResult) -> str:
@@ -396,16 +449,47 @@ def _replay_check(baseline: RunResult, candidate: RunResult, limit: float) -> Ch
     return Check("replay fidelity", worst <= limit, detail)
 
 
+def fingerprint_parts(project, test: list[Case] | None = None) -> dict[str, str]:
+    """The test-set fingerprint by part: the test cases, the scorer, and each guard suite."""
+    test = project.splits().test if test is None else test
+    parts = {"test cases": _cases_hash(test), "scorer": _scorer_hash(project.scorer)}
+    parts.update({f"guard suite {g.name}": fingerprint(g.cases, g.scorer) for g in project.guards})
+    if rules := error_rules_version(project):
+        parts["error rules"] = rules
+    return parts
+
+
+def changed_parts(a: dict[str, str], b: dict[str, str]) -> list[str]:
+    """Which parts of two `fingerprint_parts` differ (a guard suite added or removed counts)."""
+    return [k for k in dict.fromkeys([*a, *b]) if a.get(k) != b.get(k)]
+
+
 def project_fingerprint(project, test: list[Case] | None = None) -> str:
     """What a verdict depends on besides the agent: the test cases, the scorer, and every guard suite
-    with its own cases and scorer. A change to any of them means the verdict is about different tests."""
+    with its own cases and scorer (the `tests` part of `fiden.provenance`). A change to any of them
+    means the verdict is about different tests."""
     test = project.splits().test if test is None else test
     parts = [fingerprint(test, project.scorer)]
     parts += [f"{g.name}:{fingerprint(g.cases, g.scorer)}" for g in project.guards]
-    rules = getattr(project, "errors", None)
-    if rules is not None and rules.version:  # failing ungrounded passes is part of how cases are scored
-        parts.append(rules.version)
+    if rules := error_rules_version(project):  # failing ungrounded passes is part of how cases are scored
+        parts.append(rules)
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
+
+
+def _incomplete(run: RunResult, want: set[str], trials: int | None) -> list[str]:
+    """The wanted cases not fully scored: no scored run, any run unscored, or (with `trials`) fewer
+    scored runs than trials. A case scored on one trial of three is not scored."""
+    scored: dict[str, int] = {}
+    bad: set[str] = set()
+    for t in run.traces:
+        if t.case_id not in want:
+            continue
+        if t.outcome.get("unavailable") or t.outcome.get("scorer_error") or t.outcome.get("score") is None:
+            bad.add(t.case_id)
+        else:
+            scored[t.case_id] = scored.get(t.case_id, 0) + 1
+    need = trials or 1
+    return sorted(c for c in want if c in bad or scored.get(c, 0) < need)
 
 
 def gate(
@@ -419,11 +503,17 @@ def gate(
     test_uses: int | None = None,
     actual_fingerprint: str | None = None,
     early: EarlyStop | None = None,
+    trials: int | None = None,
+    scale: tuple[float, float] | None = None,
     errors: ErrorRules | None = None,
     continuation: dict | None = None,
     extra_checks: list[Check] | None = None,
 ) -> GateResult:
-    """`expected_fingerprint` is the fingerprint taken before optimizing (or on the base branch); it is
+    """`trials` is the runs each case should have: a case with fewer scored runs is unscored. `scale`
+    is the scorer's declared (lowest, highest) score (default [0, 1]); a score outside it raises
+    ScaleError.
+
+    `expected_fingerprint` is the fingerprint taken before optimizing (or on the base branch); it is
     compared with `actual_fingerprint`, or with fingerprint(cases, scorer) when that is not given.
     `extra_checks` are decided by the caller (a trained model's data held out) and must pass too.
 
@@ -444,15 +534,18 @@ def gate(
     from fiden.evals.testsets import design_strata
 
     policy = policy or GatePolicy()
+    scale = scale or (0.0, 1.0)
+    for side, run in (("base", baseline), ("candidate", candidate)):
+        check_scale(run.traces, scale, f"the {side} config's test runs")
     ids = {c.id for c in cases}
     ran = ids
     if early is not None and early.stopped:
         ran_groups = set(early.order[: early.groups_run])
         ran = {c.id for c in cases if c.group in ran_groups}
     missing = {
-        side: sorted(want - set(run.scores()))
+        side: v
         for side, run, want in (("baseline", baseline, ids), ("candidate", candidate, ran))
-        if want - set(run.scores())
+        if (v := _incomplete(run, want, trials))
     }
     sides = {"base": list(baseline.traces), "candidate": list(candidate.traces)}
     for g_base, g_cand, _ in (guards or {}).values():
@@ -494,7 +587,8 @@ def gate(
         improved = early.decision == "accept"
         few = few or improved  # an early accept has checked the losses (on every completion, or so far)
         detail = f"{detail}; {early.summary()}"
-    elif early is not None and early.mode == "sequential":
+    elif early is not None and early.mode == "sequential" and early.final_decision is not None:
+        # (with no final decision, the boundaries never applied: the fixed rule above decides)
         look = early.looks[-1] if early.looks else None
         improved = early.final_decision == "accept"
         if look is not None and look.boundary is not None:
@@ -522,7 +616,13 @@ def gate(
         ),
     ]
     guard_results = {}
+    empty = []
     for name, (g_base, g_cand, g_cases) in (guards or {}).items():
+        if not g_cases:  # a guard with no cases protects nothing: it must not pass for want of evidence
+            empty.append(name)
+            checks.append(Check(f"guard: {name}", False, f"{_EMPTY_GUARD}: no verdict; add cases to it or "
+                                "remove it"))  # fmt: skip
+            continue
         r = paired_compare(g_base.scores(), g_cand.scores(), _groups(g_cases), confidence=policy.confidence)
         guard_results[name] = r
         g_ids = {c.id for c in g_cases}
@@ -565,7 +665,7 @@ def gate(
         )
     checks.extend(extra_checks or [])
     checks.insert(0, complete)
-    power = best_case(b_scores, _groups(cases), policy, top=_top(baseline, candidate))
+    power = best_case(b_scores, _groups(cases), policy, top=scale[1])
     if power.possible is False and not primary_check_passed(checks):
         for c in checks:
             if c.name == "test improvement":
@@ -577,7 +677,7 @@ def gate(
         primary,
         guard_results,
         checks,
-        inconclusive=not complete.passed or not replay.passed or not infra.passed,
+        inconclusive=not complete.passed or not replay.passed or not infra.passed or bool(empty),
         power=power,
         cases=per_case(baseline, candidate, cases),
         costs=cost_compare(baseline, candidate, _groups(cases), policy.confidence),
@@ -615,8 +715,3 @@ def _variance(b_scores: dict, candidate, cases, policy, strata, primary: PairedR
 
 def primary_check_passed(checks: list[Check]) -> bool:
     return any(c.name == "test improvement" and c.passed for c in checks)
-
-
-def _top(*runs: RunResult) -> float:
-    """The best score a case can get: 1.0, unless the scorer uses a wider scale."""
-    return max([1.0, *(v for r in runs for v in r.scores().values())])

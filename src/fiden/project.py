@@ -57,7 +57,8 @@ class Project:
     workers: int = 1
     cassettes: Any = None
     replay: set[str] | None = None  # e.g. {"planner"}: hold an upstream LLM fixed while testing downstream
-    code_version: str | None = None  # part of the result-cache key; defaults to the git HEAD of cwd
+    # part of the result-cache key; None: the content of the source the project loads (`code()`)
+    code_version: str | None = None
     workdir: str = ".fiden"
     groundtruth: Any = None  # a fiden.groundtruth.GroundTruthSpec: drafting brief, extra keys, verify
     # What counts as a tool error, and how infra errors are retried (fiden.attribution.ErrorRules);
@@ -73,8 +74,6 @@ class Project:
     _splits: tuple[str, Splits] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
-        if self.code_version is None:
-            self.code_version = git_head()
         if self.behavior is None:
             from fiden import behavior
 
@@ -101,14 +100,23 @@ class Project:
             )
         return self._splits[1]
 
+    def code(self) -> str:
+        """The code version runs are keyed on: `code_version` when the project declares one, else the
+        content of the source its builds and scorers load (`fiden.provenance`), taken once per Project."""
+        if self.code_version is not None:
+            return self.code_version
+        from fiden.provenance import code_digest
+
+        return code_digest(self)
+
     @property
     def primary(self) -> Suite:
         return Suite("primary", self.cases, self.scorer, None, self.cassettes, self.trials, self.replay)
 
 
 def git_head(cwd: str | None = None) -> str:
-    """HEAD plus a hash of uncommitted changes to tracked files, so cached results are reused only for
-    exactly the code that produced them."""
+    """HEAD plus a hash of uncommitted changes to tracked files: what run history records as the code
+    a run was on. (Runs are keyed on `Project.code()`, which also sees untracked files.)"""
     try:
 
         def git(*args: str) -> str:

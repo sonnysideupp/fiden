@@ -166,6 +166,24 @@ def resolve(spec: str, where: str | Path | None = None) -> LocalModel:
     return model
 
 
+def identity(spec: str, where: str | Path | None = None) -> str:
+    """What a `local:` spec runs, for the result cache and a gate's identity: `local:<name>@<digest>`
+    of the weights registered now, so a retrained or re-registered adapter is a different config
+    even when the config names it without a digest. A spec that pins a digest no longer registered,
+    names no registered model, or names a server URL (whose weights fiden can't see) is kept as
+    written: its runs fail, or are keyed on that server."""
+    name, digest, url = parse_spec(spec)
+    if url is not None:
+        return spec
+    try:
+        model = load_model(name, where)
+    except (ValueError, OSError):
+        return spec
+    if digest and digest != model.digest:
+        return spec
+    return f"local:{name}@{model.digest}"
+
+
 def is_local(value: Any) -> bool:
     return isinstance(value, str) and value.startswith("local:")
 

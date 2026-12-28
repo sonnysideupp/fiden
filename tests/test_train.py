@@ -275,6 +275,36 @@ def test_local_specs_are_loopback_only_and_pinned(tmp_path):
         local.resolve("local:nope", tmp_path / "models")
 
 
+def test_a_retrained_adapter_never_reuses_cached_runs(crew, tmp_path):
+    """The result cache and a gate's identity key a local model on its weights' digest, whether the
+    config pins it (local:m@digest) or not (local:m): retraining makes it a different config."""
+    from fiden.evals.continuation import gate_id
+    from fiden.optimize.cache import ResultCache
+    from fiden.provenance import config_identity
+
+    p, _ = crew
+    adapter = tmp_path / "a"
+    adapter.mkdir()
+    (adapter / "adapters.safetensors").write_bytes(b"v1")
+    v1 = local.register_model("m", "base/x", str(adapter))
+    cache = ResultCache(tmp_path / ".fiden")
+
+    def key(value):
+        return cache.prefix(p, p.primary, {**p.base_config, "reviewer_model": value})
+
+    assert config_identity({"a": ["local:m"], "b": 1}) == {"a": [v1.spec], "b": 1}
+    assert key("local:m") == key(v1.spec)  # the same weights, named either way
+    before = key("local:m")
+    gid = gate_id("fp", p.base_config, {"reviewer_model": "local:m"})
+    (adapter / "adapters.safetensors").write_bytes(b"v2")  # retrained in place, then registered
+    v2 = local.register_model("m", "base/x", str(adapter))
+    assert v2.digest != v1.digest
+    assert key("local:m") != before and key("local:m") == key(v2.spec)
+    assert gate_id("fp", p.base_config, {"reviewer_model": "local:m"}) != gid
+    assert key(v1.spec) != key(v2.spec)  # an old pin stays its own (it fails when it runs)
+    assert config_identity("local:m@http://127.0.0.1:9/v1") == "local:m@http://127.0.0.1:9/v1"
+
+
 def test_serve_command_turns_thinking_off_and_binds_loopback(tmp_path):
     m = local.register_model("m", "mlx-community/Qwen3-8B-4bit", where=tmp_path)
     cmd = local.serve_command(m, 8123, python="/py")
