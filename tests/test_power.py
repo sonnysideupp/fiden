@@ -367,3 +367,25 @@ def test_cli_optimize_stops_on_an_earlier_gate_of_the_same_test_set(tmp_path, mo
     assert "test groups" in out and "(CLI: --anyway)" in out
     assert "Stopped without a verdict" in (tmp_path / "o" / "report.md").read_text()
     assert cli.main(["optimize", "known_proj.py:project", "--quiet", "--out", "o", "--anyway"]) == 0
+
+
+def test_fiden_power_says_whether_a_gate_could_decide_from_earlier_runs_only(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+
+    from fiden.cli import main
+
+    example = Path(__file__).parents[1] / "examples" / "tiny_sql_agent"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text(
+        f"import dataclasses, sys\nsys.path.insert(0, {str(example)!r})\nfrom project import project as ex\n"
+        "project = dataclasses.replace(ex, base_config=dict(ex.base_config), guards=[])\n"
+    )
+    (tmp_path / "fiden.toml").write_text('project = "app.py:project"\n')
+    assert main(["power"]) == 0
+    assert "can the gate decide? unknown (split sizes)" in capsys.readouterr().out
+    assert not (tmp_path / ".fiden" / "cache").exists()  # nothing ran
+    (tmp_path / "c.json").write_text(json.dumps({"few_shot_k": 4}))
+    assert main(["gate", "--candidate", "c.json", "--quiet"]) == 0
+    capsys.readouterr()
+    assert main(["power"]) == 0
+    assert "can the gate decide? yes (earlier gate)" in capsys.readouterr().out

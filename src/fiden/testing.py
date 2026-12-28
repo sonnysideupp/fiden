@@ -3,7 +3,7 @@
     def test_the_prompt_fix_is_proven():
         fd.assert_gate("fiden_project.py:project", "candidates/prompt_fix.json")
 
-`assert_gate` runs the held-out gate (`fiden.gating.run_gate`: the base config and the candidate on
+`assert_gate` runs the held-out gate (`fiden.actions.run_gate`, as `fiden gate` does: the base config and the candidate on
 the test split and every guard suite, the paired confidence interval, the sign test, the tamper and
 replay checks) and fails with the report's reasons unless the verdict is ACCEPTED. INCONCLUSIVE and
 INSUFFICIENT_EVIDENCE fail too, unless `allow_inconclusive=` / `allow_insufficient=` say otherwise.
@@ -22,10 +22,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fiden.actions import GateRun, fingerprint_beside, run_gate
 from fiden.evals.cases import Case
 from fiden.evals.gate import GatePolicy
 from fiden.evals.scoring import Scorer
-from fiden.gating import GateReport, load_candidate, run_gate
 from fiden.project import Project, Suite, load_project
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
@@ -34,7 +34,7 @@ from fiden.tracing.span import Trace
 class GateFailed(AssertionError):
     """The candidate was not accepted by the held-out gate."""
 
-    def __init__(self, message: str, report: GateReport | None):
+    def __init__(self, message: str, report: GateRun | None):
         super().__init__(message)
         self.report = report
 
@@ -49,7 +49,7 @@ class Session:
     max_runs: int | None = None  # --fiden-max-runs: agent runs one gate may make
     wait: bool = True  # wait out usage limits that say when they reset (--fiden-no-wait: don't)
     max_wait: str = "6h"
-    gates: list[tuple[str | None, GateReport]] = field(default_factory=list)  # (test id, report)
+    gates: list[tuple[str | None, GateRun]] = field(default_factory=list)  # (test id, report)
     cases: list[tuple[str | None, bool]] = field(default_factory=list)  # (test id, passed)
     current: str | None = None  # the test that is running
     _projects: dict[str, Project] = field(default_factory=dict)
@@ -104,9 +104,12 @@ def load(spec: str | Project | None = None) -> Project:
 
 
 def _candidate(config: dict | str | Path) -> tuple[dict, str | None]:
+    """A candidate's changes and, for a file from `fiden optimize --out`, the fingerprint beside it."""
     if isinstance(config, dict):
         return dict(config), None
-    return load_candidate(config)
+    import json
+
+    return json.loads(Path(config).read_text()), fingerprint_beside(config)
 
 
 def _tighter(*caps: int | None) -> int | None:
@@ -127,7 +130,7 @@ def assert_gate(
     max_runs: int | None = None,
     wait: bool | None = None,
     run_anyway: bool = False,
-) -> GateReport:
+) -> GateRun:
     """Run the held-out gate on `config` (a dict of changes or a full config, or a config.json path,
     e.g. from `fiden optimize --out`) and fail unless the candidate is ACCEPTED.
 
@@ -162,7 +165,7 @@ def assert_gate(
     return report
 
 
-def gate_message(project: Project, report: GateReport) -> str:
+def gate_message(project: Project, report: GateRun) -> str:
     lines = [f"fiden gate on {project.name}: {report.line}"]
     if report.change:
         lines.append(f"  change: {', '.join(sorted(report.change))}")

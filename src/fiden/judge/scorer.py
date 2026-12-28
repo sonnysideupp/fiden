@@ -288,6 +288,15 @@ class LLMJudge:
         return score
 
 
+def judge_of(scorer):
+    """The judge a project scores with (an fd.llm_judge, a DeepEval metric: any scorer with a `view`),
+    looked through wrappers such as a ground-truth scorer's fallback; None when it has none. See
+    `fiden.judge.audit.find_judge`."""
+    from fiden.judge.audit import find_judge
+
+    return find_judge(scorer)
+
+
 def llm_judge(
     llm,
     rubric: str | None = None,

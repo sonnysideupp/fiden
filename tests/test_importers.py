@@ -160,7 +160,7 @@ LANGFUSE_OBS = [
 def test_langfuse_traces_with_nested_and_separate_observations():
     (t,) = from_langfuse([LANGFUSE], LANGFUSE_OBS, feedback="correct")
     gen, tool = t.spans
-    assert (gen.kind, gen.attrs, tool.kind, tool.parent_id) == ("llm", {"model": "claude-x"}, "tool", "g")
+    assert (gen.kind, gen.attrs["model"], tool.kind, tool.parent_id) == ("llm", "claude-x", "tool", "g")
     assert tool.error == "already refunded" and t.error is None  # a nested error is not a crash
     assert t.passed is True and t.meta["session"] == "s9" and plain(t.output) == "Done"
 

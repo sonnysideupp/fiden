@@ -369,7 +369,9 @@ def load_cases(path: str | Path) -> list[Case]:
 
 def cases_from_traces(traces: list[Trace], only_failed: bool = True) -> list[Case]:
     """Turn production traces into regression cases. Expected values come from the trace outcome
-    (a label, a user correction) when there is one; the source trace is kept for replay."""
+    (a label, a user correction) when there is one; the source trace is kept for replay. A trace's
+    `meta["group"]` (an imported session) becomes the case's group, so the turns of one conversation
+    share a split and count as one unit in the gate's bootstrap."""
     out = []
     for t in traces:
         if only_failed and not (t.error or t.passed is False):
@@ -383,7 +385,10 @@ def cases_from_traces(traces: list[Trace], only_failed: bool = True) -> list[Cas
                 inputs=inputs,
                 expected=t.outcome.get("expected"),
                 tags=list(t.outcome.get("tags", [])),
-                meta={"source_trace": t.trace_id},
+                meta={
+                    "source_trace": t.trace_id,
+                    **({"group": t.meta["group"]} if t.meta.get("group") else {}),
+                },
             )
         )
     return out

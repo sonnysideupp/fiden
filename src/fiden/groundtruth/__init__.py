@@ -487,6 +487,7 @@ class Drafter:
             confidence=float(conf) if isinstance(conf, int | float) else None,
             drafted_by=self.name,
             tags=list(trace.meta.get("case_tags") or []),
+            group=trace.meta.get("group"),  # an imported session: its turns stay one unit
         )
         if self.verify is not None:
             try:

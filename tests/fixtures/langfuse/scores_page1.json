@@ -1,0 +1,103 @@
+{
+ "data": [
+  {
+   "id": "s1",
+   "projectId": "proj-1",
+   "name": "user_feedback",
+   "source": "API",
+   "timestamp": "2026-12-20T10:05:00.000Z",
+   "environment": "production",
+   "createdAt": "2026-12-20T10:05:00.000Z",
+   "updatedAt": "2026-12-20T10:05:00.000Z",
+   "dataType": "BOOLEAN",
+   "value": false,
+   "comment": null,
+   "configId": null,
+   "metadata": null,
+   "subject": {
+    "kind": "trace",
+    "id": "T1"
+   }
+  },
+  {
+   "id": "s2",
+   "projectId": "proj-1",
+   "name": "topic",
+   "source": "EVAL",
+   "timestamp": "2026-12-20T10:05:00.000Z",
+   "environment": "production",
+   "createdAt": "2026-12-20T10:05:00.000Z",
+   "updatedAt": "2026-12-20T10:05:00.000Z",
+   "dataType": "CATEGORICAL",
+   "value": "refunds",
+   "comment": null,
+   "configId": null,
+   "metadata": null,
+   "subject": {
+    "kind": "trace",
+    "id": "T1"
+   }
+  },
+  {
+   "id": "s3",
+   "projectId": "proj-1",
+   "name": "thumbs",
+   "source": "API",
+   "timestamp": "2026-12-20T10:10:00.000Z",
+   "environment": "production",
+   "createdAt": "2026-12-20T10:10:00.000Z",
+   "updatedAt": "2026-12-20T10:10:00.000Z",
+   "dataType": "NUMERIC",
+   "value": 1.0,
+   "comment": null,
+   "configId": null,
+   "metadata": null,
+   "subject": {
+    "kind": "session",
+    "id": "sess-1"
+   }
+  },
+  {
+   "id": "s4",
+   "projectId": "proj-1",
+   "name": "thumbs",
+   "source": "ANNOTATION",
+   "timestamp": "2026-12-20T10:06:00.000Z",
+   "environment": "production",
+   "createdAt": "2026-12-20T10:06:00.000Z",
+   "updatedAt": "2026-12-20T10:06:00.000Z",
+   "dataType": "NUMERIC",
+   "value": 0.0,
+   "comment": null,
+   "configId": null,
+   "metadata": null,
+   "subject": {
+    "kind": "trace",
+    "id": "T1"
+   }
+  },
+  {
+   "id": "s5",
+   "projectId": "proj-1",
+   "name": "correctness",
+   "source": "EVAL",
+   "timestamp": "2026-12-20T10:02:00.000Z",
+   "environment": "production",
+   "createdAt": "2026-12-20T10:02:00.000Z",
+   "updatedAt": "2026-12-20T10:02:00.000Z",
+   "dataType": "NUMERIC",
+   "value": 0.2,
+   "comment": null,
+   "configId": null,
+   "metadata": null,
+   "subject": {
+    "kind": "observation",
+    "id": "g2"
+   }
+  }
+ ],
+ "meta": {
+  "limit": 5,
+  "cursor": "c2NvcmVzLTI"
+ }
+}
