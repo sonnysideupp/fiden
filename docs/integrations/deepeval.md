@@ -39,7 +39,10 @@ guards = [fd.Suite("tools", tool_cases, metric_scorer(ToolCorrectnessMetric()))]
 - **The verdict is the metric's.** The score comes from `measure()`, pass or fail from
   `is_successful()` against the metric's `threshold`, and the reason from `reason`. Each run measures a
   fresh copy of the metric (DeepEval's `evaluate()` copies metrics the same way), so parallel runs don't
-  share state. A metric that errs or skips leaves the run unscored, not failed.
+  share state. A metric that errs or skips fails the run (it scores the bottom of the scale): a gate
+  never lets a side's output that its scorer cannot grade drop out. Only a typed provider error from
+  the metric's judge (`fiden.errors.ScorerUnavailable`, `ProviderError`, a provider SDK's own error
+  types) leaves the run out, and only on both sides at once (see `fiden.evals.exclusion`).
 - **It is part of the tamper check.** The metric's class, its configuration (criteria, evaluation
   steps, rubric, DAG, threshold, strict mode, evaluation params), its judge model and the DeepEval
   version all go into the gate's fingerprint. A pull request that loosens the metric fails the gate. When

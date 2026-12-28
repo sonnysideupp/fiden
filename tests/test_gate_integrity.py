@@ -501,9 +501,11 @@ def test_p5_early_accept_uses_the_declared_low_end_of_the_scale(tmp_path):
 
 
 def test_p6_a_case_with_only_some_trials_scored_is_not_scored(tmp_path):
+    from fiden.errors import Unavailable
+
     def flaky_scorer(case, output, trace=None):
         if trace.meta.get("trial") == 1 and case.id == "c3":
-            raise RuntimeError("judge down")
+            raise Unavailable("budget: judge calls 10 reached")  # not run: rerunning finishes it
         return output == "right"
 
     p = null_project(tmp_path, build=lambda c: lambda q, i: "right" if c["label"] else "wrong", trials=2)
@@ -611,17 +613,16 @@ def test_aa_the_fixed_gate_false_accepts_at_most_alpha():
 # -- continuation looks share the evidence store ----------------------------------------------------
 def test_gate_looks_json_of_earlier_versions_is_migrated(tmp_path):
     from fiden.evals.continuation import ancestors, earlier_gate, gate_id, gate_looks
+    from fiden.evals.identity import Candidate
 
-    gid = gate_id("fp1", {"a": 0}, {"a": 1})
+    gid = gate_id("fp1", Candidate({"a": 1}, "v1", {"a": 0}, "v1"))
     look = {"at": 1.0, "fingerprint": "fp1", "test_version": None, "groups": 8, "wins": 3, "losses": 0,
             "rule": "fixed", "alpha_spent": 0.0125, "verdict": "INSUFFICIENT_EVIDENCE", "evidence": "abc"}  # fmt: skip
     (tmp_path / "gate_looks.json").write_text(json.dumps({"gates": {gid: {"alpha": 0.05, "looks": [look]}},
                                                           "lineage": {"fp2": "fp1"}}))  # fmt: skip
     looks = gate_looks(tmp_path, gid)
     assert len(looks.looks) == 1 and looks.fixed_alpha == pytest.approx(0.0125)
-    assert (
-        ancestors(tmp_path, "fp2") == ["fp1"] and earlier_gate(tmp_path, ["fp1"], {"a": 0}, {"a": 1}) == gid
-    )
+    assert ancestors(tmp_path, "fp2") == ["fp1"] and earlier_gate(tmp_path, ["fp1"], gid) == gid
     assert len(gate_looks(EvidenceStore(tmp_path).workdir, gid).looks) == 1  # imported once
     assert (tmp_path / "gate_looks.json").exists()
 

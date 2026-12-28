@@ -12,11 +12,12 @@ A candidate passes only if every check holds:
   fell back to live execution, on either side. A run that mostly ran live measured something other
   than the recorded cases, so too many misses make the verdict INCONCLUSIVE, not REJECTED: nothing was
   shown either way, and the fix is better recordings, not a different candidate;
-- at most `max_infra_rate` (10%) of the runs on either side hit an infra error (`fiden.attribution`:
-  a provider's rate limit or outage, a replay miss, the scorer failing). Those runs say nothing about
-  the agent, so they are left out of the scores; a test case left with no score by them is left out of
-  the comparison on both sides, so neither side gains or loses by the noise. This generalizes the
-  replay floor to every infra cause, per run; above it there is no verdict (INCONCLUSIVE);
+- at most `max_infra_rate` (10%) of each suite's cases (the test split and every guard, separately)
+  were kept out on either side by a typed infra cause (`fiden.evals.exclusion`: a provider's typed
+  error in a model call, a replay miss, a scorer that declared itself unavailable; never message
+  text, never a scorer that raised on the output, which is a failure of that output). A case kept out
+  on the candidate's side only counts as a loss for it; on the base's side, it leaves the comparison.
+  Above the limit there is no verdict (INCONCLUSIVE);
 - the test set has not judged so many candidates that passing it is luck (every look at a test set
   leaks a little: pick the best of enough candidates on it and one will pass by chance).
 
@@ -26,6 +27,7 @@ be worse, the test split could not show anything (see `fiden.evals.power`)."""
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import hashlib
 import inspect
@@ -34,6 +36,7 @@ from dataclasses import dataclass, field
 
 from fiden import attribution
 from fiden.attribution import ErrorRules
+from fiden.evals import exclusion
 from fiden.evals.cases import Case
 from fiden.evals.evidence import EvidenceStore, config_hash  # noqa: F401 - config_hash: its old home
 from fiden.evals.power import Power, best_case
@@ -220,10 +223,16 @@ def scorer_text(scorer: Scorer) -> str:
     return "\n".join(parts)
 
 
+def config_json(value) -> str:
+    from fiden.provenance import config_json as canonical  # (provenance imports this module's users)
+
+    return canonical(value)
+
+
 def _cases_hash(cases: list[Case]) -> str:
     h = hashlib.sha256()
     for c in sorted(cases, key=lambda c: c.id):
-        h.update(json.dumps(c.to_dict(), sort_keys=True, default=str).encode())
+        h.update(config_json(c.to_dict()).encode())
     return h.hexdigest()[:16]
 
 
@@ -238,7 +247,7 @@ def fingerprint(cases: list[Case], scorer: Scorer) -> str:
     cannot change what scores it even there.)"""
     h = hashlib.sha256()
     for c in sorted(cases, key=lambda c: c.id):
-        h.update(json.dumps(c.to_dict(), sort_keys=True, default=str).encode())
+        h.update(config_json(c.to_dict()).encode())
     h.update(scorer_text(scorer).encode())
     return h.hexdigest()[:16]
 
@@ -372,57 +381,49 @@ def _no_verdict(c: Check) -> bool:
     return c.name in _NO_VERDICT or c.detail.startswith(_EMPTY_GUARD)
 
 
-def _unscored_reason(*runs: RunResult) -> str:
+def _unscored_reason(missing: dict[str, list[str]], *runs: RunResult) -> str:
+    want = {c for v in missing.values() for c in v}
     for run in runs:
         for t in run.traces:
-            if attribution.not_scored(t):
+            if t.case_id in want and not exclusion.has_score(t):
                 detail = t.outcome.get("detail") or attribution.of(t).line()
                 return f"; first reason: {detail[:200]}"
     return ""
 
 
-def _infra_check(sides: dict[str, list], limit: float) -> Check:
-    """At most `limit` of each side's runs hit an infra error."""
+def _infra_check(suites: dict[str, exclusion.Applied], limit: float) -> Check:
+    """At most `limit` of each suite's cases excluded on either side, suite by suite (the test split
+    and every guard: a large guard suite must not dilute the test split's rate)."""
     parts, worst = [], 0.0
-    for side, traces in sides.items():
-        k = sum(attribution.is_infra(t) for t in traces)
-        if traces and k:
-            rate = k / len(traces)
+    for suite, applied in suites.items():
+        for side, (k, causes) in applied.rates().items():
+            rate = k / max(applied.n, 1)
             worst = max(worst, rate)
-            parts.append(f"{side} {rate:.0%} ({k} of {len(traces)}: {attribution.infra_kinds(traces)})")
+            where = "" if suite == "test" else f"{suite}: "
+            parts.append(f"{where}{side} {rate:.0%} ({k} of {applied.n}: {exclusion.kinds(causes)})")
     if not parts:
         return Check("infra noise", True, "no run hit an infra error")
-    detail = (
-        f"runs that hit an infra error, left out of the scores: {', '.join(parts)} (limit {limit:.0%} a side)"
-    )
+    losses = sum(len(a.as_losses) for a in suites.values())
+    detail = (f"cases kept out by a typed infra error (a provider's, a replay miss, the scorer unavailable): "
+              f"{', '.join(parts)} (limit {limit:.0%} of a suite's cases, a side)")  # fmt: skip
+    if losses:
+        detail += f"; {losses} of them on the candidate's side only, each counted as a loss for it"
     if worst > limit:
         detail += ("; too many to compare the two sides: no verdict. Fix what failed (a provider's limits, "
                    "the recordings, the scorer) and re-run")  # fmt: skip
     return Check("infra noise", worst <= limit, detail)
 
 
-def _dropped(run: RunResult, missing: list[str]) -> set[str]:
-    """The missing cases whose every run an infra error spoiled (not a budget that ran out: that is
-    not noise, and rerunning finishes it): left out of the comparison on both sides."""
-    by_case: dict[str, list] = {}
-    for t in run.traces:
-        by_case.setdefault(t.case_id or "", []).append(t)
-    out = set()
-    for cid in missing:
-        runs = by_case.get(cid, [])
-        if runs and all(attribution.is_infra(t) and attribution.of(t).kind != "budget" for t in runs):
-            out.add(cid)
-    return out
-
-
 def _groups(cases: list[Case]) -> dict[str, str]:
     return {c.id: c.group for c in cases}
 
 
-def per_case(baseline: RunResult, candidate: RunResult, cases: list[Case]) -> list[dict]:
+def per_case(baseline: RunResult, candidate: RunResult, cases: list[Case],
+             scores: tuple[dict, dict] | None = None) -> list[dict]:  # fmt: skip
     """Each test case's score on both sides (mean over trials) and the traces behind it, changed
-    cases first: which case got better or worse, without digging through the result cache."""
-    b, c = baseline.scores(), candidate.scores()
+    cases first: which case got better or worse, without digging through the result cache.
+    `scores`: (base, candidate) case scores as the gate compared them (`fiden.evals.exclusion`)."""
+    b, c = scores if scores is not None else (baseline.scores(), candidate.scores())
     ids: dict[str, dict[str, list[str]]] = {}
     for side, run in (("base", baseline), ("candidate", candidate)):
         for t in run.traces:
@@ -498,22 +499,6 @@ def project_fingerprint(project, test: list[Case] | None = None) -> str:
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
 
-def _incomplete(run: RunResult, want: set[str], trials: int | None) -> list[str]:
-    """The wanted cases not fully scored: no scored run, any run unscored, or (with `trials`) fewer
-    scored runs than trials. A case scored on one trial of three is not scored."""
-    scored: dict[str, int] = {}
-    bad: set[str] = set()
-    for t in run.traces:
-        if t.case_id not in want:
-            continue
-        if t.outcome.get("unavailable") or t.outcome.get("scorer_error") or t.outcome.get("score") is None:
-            bad.add(t.case_id)
-        else:
-            scored[t.case_id] = scored.get(t.case_id, 0) + 1
-    need = trials or 1
-    return sorted(c for c in want if c in bad or scored.get(c, 0) < need)
-
-
 def gate(
     baseline: RunResult,
     candidate: RunResult,
@@ -530,6 +515,8 @@ def gate(
     errors: ErrorRules | None = None,
     continuation: dict | None = None,
     extra_checks: list[Check] | None = None,
+    guard_scales: dict[str, tuple[float, float]] | None = None,
+    level: float | None = None,
 ) -> GateResult:
     """`trials` is the runs each case should have: a case with fewer scored runs is unscored. `scale`
     is the scorer's declared (lowest, highest) score (default [0, 1]); a score outside it raises
@@ -552,51 +539,57 @@ def gate(
     design (each aim's quota, and the parent's cases), and both intervals are reported.
 
     `errors` says what counts as a tool error in the error-class breakdown (`fiden.attribution`);
-    which runs are infra does not depend on it."""
+    which runs are excluded does not depend on it: only typed causes are (`fiden.evals.exclusion`),
+    and a case excluded on the candidate's side only counts as its loss. `guard_scales`: each guard
+    suite's (lowest, highest) score, default [0, 1].
+
+    `level`: the one-sided alpha this look is decided at (default the policy's, 1 - confidence): what
+    the candidate's alpha budget has left after its earlier looks (`fiden.evals.continuation`). The
+    improvement check, its interval and the power check use it; guards keep the policy's."""
     from fiden.evals.testsets import design_strata
 
     policy = policy or GatePolicy()
+    guard_policy = policy
+    if level is not None and abs(level - policy.alpha) > 1e-12:
+        policy = dataclasses.replace(policy, confidence=1 - max(0.0, level))
     scale = scale or (0.0, 1.0)
     for side, run in (("base", baseline), ("candidate", candidate)):
         check_scale(run.traces, scale, f"the {side} config's test runs")
-    ids = {c.id for c in cases}
-    ran = ids
+    ran = None
     if early is not None and early.stopped:
         ran_groups = set(early.order[: early.groups_run])
         ran = {c.id for c in cases if c.group in ran_groups}
-    missing = {
-        side: v
-        for side, run, want in (("baseline", baseline, ids), ("candidate", candidate, ran))
-        if (v := _incomplete(run, want, trials))
-    }
-    sides = {"base": list(baseline.traces), "candidate": list(candidate.traces)}
-    for g_base, g_cand, _ in (guards or {}).values():
-        sides["base"] += g_base.traces
-        sides["candidate"] += g_cand.traces
-    infra = _infra_check(sides, policy.max_infra_rate)
-    noise = {
-        side: _dropped(run, missing.get(side, []))
-        for side, run in (("baseline", baseline), ("candidate", candidate))
-    }
-    left = {side: [c for c in v if c not in noise[side]] for side, v in missing.items()}
-    left = {k: v for k, v in left.items() if v}
-    dropped = sorted(noise["baseline"] | noise["candidate"])
-    if not missing:
+    test = exclusion.apply(baseline.traces, candidate.traces, [c.id for c in cases], bottom=scale[0],
+                           trials=trials, ran=ran)  # fmt: skip
+    guard_scales = guard_scales or {}
+    applied = {
+        name: exclusion.apply(g_base.traces, g_cand.traces, [c.id for c in g_cases],
+                              bottom=guard_scales.get(name, (0.0, 1.0))[0])
+        for name, (g_base, g_cand, g_cases) in (guards or {}).items()
+    }  # fmt: skip
+    infra = _infra_check(
+        {"test": test, **{f"guard {k}": v for k, v in applied.items()}}, policy.max_infra_rate
+    )
+    missing = test.missing
+    if not missing and not test.dropped and not test.as_losses:
         detail = "every test case ran and was scored on both sides"
-    elif not left and infra.passed:
-        detail = (f"every test case ran and was scored on both sides, except {len(dropped)} left out of both "
-                  f"because every run of it on one side hit an infra error (e.g. {dropped[0]})")  # fmt: skip
+    elif not missing:
+        detail = "every test case ran and was scored on both sides"
+        if test.dropped:
+            detail += (f", except {len(test.dropped)} left out of both because the base's runs of it hit a typed infra "
+                       f"error (e.g. {test.dropped[0]})")  # fmt: skip
+        if test.as_losses:
+            detail += (f"{';' if test.dropped else ','} {len(test.as_losses)} the candidate's runs of which hit one "
+                       f"are counted as losses for it (e.g. {test.as_losses[0]})")  # fmt: skip
     else:
         detail = "; ".join(f"{side}: {len(v)} unscored (e.g. {v[0]})" for side, v in missing.items()) + (
-            _unscored_reason(baseline, candidate)
+            _unscored_reason(missing, baseline, candidate)
         )
-    complete = Check("all test cases scored", not missing or (not left and infra.passed), detail)
-    b_scores = {k: v for k, v in baseline.scores().items() if k not in dropped}
+    complete = Check("all test cases scored", not missing, detail)
+    b_scores, c_scores = test.base, test.candidate
     strata = design_strata(cases)
-    primary = paired_compare(
-        b_scores, candidate.scores(), _groups(cases), confidence=policy.confidence, strata=strata
-    )
-    variance = _variance(b_scores, candidate, cases, policy, strata, primary) if strata else {}
+    primary = paired_compare(b_scores, c_scores, _groups(cases), confidence=policy.confidence, strata=strata)
+    variance = _variance(b_scores, c_scores, cases, policy, strata, primary) if strata else {}
     improved = shows_improvement(primary, policy.min_delta, policy.confidence)
     few = primary.losses <= policy.max_loss_share * max(primary.n, 1)
     evidence: dict = {}
@@ -639,29 +632,33 @@ def gate(
     ]
     guard_results = {}
     empty = []
-    for name, (g_base, g_cand, g_cases) in (guards or {}).items():
+    for name, (_, _, g_cases) in (guards or {}).items():
         if not g_cases:  # a guard with no cases protects nothing: it must not pass for want of evidence
             empty.append(name)
             checks.append(Check(f"guard: {name}", False, f"{_EMPTY_GUARD}: no verdict; add cases to it or "
                                 "remove it"))  # fmt: skip
             continue
-        r = paired_compare(g_base.scores(), g_cand.scores(), _groups(g_cases), confidence=policy.confidence)
+        ga = applied[name]
+        r = paired_compare(ga.base, ga.candidate, _groups(g_cases), confidence=guard_policy.confidence)
         guard_results[name] = r
-        g_ids = {c.id for c in g_cases}
-        g_missing = {  # cases every run of which an infra error spoiled are left out, as on the test set
-            side: len(g_ids - set(run.scores()) - (_dropped(run, sorted(g_ids - set(run.scores())))
-                                                   if infra.passed else set()))
-            for side, run in (("baseline", g_base), ("candidate", g_cand))
-        }  # fmt: skip
+        g_missing = {side: len(v) for side, v in ga.missing.items()}  # unscored (not excluded) cases
         detail = f"Δ {r.delta:+.3f}, CI [{r.ci_low:+.3f}, {r.ci_high:+.3f}], n={r.n}"
+        if ga.as_losses:
+            detail += (
+                f"; {len(ga.as_losses)} the candidate's runs of which hit an infra error counted as losses"
+            )
         if any(g_missing.values()):  # a candidate that crashes on guard cases must not pass on the rest
             detail = (
-                ", ".join(f"{side}: {n} of {len(g_ids)} unscored" for side, n in g_missing.items() if n)
+                ", ".join(f"{side}: {n} of {len(g_cases)} unscored" for side, n in g_missing.items() if n)
                 + "; "
                 + detail
             )
         checks.append(
-            Check(f"guard: {name}", r.ci_low >= -policy.guard_margin and not any(g_missing.values()), detail)
+            Check(
+                f"guard: {name}",
+                r.ci_low >= -guard_policy.guard_margin and not any(g_missing.values()),
+                detail,
+            )
         )
     if expected_fingerprint is not None and (actual_fingerprint is not None or scorer is not None):
         actual = actual_fingerprint if actual_fingerprint is not None else fingerprint(cases, scorer)
@@ -682,7 +679,11 @@ def gate(
                 "test set fresh",
                 test_uses <= policy.max_test_uses,
                 f"this test set has judged {test_uses} candidate(s) (limit {policy.max_test_uses})"
-                + ("" if test_uses <= policy.max_test_uses else "; add new test cases before trusting it"),
+                + (
+                    ""
+                    if test_uses <= policy.max_test_uses
+                    else "; judge on a test set mostly of new cases (more new cases than it has) before trusting it"
+                ),
             )
         )
     checks.extend(extra_checks or [])
@@ -704,8 +705,8 @@ def gate(
         checks,
         inconclusive=not complete.passed or not replay.passed or not infra.passed or bool(empty) or blocked,
         power=power,
-        cases=per_case(baseline, candidate, cases),
-        costs=cost_compare(baseline, candidate, _groups(cases), policy.confidence),
+        cases=per_case(baseline, candidate, cases, (b_scores, c_scores)),
+        costs=cost_compare(baseline, candidate, _groups(cases), guard_policy.confidence),
         early=early,
         errors={  # the test runs' error classes: what the gate's comparison is made of
             "base": attribution.breakdown(baseline.traces, errors),
@@ -716,12 +717,12 @@ def gate(
     )
 
 
-def _variance(b_scores: dict, candidate, cases, policy, strata, primary: PairedResult) -> dict:
-    """What the stratified bootstrap did: both intervals, and why it is valid here. `b_scores`: the
-    base's case scores, less the cases infra noise left out of both sides."""
-    plain = paired_compare(b_scores, candidate.scores(), _groups(cases), confidence=policy.confidence)
+def _variance(b_scores: dict, c_scores: dict, cases, policy, strata, primary: PairedResult) -> dict:
+    """What the stratified bootstrap did: both intervals, and why it is valid here. `b_scores` and
+    `c_scores`: the case scores as compared (`fiden.evals.exclusion`)."""
+    plain = paired_compare(b_scores, c_scores, _groups(cases), confidence=policy.confidence)
     wide, narrow = plain.ci_high - plain.ci_low, primary.ci_high - primary.ci_low
-    scored = set(b_scores) & set(candidate.scores())
+    scored = set(b_scores) & set(c_scores)
     counts: dict[str, int] = {}
     for g in {c.group for c in cases if c.id in scored}:
         counts[strata.get(g, "")] = counts.get(strata.get(g, ""), 0) + 1

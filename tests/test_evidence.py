@@ -455,7 +455,8 @@ def test_a_continuation_look_leaves_infra_runs_out_of_its_evidence(tmp_path, noi
     assert n_look["wins"] == c_look["wins"] - 1 and n_look["losses"] == c_look["losses"] == 0
     check = {c.name: c for c in noisy.result.checks}
     assert check["infra noise"].passed and "candidate" in check["infra noise"].detail
-    assert noisy.result.primary.n == clean.result.primary.n - 1  # left out of both sides
+    # the case the candidate's runs of which hit it counts at the bottom for the candidate: here a tie
+    assert noisy.result.primary.n == clean.result.primary.n
 
 
 def test_a_continuation_look_past_the_infra_floor_is_inconclusive_and_says_to_rerun(tmp_path, noise):

@@ -68,7 +68,7 @@ class LocalModel:
     backend: str = "mlx"
     digest: str = ""  # of the base model's name and the adapter's bytes: what `@<digest>` pins
     created: str = ""
-    serve: dict = field(default_factory=lambda: {"chat_template_args": {"enable_thinking": False}})
+    serve: dict = field(default_factory=lambda: json.loads(json.dumps(DEFAULT_SERVE)))
     training: dict | None = None  # the trainer's record: job, metrics, and the data manifest
 
     @property
@@ -87,18 +87,57 @@ def _name_ok(name: str) -> str:
     return name
 
 
+_DIGESTS: dict[tuple, str] = {}
+_DIGESTS_LOCK = threading.Lock()
+
+
 def adapter_digest(base_model: str, adapter_path: str | None) -> str:
-    h = hashlib.sha256(base_model.encode())
+    """Of the base model's name and the adapter files' bytes as they are on disk now. Remembered per
+    file state (name, size, modification time), so asking again is cheap until a file changes."""
+    files = []
     if adapter_path:
         files = sorted(
             p for p in Path(adapter_path).glob("*") if p.is_file() and p.name.startswith("adapter")
         )
         if not files:
             raise ValueError(f"{adapter_path}: no adapter files (adapters.safetensors, adapter_config.json)")
-        for p in files:
-            h.update(p.name.encode())
-            h.update(p.read_bytes())
-    return h.hexdigest()[:12]
+    state = (base_model, *((str(p), st.st_size, st.st_mtime_ns) for p in files for st in [p.stat()]))
+    with _DIGESTS_LOCK:
+        if state in _DIGESTS:
+            return _DIGESTS[state]
+    h = hashlib.sha256(base_model.encode())
+    for p in files:
+        h.update(p.name.encode())
+        h.update(p.read_bytes())
+    digest = h.hexdigest()[:12]
+    with _DIGESTS_LOCK:
+        _DIGESTS[state] = digest
+    return digest
+
+
+DEFAULT_SERVE = {"chat_template_args": {"enable_thinking": False}}
+
+
+def serve_digest(serve: dict | None) -> str | None:
+    """Of the serve options, when they are not the default: they change what the model answers (a
+    chat template with thinking on), so a model served otherwise is another model. None: default."""
+    if not serve or serve == DEFAULT_SERVE:
+        return None
+    return hashlib.sha256(json.dumps(serve, sort_keys=True).encode()).hexdigest()[:8]
+
+
+def check_weights(model: LocalModel) -> LocalModel:
+    """`model` when its adapter files on disk are still the ones registered under its digest; a
+    ValueError otherwise (retrained or edited in place without registering again), so fiden never
+    runs, or keys runs on, weights other than the ones the digest names."""
+    now = adapter_digest(model.base_model, model.adapter_path)
+    if now != model.digest:
+        raise ValueError(
+            f"local:{model.name}: the adapter at {model.adapter_path} is now {now}, not the registered "
+            f"{model.digest} (changed on disk since it was registered). Register it again "
+            f"(fiden train register {model.name} ...) so its runs are keyed on the weights served"
+        )
+    return model
 
 
 def register_model(
@@ -155,7 +194,8 @@ def parse_spec(spec: str) -> tuple[str, str | None, str | None]:
 
 
 def resolve(spec: str, where: str | Path | None = None) -> LocalModel:
-    """The registered model a spec names; a pinned digest must still match."""
+    """The registered model a spec names; a pinned digest must still match, and so must the adapter
+    files on disk (`check_weights`)."""
     name, digest, _ = parse_spec(spec)
     model = load_model(name, where)
     if digest and digest != model.digest:
@@ -163,7 +203,7 @@ def resolve(spec: str, where: str | Path | None = None) -> LocalModel:
             f"local:{name}@{digest}: {name!r} is now {model.digest} (retrained or re-registered); "
             f"a gate on the old digest says nothing about the new weights"
         )
-    return model
+    return check_weights(model)
 
 
 def identity(spec: str, where: str | Path | None = None) -> str:
@@ -181,7 +221,14 @@ def identity(spec: str, where: str | Path | None = None) -> str:
         return spec
     if digest and digest != model.digest:
         return spec
-    return f"local:{name}@{model.digest}"
+    try:  # the weights that would be served: the files on disk (a mismatch refuses to run anyway)
+        served = adapter_digest(model.base_model, model.adapter_path)
+    except (ValueError, OSError):
+        return spec
+    extra = serve_digest(model.serve)
+    if served != model.digest:
+        return f"local:{name}@{served}!unregistered"
+    return f"local:{name}@{model.digest}" + (f"+serve-{extra}" if extra else "")
 
 
 def is_local(value: Any) -> bool:
@@ -298,8 +345,12 @@ SERVER_FACTORY: Callable[[LocalModel], LocalServer] = LocalServer  # tests swap 
 
 
 def ensure_server(model: LocalModel) -> str:
-    """The URL of a running server for `model`, starting one on first use."""
-    key = (model.base_model, model.adapter_path)
+    """The URL of a running server for `model`, starting one on first use. Servers are keyed on the
+    weights and serve options they serve: a model retrained into the same directory and registered
+    again gets a new server, never the old one's answers. The adapter on disk must still be the one
+    registered (`check_weights`), now and whenever a server is reused."""
+    check_weights(model)
+    key = (model.base_model, model.adapter_path, model.digest, json.dumps(model.serve or {}, sort_keys=True))
     with _SERVERS_LOCK:
         server = _SERVERS.get(key)
         if server is None or (server.proc is not None and server.proc.poll() is not None):

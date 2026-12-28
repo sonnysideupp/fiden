@@ -236,6 +236,16 @@ def _timing_lines(timing: dict) -> list[str]:
     return lines(timing) if timing else []
 
 
+def _held_out(a, command: str) -> None:
+    """Refuse the test split (`--split test` or `all`) unless `--allow-test` says so. These commands
+    record no look: what they show of the test split is seen for free, and a change made from it is
+    then gated on cases it was fitted to."""
+    if a.split in ("test", "all") and not a.allow_test:
+        raise SystemExit(f"fiden {command}: --split {a.split} shows the gate's test split, and {command} records "
+                         "no look at it (a change fitted to what it shows would be gated on the same cases). "
+                         "Use --split val (or train), or pass --allow-test if you mean to")  # fmt: skip
+
+
 def _cases(project, which: str):
     if which == "all":
         return project.cases
@@ -839,6 +849,7 @@ def cmd_checks_ci(a) -> int:
     from fiden.checks import CheckSet
     from fiden.checks.ci import accept_failures, run_ci, update_baseline
 
+    _held_out(a, "checks ci")
     project = _project(a)
     a.checks = str(_path(a.checks, _settings(a).checks, "checks file"))
     checks = CheckSet.load(a.checks)
@@ -2402,6 +2413,7 @@ def cmd_blame(a) -> int:
     from fiden.blame import blame
     from fiden.jsonl import lines
 
+    _held_out(a, "blame")
     project = _project(a)
     st = _settings(a)
     traces = TraceStore(_path(a.traces, st.traces, "traces file")).load()
@@ -3106,7 +3118,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("project", nargs="?")
     p.add_argument("--checks")
     p.add_argument("--config")
-    p.add_argument("--split", choices=["all", "train", "val", "test"], default="all")
+    p.add_argument("--split", choices=["val", "train", "test", "all"], default="val",
+                   help="the cases to run (default val; test and all need --allow-test)")  # fmt: skip
+    p.add_argument("--allow-test", action="store_true",
+                   help="allow --split test or all: shows the test split without recording a look")  # fmt: skip
     p.add_argument("--limit", type=int, help="run at most this many cases (a fixed, deterministic subset)")
     p.add_argument("--reruns", type=int, default=2, help="re-runs a new failure must reproduce in")
     p.add_argument("--update", action="store_true", help="drop known failures that now pass")
@@ -3375,7 +3390,10 @@ def main(argv: list[str] | None = None) -> int:
         "--traces", help="recorded runs; the failing ones are blamed, passing ones give known-good outputs"
     )
     p.add_argument("--split", choices=["train", "val", "test", "all"], default="train",
-                   help="only runs of this split's cases (default train: blame decides what to work on)")  # fmt: skip
+                   help="only runs of this split's cases (default train: blame decides what to work on; "
+                        "test and all need --allow-test)")  # fmt: skip
+    p.add_argument("--allow-test", action="store_true",
+                   help="allow --split test or all: shows the test split without recording a look")  # fmt: skip
     p.add_argument("--component", action="append", metavar="NAME",
                    help="a component to blame (repeat; default: every one the runs recorded)")  # fmt: skip
     p.add_argument("--sources", default=",".join(("passing", "stronger", "fixture")),

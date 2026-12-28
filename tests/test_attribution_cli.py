@@ -99,7 +99,7 @@ def test_gate_reports_error_classes_per_side_in_its_output_gate_json_and_history
     out = capsys.readouterr().out
     assert code == 0, out
     assert (
-        "PASS  infra noise: runs that hit an infra error, left out of the scores: base 3% (1 of 30: rate_limit 1), candidate 3% (1 of 30: rate_limit 1) (limit 10% a side)"
+        "PASS  infra noise: cases kept out by a typed infra error (a provider's, a replay miss, the scorer unavailable): base 3% (1 of 30: rate_limit 1), candidate 3% (1 of 30: rate_limit 1) (limit 10% of a suite's cases, a side)"
         in out
     )
     assert "  errors            quality      17 → 0    failed 17/0\n" in out
@@ -142,8 +142,22 @@ def test_clusters_and_blame_by_error_class(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "left out: 1 run an infra error spoiled (rate_limit 1)" in out
     assert "   3  [tool] tool:lookup ConnectionError" in out and "  17  [quality] wrong:" in out
-    assert cli.main(["blame", "shop_proj.py:project", "--traces", "t.jsonl", "--split", "all", "--plan",
+    assert cli.main(["blame", "shop_proj.py:project", "--traces", "t.jsonl", "--split", "all", "--allow-test", "--plan",
                      "--error-class", "tool"]) == 0  # fmt: skip
     assert capsys.readouterr().out.startswith("3 failing all runs")
-    assert cli.main(["blame", "shop_proj.py:project", "--traces", "t.jsonl", "--split", "all", "--plan"]) == 0
+    assert (
+        cli.main(
+            [
+                "blame",
+                "shop_proj.py:project",
+                "--traces",
+                "t.jsonl",
+                "--split",
+                "all",
+                "--allow-test",
+                "--plan",
+            ]
+        )
+        == 0
+    )
     assert capsys.readouterr().out.startswith("20 failing all runs")

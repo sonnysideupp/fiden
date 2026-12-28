@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
 from fiden.concurrency import AdaptiveLimit, is_rate_limit, provider_limit
-from fiden.errors import Unavailable
+from fiden.errors import ProviderError, Unavailable
 from fiden.tracing.http_api import retry_after_seconds, safe_urlopen
 
 
@@ -118,6 +118,8 @@ def _post(
             body = exc.read()[:500].decode(errors="replace")
             if exc.code == 429:  # still rate limited: the run could not be made, it did not fail
                 raise Unavailable(f"{url}: HTTP 429 rate limited: {body}", resets_at=resets) from exc
+            if exc.code >= 500:  # the provider's failure, not the request's
+                raise ProviderError(f"{url}: HTTP {exc.code}: {body}") from exc
             raise RuntimeError(f"{url}: HTTP {exc.code}: {body}") from exc
     raise RuntimeError("unreachable")
 
@@ -554,6 +556,8 @@ class FidenChat(_Usage):
                     continue
                 if exc.code == 429:
                     raise Unavailable(f"fiden:{self.model}: rate limited ({msg})", resets_at=resets) from exc
+                if exc.code >= 500:
+                    raise ProviderError(f"fiden:{self.model}: HTTP {exc.code}: {msg}") from exc
                 raise RuntimeError(f"fiden:{self.model}: HTTP {exc.code}: {msg}") from exc
         raise RuntimeError("unreachable")
 

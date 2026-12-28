@@ -16,6 +16,10 @@ side's scorer, so a change cannot loosen what judges it. When the project runs e
 (`Project.runner`, a checkout in a subprocess), its runs come back unscored and are scored by the
 scoring project's runner, in that project's own checkout, or here when it has none.
 
+Who is a candidate is `fiden.evals.identity.Candidate`: a config other than the base config, or any
+code version other than the reference's (`base_code`), so a prompt edited in the source and evaluated
+on the test split is a look too.
+
 `fiden.optimize.Optimizer` is an EvalRuntime with a search on top; the gate (`fiden.actions.run_gate`)
 takes one."""
 
@@ -23,11 +27,11 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import json
 from collections.abc import Callable, Iterator
 
 from fiden.evals.cases import Case
-from fiden.evals.evidence import EvidenceStore, candidate_id
+from fiden.evals.evidence import EvidenceStore
+from fiden.evals.identity import Candidate
 from fiden.evals.runner import Progress, RunResult, evaluate, score_outputs
 from fiden.evals.timing import Timing
 from fiden.limits import UsageWait
@@ -37,7 +41,9 @@ from fiden.tracing.span import Trace
 
 
 def config_text(config: dict) -> str:
-    return json.dumps(config, sort_keys=True, default=str)
+    from fiden.provenance import config_json
+
+    return config_json(config)
 
 
 def _job(t: Trace) -> tuple[str, int]:
@@ -57,7 +63,9 @@ class EvalRuntime:
         on_trace: Callable[[Trace], None] | None = None,
         race_chunk: int | None = None,  # case groups per look; default max(4, workers)
         scorers: Project | None = None,  # whose scorers score the runs (default: the project's own)
-        reference: bool = True,  # False: the project is a candidate (a code change), even its base config
+        # the code version the reference ran on: the base config on it is no candidate, any other config
+        # or code version is (fiden.evals.identity). Default: the project's own code (a gate's base side)
+        base_code: str | None = None,
     ):
         self.project = project
         # each command takes its own snapshot of the project's code: files edited since the last
@@ -82,7 +90,7 @@ class EvalRuntime:
         self._charge: tuple[str, str] = ("base", "base")
         self.timing = Timing()  # wall time, runs made and reused, judge calls, concurrency: per phase
         self.scorers = scorers
-        self.reference = reference
+        self.base_code = base_code
         self.looks: list[dict] = []  # the looks this runtime's runs counted toward, in order
         self._session: dict[str, int] | None = None  # inside looking(): test set -> its look
         self._extra: list[tuple[str, frozenset[str]]] = []  # inside looking(): its own test sets
@@ -131,8 +139,15 @@ class EvalRuntime:
                 out.setdefault(t[0], t[1])
         return list(out.items())
 
+    def candidate(self, config: dict) -> Candidate:
+        """`config` on this runtime's project as a candidate (`fiden.evals.identity`): against the base
+        config on the reference code (`base_code`, default the project's own)."""
+        base_code = self.project.code() if self.base_code is None else self.base_code
+        base_config = (self.scorers or self.project).base_config
+        return Candidate(config, self.project.code(), base_config, base_code)
+
     def _is_candidate(self, config: dict) -> bool:
-        return not self.reference or config_text(config) != config_text(self.project.base_config)
+        return not self.candidate(config).is_reference
 
     def _record_look(self, suite: Suite, config: dict, keys: dict, seen: set, fresh: list[Trace]) -> None:
         if not self._is_candidate(config):
@@ -144,7 +159,7 @@ class EvalRuntime:
                 continue
             prior = self._session.get(fp) if self._session is not None else None
             look = self.store.record_look(
-                fp, candidate_id(config, self.project.code()), run_keys, fresh=made, source=self._source,
+                fp, self.candidate(config).id, run_keys, fresh=made, source=self._source,
                 look=prior, detail={"config": config, "code": self.project.code(), "suite": suite.name,
                                     "made": made, "read": len(run_keys) - made},
             )  # fmt: skip
@@ -197,6 +212,8 @@ class EvalRuntime:
         todo = [(c, k) for c, k in jobs if (c.id, k) not in hits]
         made = RunResult(config)
         if todo:
+            if self.cache is not None:  # the cases runs are made on keep their split from now on (with
+                self.project.keep_splits()  # --no-cache nothing is written; a store already there records)
             made = self._evaluate(suite, config, cases, name or suite.name, jobs=todo, keys=keys,
                                   progress=progress, store=store)  # fmt: skip
         if progress is not None and hits:
@@ -286,13 +303,16 @@ class EvalRuntime:
             part = runner(suite, config, cases, trials=trials, name=label, on_trace=ran, wait=self.usage_wait,
                           jobs=jobs, score_workers=self.score_workers, score=False)  # fmt: skip
             judge = (self.scorers or self.project).runner
+            # runs another side made (a code change's head) come back with no say in their outcomes:
+            # the scoring side discards whatever they report and scores each from its output
+            trust = self.scorers is None or self.scorers is self.project
             if judge is not None and callable(getattr(judge, "score", None)):
                 part = judge.score(scoring, part, cases, name=label, on_trace=on_trace,
-                                   score_workers=self.score_workers)  # fmt: skip
+                                   score_workers=self.score_workers, trust_outcomes=trust)  # fmt: skip
             else:
                 workers = self.score_workers or self.project.workers
                 part = RunResult(config, score_outputs(part.traces, cases, scoring.scorer, workers, on_trace,
-                                                       errors=self._rules))  # fmt: skip
+                                                       errors=self._rules, trust_outcomes=trust))  # fmt: skip
         elif runner is not None:  # a runner of the project's own, scoring its own runs
             part = runner(suite, config, cases, trials=trials, name=label, on_trace=on_trace, wait=self.usage_wait,
                           jobs=jobs, score_workers=self.score_workers)  # fmt: skip
@@ -344,8 +364,8 @@ class EvalRuntime:
 
 def _evidence(t: Trace) -> bool:
     """Whether a run is evidence about the agent: not a run that never happened (a usage limit, a
-    provider down) nor one an infra error spoiled (`fiden.attribution`), which measured the
-    infrastructure. (A run the scorer failed on still showed its output: it counts.)"""
-    from fiden import attribution
+    provider down) nor one a typed infra cause excluded (`fiden.evals.exclusion`), which measured the
+    infrastructure. (A run the scorer raised on still showed its output: it counts.)"""
+    from fiden.evals import exclusion
 
-    return not (t.outcome.get("unavailable") or t.outcome.get("infra") or attribution.is_infra(t))
+    return exclusion.evidence(t)

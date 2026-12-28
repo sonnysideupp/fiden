@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from fiden.attribution import ErrorRules
-from fiden.evals.cases import Case, Splits, case_text, split
+from fiden.evals.cases import Case, Splits, assignments, case_text, scheme, split
 from fiden.evals.gate import fingerprint
 from fiden.evals.scoring import Scorer
 from fiden.optimize.space import SearchSpace
@@ -84,21 +84,35 @@ class Project:
                 bind(self.workdir)
 
     def splits(self) -> Splits:
+        """The train / val / test split (`fiden.evals.cases.split`). Each case's first assignment is
+        recorded in the evidence store (once anything has run: `keep_splits`) and kept from then on:
+        adding cases never moves one."""
         key = fingerprint(self.cases, self.scorer)  # re-split if the cases change
         if self._splits is None or self._splits[0] != key:  # embedding is not free: split once
-            self._splits = (
-                key,
-                split(
-                    self.cases,
-                    self.fractions,
-                    self.split_salt,
-                    self.case_text,
-                    self.max_similarity,
-                    self.embed,
-                    self.max_cosine,
-                ),
-            )
+            from fiden.evals.evidence import EvidenceStore
+
+            store = EvidenceStore(self.workdir)
+            sch = scheme(self.split_salt, self.fractions)
+            recorded = store.split_records(sch)  # nothing (and no store made) before anything ran
+            made = split(self.cases, self.fractions, self.split_salt, self.case_text, self.max_similarity,
+                         self.embed, self.max_cosine, recorded=recorded)  # fmt: skip
+            self._splits = (key, made)
+            if store.path.exists():
+                self.keep_splits()
         return self._splits[1]
+
+    def keep_splits(self) -> None:
+        """Record the current split's new assignments (`splits`): called before any run is made, so
+        every case a run was made on keeps the split it had."""
+        from fiden.evals.evidence import EvidenceStore
+
+        made = self.splits()
+        store = EvidenceStore(self.workdir)
+        sch = scheme(self.split_salt, self.fractions)
+        recorded = store.split_records(sch)
+        new = {k: v for k, v in assignments(made).items() if k not in recorded}
+        if new:
+            store.record_splits(sch, new)
 
     def code(self) -> str:
         """The code version runs are keyed on: `code_version` when the project declares one, else the

@@ -35,6 +35,11 @@ UNVERIFIED_WHY = ("no verdict: the change's local model is served at a URL, so f
                   "--trust-unverified-model to accept it unverified.")  # fmt: skip
 
 
+def verdict_text(comp: Comparison, t: Text) -> str:
+    """The verdict as written: one of the four, or (a hand-edited gate.json) escaped outside text."""
+    return comp.verdict if comp.verdict in ICON else t(comp.verdict, 40)
+
+
 def why(comp: Comparison) -> str:
     """What the verdict means, in one sentence: for an INCONCLUSIVE gate that only an unverified
     check held back, what that check needs."""
@@ -305,7 +310,7 @@ def comment(
     """The pull-request comment: verdict, statistics, the regressions table, the rest folded."""
     t = Text(scrub)
     more = f"in {report_name}"
-    head = [MARKER, f"### {ICON.get(comp.verdict, '')} fiden gate: {t(comp.verdict.lower().replace('_', ' '), 40)}", "",
+    head = [MARKER, f"### {ICON.get(comp.verdict, '')} fiden gate: {verdict_text(comp, t).lower().replace('_', ' ')}", "",
             f"**{t(comp.project, 80)}**" + (f" · component {t(comp.component, 60)}" if comp.component else "")
             + f": {why(comp)}", ""]  # fmt: skip
     p = comp.primary
@@ -388,7 +393,7 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
     """report.md: everything the comment has, unfolded and uncut, ids and numbers only."""
     t = Text(scrub)
     out = [f"# fiden gate: {t(comp.project, 80)}" + (f" · component {t(comp.component, 60)}" if comp.component else ""),
-           "", f"{ICON.get(comp.verdict, '')} **{t(comp.verdict, 40)}**: {why(comp)}", ""]  # fmt: skip
+           "", f"{ICON.get(comp.verdict, '')} **{verdict_text(comp, t)}**: {why(comp)}", ""]  # fmt: skip
     p = comp.primary
     if p is not None and p.n:
         out += [f"Test {t(comp.measure, 40)} {fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}: "

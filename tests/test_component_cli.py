@@ -65,7 +65,7 @@ def test_blame_cli_plans_runs_and_annotates_clusters(tmp_path, monkeypatch, caps
     assert "[caused by drafter (100%, 6 of 6)]" in out and "caused by reviewer" in out
 
     # test cases are left out unless asked for: blame decides what to work on
-    assert main(["blame", "proj.py:project", "--traces", "runs.jsonl", "--split", "test", "--plan",
+    assert main(["blame", "proj.py:project", "--traces", "runs.jsonl", "--split", "test", "--allow-test", "--plan",
                  "--stronger-config", "reviewer:reviewer_model=strong"]) == 0  # fmt: skip
     assert "16 failing test runs" in capsys.readouterr().out
 
