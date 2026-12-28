@@ -1,6 +1,7 @@
 """The gate's verdict as one pull-request comment that updates in place.
 
-`gate_comment` renders the verdict as markdown; `upsert_comment` posts it to a pull request through
+`gate_comment` renders the verdict as markdown (`stopped_comment` when it was decided before the
+candidate ran: changed tests, a run budget too small, a test split that could not accept anything); `upsert_comment` posts it to a pull request through
 the GitHub REST API, editing fiden's earlier comment (found by a hidden marker) instead of adding
 a new one on every push. `pr_from_env` reads the repository and pull-request number from a GitHub
 Actions run. Only the standard library is used; the token is the workflow's GITHUB_TOKEN."""
@@ -31,8 +32,27 @@ def _val(v: Any, n: int = 60) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
 
-def gate_comment(project: str, base: dict, candidate: dict, result, details_url: str | None = None) -> str:
-    """Markdown for a pull request: verdict, the change, the test numbers, every check."""
+def _signed(x: float) -> str:
+    """+1.25 / -0.40, with a difference that rounds to zero shown as +0.00, never -0.00."""
+    text = f"{x:+,.2f}"
+    return "+0.00" if text == "-0.00" else text
+
+
+def _sentence(text: str) -> str:
+    text = text.strip()
+    return (text[:1].upper() + text[1:]).rstrip(".") + "." if text else text
+
+
+def gate_comment(
+    project: str,
+    base: dict,
+    candidate: dict,
+    result,
+    details_url: str | None = None,
+    diff: dict | None = None,
+) -> str:
+    """Markdown for a pull request: verdict, the change, the test numbers, every check. With `diff`
+    (a code change, `fiden gate --base/--head`), the change shown is that diff."""
     p = result.primary
     lines = [
         MARKER,
@@ -52,7 +72,7 @@ def gate_comment(project: str, base: dict, candidate: dict, result, details_url:
 
     for metric, r in (getattr(result, "costs", None) or {}).items():
         lines.append(f"| {LABELS[metric]} per run | {r.baseline:,.2f} | {r.candidate:,.2f} | "
-                     f"{r.delta:+,.2f} ({r.ci_low:+,.2f} to {r.ci_high:+,.2f}) | |")  # fmt: skip
+                     f"{_signed(r.delta)} ({_signed(r.ci_low)} to {_signed(r.ci_high)}) | |")  # fmt: skip
     if getattr(result, "reason", None):
         lines += ["", f"⚠️ {_val(result.reason, 400)}"]
     if getattr(result, "power", None) is not None and result.power.possible is False:
@@ -64,7 +84,9 @@ def gate_comment(project: str, base: dict, candidate: dict, result, details_url:
         if base.get(k) != candidate.get(k)
     }
     lines += ["", "<details><summary>What changed</summary>", ""]
-    if changed:
+    if diff is not None:
+        lines += change_section(diff)
+    elif changed:
         lines += ["| setting | base | this change |", "|---|---|---|"]
         lines += [f"| `{k}` | {_val(a)} | {_val(b)} |" for k, (a, b) in changed.items()]
     else:
@@ -75,6 +97,72 @@ def gate_comment(project: str, base: dict, candidate: dict, result, details_url:
     lines += ["", "</details>", "", "<details><summary>Checks</summary>", ""]
     lines += [f"- {'✅' if c.passed else '❌'} **{c.name}**: {_val(c.detail, 300)}" for c in result.checks]
     lines += ["", "</details>"]
+    if details_url:
+        lines += ["", f"[Full gate output]({details_url})"]
+    return "\n".join(lines) + "\n"
+
+
+def _side(s: dict) -> str:
+    return f"`{_val(s['ref'], 40)}` ({s['commit'][:12]})" if s.get("commit") else f"`{_val(s['ref'], 60)}`"
+
+
+def change_section(diff: dict, limit: int = 30) -> list[str]:
+    """A code change (fiden.certify): base and head, the files, and the prompts, models and
+    parameters found changed."""
+    files = diff.get("files", [])
+    lines = [
+        f"{_side(diff['base'])} → {_side(diff['head'])}: {len(files)} file{'s' * (len(files) != 1)} changed",
+        "",
+    ]
+    found = [(kind, e) for kind in ("prompts", "models", "params") for e in diff.get(kind, [])]
+    if found:
+        lines += ["| what | where | base | this change |", "|---|---|---|---|"]
+        lines += [f"| {kind[:-1]} | `{_val(e['where'], 60)}` | {_val(e['base'] or '(none)')} | {_val(e['head'] or '(none)')} |"
+                  for kind, e in found[:limit]]  # fmt: skip
+        lines.append("")
+    lines += [f"- {f['status']} `{_val(f['path'], 100)}`" for f in files[:limit]]
+    if len(files) > limit:
+        lines.append(f"- … {len(files) - limit} more (gate.json)")
+    return lines
+
+
+def stopped_comment(project: str, run, base: dict | None = None, details_url: str | None = None) -> str:
+    """Markdown for a gate decided before the candidate ran (`fiden.actions.GateRun` with no result):
+    the verdict, why, and what to do."""
+    lines = [
+        MARKER,
+        f"### {_ICON.get(run.verdict, '')} fiden gate: {run.verdict.lower()}",
+        "",
+        f"**{project}**: {_val(run.headline or run.verdict, 300)}.",
+    ]
+    if run.note:
+        lines += ["", _sentence(_val(run.note, 600))]
+    if run.power is not None and run.stopped == "power":
+        lines += ["", f"⚠️ {run.power.summary()}"]
+    if run.diff is not None:
+        lines += [
+            "",
+            "<details><summary>What changed</summary>",
+            "",
+            *change_section(run.diff),
+            "",
+            "</details>",
+        ]
+    elif base is not None and run.change:
+        lines += [
+            "",
+            "<details><summary>What changed</summary>",
+            "",
+            "| setting | base | this change |",
+            "|---|---|---|",
+        ]
+        lines += [f"| `{k}` | {_val(base.get(k))} | {_val(v)} |" for k, v in sorted(run.change.items())]
+        lines += ["", "</details>"]
+    if run.checks:
+        lines += [
+            "",
+            *[f"- {'✅' if c.passed else '❌'} **{c.name}**: {_val(c.detail, 300)}" for c in run.checks],
+        ]
     if details_url:
         lines += ["", f"[Full gate output]({details_url})"]
     return "\n".join(lines) + "\n"

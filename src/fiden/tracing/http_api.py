@@ -1,9 +1,10 @@
-"""The JSON-over-HTTP client under fiden's trace importers (`langfuse_api`, `langsmith_api`).
+"""The JSON-over-HTTP client under fiden's trace importers (`langfuse_api`, `langsmith_api`, `phoenix_api`).
 
 Standard library only. Requests are spaced to a per-minute budget, a 429 is retried after its
 Retry-After (or Retry-After-Ms) header, and server errors and dropped connections are retried with
-exponential backoff; for a write, only when it is idempotent (`JSONAPI.send`). Credentials live only in the headers a subclass builds: they appear in no
-message, log line, exception or repr.
+exponential backoff; for a write, only when it is idempotent (`JSONAPI.send`). Credentials live
+only in the headers a subclass builds: they appear in no message, log line, exception or repr, and
+one a server echoes back in an error is masked.
 """
 
 from __future__ import annotations
@@ -74,6 +75,7 @@ class JSONAPI:
         urlopen: Callable[..., Any] = urllib.request.urlopen,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        secrets: tuple[str, ...] = (),
     ):
         self.host = host.rstrip("/")
         self._headers = {"Accept": "application/json", "User-Agent": f"fiden/{__version__}", **headers}
@@ -82,6 +84,7 @@ class JSONAPI:
         self._urlopen, self._sleep, self._clock = urlopen, sleep, clock
         self._last: float | None = None
         self.requests = 0
+        self._secrets = tuple(sorted({s for s in secrets if s}, key=len, reverse=True))
 
     def __repr__(self) -> str:  # never the credentials
         return f"{type(self).__name__}({self.host!r})"
@@ -132,7 +135,7 @@ class JSONAPI:
                 if retry and attempt < self.retries:
                     self._sleep(self._backoff(attempt, exc))
                     continue
-                raise self.error(self._http_message(path, exc), exc.code) from None
+                raise self.error(self._mask(self._http_message(path, exc)), exc.code) from None
             except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
                 if idempotent and attempt < self.retries:
                     self._sleep(min(60.0, 2.0**attempt))
@@ -166,17 +169,28 @@ class JSONAPI:
                 return max(0.0, resets - time.time())
         return wait
 
+    def _mask(self, text: str) -> str:
+        """`text` with every credential replaced by ***: a server may echo a header in its error."""
+        for s in self._secrets:
+            text = text.replace(s, "***")
+        return text
+
     def _http_message(self, path: str, exc: urllib.error.HTTPError) -> str:
         detail = error_detail(exc)
         return f"{self.name} {path}: HTTP {exc.code}" + (f": {detail[:300]}" if detail else "")
 
 
 def error_detail(exc: urllib.error.HTTPError) -> str | None:
-    """The message in an error response: `message`, `error`, or RFC 9457 problem `detail`/`title`."""
+    """The message in an error response: `message`, `error`, or RFC 9457 problem `detail`/`title`; or a
+    plain-text body (Phoenix answers errors in text/plain), but not an HTML error page."""
     try:
-        body = json.loads(exc.read() or b"{}")
-    except (ValueError, OSError):
+        text = (exc.read() or b"").decode("utf-8", "replace").strip()
+    except OSError:
         return None
+    try:
+        body = json.loads(text or "{}")
+    except ValueError:
+        return None if text.startswith("<") else " ".join(text.split()) or None
     if not isinstance(body, dict):
         return None
     detail = body.get("message") or body.get("error") or body.get("detail") or body.get("title")
@@ -194,3 +208,8 @@ def _param(v: Any) -> str | list[str]:
 def iso(t: float) -> str:
     """A Unix time as the ISO 8601 / RFC 3339 UTC timestamp the APIs take."""
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int(t % 1 * 1000):03d}Z"
+
+
+def count(n: int, noun: str) -> str:
+    """'1 span', '3 spans': a number of things, for progress lines."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"

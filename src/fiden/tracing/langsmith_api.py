@@ -39,7 +39,7 @@ import urllib.error
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
-from fiden.tracing.http_api import JSONAPI, APIError, error_detail, iso
+from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso
 
 DEFAULT_ENDPOINT = "https://api.smith.langchain.com"
 ENV_KEY, ENV_KEY_FALLBACK = "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"
@@ -204,7 +204,7 @@ def fetch(
     runs = list(api.runs(body, max_runs))
     if progress:
         n_runs, n_traces = len({r.get("id") for r in runs}), len({r.get("trace_id") for r in runs})
-        progress(f"{n_runs} runs from {n_traces} traces")
+        progress(f"{count(n_runs, 'run')} from {count(n_traces, 'trace')}")
     rows: list[dict] = []
     if feedback:
         rows = list(api.feedback(session=[pid], min_created_at=iso(since)))

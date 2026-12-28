@@ -46,7 +46,7 @@ def _row(t: Trace) -> dict:
     }
 
 
-def gate_record(run: Any, project: Any) -> dict:
+def gate_record(run: Any, project: str) -> dict:
     """One gate run (`fiden.actions.GateRun`) as plain data: the verdict and its statistics, the
     candidate, and each side's runs (ids, scores, timing; inputs and outputs capped, kept locally and
     sent only with `--include-content`)."""
@@ -60,7 +60,7 @@ def gate_record(run: Any, project: Any) -> dict:
         "fiden_gate_run": RECORD_VERSION,
         "run_id": rec.get("id") or history.new_id(),
         "at": rec.get("at") or (max((t.end for t in run.base_run.traces), default=0) if run.base_run else 0),
-        "project": project.name,
+        "project": project,
         "verdict": run.verdict,
         "fingerprint": run.fingerprint,
         "confidence": run.confidence,

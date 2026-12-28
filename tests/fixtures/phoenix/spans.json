@@ -1,0 +1,594 @@
+[
+ {
+  "id": "U3Bhbjo1",
+  "name": "support",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "r1"
+  },
+  "span_kind": "AGENT",
+  "parent_id": null,
+  "start_time": "2025-12-20T10:00:00Z",
+  "end_time": "2025-12-20T10:00:04Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "agent.name": "support",
+   "graph.node.id": "support",
+   "graph.node.name": "Support agent",
+   "input.value": "{\"question\": \"refund order 7\"}",
+   "input.mime_type": "application/json",
+   "output.value": "Refund issued.",
+   "output.mime_type": "text/plain"
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo2",
+  "name": "render system prompt",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "p1"
+  },
+  "span_kind": "PROMPT",
+  "parent_id": "r1",
+  "start_time": "2025-12-20T10:00:00.050000Z",
+  "end_time": "2025-12-20T10:00:00.060000Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "llm.prompt_template.template": "You help with {topic}.",
+   "llm.prompt_template.variables": "{\"topic\": \"refunds\"}",
+   "llm.prompt_template.version": "v4",
+   "prompt.id": "support/system",
+   "prompt.vendor": "phoenix",
+   "output.value": "You help with refunds."
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo3",
+  "name": "input guard",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "g1"
+  },
+  "span_kind": "GUARDRAIL",
+  "parent_id": "r1",
+  "start_time": "2025-12-20T10:00:00.100000Z",
+  "end_time": "2025-12-20T10:00:00.200000Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "input.value": "refund order 7",
+   "output.value": "{\"passed\": true}"
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo4",
+  "name": "embed query",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "e1"
+  },
+  "span_kind": "EMBEDDING",
+  "parent_id": "r1",
+  "start_time": "2025-12-20T10:00:00.200000Z",
+  "end_time": "2025-12-20T10:00:00.300000Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "embedding.model_name": "embed-x",
+   "embedding.embeddings.0.embedding.text": "refund policy",
+   "embedding.embeddings.0.embedding.vector": [
+    0.1,
+    0.2,
+    0.3
+   ],
+   "llm.token_count.prompt": 3
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo5",
+  "name": "kb search",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "q1"
+  },
+  "span_kind": "RETRIEVER",
+  "parent_id": "r1",
+  "start_time": "2025-12-20T10:00:00.300000Z",
+  "end_time": "2025-12-20T10:00:00.500000Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "input.value": "refund policy",
+   "retrieval.documents.0.document.id": "kb-1",
+   "retrieval.documents.0.document.content": "Refunds within 30 days.",
+   "retrieval.documents.0.document.score": 0.91,
+   "retrieval.documents.0.document.metadata": "{\"source\": \"kb\"}",
+   "retrieval.documents.1.document.id": "kb-2",
+   "retrieval.documents.1.document.content": "Shipping is free.",
+   "retrieval.documents.1.document.score": 0.12
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo6",
+  "name": "rerank",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "k1"
+  },
+  "span_kind": "RERANKER",
+  "parent_id": "r1",
+  "start_time": "2025-12-20T10:00:00.500000Z",
+  "end_time": "2025-12-20T10:00:00.600000Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "reranker.query": "refund policy",
+   "reranker.model_name": "rerank-x",
+   "reranker.top_k": 1,
+   "reranker.input_documents.0.document.id": "kb-1",
+   "reranker.input_documents.1.document.id": "kb-2",
+   "reranker.output_documents.0.document.id": "kb-1",
+   "reranker.output_documents.0.document.score": 0.97
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo7",
+  "name": "route",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "d1"
+  },
+  "span_kind": "DECISION",
+  "parent_id": "r1",
+  "start_time": "2025-12-20T10:00:00.600000Z",
+  "end_time": "2025-12-20T10:00:00.700000Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "decision.system": "typesafe",
+   "decision.provider": "typesafe",
+   "decision.request.model_name": "jev-latest",
+   "decision.response.model_name": "jev-1.13.0",
+   "decision.model_name": "jev-1.13.0",
+   "decision.token_count.input": 412,
+   "decision.token_count.output": 2,
+   "input.value": "{\"state\": \"refund order 7\", \"questions\": {\"route\": {\"type\": \"choice\", \"options\": [\"refunds\", \"billing\"]}}}",
+   "output.value": "{\"answers\": {\"route\": {\"answer\": \"refunds\", \"probability\": 0.93}}}"
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo8",
+  "name": "ChatAnthropic",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "l1"
+  },
+  "span_kind": "LLM",
+  "parent_id": "r1",
+  "start_time": "2025-12-20T10:00:00.700000Z",
+  "end_time": "2025-12-20T10:00:01.600000Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "llm.model_name": "claude-x",
+   "llm.provider": "anthropic",
+   "llm.system": "anthropic",
+   "llm.invocation_parameters": "{\"temperature\": 0}",
+   "llm.input_messages.0.message.role": "system",
+   "llm.input_messages.0.message.content": "You help with refunds.",
+   "llm.input_messages.1.message.role": "user",
+   "llm.input_messages.1.message.content": "refund order 7",
+   "llm.output_messages.0.message.role": "assistant",
+   "llm.output_messages.0.message.tool_calls.0.tool_call.id": "call_1",
+   "llm.output_messages.0.message.tool_calls.0.tool_call.function.name": "refund",
+   "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments": "{\"order\": 7}",
+   "llm.token_count.prompt": 120,
+   "llm.token_count.completion": 30,
+   "llm.token_count.total": 150,
+   "llm.token_count.prompt_details.cache_read": 100,
+   "llm.cost.total": 0.0021,
+   "graph.node.id": "llm",
+   "graph.node.parent_id": "support"
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo9",
+  "name": "refund",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "t1"
+  },
+  "span_kind": "TOOL",
+  "parent_id": "r1",
+  "start_time": "2025-12-20T10:00:01.600000Z",
+  "end_time": "2025-12-20T10:00:02.600000Z",
+  "status_code": "ERROR",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "tool.name": "refund",
+   "tool.id": "call_1",
+   "tool.description": "Refund an order",
+   "tool.parameters": "{\"type\": \"object\"}",
+   "input.value": "{\"order\": 7}",
+   "graph.node.id": "refund",
+   "graph.node.parent_id": "support",
+   "graph.node.name": "Refund tool"
+  },
+  "events": [
+   {
+    "name": "exception",
+    "timestamp": "2025-12-20T10:00:02.500000Z",
+    "attributes": {
+     "exception.type": "RefundError",
+     "exception.message": "order 7 already refunded"
+    }
+   }
+  ]
+ },
+ {
+  "id": "U3Bhbjo10",
+  "name": "format answer",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "c1"
+  },
+  "span_kind": "CHAIN",
+  "parent_id": "r1",
+  "start_time": "2025-12-20T10:00:02.600000Z",
+  "end_time": "2025-12-20T10:00:02.800000Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "input.value": "order 7 already refunded",
+   "output.value": "Refund issued."
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo11",
+  "name": "judge",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "v1"
+  },
+  "span_kind": "EVALUATOR",
+  "parent_id": "r1",
+  "start_time": "2025-12-20T10:00:02.800000Z",
+  "end_time": "2025-12-20T10:00:03Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "input.value": "Refund issued.",
+   "evaluations.0.evaluation.name": "hallucination",
+   "evaluations.0.evaluation.score": 0,
+   "evaluations.0.evaluation.label": "factual",
+   "evaluations.0.evaluation.annotator_kind": "LLM",
+   "trace.annotations.0.annotation.name": "correct",
+   "trace.annotations.0.annotation.score": 1,
+   "trace.annotations.0.annotation.annotator_kind": "CODE"
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo12",
+  "name": "misc step",
+  "context": {
+   "trace_id": "T1",
+   "span_id": "u1"
+  },
+  "span_kind": "UNKNOWN",
+  "parent_id": "r1",
+  "start_time": "2025-12-20T10:00:03Z",
+  "end_time": "2025-12-20T10:00:03.100000Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "input.value": "x"
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo13",
+  "name": "support",
+  "context": {
+   "trace_id": "T2",
+   "span_id": "r2"
+  },
+  "span_kind": "CHAIN",
+  "parent_id": null,
+  "start_time": "2025-12-20T10:01:00Z",
+  "end_time": "2025-12-20T10:01:02Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "input.value": "and order 8?",
+   "output.value": "Order 8 refunded.",
+   "session.annotations.0.annotation.name": "thumbs",
+   "session.annotations.0.annotation.score": 1,
+   "session.annotations.0.annotation.label": "up",
+   "session.annotations.0.annotation.annotator_kind": "HUMAN"
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo14",
+  "name": "ChatAnthropic",
+  "context": {
+   "trace_id": "T2",
+   "span_id": "l2"
+  },
+  "span_kind": "LLM",
+  "parent_id": "r2",
+  "start_time": "2025-12-20T10:01:00.100000Z",
+  "end_time": "2025-12-20T10:01:01.500000Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "session.id": "sess-1",
+   "user.id": "u-7",
+   "tag.tags": [
+    "prod"
+   ],
+   "llm.model_name": "claude-x",
+   "input.value": "{\"messages\": [{\"role\": \"user\", \"content\": \"and order 8?\"}]}",
+   "output.value": "Order 8 refunded.",
+   "llm.token_count.prompt": 200,
+   "llm.token_count.completion": 12,
+   "llm.cost.prompt": 0.001,
+   "llm.cost.completion": 0.0005
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo16",
+  "name": "invoke_agent planner",
+  "context": {
+   "trace_id": "T4",
+   "span_id": "a4"
+  },
+  "span_kind": "UNKNOWN",
+  "parent_id": null,
+  "start_time": "2025-12-20T10:02:00Z",
+  "end_time": "2025-12-20T10:02:05Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "gen_ai.conversation.id": "conv-9",
+   "gen_ai.operation.name": "invoke_agent",
+   "gen_ai.agent.name": "planner",
+   "gen_ai.provider.name": "openai",
+   "gen_ai.input.messages": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"find flights\"}]}]",
+   "gen_ai.output.messages": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"Found 2.\"}]}]"
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo17",
+  "name": "chat gpt-x",
+  "context": {
+   "trace_id": "T4",
+   "span_id": "c4"
+  },
+  "span_kind": "UNKNOWN",
+  "parent_id": "a4",
+  "start_time": "2025-12-20T10:02:00.100000Z",
+  "end_time": "2025-12-20T10:02:01Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "gen_ai.conversation.id": "conv-9",
+   "gen_ai.operation.name": "chat",
+   "gen_ai.provider.name": "openai",
+   "gen_ai.request.model": "gpt-x",
+   "gen_ai.response.model": "gpt-x-2026-01",
+   "gen_ai.system_instructions": "[{\"type\": \"text\", \"content\": \"You plan trips.\"}]",
+   "gen_ai.input.messages": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"find flights\"}]}]",
+   "gen_ai.output.messages": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"c9\", \"name\": \"search\", \"arguments\": {\"q\": \"BOS-SFO\"}}]}]",
+   "gen_ai.usage.input_tokens": 50,
+   "gen_ai.usage.output_tokens": 10,
+   "gen_ai.usage.cache_read.input_tokens": 20,
+   "gen_ai.usage.reasoning.output_tokens": 4
+  },
+  "events": [
+   {
+    "name": "gen_ai.evaluation.result",
+    "timestamp": "2025-12-20T10:02:01Z",
+    "attributes": {
+     "gen_ai.evaluation.name": "relevance",
+     "gen_ai.evaluation.score.value": 0.8,
+     "gen_ai.evaluation.score.label": "relevant"
+    }
+   }
+  ]
+ },
+ {
+  "id": "U3Bhbjo18",
+  "name": "execute_tool search",
+  "context": {
+   "trace_id": "T4",
+   "span_id": "x4"
+  },
+  "span_kind": "UNKNOWN",
+  "parent_id": "a4",
+  "start_time": "2025-12-20T10:02:01Z",
+  "end_time": "2025-12-20T10:02:02Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "gen_ai.conversation.id": "conv-9",
+   "gen_ai.operation.name": "execute_tool",
+   "gen_ai.tool.name": "search",
+   "gen_ai.tool.call.id": "c9",
+   "gen_ai.tool.type": "function",
+   "gen_ai.tool.call.arguments": "{\"q\": \"BOS-SFO\"}",
+   "gen_ai.tool.call.result": "{\"flights\": 2}"
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo19",
+  "name": "retrieval fares",
+  "context": {
+   "trace_id": "T4",
+   "span_id": "s4"
+  },
+  "span_kind": "UNKNOWN",
+  "parent_id": "a4",
+  "start_time": "2025-12-20T10:02:02Z",
+  "end_time": "2025-12-20T10:02:03Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "gen_ai.conversation.id": "conv-9",
+   "gen_ai.operation.name": "retrieval",
+   "gen_ai.data_source.id": "fares",
+   "gen_ai.retrieval.query.text": "BOS-SFO fares",
+   "gen_ai.retrieval.documents": "[{\"id\": \"f-1\", \"score\": 0.8}, {\"id\": \"f-2\", \"score\": 0.4}]"
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo20",
+  "name": "update_memory",
+  "context": {
+   "trace_id": "T4",
+   "span_id": "m4"
+  },
+  "span_kind": "UNKNOWN",
+  "parent_id": "a4",
+  "start_time": "2025-12-20T10:02:03Z",
+  "end_time": "2025-12-20T10:02:03.500000Z",
+  "status_code": "ERROR",
+  "status_message": "",
+  "attributes": {
+   "gen_ai.conversation.id": "conv-9",
+   "gen_ai.operation.name": "update_memory",
+   "error.type": "timeout"
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo21",
+  "name": "chat gpt-x",
+  "context": {
+   "trace_id": "T4",
+   "span_id": "y4"
+  },
+  "span_kind": "UNKNOWN",
+  "parent_id": "a4",
+  "start_time": "2025-12-20T10:02:03.500000Z",
+  "end_time": "2025-12-20T10:02:04Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "gen_ai.conversation.id": "conv-9",
+   "gen_ai.operation.name": "chat",
+   "gen_ai.request.model": "gpt-x",
+   "gen_ai.usage.input_tokens": 70,
+   "gen_ai.usage.output_tokens": 5
+  },
+  "events": []
+ },
+ {
+  "id": "U3Bhbjo22",
+  "name": "chat",
+  "context": {
+   "trace_id": "T5",
+   "span_id": "b5"
+  },
+  "span_kind": "LLM",
+  "parent_id": null,
+  "start_time": "2025-12-20T10:03:00Z",
+  "end_time": "2025-12-20T10:03:01Z",
+  "status_code": "OK",
+  "status_message": "",
+  "attributes": {
+   "gen_ai.operation.name": "chat",
+   "llm.model_name": "oi-model",
+   "gen_ai.request.model": "genai-model",
+   "input.value": "oi input",
+   "gen_ai.input.messages": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"genai input\"}]}]",
+   "output.value": "oi output",
+   "llm.token_count.prompt": 9,
+   "llm.token_count.completion": 1,
+   "gen_ai.usage.input_tokens": 99,
+   "gen_ai.usage.output_tokens": 99
+  },
+  "events": []
+ }
+]

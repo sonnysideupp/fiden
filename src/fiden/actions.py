@@ -7,7 +7,8 @@ agent calling a tool gets the same verdict, by the same procedure, as a person r
   candidate runs (a changed test set fails at once; more runs than `max_runs` allows is INCONCLUSIVE
   with nothing run, results already cached being free; a split that could not accept any change is
   INSUFFICIENT_EVIDENCE without running the candidate). Writes the history record. `fiden gate`, the
-  MCP server and `fd.assert_gate` all call it.
+  MCP server and `fd.assert_gate` all call it. With `head`, the candidate is a code change: its config
+  runs on the head's own code (`fiden gate --base/--head`, see `fiden.certify`).
 - `run_eval`: score a config on a split, optionally re-running failures, and sort failures into types.
 - `power_check`: could a gate on this project accept anything? From an earlier gate's base results,
   else from cached base-config runs on train and validation, else from the split sizes alone. Never
@@ -105,6 +106,7 @@ class GateRun:
     headline: str | None = None  # why it stopped, short
     note: str | None = None  # what stopping means and what to do about it
     confidence: float = 0.95
+    diff: dict | None = None  # a code change's base and head, files and detected changes (fiden.certify)
     base_run: RunResult | None = field(default=None, repr=False)
     candidate_run: RunResult | None = field(default=None, repr=False)
 
@@ -152,6 +154,11 @@ class GateRun:
             out["reason"] = self.note
         return out
 
+    def report(self) -> dict:
+        """What `fiden gate --out` writes to gate.json: the payload, the one-line summary, and the code
+        change when the candidate is one."""
+        return {**self.payload(), "summary": self.summary(), **({"diff": self.diff} if self.diff else {})}
+
     def summary(self) -> str:
         if self.result is None and self.verdict == "INSUFFICIENT_EVIDENCE" and self.power is not None:
             return f"INSUFFICIENT_EVIDENCE: {self.power.summary()}; the candidate was not run"
@@ -182,14 +189,17 @@ class GateRun:
             "cached": self.cached,
             "warnings": self.warnings,
             "summary": self.summary(),
+            **({"diff": self.diff} if self.diff else {}),
         }
 
 
 def planned_runs(opt: Optimizer, project: Project, suites: list[tuple]) -> int:
-    """Agent runs the (suite, config, cases) would make: every run, less those the result cache answers."""
+    """Agent runs the (suite, config, cases[, project]) would make: every run, less those the result
+    cache answers. A fourth item is the project whose code runs them (a code change's head)."""
     seen, total = set(), 0
-    for suite, config, cases in suites:
-        key = opt.cache.key(project, suite, config, cases) if opt.cache is not None else None
+    for suite, config, cases, *side in suites:
+        owner = side[0] if side else project
+        key = opt.cache.key(owner, suite, config, cases) if opt.cache is not None else None
         if key is not None and key in seen:
             continue  # the same config twice (a candidate equal to the base): run once
         seen.add(key)
@@ -215,19 +225,43 @@ def run_gate(
     usage_wait: UsageWait | None = None,
     progress: bool = False,
     run_id: str | None = None,
+    head: Project | None = None,
 ) -> GateRun:
     """Judge `candidate` (the full config or only its changes) against the base config on the test
     cases and every guard suite, and write the history record (under `run_id`, if given). `trials`
     overrides the project's runs per case; `max_runs` caps the agent runs the gate may make (results
-    already in the result cache are free): a gate that needs more runs nothing and is INCONCLUSIVE."""
+    already in the result cache are free): a gate that needs more runs nothing and is INCONCLUSIVE.
+
+    `head` makes the candidate a code change: `project` is the base side as its commit has it, `head`
+    the same project as the change has it (its build, guards and code version; `candidate` completes
+    and is checked against the head's config). The test set is the base's: a head whose test cases,
+    scorer or guards differ is REJECTED before anything runs, whatever `run_anyway` says."""
     if trials:
         project = dataclasses.replace(project, trials=trials)
-    candidate = full_config(project, candidate)
+        head = dataclasses.replace(head, trials=trials) if head is not None else None
+    side = head or project  # whose code the candidate runs on
+    candidate = full_config(side, candidate)
     policy = policy or GatePolicy()
     test = project.splits().test
     actual = project_fingerprint(project, test)
     change = change_of(project, candidate)
+    code = {"code_change": {"base": project.code_version, "head": head.code_version}} if head else {}
     run = GateRun("REJECTED", candidate, change, actual, expected_fingerprint, confidence=policy.confidence)
+    head_fp = project_fingerprint(head, head.splits().test) if head is not None else actual
+    if head_fp != actual:  # the change edits the tests that would judge it: never run, never overridden
+        run.checks = [
+            Check("tests untouched", False, f"the change's test set is {head_fp}, the base's is {actual}")
+        ]
+        run.not_run = gate_runs(project)
+        run.stopped, run.headline = "fingerprint", "the change edits its own test set; no test case was run"
+        run.note = ("the head changes the test cases, the scorer or a guard suite, so a verdict would be "
+                    "about tests the change chose. Land the test change on its own first, then gate this "
+                    "change against it")  # fmt: skip
+        run.record = history.record(project.workdir, "gate", run_id=run_id, project=project.name, verdict="REJECTED",
+                                    change=change, checks=[c.__dict__ for c in run.checks], **code)  # fmt: skip
+        return run
+    if head is not None and expected_fingerprint is None:
+        run.expected_fingerprint = actual  # checked above: the head's tests are the base's
     if expected_fingerprint is not None and expected_fingerprint != actual and not run_anyway:
         # decided before any run: a gate on different tests can only fail "tests untouched"
         run.checks = [Check("tests untouched", False, f"fingerprint {actual} != {expected_fingerprint}")]
@@ -236,18 +270,22 @@ def run_gate(
         run.note = ("the test cases, scorer or a guard suite differ from the ones this candidate is judged "
                     "against; no test case was run")  # fmt: skip
         run.record = history.record(project.workdir, "gate", run_id=run_id, project=project.name, verdict="REJECTED",
-                                    change=change, checks=[c.__dict__ for c in run.checks])  # fmt: skip
+                                    change=change, checks=[c.__dict__ for c in run.checks], **code)  # fmt: skip
         return run
     opt = Optimizer(project, [], policy=policy, verbose=False, progress=progress, usage_wait=usage_wait)
-    suites = [(project.primary, project.base_config, test), (project.primary, candidate, test)]
-    suites += [(g, c, g.cases) for g in project.guards for c in (project.base_config, candidate)]
+    cand_opt = opt if head is None else Optimizer(head, [], policy=policy, verbose=False, progress=progress,
+                                                  usage_wait=usage_wait)  # fmt: skip
+    side_guards = {g.name: g for g in side.guards}  # the same suites (the fingerprints agree), head's code
+    suites = [(project.primary, project.base_config, test), (side.primary, candidate, test, side)]
+    suites += [s for g in project.guards for s in ((g, project.base_config, g.cases),
+                                                   (side_guards[g.name], candidate, g.cases, side))]  # fmt: skip
     if max_runs is not None and (need := planned_runs(opt, project, suites)) > max_runs:
         run.verdict, run.stopped, run.not_run = "INCONCLUSIVE", "budget", need
         run.headline = f"the gate needs {need} agent runs and max_runs is {max_runs}; nothing was run"
         run.note = (f"{run.headline}. Results already in the result cache are free: allow more runs "
                     "(max_runs, --fiden-max-runs), or run the gate once without a cap")  # fmt: skip
         run.record = history.record(project.workdir, "gate", run_id=run_id, project=project.name,
-                                    verdict="INCONCLUSIVE", change=change, reason=run.note)  # fmt: skip
+                                    verdict="INCONCLUSIVE", change=change, reason=run.note, **code)  # fmt: skip
         return run
     base_run = opt.run_suite(project.primary, project.base_config, test)
     run.base_run = base_run
@@ -267,19 +305,25 @@ def run_gate(
         run.runs, run.cached = opt.evaluations, opt.reused
         run.record = history.record(project.workdir, "gate", run_id=run_id, project=project.name,
                                     verdict="INSUFFICIENT_EVIDENCE", change=change,
-                                    power=run.power.to_dict())  # fmt: skip
+                                    power=run.power.to_dict(), **code)  # fmt: skip
         return run
-    cand_run = opt.run_suite(project.primary, candidate, test)
+    cand_run = cand_opt.run_suite(side.primary, candidate, test)
     run.candidate_run = cand_run
     guards = {
-        g.name: (opt.run_suite(g, project.base_config), opt.run_suite(g, candidate), g.cases)
+        g.name: (
+            opt.run_suite(g, project.base_config),
+            cand_opt.run_suite(side_guards[g.name], candidate),
+            g.cases,
+        )
         for g in project.guards
     }
-    uses = record_uses(GateLedger(project.workdir), actual, candidate, project.guards)
+    # one more look at the test set per distinct candidate: per config, or per config and head code
+    uses = record_uses(GateLedger(project.workdir), actual, candidate, project.guards,
+                       head.code_version if head is not None else None)  # fmt: skip
     result = gate(base_run, cand_run, test, policy, guards=guards, test_uses=uses,
-                  expected_fingerprint=expected_fingerprint, actual_fingerprint=actual)  # fmt: skip
+                  expected_fingerprint=run.expected_fingerprint, actual_fingerprint=head_fp)  # fmt: skip
     run.result, run.verdict, run.checks, run.power = result, result.verdict, result.checks, result.power
-    run.runs, run.cached = opt.evaluations, opt.reused
+    run.runs, run.cached = _spent(opt, cand_opt)
     run.warnings = _sanity(base_run.traces + cand_run.traces)
     run.record = history.record(
         project.workdir,
@@ -294,8 +338,15 @@ def run_gate(
         groups=result.primary.n,
         change=change,
         checks=[{"name": c.name, "passed": c.passed, "detail": c.detail} for c in result.checks],
+        **code,
     )
     return run
+
+
+def _spent(*opts: Optimizer) -> tuple[int, int]:
+    """(agent runs made, runs read from the cache) over the gate's optimizers, each counted once."""
+    unique = list({id(o): o for o in opts}.values())
+    return sum(o.evaluations for o in unique), sum(o.reused for o in unique)
 
 
 # -- evaluation -----------------------------------------------------------------------------------

@@ -188,7 +188,7 @@ def gate_sink(a, settings):
     return _sink(a.push, settings, False, a.push_rate)
 
 
-def gate_writeback(a, project, run, sink) -> None:
+def gate_writeback(a, project: str, run, sink) -> None:
     """After a gate: DIR/gate_run.json with --out, and the push with --push. A failed push is
     reported, and never changes the gate's exit code: the verdict stands."""
     if not (a.out or sink):
