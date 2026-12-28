@@ -10,7 +10,7 @@ fiden has always used; 64, 70 and 130 are never a verdict.
 | 2 | INCONCLUSIVE: no verdict either way (unscored runs, over `--max-runs`) |
 | 3 | INSUFFICIENT_EVIDENCE: the test split could not show any change to be better |
 | 4 | `fiden optimize` stopped before searching: no change could pass the gate (`fiden verify`: could not read a side) |
-| 64 | usage error: a bad flag or value, a mistake in fiden.toml, a project that isn't there (`fiden train run`: rows changed since export, an unknown backend, a Python without the backend's library such as `$FIDEN_MLX_PYTHON`, free disk under `--min-free-gb`) |
+| 64 | usage error: a bad flag or value, a mistake in fiden.toml, a project that isn't there (`fiden train run`: rows changed since export, an unknown backend, a Python without the backend's library such as `$FIDEN_MLX_PYTHON`, free disk under `--min-free-gb`; `fiden plugins --check`: a plugin that does not load) |
 | 70 | internal error: fiden or the project's code crashed (the traceback is on stderr; `fiden train run`: a training run that started and produced no adapter, with a one-line reason and the trainer's log path) |
 | 130 | interrupted (Ctrl-C) |
 

@@ -46,7 +46,8 @@ Platforms are found from the environment:
 
 A package can add a platform: expose a `fiden.onboard.platforms.Platform` under the
 `fiden.platforms` entry point group, and `start`, `doctor` and `verify` all see it. Braintrust comes in
-this way (`fiden.onboard.braintrust`), so the path is exercised by fiden's own install.
+this way (`fiden.onboard.braintrust`), so the path is exercised by fiden's own install. See
+[writing a plugin](../integrations/plugins.md).
 
 ## fiden doctor
 

@@ -58,6 +58,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Trace platforms](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/platforms.md): What fiden import and fiden start read from Langfuse (v4), LangSmith (v2), Phoenix, Braintrust and OTLP (OpenInference, GenAI conventions).
 - [LangGraph](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/langgraph.md): fiden init --from-langgraph my_agent.graph:graph sets up a LangGraph project in one step.
 - [DeepEval](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/deepeval.md): Any single-turn DeepEval metric can be a fiden scorer.
+- [Writing a plugin](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/plugins.md): Add a trace platform, trace source, sink, training backend or model provider from an installed package through an entry point; fiden plugins lists them.
 
 ## Reference
 

@@ -44,7 +44,7 @@ fiden gate app.py:project --component qa --component-traces runs.jsonl --judge c
   adapter path plus metadata). Built in: `mlx`, LoRA SFT with `mlx_lm`'s training loop, run in the Python
   that has mlx-lm (`$FIDEN_MLX_PYTHON` or `--python`; fiden's own environment does not need it).
   Unsloth or TRL on a cloud GPU, or an inference host's fine-tuning API, are a class registered with
-  `register_trainer`, nothing else; none is built in. The mlx backend trains SFT only. `fiden train run` exits 64 when it refuses (rows changed since
+  `register_trainer` or a `fiden.trainers` entry point ([writing a plugin](../integrations/plugins.md)); none is built in. The mlx backend trains SFT only. `fiden train run` exits 64 when it refuses (rows changed since
   export, an unknown backend, a Python without mlx-lm, free disk under `--min-free-gb`, default 5)
   and 70 when a run started and produced no adapter, with a one-line reason and the log's path
   ([exit codes](../reference/exit-codes.md)).
