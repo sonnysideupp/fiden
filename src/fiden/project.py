@@ -62,7 +62,8 @@ class Project:
     behavior: str | None = None  # intended behavior; default: BEHAVIOR.md (see fiden.behavior)
     # Where the agent runs: None runs it in this process; a `fiden.certify.WorktreeRunner` runs each
     # evaluation in a subprocess inside the project's own checkout (`fiden gate --base/--head`). Called
-    # as runner(suite, config, cases, trials=, name=, on_trace=, wait=) -> RunResult.
+    # as runner(suite, config, cases, trials=, name=, on_trace=, wait=, jobs=, score_workers=) -> RunResult;
+    # `jobs`, when given, is the (case, trial) runs to make, the others being in the result cache.
     runner: Callable[..., Any] | None = field(default=None, repr=False, compare=False)
     _splits: tuple[str, Splits] | None = field(default=None, init=False, repr=False, compare=False)
 

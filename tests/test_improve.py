@@ -215,3 +215,24 @@ def test_improve_cli_plan_then_run(tmp_path, monkeypatch, capsys):
         GateLedger(p.workdir).record(fp, {"x": i})
     assert main([*base, "--plan"]) == 3
     assert "REFUSED: the end-to-end test set" in capsys.readouterr().out
+
+
+def test_a_thin_blame_is_not_ranked_on(tmp_path):
+    # the starting blame: too few failing runs to rank, so the loop refuses before any run
+    p = cs.project(tmp_path / "a" / ".fiden")
+    traces = cs.record(p)
+    imp = _improver(p, traces, min_failing=1000)
+    plan = imp.plan()
+    assert plan["refusal"].startswith("the blame ranking is too thin") and "--min-failing" in plan["refusal"]
+    with pytest.raises(ImproveRefused, match="too thin"):
+        imp.run()
+    assert imp.spent == 0
+    # after an accepted change the new config fails less: a re-blame below the minimum stops the loop
+    full = _improver(p, traces).run()
+    left = full.blames[1]["failing"]
+    assert 0 < left < full.blames[0]["failing"]
+    q = cs.project(tmp_path / "b" / ".fiden")
+    res = _improver(q, cs.record(q), min_failing=left + 1).run()
+    assert [s.verdict for s in res.steps] == ["ACCEPTED"]
+    assert res.stop.startswith(f"the blame ranking is too thin: {left} failing train run(s)")
+    assert res.blames[1]["thin"] is True and res.gates == 1

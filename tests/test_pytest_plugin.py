@@ -93,7 +93,9 @@ import pytest
 @pytest.mark.fiden_gate(project="fiden_project.py:project")
 def test_fix(fiden_gate):
     report = fiden_gate({FIX!r})
-    assert report.accepted and report.runs == 2 * {len(proj.splits().test)}
+    # the base runs, and the candidate's until the verdict was certain (exact early stopping)
+    assert report.accepted and report.runs <= 2 * {len(proj.splits().test)}
+    assert report.early.stopped and report.early.decision == "accept"
 """
     )
     r = _run(pytester)
@@ -101,7 +103,8 @@ def test_fix(fiden_gate):
     out = r.stdout.str()
     n = len({c.group for c in proj.splits().test})
     assert re.search(r"=+ fiden gate =+\ntest_gate.py::test_fix\n  ACCEPTED: test 0\.0% -> 100\.0%, Δ \+1\.000, "
-                     rf"95% CI \[\+1\.000, \+1\.000\] over {n} case groups; {n} better, 0 worse\n", out)  # fmt: skip
+                     r"95% CI \[\+1\.000, \+1\.000\] over (\d+) case groups; \1 better, 0 worse "
+                     rf"\(stopped early after \1 of {n} groups\)\n", out)  # fmt: skip
     assert "tests untouched: not checked by this gate (fingerprint " in out
 
 

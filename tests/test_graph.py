@@ -365,3 +365,52 @@ def test_graph_cli_with_a_project_and_blame(tmp_path, monkeypatch, capsys):
     assert "failure types about one component" in out
     assert "  reviewer: " in out and "labelled: notes leaked  [blame]" in out
     assert "drafter: " in out and "labelled: wrong answer  [blame]" in out
+
+
+# -- the agent's own graph ids ----------------------------------------------------------------------
+def test_openinference_graph_node_ids_name_the_nodes_and_their_parents():
+    oi = lambda gid, parent=None, name=None: {  # noqa: E731
+        "graph.node.id": gid, **({"graph.node.parent_id": parent} if parent else {}),
+        **({"graph.node.name": name} if name else {}),
+    }  # fmt: skip
+    runs = [
+        T(f"r{i}", [
+            S("root", None, "LangGraph", "component", 0, 10),
+            S("a", "root", "agent", "component", 1, 4, **oi("n1", name="research_2024")),
+            S("a1", "a", "ChatOpenAI", "llm", 1.1, 2, **oi("n1")),  # nested in its own node: part of it
+            S("a2", "a", "search", "tool", 2.1, 3),
+            S("w", "root", "agent", "component", 5, 9, **oi("n2", parent="n1", name="writer")),
+            S("w1", "w", "ChatOpenAI", "llm", 5.1, 8),
+        ]) for i in range(3)
+    ]  # fmt: skip
+    g = SystemGraph.from_traces(runs)
+    assert set(g.nodes) == {"LangGraph", "research_2024", "research_2024/ChatOpenAI", "research_2024/search",
+                            "writer", "writer/ChatOpenAI"}  # fmt: skip
+    calls = {(e.src, e.dst) for e in g.edges.values() if e.kind == "call"}
+    # the writer hangs under the researcher, as the graph says, not under the LangGraph span
+    assert ("research_2024", "writer") in calls and ("LangGraph", "writer") not in calls
+    assert ("LangGraph", "research_2024") in calls
+    assert g.nodes["research_2024/ChatOpenAI"].runs == 3 and g.nodes["writer/ChatOpenAI"].owner == "writer"
+
+
+def test_langgraph_node_spans_are_units_their_model_calls_named_under_them():
+    lg = {"source": "langchain"}
+    runs = [
+        T(f"r{i}", [
+            S("g", None, "LangGraph", "agent", 0, 10, observed=False, **lg),
+            S("n1", "g", "retrieve", "component", 1, 4, observed=False, node="retrieve", **lg),
+            S("m1", "n1", "ChatAnthropic", "llm", 1.5, 3, observed=False, **lg),
+            S("n2", "g", "generate", "component", 5, 9, observed=False, node="generate", **lg),
+            S("m2", "n2", "ChatAnthropic", "llm", 5.5, 8, observed=False, **lg),
+        ]) for i in range(2)
+    ]  # fmt: skip
+    g = SystemGraph.from_traces(runs)
+    # without the node ids both model calls would be one global "ChatAnthropic" node
+    assert set(g.nodes) == {
+        "LangGraph",
+        "retrieve",
+        "retrieve/ChatAnthropic",
+        "generate",
+        "generate/ChatAnthropic",
+    }
+    assert g.nodes["retrieve/ChatAnthropic"].calls == 2 and g.nodes["generate"].owner is None

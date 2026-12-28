@@ -17,6 +17,14 @@ of the same system give the same nodes. Agents and components are named globally
 or retriever that fiden did not record by name is named under the agent or component it ran in
 ("searcher/web_search"), since frameworks give every agent's model call the same span name.
 
+**Graph ids first.** When a trace says which node of the agent's own execution graph a span is,
+that is the node's identity, before any of the heuristics here: OpenInference's `graph.node.id`
+(named by `graph.node.name`, else the id; its parent is the span with the `graph.node.parent_id`,
+even when framework spans nest them differently), and LangGraph's node spans (`fiden.integrations`
+records them with the node's name in `attrs.node`). Such a node is a unit like an agent: the model
+calls and tools inside it are named under it, and its name is kept as the graph gives it, unmasked.
+A span nested in one with the same graph id is part of that node.
+
 **Two instrumentation layers.** A framework's own spans (`observed`) often mirror the components
 fiden records (`@fd.agent(name="qa")` around a CrewAI task, whose CrewAI task and agent spans start
 and end with it). An observed agent or component span that starts and ends with a recorded one is
@@ -126,6 +134,7 @@ class _Call:
     tokens: int = 0  # its own model call's tokens (llm), 0 otherwise
     cost: float | None = None
     children: list[_Call] = field(default_factory=list)
+    gid: str | None = None  # its node id in the agent's own execution graph, when the trace says
 
     def chain(self) -> set[int]:
         out, c = set(), self
@@ -133,6 +142,23 @@ class _Call:
             out.add(id(c))
             c = c.parent
         return out
+
+
+def graph_node(s: Span) -> tuple[str, str, str | None] | None:
+    """(graph node id, its name, its parent's graph node id) when the span says where it sits in the
+    agent's own execution graph: OpenInference `graph.node.*`, or a LangGraph node span."""
+    a = s.attrs
+    gid = a.get("graph.node.id")
+    if gid not in (None, ""):
+        parent = a.get("graph.node.parent_id")
+        return (
+            str(gid),
+            str(a.get("graph.node.name") or gid),
+            str(parent) if parent not in (None, "") else None,
+        )
+    if a.get("source") == "langchain" and a.get("node"):
+        return str(a["node"]), str(a["node"]), None
+    return None
 
 
 def _tol(a: Span, b: Span) -> float:
@@ -235,18 +261,32 @@ def resolve(trace: Trace) -> list[_Call]:
             costs[d.span_id] = _own_cost(o)
     calls: dict[str, _Call] = {}
     out: list[_Call] = []
+    by_gid: dict[str, _Call] = {}  # graph node id -> its latest call
     for s in kept:
         p = calls.get(parent[s.span_id] or "")
+        g = graph_node(s)
+        if g is not None:
+            q = p
+            while q is not None and q.gid != g[0]:
+                q = q.parent
+            if q is not None:
+                g = None  # inside its own node's span: part of that node
+            elif g[2] is not None and g[2] in by_gid:
+                p = by_gid[g[2]]  # the graph's own parent, over the span nesting
         name = stable_name(s.name)
-        unit = None
-        if s.kind in UNITS or not s.attrs.get("observed"):
-            node = name
-        else:
-            unit = p
-            while unit is not None and unit.span.kind not in UNITS:
-                unit = unit.parent
+        unit = p
+        while unit is not None and not _unit(unit):
+            unit = unit.parent
+        if g is not None:
+            node, unit = g[1], None
+        elif s.kind in UNITS or (not s.attrs.get("observed") and (unit is None or unit.gid is None)):
+            node, unit = name, None
+        else:  # framework call (or any call inside a graph node): named under its unit
             node = f"{unit.node}/{name}" if unit is not None else name
-        c = _Call(s, node, p, unit.node if unit is not None else None, tokens[s.span_id], costs[s.span_id])
+        c = _Call(s, node, p, unit.node if unit is not None else None, tokens[s.span_id], costs[s.span_id],
+                  gid=g[0] if g is not None else None)  # fmt: skip
+        if c.gid is not None:
+            by_gid[c.gid] = c
         if p is not None:
             p.children.append(c)
         calls[s.span_id] = c
@@ -264,7 +304,7 @@ def _under(sid: str, root: str, parent: dict[str, str | None]) -> bool:
 
 
 def _unit(c: _Call) -> bool:
-    return c.span.kind in UNITS
+    return c.span.kind in UNITS or c.gid is not None
 
 
 def data_edges(calls: list[_Call], budget: int = DATA_SCAN_CHARS) -> tuple[list[tuple[_Call, _Call]], bool]:
@@ -276,7 +316,7 @@ def data_edges(calls: list[_Call], budget: int = DATA_SCAN_CHARS) -> tuple[list[
     found: list[tuple[_Call, _Call]] = []
     spent, truncated = 0, False
     # units first: an agent-to-agent hand-off is what a reader looks for
-    order = sorted(calls, key=lambda c: (c.span.kind not in UNITS, c.span.start))
+    order = sorted(calls, key=lambda c: (not _unit(c), c.span.start))
     for p in order:
         text = outs[id(p)]
         if len(text) < MIN_DATA_CHARS:

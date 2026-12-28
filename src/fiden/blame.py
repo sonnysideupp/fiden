@@ -411,15 +411,10 @@ def blame(
             suites[name] = Suite(name, [], project.scorer, None, {}, trials)
         return suites[name]
 
-    def key(job: _Job) -> str | None:
-        return store.key(project, suite(job), job.config, [cases[id(job)]]) if store else None
-
     done: dict[int, RunResult] = {}
     for j in jobs:
-        hit = store.get(key(j)) if store else None
-        if hit is not None and not any(
-            t.outcome.get("unavailable") or t.outcome.get("scorer_error") for t in hit.traces
-        ):
+        hit = store.cached_result(project, suite(j), j.config, [cases[id(j)]], trials) if store else None
+        if hit is not None:
             done[id(j)] = hit
     # whole failing runs, in plan order, while the runs to make fit max_runs
     todo: list[_Job] = []
@@ -462,7 +457,7 @@ def blame(
             res = RunResult(j.config, by_case.get(cases[id(j)].id, []))
             done[id(j)] = res
             if store is not None:
-                store.put(key(j), res)
+                store.store(store.keys(project, suite(j), j.config, [cases[id(j)]], trials), res.traces)
     if bar is not None:
         bar.done()
     runs = []

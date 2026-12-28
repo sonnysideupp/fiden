@@ -43,7 +43,8 @@ Built-in adapters also take `stop=[...]` and `max_tokens=N` per call (`ClaudeCod
 ends the CLI process at the first stop sequence, so a ReAct model can't play out an imagined run);
 `fiden.llm.complete(chat, messages, stop=..., max_tokens=...)` works with any adapter, cutting the
 reply afterwards for those that don't take them. All `claude-code` models in a process share one
-limit on concurrent CLI calls, `$FIDEN_CLAUDE_CODE_WORKERS` (default 4).
+limit on concurrent CLI calls, `$FIDEN_CLAUDE_CODE_WORKERS` (default 4); see
+[Fast gates](#fast-gates) for the other providers.
 
 ## Trying it on your own agent
 
@@ -671,6 +672,99 @@ in the log with what they would cost. `fiden simplify app.py:project --candidate
 writes the simplified `config.json`, which then goes through `fiden gate` like any candidate. Pass
 `simplify=False` to skip this.
 
+### Fast gates
+
+A gate on a cached base and an early stop takes seconds of fiden's time; the rest is your agent.
+
+- **Every run is cached once and reused everywhere.** `.fiden/cache/runs.sqlite` keys each run on
+  the case, the trial, the config, `code_version`, the suite and the scorer's fingerprint. The model
+  is part of the config or the code version, so put it in one of them. A gate's base side reuses the
+  base runs any earlier gate, `eval` or optimizer made, and a test set with one new case runs only
+  that case. Runs that did not happen (a usage limit, a scorer error) are never cached. Within
+  `fiden optimize`, a reused run is still charged to `--max-runs`, once per run, so a search's reach
+  does not depend on what the cache held. Cache files from earlier fiden versions are read and
+  copied in on first use.
+- **Runs and scoring overlap.** Agent runs go to `runs` workers (`--concurrency N`, or the project's
+  `workers`), and each finished run is scored on a scoring pool while the next one runs. With one
+  worker, everything stays in the calling thread. Model calls have one limit per provider:
+  `claude-code` 4 (`$FIDEN_CLAUDE_CODE_WORKERS`), `anthropic`, `openai` and `fiden` 16, and `local` 8
+  (an OpenAI-compatible server on localhost). Set them in `fiden.toml`, or with
+  `$FIDEN_CONCURRENCY_<PROVIDER>`, which wins:
+
+  ```toml
+  [concurrency]
+  runs = 4          # agent runs at once
+  anthropic = 8     # model calls at once, per provider
+  local = 2
+  ```
+
+  A rate limit (HTTP 429/529, a Claude rate-limit message) halves the provider's limit, and it grows
+  back by one after as many successes as the limit. Usage limits still wait for their reset
+  ([Usage limits](#usage-limits)). Judge verdicts are cached in `.fiden/verdicts.sqlite` by the
+  judge's fingerprint and exactly what it was given.
+- **The gate stops once its verdict is certain** (the default, `exact`). The candidate's test
+  groups run in a random order fixed by a seed, 4 groups at a time. After each batch fiden asks
+  whether the full gate's test checks (CI lower bound, exact sign test, few regressions) would pass
+  even if every remaining group scored zero, or fail even if every one scored perfectly. Every check
+  can only improve as a difference rises (the bootstrap's resampled positions do not depend on the
+  values), so filling the rest with the worst or best case bounds every possible completion. When
+  either holds, the verdict is the full gate's, and the rest are not run. On a certain rejection the
+  guards are skipped too. The verdict, accept or reject, is always the one the full gate would give;
+  the reported delta and CI cover the groups run. A candidate score above both 1 and the base's
+  top score switches stopping off, since the best case is then unknown.
+- **`--sequential` stops sooner on clear evidence.** This opt-in group-sequential rule also accepts
+  when the wins among the groups run reach a boundary. The boundary is an O'Brien-Fleming
+  alpha-spending sign test: exact under the null that each group that changed is a fair coin, with
+  the boundaries at the looks chosen so that crossing any of them has chance at most `alpha` in all.
+  The CI over the groups run must also clear the margin, and losses must stay under the policy's
+  share of the groups run. It rejects when an always-valid e-process shows the candidate is worse,
+  or when the exact rule above says the full gate must reject. **What it guarantees:** a false
+  accept (a candidate no better than the base) has chance at most `alpha`, the same as the fixed
+  gate. **What it does not:** it can accept a candidate the full-data gate would reject, mostly
+  because it reads "few regressions" over the groups run. `--no-early-stop` runs every group.
+
+  Simulated with `scripts/sequential_sim.py` (paired binary scores, 2 trials, 75% hard cases, batches
+  of 4; A/A is the candidate equal to the base config):
+
+  | scenario (gates) | fixed gate accepts | `exact`: groups run | `--sequential` accepts | … where the fixed gate rejects | `--sequential`: groups run |
+  |---|---|---|---|---|---|
+  | A/A, 10 groups (10,000) | 0.17% | 63% | 0.18% | 0.01% | 63% |
+  | A/A, 20 groups (10,000) | 1.29% | 74% | 1.39% | 0.10% | 74% |
+  | A/A, 37 groups (10,000) | 1.82% | 74% | 2.47% (95% upper 2.79%) | 0.67% | 74% |
+  | A/A, 80 groups (10,000) | 2.26% | 80% | 3.34% (95% upper 3.71%) | 1.20% | 80% |
+  | better by 0.20, 37 groups (2,000) | 51.95% | 84% | 61.85% | 10.05% | 73% |
+  | better by 0.35, 37 groups (2,000) | 75.80% | 84% | 86.15% | 10.35% | 61% |
+  | better by 0.50, 37 groups (2,000) | 90.55% | 82% | 95.90% | 5.35% | 52% |
+  | better by 0.35, 80 groups (2,000) | 89.90% | 84% | 95.35% | 5.45% | 44% |
+  | worse by 0.20, 37 groups (2,000) | 0.20% | 62% | 0.25% | 0.05% | 62% |
+  | better by 0.35 on some, worse by 0.20 on others, 37 groups (2,000) | 37.60% | 77% | 56.60% | 19.00% | 62% |
+  | the same mixed change, 80 groups (2,000) | 41.35% | 83% | 62.20% | 20.85% | 58% |
+
+  `exact` gave the fixed gate's verdict in every one of the 78,000 simulated gates. The full grid
+  (n = 10 to 80, effects 0.1 to 0.7) is `python scripts/sequential_sim.py`.
+
+  **Use `--sequential` for changes that mostly help.** On a change that helps some cases and hurts
+  others, it accepts much more often than the full gate (the mixed rows), because "few regressions"
+  is read over the groups run, and a few early wins can clear the boundary before the losses show.
+  A/A false accepts stay under `alpha` all the same.
+
+  Replayed from the cache of a CrewAI case study's three head-to-head gates (37 test groups, 2
+  trials; all ACCEPTED in full), `exact` gave the same three verdicts after 28 groups, and
+  `--sequential` after 16, 24 and 16.
+
+Each mode counts as one look in the test-set ledger. `max_runs` replays the deterministic stop on
+cached runs, so a gate run before costs nothing again. Every gate and optimize report (`fiden gate`'s
+`STOP` and `TIME` lines, `gate.json`, `run.json`, `report.md`'s Time section) has the breakdown:
+wall time per phase, runs made and reused, judge calls made and cached, runs at once, and each
+provider's calls, peak and throttles:
+
+```
+STOP  stopped after 8 of 20 test groups: the fixed gate's test checks must pass: they pass even if every remaining group scored zero (order seed 0, 4 groups per look)
+TIME  gate: base: 0.0 s; 20 runs (0 made, 20 reused)
+TIME  gate: candidate: 5.6 s; 8 runs (8 made, 0 reused); 2.0 runs at once on average (peak 2)
+TIME  model calls via claude-code: 8, at most 2 at once (limit 2)
+```
+
 ### Power before spending
 
 A gate can only accept a change if the test split has room to show it. With 10 test groups of which
@@ -977,7 +1071,10 @@ Names are stable across runs: ids, counters and step numbers are masked as in `f
 model call, tool or retriever that fiden did not record by name is named under its agent
 (`searcher/web_search`), since frameworks give every agent's model call the same span name. A
 framework's own spans that start and end with a component fiden recorded (CrewAI's task and agent
-spans around `@fd.agent(name="qa")`) are folded into it, and framework step spans are transparent.
+spans around `@fd.agent(name="qa")`) are folded into it, and framework step spans are transparent. When a trace says which node of the agent's own
+graph a span is, that comes first: OpenInference's `graph.node.id` (named by `graph.node.name`,
+placed under the span with its `graph.node.parent_id`) and LangGraph's node spans name the node as
+the graph does, unmasked, and the model calls and tools inside it are named under it.
 
 Per node: runs and calls a run, the pass rate of the runs through it, error rate, latency p50/p90,
 tokens a run (its own model calls and those nested in it), cost when spans carry `cost_usd`, and
@@ -1051,8 +1148,15 @@ recorded runs on every split (`--traces`, as for `optimize --component`). Each s
 5. on ACCEPTED, adopts the change, runs the new config on train and val (its test runs are the
    guard's, already made) and blames again, since the ranking shifts; otherwise sets the component
    aside for this config and tries the next;
-6. stops when no component is left, the runs are spent, `--max-steps` gates were made, or the test
-   set has no look left.
+6. stops when no component is left, the runs are spent, `--max-steps` gates were made, the test
+   set has no look left, or blame is too thin to rank on.
+
+A ranking from fewer than `--min-failing` failing train runs (default 10) is not trusted: with a
+handful, each share is 0%, 50% or 100% with an interval across most of the range, and the little
+headroom left gives a component's test calls almost no power. The loop neither guesses nor falls
+back to graph order, which would spend a test-set look on a component nothing points at: it refuses
+to start, or stops after a re-blame, and says so. Each gate is `fiden gate`'s own (`run_gate`): the
+result cache, `--concurrency`, and early stopping (`--sequential`, `--no-early-stop`) apply.
 
 `--max-runs` caps the agent runs made by the whole loop (blame, measuring, searches and gates); the
 recorded runs and cached results are free. Each gate is one more look at the end-to-end test set,

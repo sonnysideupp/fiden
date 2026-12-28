@@ -130,6 +130,7 @@ def assert_gate(
     max_runs: int | None = None,
     wait: bool | None = None,
     run_anyway: bool = False,
+    early_stop: str = "exact",
 ) -> GateRun:
     """Run the held-out gate on `config` (a dict of changes or a full config, or a config.json path,
     e.g. from `fiden optimize --out`) and fail unless the candidate is ACCEPTED.
@@ -140,7 +141,9 @@ def assert_gate(
     on the base branch, so a change that also edits the tests or the scorer fails (a config.json from
     `fiden optimize --out` brings its own). `max_runs` caps the agent runs the gate may make (results
     already cached are free; the tighter of this and --fiden-max-runs applies). `wait=False` leaves
-    runs a usage limit stopped unscored instead of waiting for the limit to reset. Returns the report."""
+    runs a usage limit stopped unscored instead of waiting for the limit to reset. `early_stop`:
+    "exact" (default; stop once the verdict is certain), "sequential" or "off" (see `fiden.actions.run_gate`).
+    Returns the report."""
     __tracebackhide__ = True
     s = session()
     project = load(project)
@@ -155,6 +158,7 @@ def assert_gate(
         usage_wait=_usage_wait(s) if wait is None or wait else None,
         run_anyway=run_anyway,
         progress=True,
+        early_stop=early_stop,
     )
     s.gates.append((s.current, report))
     allowed = (report.verdict == "INCONCLUSIVE" and allow_inconclusive) or (

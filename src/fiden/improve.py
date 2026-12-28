@@ -15,7 +15,16 @@ Each step:
    guard's, already made), and blame again, since fixing one component moves the ranking. Otherwise
    the component is set aside for the current config and the next one is tried;
 6. stop when no component is left to try, the agent-run budget (`max_runs`) is spent, the step cap
-   is reached, or the end-to-end test set has no look left.
+   is reached, the end-to-end test set has no look left, or the blame is too thin to rank on.
+
+**Thin blame.** A ranking from fewer than `min_failing` failing train runs (default 10) is not trusted.
+With 2 failing runs, a share is 0%, 50% or 100% and its interval spans most of the range, so the
+"top" component is a coin flip; and the remaining headroom is so small that the component's test
+calls have little power to certify a change. Falling back to graph order would spend a test-set look
+on a component no evidence points at, so the loop stops (and refuses to start) and says so: record
+more failing runs (new traffic, harder cases), or lower `--min-failing` knowingly. Each gate goes
+through the one gate path (`fiden.actions.run_gate`), with its result cache, concurrency and early
+stopping (`early_stop`).
 
 **Test-set looks.** Every component gate judges one more candidate on the end-to-end test set (the
 guard), and a test set judges a limited number of candidates before it must be refreshed
@@ -250,6 +259,18 @@ class _Null:
         raise RuntimeError("planning only")
 
 
+MIN_FAILING = 10
+
+
+def thin(failing: int, minimum: int) -> str | None:
+    """Why a blame of `failing` failing runs is too thin to rank components on, or None."""
+    if 0 < failing < minimum:
+        return (f"the blame ranking is too thin: {failing} failing train run(s), fewer than the "
+                f"{minimum} (--min-failing) it takes to rank components; each share's interval spans "
+                "most of 0-100%, and a gate on that ranking would spend a test-set look on a guess")  # fmt: skip
+    return None
+
+
 @dataclass
 class Improver:
     project: Project
@@ -265,6 +286,9 @@ class Improver:
     blame_runs: int | None = None  # swap runs per blame at most (within max_runs)
     policy: GatePolicy = field(default_factory=GatePolicy)
     preflight: str = "stop"  # a component whose test calls can't certify any change is not searched
+    # fewer failing train runs than this and blame's shares say too little to spend a test-set look on
+    min_failing: int = MIN_FAILING
+    early_stop: str = "exact"  # how each step's gate may stop early (fiden.evals.sequential)
     usage_wait: Any = None
     progress: bool = False
     out: str | Path | None = None
@@ -301,6 +325,7 @@ class Improver:
             max_candidates=self.max_candidates,
             max_runs=self.left(),
             policy=self.policy,
+            early_stop=self.early_stop,
             preflight=self.preflight,
             verbose=self.progress,
             progress=self.progress,
@@ -314,8 +339,7 @@ class Improver:
             return 0
         keys = [] if guards_only else [(cp.primary, part) for part in cp.splits() if part]
         keys += [(g, g.cases) for g in cp.guards]
-        hits = (opt.cache.get(opt.cache.key(cp, suite, cp.base_config, cases)) for suite, cases in keys)
-        return sum(len(h.traces) for h in hits if h is not None)
+        return sum(len(opt.cache.lookup(cp, suite, cp.base_config, cases)[0]) for suite, cases in keys)
 
     def _free_bound(self, opt: Optimizer, cp: Project) -> int:
         """At most how many of a step's base-config runs cost nothing: every component case's recorded
@@ -375,7 +399,9 @@ class Improver:
                 }
             except ValueError as exc:
                 out["first_step"] = {"node": ranking[0].node, "error": str(exc)}
-        out["refusal"] = self._refusal(lk, steps, out.get("first_step"))
+        out["refusal"] = thin(out["blame"]["failing"], self.min_failing) or self._refusal(
+            lk, steps, out.get("first_step")
+        )
         return out
 
     def _refusal(self, lk: dict, steps: int, first: dict | None) -> str | None:
@@ -498,6 +524,10 @@ class Improver:
             res.blames.append({"after_step": step.n, "failing": len(b.failing),
                                "rates": {k: [r.rate, r.ci_low, r.ci_high] for k, r in b.rates().items()}})  # fmt: skip
             res.graphs.append(self._graph(traces, b, f"after step {step.n}"))
+            if why := thin(len(b.failing), self.min_failing):
+                res.blames[-1]["thin"] = True
+                res.stop = why
+                break
             if not b.rates():
                 res.stop = (
                     "blame found nothing left to fix"

@@ -134,9 +134,14 @@ def _project(a):
     from fiden.actions import configured_project
 
     try:
-        return configured_project(_settings(a), getattr(a, "project", None))
+        project = configured_project(_settings(a), getattr(a, "project", None))
     except ValueError as exc:  # no project named anywhere
         raise SystemExit(str(exc)) from None
+    if getattr(a, "concurrency", None):
+        if a.concurrency < 1:
+            raise SystemExit("fiden: --concurrency must be at least 1")
+        project.workers = a.concurrency
+    return project
 
 
 def _path(value, default, what: str) -> Path:
@@ -163,6 +168,37 @@ def _wait_flags(p) -> None:
                    help="when a usage limit is reached, leave the rest unscored instead of waiting for its reset")  # fmt: skip
     p.add_argument("--max-wait", default="6h", metavar="DURATION",
                    help="longest wait for a usage limit to reset (default 6h; e.g. 90m, 1h30m)")  # fmt: skip
+
+
+def _speed_flags(p, gate: bool = False) -> None:
+    p.add_argument("--concurrency", type=int, metavar="N",
+                   help="agent runs (and scorer calls) at once; the agent must be thread-safe above 1 "
+                        "(default: [concurrency] runs in fiden.toml, else the project's workers). Model calls "
+                        "are also limited per provider: [concurrency] in fiden.toml, $FIDEN_CLAUDE_CODE_WORKERS")  # fmt: skip
+    if gate:
+        stop = p.add_mutually_exclusive_group()
+        stop.add_argument("--sequential", action="store_true",
+                          help="stop the gate as soon as the evidence is clear either way (group-sequential "
+                               "sign test at the same alpha; see the README). Default: stop only when the "
+                               "fixed gate's verdict is already certain")  # fmt: skip
+        stop.add_argument("--no-early-stop", action="store_true",
+                          help="run the candidate on every test group, even once the verdict is certain")  # fmt: skip
+
+
+def _early_stop(a) -> str:
+    return (
+        "sequential"
+        if getattr(a, "sequential", False)
+        else "off"
+        if getattr(a, "no_early_stop", False)
+        else "exact"
+    )
+
+
+def _timing_lines(timing: dict) -> list[str]:
+    from fiden.evals.timing import lines
+
+    return lines(timing) if timing else []
 
 
 def _cases(project, which: str):
@@ -322,6 +358,7 @@ def cmd_optimize(a) -> int:
         preflight="warn" if a.anyway else "stop",
         progress=not a.quiet,
         usage_wait=_usage_wait(a),
+        early_stop=_early_stop(a),
     )
     if a.estimate:
         e = opt.estimate()
@@ -376,6 +413,8 @@ def cmd_optimize(a) -> int:
         cost=report.cost,
         report=str(paths["report"]),
     )
+    for line in _timing_lines(report.cost.get("timing") or {}):
+        print(f"[fiden] time: {line}")
     print(f"report: {paths['report']}\nconfig: {paths['config']}")
     return 4 if report.stopped else 0
 
@@ -453,7 +492,8 @@ def cmd_gate(a) -> int:
     sink = gate_sink(a, _settings(a))  # --push: missing keys fail before anything runs
     try:
         run = run_gate(project, candidate, expected_fingerprint=expected, run_anyway=a.run_anyway, policy=policy,
-                       max_runs=a.max_runs, usage_wait=_usage_wait(a), progress=not a.quiet)  # fmt: skip
+                       max_runs=a.max_runs, usage_wait=_usage_wait(a), progress=not a.quiet,
+                       early_stop=_early_stop(a))  # fmt: skip
     except ValueError as exc:  # the candidate changes something the search space doesn't declare
         raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
     code = _report_gate(a, project.name, project.base_config, run, policy, expected)
@@ -487,7 +527,8 @@ def _gate_change(a) -> int:
         run = certify(a.base, a.head or "HEAD", spec, start=st.root if from_settings else None,
                       workdir=st.workdir if from_settings else None, expected_fingerprint=a.expect_fingerprint,
                       run_anyway=a.run_anyway, policy=policy, trials=a.trials, max_runs=a.max_runs,
-                      usage_wait=_usage_wait(a), progress=not a.quiet)  # fmt: skip
+                      usage_wait=_usage_wait(a), progress=not a.quiet, early_stop=_early_stop(a),
+                      concurrency=a.concurrency)  # fmt: skip
     except (ChangeError, ValueError) as exc:
         raise SystemExit(f"fiden: {exc}") from None
     for line in change_lines(run.diff):
@@ -537,6 +578,10 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
         print(f"CASE  ... {len(moved) - 10} more changed cases in gate.json")
     for w in run.warnings:
         print(f"WARN  {w}")
+    if run.early is not None:
+        print(f"STOP  {run.early.summary()} (order seed {run.early.seed}, {run.early.batch} groups per look)")
+    for line in _timing_lines(run.timing):
+        print(f"TIME  {line}")
     print(f"{result.verdict}: {result.reason}" if result.reason else result.verdict)
     _write_gate(a, run.report(), _gate_comment(name, base_config, run))
     return run.exit_code  # 1 rejected, 2 inconclusive (no verdict, re-run), 3 insufficient evidence
@@ -1650,7 +1695,7 @@ def cmd_improve(a) -> int:
         project, traces, scorer_for, lambda: make_proposers(a.proposers, llm, rules=a.rules, seed=a.seed),
         max_runs=_budget(a).agent_runs, max_steps=a.max_steps, rounds=a.rounds, max_candidates=a.max_candidates,
         calls=a.calls, blame_kw=kw, blame_runs=a.blame_runs, usage_wait=_usage_wait(a), progress=not a.quiet,
-        out=a.out, preflight="warn" if a.anyway else "stop",
+        out=a.out, preflight="warn" if a.anyway else "stop", min_failing=a.min_failing, early_stop=_early_stop(a),
     )  # fmt: skip
     plan = imp.plan(start)
     lk = plan["looks"]
@@ -1979,6 +2024,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--trials", type=int, help="runs per case (default: the project's trials)")
     p.add_argument("--quiet", action="store_true", help="no progress lines")
     _wait_flags(p)
+    _speed_flags(p)
     p.set_defaults(fn=cmd_eval)
 
     p = sub.add_parser("optimize", help="search for a better config and gate it on test cases")
@@ -2003,6 +2049,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--quiet", action="store_true", help="no progress lines")
     _component_flags(p)
     _wait_flags(p)
+    _speed_flags(p, gate=True)
     p.set_defaults(fn=cmd_optimize)
 
     p = sub.add_parser(
@@ -2014,6 +2061,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", default=".fiden/simplified")
     p.add_argument("--quiet", action="store_true", help="no progress lines")
     _wait_flags(p)
+    _speed_flags(p)
     p.set_defaults(fn=cmd_simplify)
 
     p = sub.add_parser(
@@ -2044,6 +2092,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     _component_flags(p, optimize=False)
     _wait_flags(p)
+    _speed_flags(p, gate=True)
     from fiden.sinks.cli import add_gate_flags, add_push_parser
 
     add_gate_flags(p)
@@ -2381,7 +2430,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--plan", action="store_true", help="print the ranking, the looks and the cost, then stop")
     p.add_argument("--anyway", action="store_true",
                    help="search a component even when its test calls most likely can't certify a change")  # fmt: skip
+    p.add_argument("--min-failing", type=int, default=10, metavar="N",
+                   help="fewest failing train runs blame must rank on; below it the loop stops (default 10)")  # fmt: skip
     p.add_argument("--out", default=".fiden/improve")
+    _speed_flags(p, gate=True)
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.add_argument("--quiet", action="store_true", help="no progress lines")

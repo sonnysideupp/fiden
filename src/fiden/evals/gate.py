@@ -32,6 +32,7 @@ from fiden.evals.cases import Case
 from fiden.evals.power import Power, best_case
 from fiden.evals.runner import RunResult
 from fiden.evals.scoring import Scorer
+from fiden.evals.sequential import EarlyStop
 from fiden.evals.stats import PairedResult, paired_compare, shows_improvement, sign_alpha
 
 _DATA = (str, int, float, bool, type(None), tuple, list, dict, set, frozenset)
@@ -225,6 +226,10 @@ class GateResult:
     power: Power | None = None  # what the test split could certify at all, from the base config's runs
     cases: list[dict] = field(default_factory=list)  # per test case: base and candidate score, trace ids
     costs: dict[str, PairedResult] = field(default_factory=dict)  # latency, model calls, tokens per run
+    early: EarlyStop | None = None  # the candidate's test groups were run in batches (fiden.evals.sequential)
+    timing: dict = field(
+        default_factory=dict
+    )  # per phase: wall time, runs made/reused, judge calls, concurrency
 
     @property
     def insufficient(self) -> bool:
@@ -260,6 +265,8 @@ class GateResult:
             **({"reason": self.reason} if self.inconclusive else {}),
             **({"power": self.power.to_dict()} if self.power is not None else {}),
             **({"costs": {k: v.to_dict() for k, v in self.costs.items()}} if self.costs else {}),
+            **({"early_stop": self.early.to_dict()} if self.early is not None else {}),
+            **({"timing": self.timing} if self.timing else {}),
             "cases": self.cases,
         }
 
@@ -350,15 +357,25 @@ def gate(
     scorer: Scorer | None = None,
     test_uses: int | None = None,
     actual_fingerprint: str | None = None,
+    early: EarlyStop | None = None,
 ) -> GateResult:
     """`expected_fingerprint` is the fingerprint taken before optimizing (or on the base branch); it is
-    compared with `actual_fingerprint`, or with fingerprint(cases, scorer) when that is not given."""
+    compared with `actual_fingerprint`, or with fingerprint(cases, scorer) when that is not given.
+
+    `early`: the candidate ran a batch of test groups at a time (`fiden.evals.sequential`). When it
+    stopped before the last group, the candidate is expected to have scores only for the groups it
+    ran, and the test checks take its decision; in sequential mode run to the end, its final decision
+    (the group-sequential boundary at the last look) replaces the fixed sign test."""
     policy = policy or GatePolicy()
     ids = {c.id for c in cases}
+    ran = ids
+    if early is not None and early.stopped:
+        ran_groups = set(early.order[: early.groups_run])
+        ran = {c.id for c in cases if c.group in ran_groups}
     missing = {
-        side: sorted(ids - set(run.scores()))
-        for side, run in (("baseline", baseline), ("candidate", candidate))
-        if ids - set(run.scores())
+        side: sorted(want - set(run.scores()))
+        for side, run, want in (("baseline", baseline, ids), ("candidate", candidate, ran))
+        if want - set(run.scores())
     }
     complete = Check(
         "all test cases scored",
@@ -371,17 +388,30 @@ def gate(
     primary = paired_compare(
         baseline.scores(), candidate.scores(), _groups(cases), confidence=policy.confidence
     )
+    improved = shows_improvement(primary, policy.min_delta, policy.confidence)
+    few = primary.losses <= policy.max_loss_share * max(primary.n, 1)
+    detail = (
+        f"Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI [{primary.ci_low:+.3f}, {primary.ci_high:+.3f}], "
+        f"n={primary.n}; {primary.wins} better / {primary.losses} worse, one-sided sign-test "
+        f"p={primary.p_better:.3g} (must be <= {policy.alpha:.3g})"
+    )
+    if early is not None and early.stopped:  # its decision is the test checks' (see the docstring)
+        improved = early.decision == "accept"
+        few = few or improved  # an early accept has checked the losses (on every completion, or so far)
+        detail = f"{detail}; {early.summary()}"
+    elif early is not None and early.mode == "sequential":
+        look = early.looks[-1] if early.looks else None
+        improved = early.final_decision == "accept"
+        if look is not None and look.boundary is not None:
+            detail += (
+                f"; group-sequential sign test: {look.wins} better needed {look.boundary} at the last look "
+                f"(alpha {policy.alpha:.3g} over {len(early.looks)} looks)"
+            )
     checks = [
-        Check(
-            "test improvement",
-            shows_improvement(primary, policy.min_delta, policy.confidence),
-            f"Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI [{primary.ci_low:+.3f}, {primary.ci_high:+.3f}], "
-            f"n={primary.n}; {primary.wins} better / {primary.losses} worse, one-sided sign-test "
-            f"p={primary.p_better:.3g} (must be <= {policy.alpha:.3g})",
-        ),
+        Check("test improvement", improved, detail),
         Check(
             "few regressions",
-            primary.losses <= policy.max_loss_share * max(primary.n, 1),
+            few,
             f"{primary.losses} of {primary.n} groups got worse, {primary.wins} got better",
         ),
     ]
@@ -442,6 +472,7 @@ def gate(
         power=power,
         cases=per_case(baseline, candidate, cases),
         costs=cost_compare(baseline, candidate, _groups(cases), policy.confidence),
+        early=early,
     )
 
 

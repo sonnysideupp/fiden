@@ -133,8 +133,10 @@ def test_a_commit_that_fixes_the_agent_is_accepted_and_one_that_breaks_it_reject
     broken = certify("main", "regress", spec)
     assert broken.verdict == "REJECTED", broken.summary()
     assert broken.result.primary.candidate == 0.0
-    # the base side's runs were cached under the base commit: the second gate only ran the head
-    assert broken.cached == broken.result.primary.n and broken.runs == broken.result.primary.n
+    # the base side's runs were cached under the base commit: the second gate only ran the head, and
+    # only until the rejection was certain
+    assert broken.cached == len(broken.base_run.traces) == broken.early.total_groups
+    assert broken.runs == len(broken.candidate_run.traces) == broken.early.groups_run
     # each side ran its own code, and each worktree is gone afterwards
     assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
     assert (repo / ".fiden" / "cache").is_dir()  # the work dir is the caller's, not a worktree's

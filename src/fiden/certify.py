@@ -252,7 +252,8 @@ class WorktreeRunner:
             python,
         )
 
-    def __call__(self, suite, config: dict, cases: list, *, trials: int, name: str, on_trace=None, wait=None):
+    def __call__(self, suite, config: dict, cases: list, *, trials: int, name: str, on_trace=None, wait=None,
+                 jobs=None, score_workers=None):  # fmt: skip
         from fiden.evals.runner import RunResult
         from fiden.tracing.span import Trace
 
@@ -268,6 +269,9 @@ class WorktreeRunner:
                 "config": config,
                 "cases": [c.id for c in cases],
                 "trials": trials,
+                # only these (case, trial) runs, when the result cache holds the others
+                "jobs": [[c.id, k] for c, k in jobs] if jobs is not None else None,
+                "score_workers": score_workers,
                 "name": name,
                 "max_wait": wait.max_wait if wait is not None else None,
                 "events": str(t / "events.jsonl"),
@@ -331,7 +335,7 @@ def _child(request_file: str) -> int:
         if suite is None:
             raise ChangeError(f"no suite {req['suite']!r} in {req['spec']}")
         by_id = {c.id: c for c in (project.cases if suite.name == "primary" else suite.cases)}
-        missing = [i for i in req["cases"] if i not in by_id]
+        missing = [i for i in req["cases"] + [i for i, _ in req.get("jobs") or []] if i not in by_id]
         if missing:
             raise ChangeError(
                 f"{len(missing)} cases are not in this side's {suite.name} suite: {missing[:5]}"
@@ -357,6 +361,8 @@ def _child(request_file: str) -> int:
             on_trace=emit,
             replay=suite.replay,
             wait=wait,
+            jobs=[(by_id[i], k) for i, k in req["jobs"]] if req.get("jobs") is not None else None,
+            score_workers=req.get("score_workers"),
         )
         events.close()
         body = "".join(json.dumps(t.to_dict(), default=str) + "\n" for t in result.traces)

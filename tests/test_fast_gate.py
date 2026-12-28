@@ -1,0 +1,354 @@
+"""A fast gate: cached base runs reused across gates and optimizers, runs and scoring pipelined under
+per-provider limits, the candidate's test groups stopped once the verdict is certain, and a timing
+breakdown in every report. Scripted agents and judges only."""
+
+import dataclasses
+import json
+import threading
+import time
+import urllib.error
+
+import pytest
+
+import fiden as fd
+from fiden import concurrency
+from fiden.actions import run_gate
+from fiden.evals.gate import GateLedger, project_fingerprint
+from fiden.evals.runner import evaluate
+from fiden.llm import ScriptedChat
+from fiden.optimize import Optimizer, ResultCache
+from fiden.tracing.span import Trace
+
+CALLS: list[dict] = []
+
+
+def build(config):
+    def agent(q: str, i: int) -> str:
+        CALLS.append(dict(config))
+        if config.get("good") and not (config.get("bad_on") and i in config["bad_on"]):
+            return "right"
+        return "right" if i % 7 == 0 else "wrong"
+
+    return agent
+
+
+def exact(case, output, trace=None):
+    return output == "right"
+
+
+def make_project(tmp_path, n=30, guards=(), trials=1, **kw):
+    cases = [fd.Case(f"c{i}", {"q": f"question {i} of {i * 13}", "i": i}) for i in range(n)]
+    space = fd.SearchSpace([fd.Param("good", [False, True]), fd.Param("bad_on", [None, (1, 2)])])
+    return fd.Project("fast", build, {"good": False, "bad_on": None}, cases, exact, space,
+                      fractions=(0.0, 0.0, 1.0), workdir=str(tmp_path / ".fiden"), code_version="v1",
+                      trials=trials, guards=list(guards), **kw)  # fmt: skip
+
+
+@pytest.fixture(autouse=True)
+def _clear():
+    CALLS.clear()
+    concurrency.reset()
+    yield
+    concurrency.reset()
+
+
+def test_a_gate_reuses_the_base_runs_any_earlier_gate_made(tmp_path):
+    p = make_project(tmp_path)
+    first = run_gate(p, {"good": True}, early_stop="off")
+    assert first.verdict == "ACCEPTED" and first.runs == 60 and first.cached == 0
+    CALLS.clear()
+    second = run_gate(p, {"good": True, "bad_on": (1, 2)}, early_stop="off")
+    assert all(c["good"] for c in CALLS)  # not one base run was made again
+    base = second.timing["phases"][0]
+    assert base["name"] == "gate: base" and base["runs_made"] == 0 and base["runs_reused"] == 30
+    assert second.runs == 30 and second.cached == 30
+    assert second.to_dict()["timing"]["total"]["runs_reused"] == 30
+
+
+def test_an_optimizer_and_a_gate_share_runs_and_the_cache_survives_adding_a_case(tmp_path):
+    p = make_project(tmp_path)
+    Optimizer(p, [], verbose=False, progress=False).run_suite(p.primary, p.base_config, p.splits().test)
+    CALLS.clear()
+    run_gate(p, {"good": True}, early_stop="off")
+    assert not [c for c in CALLS if not c["good"]]
+    bigger = make_project(tmp_path, n=31)  # one more case: only it runs on the base config
+    CALLS.clear()
+    Optimizer(bigger, [], verbose=False, progress=False).run_suite(bigger.primary, bigger.base_config)
+    assert [bigger.base_config] == CALLS
+
+
+def test_the_cache_key_is_the_run_not_the_case_list(tmp_path):
+    p = make_project(tmp_path, trials=2)
+    cache = ResultCache(p.workdir)
+    case = p.cases[0]
+    keys = cache.keys(p, p.primary, p.base_config, [case], 2)
+    assert len(set(keys.values())) == 2  # one per trial
+    other = dataclasses.replace(p, code_version="v2")
+    assert cache.keys(other, other.primary, other.base_config, [case], 2) != keys  # code version
+    assert cache.keys(p, p.primary, {"good": True, "bad_on": None}, [case], 2) != keys  # config
+    judged = dataclasses.replace(p, scorer=lambda c, o, t=None: o == "right")
+    assert cache.keys(judged, judged.primary, judged.base_config, [case], 2) != keys  # scorer
+
+
+def test_runs_that_did_not_happen_are_not_cached(tmp_path):
+    p = make_project(tmp_path, n=3)
+    cache = ResultCache(p.workdir)
+    keys = cache.keys(p, p.primary, p.base_config, p.cases, 1)
+    traces = [Trace(f"t{i}", "run", case_id=c.id, meta={"trial": 0},
+                    outcome={"unavailable": True} if i == 0 else {"score": 1.0, "passed": True})
+              for i, c in enumerate(p.cases)]  # fmt: skip
+    assert cache.store(keys, traces) == 2
+    hits, _ = cache.lookup(p, p.primary, p.base_config, p.cases)
+    assert sorted(cid for cid, _ in hits) == ["c1", "c2"]
+
+
+def test_results_cached_by_an_earlier_fiden_are_read_and_kept(tmp_path):
+    p = make_project(tmp_path, n=4)
+    cache = ResultCache(p.workdir)
+    traces = [Trace(f"old{c.id}", "run", case_id=c.id, meta={"trial": 0}, outcome={"score": 1.0, "passed": True})
+              for c in p.cases]  # fmt: skip
+    cache.root.mkdir(parents=True)
+    old = cache.root / f"{cache.legacy_key(p, p.primary, p.base_config, p.cases, 1)}.jsonl"
+    old.write_text("\n".join([json.dumps(p.base_config)] + [json.dumps(t.to_dict()) for t in traces]) + "\n")
+    opt = Optimizer(p, [], verbose=False, progress=False)
+    result = opt.run_suite(p.primary, p.base_config, p.cases)
+    assert (
+        not CALLS and opt.reused == 4 and [t.trace_id for t in result.traces] == [t.trace_id for t in traces]
+    )
+    assert ResultCache(p.workdir).missing(p, p.primary, p.base_config, p.cases[:2]) == 0  # now per run
+
+
+def test_cached_runs_are_charged_once_per_optimization(tmp_path):
+    p = make_project(tmp_path, n=6)
+    Optimizer(p, [], verbose=False, progress=False).run_suite(p.primary, p.base_config)
+    opt = Optimizer(p, [], verbose=False, progress=False)
+    opt.run_suite(p.primary, p.base_config)
+    opt.run_suite(p.primary, p.base_config, p.cases[:3])
+    assert opt.reused == 6 and opt.evaluations == 0 and opt.charged == 6
+
+
+def test_the_gate_stops_once_its_verdict_is_certain_and_it_is_the_full_gates_verdict(tmp_path):
+    p = make_project(tmp_path, n=40)
+    full = run_gate(p, {"good": True}, early_stop="off")
+    CALLS.clear()
+    early = run_gate(make_project(tmp_path / "b", n=40), {"good": True})  # the default: exact
+    assert early.verdict == full.verdict == "ACCEPTED"
+    assert early.early.stopped and early.early.decision == "accept" and early.early.mode == "exact"
+    assert len([c for c in CALLS if c["good"]]) == early.early.groups_run < 40
+    assert "stopped after" in next(c.detail for c in early.checks if c.name == "test improvement")
+    assert early.to_dict()["early_stop"]["groups_run"] == early.early.groups_run
+
+
+def test_a_rejection_that_is_certain_skips_the_rest_and_the_guards(tmp_path):
+    guard = fd.Suite("e2e", [fd.Case(f"g{i}", {"q": "g", "i": i}) for i in range(5)], exact)
+    p = make_project(tmp_path, n=40, guards=[guard])
+    CALLS.clear()
+    run = run_gate(p, {"good": False, "bad_on": (1, 2)})
+    assert run.verdict == "REJECTED" and run.early.decision == "reject"
+    assert not [c for c in CALLS if c.get("bad_on") and len(CALLS) > 40 + run.early.groups_run]
+    assert run.not_run >= 2 * 5 and "gate: guards" not in [ph["name"] for ph in run.timing["phases"]]
+    assert any(c.name == "guards" and "not run" in c.detail for c in run.checks)
+    ledger = json.loads((tmp_path / ".fiden" / "test_ledger.json").read_text())
+    assert list(ledger.values()) == [[ledger[project_fingerprint(p)][0]]]  # one look
+
+
+def test_sequential_mode_stops_on_clear_evidence_and_reports_its_boundary(tmp_path):
+    p = make_project(tmp_path, n=60)
+    run = run_gate(p, {"good": True}, early_stop="sequential")
+    assert run.verdict == "ACCEPTED" and run.early.mode == "sequential" and run.early.stopped
+    assert run.early.looks[-1].boundary is not None and run.early.alpha_spent <= 0.05
+    assert run.early.groups_run < 60
+
+
+def test_max_runs_counts_what_the_early_stop_will_actually_need(tmp_path):
+    p = make_project(tmp_path, n=40)
+    first = run_gate(p, {"good": True})
+    assert first.early.stopped
+    again = run_gate(p, {"good": True}, max_runs=0)  # every run it needs is cached
+    assert again.verdict == "ACCEPTED" and again.runs == 0
+
+
+def test_the_optimizers_gate_is_run_gate(tmp_path):
+    p = make_project(tmp_path, n=40)
+    p.fractions = (0.3, 0.3, 0.4)
+    report = Optimizer(p, [fd.SweepProposer()], verbose=False, progress=False, preflight="off").run()
+    assert report.gate is not None and report.gate.early is not None
+    phases = [ph["name"] for ph in report.cost["timing"]["phases"]]
+    assert phases[0] == "base (train + val)" and "gate: base" in phases and "gate: candidate" in phases
+
+
+def test_runs_and_scoring_overlap_as_a_pipeline():
+    cases = [fd.Case(f"c{i}", {"i": i}) for i in range(8)]
+    active, peak, lock = [0], [0], threading.Lock()
+
+    def slow_score(case, output, trace=None):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(0.1)
+        with lock:
+            active[0] -= 1
+        return True
+
+    def target_of(config):
+        def agent(i):
+            time.sleep(0.05)
+            return i
+
+        return agent
+
+    t0 = time.monotonic()
+    r = evaluate(target_of, {}, cases, slow_score, workers=4)
+    wall = time.monotonic() - t0
+    assert [t.case_id for t in r.traces] == [c.id for c in cases]  # in job order
+    assert wall < 0.75 * (8 * 0.15)  # far below serial run-then-score
+    assert r.stats["peak_runs"] >= 2 and peak[0] >= 2 and r.stats["agent_s"] > 0 and r.stats["score_s"] > 0
+    serial = evaluate(target_of, {}, cases[:2], slow_score)  # one worker: in the calling thread
+    assert serial.stats["peak_runs"] == 1
+
+
+def test_one_worker_runs_everything_in_the_calling_thread():
+    seen = set()
+
+    def target_of(config):
+        def agent(i):
+            seen.add(threading.get_ident())
+            return i
+
+        return agent
+
+    def score(case, output, trace=None):
+        seen.add(threading.get_ident())
+        return True
+
+    evaluate(target_of, {}, [fd.Case(f"c{i}", {"i": i}) for i in range(4)], score)
+    assert seen == {threading.get_ident()}  # a target or scorer that is not thread-safe stays safe
+
+
+def test_provider_limits_halve_on_a_rate_limit_and_grow_back():
+    lim = concurrency.AdaptiveLimit("x", 8)
+    lim.throttled()
+    lim.throttled()
+    assert lim.limit == 2 and lim.throttles == 2
+    for _ in range(2):
+        lim.succeeded()
+    assert lim.limit == 3
+    for _ in range(100):
+        lim.succeeded()
+    assert lim.limit == 8
+    lim.limit = 1
+    order = []
+
+    def call(k):
+        with lim:
+            order.append(("in", k))
+            time.sleep(0.02)
+            order.append(("out", k))
+
+    threads = [threading.Thread(target=call, args=(k,)) for k in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert all(order[i][0] == "in" and order[i + 1] == ("out", order[i][1]) for i in range(0, 6, 2))
+    assert lim.peak == 1
+
+
+def test_provider_defaults_env_and_settings(monkeypatch, tmp_path):
+    monkeypatch.setenv("FIDEN_CLAUDE_CODE_WORKERS", "2")
+    monkeypatch.setenv("FIDEN_CONCURRENCY_ANTHROPIC", "5")
+    assert concurrency.provider_limit("claude-code").maximum == 2
+    assert concurrency.provider_limit("anthropic").maximum == 5
+    assert (
+        concurrency.provider_limit("openai").maximum == 16
+        and concurrency.provider_limit("local").maximum == 8
+    )
+    concurrency.configure({"openai": 3, "claude-code": 9, "runs": 4})
+    assert concurrency.provider_limit("openai").maximum == 3
+    assert concurrency.provider_limit("claude-code").maximum == 2  # the environment wins over the file
+    (tmp_path / "fiden.toml").write_text("[concurrency]\nruns = 4\nlocal = 2\n")
+    from fiden import settings
+
+    st = settings.load(path=tmp_path / "fiden.toml")
+    assert st.concurrency == {"runs": 4, "local": 2}
+    (tmp_path / "bad.toml").write_text("[concurrency]\nruns = 0\n")
+    with pytest.raises(ValueError, match="concurrency"):
+        settings.load(path=tmp_path / "bad.toml")
+
+
+def test_a_local_server_takes_the_local_limit_and_a_429_shrinks_it(monkeypatch):
+    from fiden.llm import OpenAICompatChat
+
+    chat = OpenAICompatChat("m", "http://localhost:8080/v1")
+    assert chat.provider == "local" and OpenAICompatChat("m").provider == "openai"
+    llm = __import__("sys").modules["fiden.llm"]
+    calls = []
+
+    def urlopen(req, timeout=None):
+        calls.append(1)
+        if len(calls) == 1:
+            raise urllib.error.HTTPError(req.full_url, 429, "slow down", {}, None)
+
+        class R:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps({"choices": [{"message": {"content": "hi"}}], "usage": {}}).encode()
+
+        return R()
+
+    monkeypatch.setattr(llm.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+    assert chat.complete([{"role": "user", "content": "x"}]) == "hi"
+    lim = concurrency.provider_limit("local")
+    assert lim.throttles == 1 and lim.calls == 2
+
+
+def test_judge_calls_made_and_cached_are_in_the_timing(tmp_path):
+    judge = fd.llm_judge(ScriptedChat(['{"reasoning": "ok", "verdict": "pass", "confidence": 0.9}'] * 50),
+                         rubric="says right")  # fmt: skip
+    p = dataclasses.replace(make_project(tmp_path, n=6), scorer=judge)
+    opt = Optimizer(p, [], verbose=False, progress=False, cache=False)
+    with opt.timing.phase("first"):
+        opt.run_suite(p.primary, p.base_config)
+    with opt.timing.phase("again"):
+        opt.run_suite(p.primary, p.base_config)
+    first, again = opt.timing.phases["first"], opt.timing.phases["again"]
+    assert first.judge_made == 6 and first.judge_cached == 0
+    assert again.judge_made == 0 and again.judge_cached == 6  # same outputs: the verdict cache answers
+
+
+def test_cli_gate_prints_where_the_time_went(tmp_path, monkeypatch, capsys):
+    from fiden import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "fast_proj.py").write_text(
+        "import fiden as fd\n"
+        "def build(config):\n"
+        "    return lambda i: 'right' if config['good'] or i % 7 == 0 else 'wrong'\n"
+        "def project():\n"
+        "    cases = [fd.Case(f'c{i}', {'i': i}) for i in range(40)]\n"
+        "    return fd.Project('p', build, {'good': False}, cases, lambda c, o, t=None: o == 'right',\n"
+        "                      fd.SearchSpace([fd.Param('good', [False, True])]), fractions=(0.0, 0.0, 1.0),\n"
+        "                      code_version='v1')\n"
+    )
+    (tmp_path / "cand.json").write_text('{"good": true}')
+    args = ["gate", "fast_proj.py:project", "--candidate", "cand.json", "--quiet", "--out", "g"]
+    assert cli.main([*args, "--sequential", "--concurrency", "3"]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "STOP  stopped after" in out and "TIME  gate: base:" in out and "40 runs (40 made, 0 reused)" in out
+    )
+    saved = json.loads((tmp_path / "g" / "gate.json").read_text())
+    assert saved["early_stop"]["mode"] == "sequential" and saved["timing"]["phases"]
+    assert cli.main([*args, "--no-early-stop"]) == 0
+    out = capsys.readouterr().out
+    assert "STOP" not in out and "40 runs (0 made, 40 reused)" in out
+    with pytest.raises(SystemExit):
+        cli.main([*args, "--sequential", "--no-early-stop"])
+    assert GateLedger(tmp_path / ".fiden").base_results()  # the base results were kept for preflight
