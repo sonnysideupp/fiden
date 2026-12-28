@@ -251,6 +251,7 @@ def split(
     max_similarity: float = 0.6,
     embed: Embedder | None = None,
     max_cosine: float = 0.92,
+    recorded: dict[str, tuple[str, str]] | None = None,
 ) -> Splits:
     """Deterministic train / validation / test split.
 
@@ -262,8 +263,14 @@ def split(
       test by hash) or "dev" (train or val by hash): e.g. generated cases train and select, real
       production cases judge.
     - A training-eligible case that nearly copies a test-eligible one is dropped rather than merged.
-    - Assignment is a hash of the group, not a shuffle: adding cases never moves an existing case to
-      another split, so a case once used for testing is never later trained on."""
+    - Assignment is a hash of the group, not a shuffle.
+    - `recorded` (case id -> (split, group), as first assigned: `scheme` and
+      `fiden.evals.evidence.EvidenceStore.split_records`) is kept: a recorded case never moves, so a
+      case once used for testing is never later trained on, even when a case added later is a
+      near-copy that merges groups (which changes the hash a group's split is drawn from). A new case
+      joins the split of the recorded cases it nearly copies; one that nearly copies recorded cases of
+      two splits is left out (listed in `excluded`). A pin moves a recorded case only between val and
+      test."""
     if len(fractions) != 3 or min(fractions) < 0 or sum(fractions) <= 0:
         raise ValueError(f"fractions must be three non-negative numbers, got {fractions}")
     tr, va, _ = (f / sum(fractions) for f in fractions)
@@ -337,7 +344,12 @@ def split(
             units.setdefault(root, []).append(c)
 
     out = {s: [] for s in SPLITS}
+    recorded = recorded or {}
     for root, members in units.items():
+        known = {m.id: recorded[m.id] for m in members if m.id in recorded}
+        if known:
+            _place_recorded(members, known, pins.get(root), out, excluded)
+            continue
         key = min(m.group for m in members)  # stable under unrelated additions
         pin = pins.get(root)
         if pin in SPLITS:
@@ -355,6 +367,43 @@ def split(
                 m = replace(m, meta={**m.meta, "group": key})
             out[side].append(m)
     return Splits(out["train"], out["val"], out["test"], excluded, merged, tuple(fractions))
+
+
+def scheme(salt: str, fractions: tuple[float, float, float]) -> str:
+    """What a recorded split assignment is valid for: the salt and the fractions (changing either is
+    asking for a new split)."""
+    return f"{salt}:{','.join(f'{f:g}' for f in fractions)}"
+
+
+def _place_recorded(members: list[Case], known: dict[str, tuple[str, str]], pin: str | None,
+                    out: dict[str, list[Case]], excluded: list[tuple[str, str]]) -> None:  # fmt: skip
+    """A unit with recorded cases: each recorded case keeps its split and group (a pin moves it only
+    between val and test); new cases join the recorded split, or are left out when the recorded
+    cases they nearly copy are on two splits."""
+    held = ("val", "test")
+
+    def side_of(split_: str) -> str:
+        if pin in SPLITS and pin != split_ and split_ in held and pin in held:
+            return pin
+        return split_
+
+    sides = {side_of(sp) for sp, _ in known.values()}
+    group = min(g for _, g in known.values())
+    for m in members:
+        if m.id in known:
+            sp, g = known[m.id]
+            out[side_of(sp)].append(m if m.group == g else replace(m, meta={**m.meta, "group": g}))
+        elif len(sides) == 1:
+            out[next(iter(sides))].append(
+                m if m.group == group else replace(m, meta={**m.meta, "group": group})
+            )
+        else:
+            excluded.append((m.id, f"near-copy of recorded cases on two splits ({', '.join(sorted(sides))})"))
+
+
+def assignments(s: Splits) -> dict[str, tuple[str, str]]:
+    """case id -> (split, group) of every case `s` placed."""
+    return {c.id: (name, c.group) for name in SPLITS for c in s[name]}
 
 
 def save_cases(cases: list[Case], path: str | Path) -> None:
