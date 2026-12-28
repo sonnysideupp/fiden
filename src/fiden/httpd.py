@@ -47,7 +47,7 @@ def read_body(handler: Any, limit: int, *, required: bool = False) -> bytes:
     if len({v.strip() for v in lengths}) != 1:
         raise BodyError(400, "conflicting Content-Length headers")
     text = lengths[0].strip()
-    if not text.isdigit():  # "-1", "+5", "1e3", "0x10": never read "to the end"
+    if not (text.isascii() and text.isdigit()):  # "-1", "+5", "1e3", "0x10", "²": never read "to the end"
         raise BodyError(400, "bad Content-Length")
     n = int(text)
     if n > limit:

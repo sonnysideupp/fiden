@@ -35,6 +35,11 @@ UNVERIFIED_WHY = ("no verdict: the change's local model is served at a URL, so f
                   "--trust-unverified-model to accept it unverified.")  # fmt: skip
 
 
+def verdict_text(comp: Comparison, t: Text) -> str:
+    """The verdict as written: one of the four, or (a hand-edited gate.json) escaped outside text."""
+    return comp.verdict if comp.verdict in ICON else t(comp.verdict, 40)
+
+
 def why(comp: Comparison) -> str:
     """What the verdict means, in one sentence: for an INCONCLUSIVE gate that only an unverified
     check held back, what that check needs."""
@@ -194,7 +199,7 @@ def stats_table(comp: Comparison, t: Text) -> list[str]:
         r = m.paired
         mark = {-1: "▲ lower", 1: "▼ higher"}.get(r.excludes_zero, "CI includes 0")
         out.append(
-            f"| {m.label.replace(' (s)', '')} per run | {fmt.metric(r.baseline, m.unit)} | "
+            f"| {t(m.label.replace(' (s)', ''), 60)} per run | {fmt.metric(r.baseline, m.unit)} | "
             f"{fmt.metric(r.candidate, m.unit)} | {fmt.metric(r.delta, m.unit, sign=True)} "
             f"{fmt.metric_interval(r.ci_low, r.ci_high, m.unit)} | {mark} | |"
         )
@@ -208,7 +213,7 @@ def callouts(comp: Comparison, t: Text) -> list[str]:
     if not cov.started:
         out += [f"> **Not run.** {_sentence(t(comp.headline or cov.sentence(), 400))}", ""]
     elif cov.stopped:
-        out += [f"> **Stopped early** ({cov.mode}): {_sentence(t(cov.sentence(), 300))} "
+        out += [f"> **Stopped early** ({t(cov.mode, 40)}): {_sentence(t(cov.sentence(), 300))} "
                 f"{_sentence(t(cov.why(), 500))}", ""]  # fmt: skip
     elif cov.partial:
         out += [f"> **Partial.** {_sentence(t(cov.sentence(), 300))}", ""]
@@ -299,7 +304,7 @@ def comment(
     """The pull-request comment: verdict, statistics, the regressions table, the rest folded."""
     t = Text(scrub)
     more = f"in {report_name}"
-    head = [MARKER, f"### {ICON.get(comp.verdict, '')} fiden gate: {comp.verdict.lower().replace('_', ' ')}", "",
+    head = [MARKER, f"### {ICON.get(comp.verdict, '')} fiden gate: {verdict_text(comp, t).lower().replace('_', ' ')}", "",
             f"**{t(comp.project, 80)}**" + (f" · component {t(comp.component, 60)}" if comp.component else "")
             + f": {why(comp)}", ""]  # fmt: skip
     p = comp.primary
@@ -382,7 +387,7 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
     """report.md: everything the comment has, unfolded and uncut, ids and numbers only."""
     t = Text(scrub)
     out = [f"# fiden gate: {t(comp.project, 80)}" + (f" · component {t(comp.component, 60)}" if comp.component else ""),
-           "", f"{ICON.get(comp.verdict, '')} **{comp.verdict}**: {why(comp)}", ""]  # fmt: skip
+           "", f"{ICON.get(comp.verdict, '')} **{verdict_text(comp, t)}**: {why(comp)}", ""]  # fmt: skip
     p = comp.primary
     if p is not None and p.n:
         out += [f"Test {comp.measure} {fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}: "

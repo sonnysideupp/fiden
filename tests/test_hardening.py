@@ -336,6 +336,53 @@ def test_a_marker_planted_by_someone_else_is_never_taken_over(monkeypatch):
     assert not any(m == "PATCH" for m, _ in calls)
 
 
+def test_a_bot_comment_quoting_the_marker_is_not_fidens_and_paging_is_bounded(monkeypatch):
+    from fiden.ship import github
+
+    calls = []
+    quoting = {"id": 3, "user": {"login": "github-actions[bot]"},
+               "body": f"another bot quoting fiden: `{github.MARKER}`"}  # fmt: skip
+
+    def fake(method, url, token, body=None):
+        calls.append((method, url))
+        if url.endswith("/user"):
+            return {"login": "fiden-bot"}
+        if method == "GET":
+            return [quoting] * 100  # a listing that never ends
+        return {"html_url": "u"}
+
+    monkeypatch.setattr(github, "_request", fake)
+    assert github.upsert_comment("o/r", 7, "new", "tok")["action"] == "created"
+    assert not any(m == "PATCH" for m, _ in calls)
+    assert sum(m == "GET" and "/comments?" in u for m, u in calls) == github.MAX_COMMENT_PAGES
+
+
+def test_a_case_id_with_a_non_decimal_digit_sorts_without_crashing():
+    from fiden.compare.model import natural
+
+    assert sorted(["c10", "5²", "c9"], key=natural) == ["5²", "c9", "c10"]
+
+
+def test_a_recordings_digest_follows_its_content():
+    from fiden.provenance import cassette_digest
+    from fiden.tracing.recorder import Cassette
+
+    cas = Cassette()
+    before = cassette_digest(cas)
+    cas.states["db"] = {"rows": 1}  # recorded into after it was first hashed
+    assert cassette_digest(cas) != before
+
+
+def test_unknown_verdicts_modes_and_cost_names_reach_markdown_escaped():
+    from fiden.compare.markdown import Text, verdict_text
+
+    class C:
+        verdict = "<img src=x onerror=alert(1)> **ACCEPTED**"
+
+    out = verdict_text(C(), Text())
+    assert "<img" not in out and "**" not in out
+
+
 # -- commit_branch on a detached HEAD (B19) -------------------------------------------------------
 
 
