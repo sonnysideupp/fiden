@@ -1,5 +1,6 @@
 """fiden: improve AI agents with fixes proven on unseen test and replayed cases before they merge."""
 
+from fiden.attribution import ErrorRules
 from fiden.evals import Case, GatePolicy, Score, evaluate, gate, split
 from fiden.judge.scorer import JudgeError, llm_judge
 from fiden.optimize import Optimizer, Param, ReflectiveProposer, SearchSpace, SweepProposer, optimize
@@ -31,6 +32,7 @@ __all__ = [
     "Case",
     "Cassette",
     "DictState",
+    "ErrorRules",
     "SQLiteState",
     "SnapshotStore",
     "GatePolicy",

@@ -125,6 +125,12 @@ evidence-backed change, and the evidence is built to be hard to fool:
   fidelity must be at least 90%), the runs measured live tools rather than the recorded cases, and
   the verdict is INCONCLUSIVE (exit 2), with the measured miss rate: "candidate 30% (90 of 300) of
   replayable calls ran live". That is no verdict either way; record the missing calls and re-run.
+- **Infra noise.** A run that a provider rate limit, an overload, a network or auth error, a replay
+  miss, a worker crash or a failing judge stopped says nothing about the agent: it is not run, not a
+  failure. Transient ones are retried (twice by default, with backoff) and reported; the rest are
+  left out of the scores, and a case whose every run hit one is dropped from both sides, so noise
+  can neither penalize nor reward a candidate. Past `GatePolicy.max_infra_rate = 0.1` of runs on
+  either side the verdict is INCONCLUSIVE. See [Where errors come from](#where-errors-come-from).
 
 ## 1. Trace
 
@@ -457,6 +463,42 @@ Agents sample, and simulated users vary, so one failed run is weak evidence. `fi
 failure types, the dashboard and `tests generate --aim` then use only those. On τ-bench retail, 3 of
 an agent's 5 train failures never recurred in 3 re-runs, and the 2 that did came from a quirk of the
 benchmark's answer key. Set `Project(trials=3)` to score every case over several runs.
+
+### Where errors come from
+
+Every run, live, replayed or imported, gets an error class naming the span the error started in:
+
+| class | what |
+|---|---|
+| `tool` | a tool raised, timed out, or returned an error-shaped result (`{"error": ...}`, an HTTP status, MCP `isError`) |
+| `tool_args` | the model called a tool with bad arguments, or one that doesn't exist |
+| `model` | a refusal, a reply cut off at max tokens, output the framework couldn't parse |
+| `harness` | the agent's own code raised, or hit a recursion, step or context limit |
+| `infra` | provider rate limit, overload, 5xx, auth or network; a replay miss; the scorer failing; a worker crash: not run, not counted |
+| `quality` | no error: the scorer failed the answer |
+
+A tool error the agent got past (a retry that worked, another tool) is recorded as recovered and
+doesn't class the run. `fiden show` prints each run's `error:` line, `fiden eval` and `fiden gate`
+print the breakdown (also in `gate.json` and the history), failure types never mix classes, and
+`fiden blame --error-class tool` blames only those failures. Tool outages still count as failures,
+reported apart: "15% of failures: a tool raised or timed out". Errors are read from exception type
+names and messages (anthropic, openai, httpx, litellm, LangChain, LangGraph, CrewAI, smolagents,
+pydantic-ai, OpenAI Agents), without importing them.
+
+A judged pass whose answer says the data couldn't load or asks the user to try again, after a tool
+error or a replay miss, is an *ungrounded pass*: the judge passed an apology. It is flagged and
+counted, not failed, unless you set `fail_ungrounded`: the check reads the answer's wording, and
+owning up to a real outage can be the right reply.
+
+```toml
+[errors]
+error_patterns = ["^no data recorded"]  # tool outputs that are errors, beyond the defaults
+expect_data = ["search_*"]              # tools whose empty result is an error
+failure_claims = ["data is unavailable"]  # more ways your agent says it failed
+fail_ungrounded = false
+retries = 2                             # transient infra errors, with backoff
+backoff = 2.0
+```
 
 ## 2. Describe the project
 
@@ -1269,6 +1311,7 @@ What lands where:
   - `fiden.audit_flag`: what the judge was not shown (`--audit`, or `--view file.py:fn`), such as
     `judge_missing_input` or `judge_calls_dropped`.
   - `fiden.failure_type`: the failure type.
+  - `fiden.error_class`: where the run's error came from (`tool/raised`, `infra/rate_limit`, ...).
   - `fiden.blame`: the component whose swap fixed the run (`--blame`).
 
   With `--component NAME`, the verdicts are about that component's call and land on its

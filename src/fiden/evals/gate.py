@@ -12,6 +12,11 @@ A candidate passes only if every check holds:
   fell back to live execution, on either side. A run that mostly ran live measured something other
   than the recorded cases, so too many misses make the verdict INCONCLUSIVE, not REJECTED: nothing was
   shown either way, and the fix is better recordings, not a different candidate;
+- at most `max_infra_rate` (10%) of the runs on either side hit an infra error (`fiden.attribution`:
+  a provider's rate limit or outage, a replay miss, the scorer failing). Those runs say nothing about
+  the agent, so they are left out of the scores; a test case left with no score by them is left out of
+  the comparison on both sides, so neither side gains or loses by the noise. This generalizes the
+  replay floor to every infra cause, per run; above it there is no verdict (INCONCLUSIVE);
 - the test set has not judged so many candidates that passing it is luck (every look at a test set
   leaks a little: pick the best of enough candidates on it and one will pass by chance).
 
@@ -28,6 +33,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from fiden import attribution
+from fiden.attribution import ErrorRules
 from fiden.evals.cases import Case
 from fiden.evals.power import Power, best_case
 from fiden.evals.runner import RunResult
@@ -135,6 +142,9 @@ class GatePolicy:
     # share of replayable calls that may fall back to live execution (replay fidelity >= 90%); above
     # it, on either side, the verdict is INCONCLUSIVE
     max_replay_miss_rate: float = 0.1
+    # share of runs, per side (test and guards), that may hit an infra error; above it the verdict is
+    # INCONCLUSIVE. Below it their cases are left out of the comparison on both sides
+    max_infra_rate: float = 0.1
     max_test_uses: int | None = 10  # distinct candidates one test set may judge before it must be refreshed
 
     @property
@@ -226,6 +236,7 @@ class GateResult:
     timing: dict = field(
         default_factory=dict
     )  # per phase: wall time, runs made/reused, judge calls, concurrency
+    errors: dict = field(default_factory=dict)  # error classes per side (fiden.attribution.breakdown)
 
     @property
     def insufficient(self) -> bool:
@@ -263,19 +274,56 @@ class GateResult:
             **({"costs": {k: v.to_dict() for k, v in self.costs.items()}} if self.costs else {}),
             **({"early_stop": self.early.to_dict()} if self.early is not None else {}),
             **({"timing": self.timing} if self.timing else {}),
+            **({"errors": self.errors} if self.errors else {}),
             "cases": self.cases,
         }
 
 
-_NO_VERDICT = ("all test cases scored", "replay fidelity")  # failing either leaves no verdict
+# failing any of these leaves no verdict
+_NO_VERDICT = ("all test cases scored", "replay fidelity", "infra noise")
 
 
 def _unscored_reason(*runs: RunResult) -> str:
     for run in runs:
         for t in run.traces:
-            if t.outcome.get("unavailable") or t.outcome.get("scorer_error"):
-                return f"; first reason: {t.outcome.get('detail', '')[:200]}"
+            if attribution.not_scored(t):
+                detail = t.outcome.get("detail") or attribution.of(t).line()
+                return f"; first reason: {detail[:200]}"
     return ""
+
+
+def _infra_check(sides: dict[str, list], limit: float) -> Check:
+    """At most `limit` of each side's runs hit an infra error."""
+    parts, worst = [], 0.0
+    for side, traces in sides.items():
+        k = sum(attribution.is_infra(t) for t in traces)
+        if traces and k:
+            rate = k / len(traces)
+            worst = max(worst, rate)
+            parts.append(f"{side} {rate:.0%} ({k} of {len(traces)}: {attribution.infra_kinds(traces)})")
+    if not parts:
+        return Check("infra noise", True, "no run hit an infra error")
+    detail = (
+        f"runs that hit an infra error, left out of the scores: {', '.join(parts)} (limit {limit:.0%} a side)"
+    )
+    if worst > limit:
+        detail += ("; too many to compare the two sides: no verdict. Fix what failed (a provider's limits, "
+                   "the recordings, the scorer) and re-run")  # fmt: skip
+    return Check("infra noise", worst <= limit, detail)
+
+
+def _dropped(run: RunResult, missing: list[str]) -> set[str]:
+    """The missing cases whose every run an infra error spoiled (not a budget that ran out: that is
+    not noise, and rerunning finishes it): left out of the comparison on both sides."""
+    by_case: dict[str, list] = {}
+    for t in run.traces:
+        by_case.setdefault(t.case_id or "", []).append(t)
+    out = set()
+    for cid in missing:
+        runs = by_case.get(cid, [])
+        if runs and all(attribution.is_infra(t) and attribution.of(t).kind != "budget" for t in runs):
+            out.add(cid)
+    return out
 
 
 def _groups(cases: list[Case]) -> dict[str, str]:
@@ -340,6 +388,9 @@ def project_fingerprint(project, test: list[Case] | None = None) -> str:
     test = project.splits().test if test is None else test
     parts = [fingerprint(test, project.scorer)]
     parts += [f"{g.name}:{fingerprint(g.cases, g.scorer)}" for g in project.guards]
+    rules = getattr(project, "errors", None)
+    if rules is not None and rules.version:  # failing ungrounded passes is part of how cases are scored
+        parts.append(rules.version)
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
 
@@ -354,6 +405,7 @@ def gate(
     test_uses: int | None = None,
     actual_fingerprint: str | None = None,
     early: EarlyStop | None = None,
+    errors: ErrorRules | None = None,
 ) -> GateResult:
     """`expected_fingerprint` is the fingerprint taken before optimizing (or on the base branch); it is
     compared with `actual_fingerprint`, or with fingerprint(cases, scorer) when that is not given.
@@ -361,7 +413,10 @@ def gate(
     `early`: the candidate ran a batch of test groups at a time (`fiden.evals.sequential`). When it
     stopped before the last group, the candidate is expected to have scores only for the groups it
     ran, and the test checks take its decision; in sequential mode run to the end, its final decision
-    (the group-sequential boundary at the last look) replaces the fixed sign test."""
+    (the group-sequential boundary at the last look) replaces the fixed sign test.
+
+    `errors` says what counts as a tool error in the error-class breakdown (`fiden.attribution`);
+    which runs are infra does not depend on it."""
     policy = policy or GatePolicy()
     ids = {c.id for c in cases}
     ran = ids
@@ -373,17 +428,30 @@ def gate(
         for side, run, want in (("baseline", baseline, ids), ("candidate", candidate, ran))
         if want - set(run.scores())
     }
-    complete = Check(
-        "all test cases scored",
-        not missing,
-        "every test case ran and was scored on both sides"
-        if not missing
-        else "; ".join(f"{side}: {len(v)} unscored (e.g. {v[0]})" for side, v in missing.items())
-        + _unscored_reason(baseline, candidate),
-    )
-    primary = paired_compare(
-        baseline.scores(), candidate.scores(), _groups(cases), confidence=policy.confidence
-    )
+    sides = {"base": list(baseline.traces), "candidate": list(candidate.traces)}
+    for g_base, g_cand, _ in (guards or {}).values():
+        sides["base"] += g_base.traces
+        sides["candidate"] += g_cand.traces
+    infra = _infra_check(sides, policy.max_infra_rate)
+    noise = {
+        side: _dropped(run, missing.get(side, []))
+        for side, run in (("baseline", baseline), ("candidate", candidate))
+    }
+    left = {side: [c for c in v if c not in noise[side]] for side, v in missing.items()}
+    left = {k: v for k, v in left.items() if v}
+    dropped = sorted(noise["baseline"] | noise["candidate"])
+    if not missing:
+        detail = "every test case ran and was scored on both sides"
+    elif not left and infra.passed:
+        detail = (f"every test case ran and was scored on both sides, except {len(dropped)} left out of both "
+                  f"because every run of it on one side hit an infra error (e.g. {dropped[0]})")  # fmt: skip
+    else:
+        detail = "; ".join(f"{side}: {len(v)} unscored (e.g. {v[0]})" for side, v in missing.items()) + (
+            _unscored_reason(baseline, candidate)
+        )
+    complete = Check("all test cases scored", not missing or (not left and infra.passed), detail)
+    b_scores = {k: v for k, v in baseline.scores().items() if k not in dropped}
+    primary = paired_compare(b_scores, candidate.scores(), _groups(cases), confidence=policy.confidence)
     improved = shows_improvement(primary, policy.min_delta, policy.confidence)
     few = primary.losses <= policy.max_loss_share * max(primary.n, 1)
     detail = (
@@ -416,10 +484,11 @@ def gate(
         r = paired_compare(g_base.scores(), g_cand.scores(), _groups(g_cases), confidence=policy.confidence)
         guard_results[name] = r
         g_ids = {c.id for c in g_cases}
-        g_missing = {
-            side: len(g_ids - set(run.scores()))
+        g_missing = {  # cases every run of which an infra error spoiled are left out, as on the test set
+            side: len(g_ids - set(run.scores()) - (_dropped(run, sorted(g_ids - set(run.scores())))
+                                                   if infra.passed else set()))
             for side, run in (("baseline", g_base), ("candidate", g_cand))
-        }
+        }  # fmt: skip
         detail = f"Δ {r.delta:+.3f}, CI [{r.ci_low:+.3f}, {r.ci_high:+.3f}], n={r.n}"
         if any(g_missing.values()):  # a candidate that crashes on guard cases must not pass on the rest
             detail = (
@@ -442,6 +511,7 @@ def gate(
         )
     replay = _replay_check(baseline, candidate, policy.max_replay_miss_rate)
     checks.append(replay)
+    checks.append(infra)
     if test_uses is not None and policy.max_test_uses is not None:
         checks.append(
             Check(
@@ -464,11 +534,15 @@ def gate(
         primary,
         guard_results,
         checks,
-        inconclusive=not complete.passed or not replay.passed,
+        inconclusive=not complete.passed or not replay.passed or not infra.passed,
         power=power,
         cases=per_case(baseline, candidate, cases),
         costs=cost_compare(baseline, candidate, _groups(cases), policy.confidence),
         early=early,
+        errors={  # the test runs' error classes: what the gate's comparison is made of
+            "base": attribution.breakdown(baseline.traces, errors),
+            "candidate": attribution.breakdown(candidate.traces, errors),
+        },
     )
 
 

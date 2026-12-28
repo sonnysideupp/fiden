@@ -12,6 +12,11 @@ know") groups the failures it precedes, however their scorer details differ. Eac
 that evidence ("in 13/18 failing runs, 2/102 passing"), and near-identical labels and details
 ("Includes internal QA notes" / "Reply includes internal QA notes") are merged without a model.
 
+Each failure carries its error class (`fiden.attribution`: tool, tool_args, model, harness,
+quality), and groups never mix classes: a tool outage and a wrong answer are different problems
+even when the scorer words them alike. Runs an infra error spoiled (a provider's rate limit, a
+replay miss) are not failures of the agent and are left out.
+
 With a blame result (`fiden blame`, counterfactual swaps), each group also says which component
 caused it: the share of its failures that swapping that component for a known-good one fixed
 ("caused by qa (82%, 9 of 11)").
@@ -26,6 +31,8 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+from fiden import attribution
+from fiden.attribution import ErrorRules
 from fiden.llm import ChatModel, extract_json
 from fiden.tracing.codec import plain
 from fiden.tracing.span import Span, Trace
@@ -171,6 +178,11 @@ def _recovered(t: Trace, s: Span) -> bool:
     )
 
 
+def error_class(t: Trace, rules: ErrorRules | None = None) -> str:
+    """A failed run's error class (`fiden.attribution`): what its group is split by."""
+    return attribution.of(t, rules).cls or "quality"
+
+
 def signature(t: Trace, contrasts: Contrasts | None = None) -> str:
     """Where and how a trace failed. Span errors the run recovered from (a retry after a tool error,
     a step re-prompted after a parsing error) don't count: the last unrecovered one does. Given the
@@ -194,9 +206,13 @@ def signature(t: Trace, contrasts: Contrasts | None = None) -> str:
 
 
 def example(t: Trace) -> str:
-    """One failure as it was, unmasked: the crash, the scorer's label or detail."""
+    """One failure as it was, unmasked: the crash, the error it started from, the scorer's label or
+    detail."""
     if t.error:
         return t.error[:300]
+    a = attribution.of(t)
+    if a.cls not in (None, "quality") and a.evidence is not None:
+        return a.evidence.line()[:300]
     o = t.outcome
     return str(o.get("labels", {}).get("failure") or o.get("detail") or "wrong output")[:300]
 
@@ -269,6 +285,7 @@ class Cluster:
     blame: dict[str, tuple[float, int]] = field(
         default_factory=dict
     )  # component -> (fixed by its swap, swaps scored)
+    error_class: str | None = None  # where these failures came from (fiden.attribution); never mixed
 
     @property
     def size(self) -> int:
@@ -282,6 +299,7 @@ class Cluster:
         return {
             "key": self.key,
             "label": self.label,
+            "error_class": self.error_class,
             "description": self.description,
             "size": self.size,
             "cases": self.case_ids,
@@ -323,7 +341,7 @@ class Cluster:
 
 
 def _failed(t: Trace) -> bool:
-    if t.outcome.get("unavailable"):  # never ran (usage limit, outage): not a failure of the agent
+    if attribution.not_scored(t):  # never ran, or an infra error spoiled it: not the agent's failure
         return False
     return bool(t.error) or t.passed is False
 
@@ -332,7 +350,7 @@ def failure_rates(traces: list[Trace]) -> dict[str, tuple[int, int]]:
     """For each case run more than once: (failed runs, scored runs). Unscored runs are left out."""
     out: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     for t in traces:
-        if t.case_id is None or t.outcome.get("unavailable") or (not t.error and t.passed is None):
+        if t.case_id is None or attribution.not_scored(t) or (not t.error and t.passed is None):
             continue
         out[t.case_id][1] += 1
         out[t.case_id][0] += _failed(t)
@@ -346,10 +364,12 @@ def cluster_failures(
     min_fail_rate: float | None = None,
     behavior: str | None = None,
     blame=None,
+    errors: ErrorRules | None = None,
 ) -> list[Cluster]:
     """Failure types. With `min_fail_rate`, only cases that failed in at least that share of their
     runs count, once each (cases run only once are kept: there is no evidence either way). With
-    `blame` (a `fiden.blame.Blame`), each type says which component its failures were fixed by."""
+    `blame` (a `fiden.blame.Blame`), each type says which component its failures were fixed by.
+    `errors` says what counts as a tool error (`fiden.attribution.ErrorRules`)."""
     failed = [t for t in traces if _failed(t)]
     rates = failure_rates(traces)
     if min_fail_rate is not None:
@@ -361,10 +381,10 @@ def cluster_failures(
                 last[cid] = t
         failed = list(last.values())
     contrasts = Contrasts(traces)
-    groups: dict[str, list[Trace]] = defaultdict(list)
-    for t in failed:
-        groups[signature(t, contrasts)].append(t)
-    clusters = _merge_similar([Cluster(k, k, v, keys=[k]) for k, v in groups.items()])
+    groups: dict[tuple[str, str], list[Trace]] = defaultdict(list)
+    for t in failed:  # split by error class first: a tool outage and a wrong answer never share a group
+        groups[(error_class(t, errors), signature(t, contrasts))].append(t)
+    clusters = _merge_similar([Cluster(k, k, v, keys=[k], error_class=cls) for (cls, k), v in groups.items()])
     for c in clusters:
         c.evidence = contrasts.evidence(c.traces)
     if llm is not None and clusters:
@@ -386,7 +406,7 @@ def _merge_similar(clusters: list[Cluster]) -> list[Cluster]:
     """Fold near-identical labels and details into the largest group that says the same thing."""
     out: list[Cluster] = []
     for c in sorted(clusters, key=lambda c: -c.size):
-        home = next((o for o in out if _similar(o.key, c.key)), None)
+        home = next((o for o in out if o.error_class == c.error_class and _similar(o.key, c.key)), None)
         if home is None:
             out.append(c)
         else:
@@ -409,7 +429,8 @@ def _label(
         shown = "\n\n".join(t.summary(1200) for t in c.traces[:examples])
         seen = "".join(f"\n- {e}" for e in c.evidence)
         evidence = f"\nSpan patterns these failures share, against passing runs:{seen}" if seen else ""
-        blocks.append(f"## Group {i} ({c.size} failures, signature: {c.key}){evidence}\n{shown}")
+        blocks.append(f"## Group {i} ({c.size} failures, error class {c.error_class}, signature: {c.key})"
+                      f"{evidence}\n{shown}")  # fmt: skip
     routine = contrasts.routine_lines() if contrasts else []
     context = (
         "Seen about as often in PASSING runs, so not a cause (don't name a group after these):\n"
@@ -419,7 +440,8 @@ def _label(
     prompt = (
         "These are groups of failed runs of an AI agent, grouped by a mechanical signature. Name the "
         "underlying failure type of each group in a few words (what the agent got wrong, not the symptom), "
-        "describe it in one sentence, and merge groups that are the same problem. A cause must be more "
+        "describe it in one sentence, and merge groups that are the same problem (never groups of different "
+        "error classes). A cause must be more "
         "common in failing runs than in passing ones: use the counts given, and read tool inputs and "
         "outputs in the spans, not only the scorer's verdict.\n"
         'Reply with JSON only: [{"groups": [0, 3], "label": "...", "description": "..."}, ...] covering '
@@ -436,6 +458,7 @@ def _label(
             for i in item.get("groups", [])
             if isinstance(i, int) and 0 <= i < len(clusters) and i not in used
         ]
+        idx = [i for i in idx if clusters[i].error_class == clusters[idx[0]].error_class] if idx else idx
         if not idx:
             continue
         used.update(idx)
@@ -447,6 +470,7 @@ def _label(
                 [t for p in parts for t in p.traces],
                 str(item.get("description") or ""),
                 [p.key for p in parts],
+                error_class=parts[0].error_class,
             )
         )
     merged.extend(c for i, c in enumerate(clusters) if i not in used)  # anything the model skipped

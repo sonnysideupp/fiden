@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fiden import history
+from fiden.attribution import breakdown, history_errors, not_scored
 from fiden.cluster import Cluster, cluster_failures, failure_rates
 from fiden.evals.gate import Check, GateLedger, GatePolicy, GateResult, gate, project_fingerprint
 from fiden.evals.power import Power, best_case, needed_groups
@@ -54,6 +55,8 @@ def configured_project(settings, spec: str | None = None, fresh: bool = False) -
         concurrency.configure(conc)
         if conc.get("runs"):
             project.workers = int(conc["runs"])
+    if project.errors is None and getattr(settings, "errors", None) is not None:
+        project.errors = settings.errors  # [errors] in fiden.toml, unless the project sets its own
     if settings.path is not None and spec is None:
         project.workdir = str(settings.workdir)  # the project file says where the work dir is
         for scorer in [project.scorer, *(g.scorer for g in project.guards)]:
@@ -434,7 +437,8 @@ def run_gate(
                        head.code_version if head is not None else None)  # fmt: skip
     with opt.timing.phase("gate: statistics"):
         result = gate(base_run, cand_run, test, policy, guards=guards, test_uses=uses,
-                      expected_fingerprint=run.expected_fingerprint, actual_fingerprint=head_fp, early=early)  # fmt: skip
+                      expected_fingerprint=run.expected_fingerprint, actual_fingerprint=head_fp, early=early,
+                      errors=project.errors)  # fmt: skip
         if early is not None and early.decision == "reject" and project.guards:
             result.checks.append(
                 Check("guards", True, "not run: the test checks had already decided the verdict")
@@ -452,6 +456,7 @@ def run_gate(
         ci=[result.primary.ci_low, result.primary.ci_high],
         groups=result.primary.n,
         checks=[{"name": c.name, "passed": c.passed, "detail": c.detail} for c in result.checks],
+        errors={side: history_errors(b) for side, b in result.errors.items()},
         **({"early_stop": early.to_dict()} if early is not None else {}),
     )
     return run
@@ -490,7 +495,7 @@ def _candidate_runs(
         )
         traces += part.traces
         so_far = RunResult(candidate, traces)
-        unscored = any(t.outcome.get("unavailable") or t.outcome.get("scorer_error") for t in traces)
+        unscored = any(not_scored(t) for t in traces)
         if seq.look(so_far.scores(), unscored) is not None:
             break
     if bar is not None:
@@ -510,6 +515,7 @@ class EvalRun:
     runs: int = 0
     cached: int = 0
     record: dict | None = None
+    errors: dict = field(default_factory=dict)  # error classes of the split's runs (fiden.attribution)
 
     @property
     def passed(self) -> int:
@@ -557,8 +563,9 @@ def run_eval(
             suite = dataclasses.replace(project.primary, trials=repeat_failures)
             traces += opt._evaluate(suite, config, again, "repeat").traces
             rates = failure_rates(traces)
-    clusters = cluster_failures(traces, min_fail_rate=0.5 if rates else None)
-    run = EvalRun(split, config, result, traces, rates, clusters, opt.evaluations, opt.reused)
+    clusters = cluster_failures(traces, min_fail_rate=0.5 if rates else None, errors=project.errors)
+    run = EvalRun(split, config, result, traces, rates, clusters, opt.evaluations, opt.reused,
+                  errors=breakdown(result.traces, project.errors))  # fmt: skip
     run.record = history.record(
         project.workdir,
         "eval",
@@ -569,6 +576,7 @@ def run_eval(
         passed=run.passed,
         mean=result.mean,
         unscored=result.unscored,
+        errors=history_errors(run.errors),
         config=config,
         failure_types=[
             {"label": c.label, "size": c.size, "cases": c.case_ids[:20], "fail_rate": c.fail_rate}

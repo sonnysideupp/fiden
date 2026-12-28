@@ -495,7 +495,12 @@ def test_push_scores_corrects_verdicts_and_tags_failures(tmp_path, fake, keys, m
     assert v["timestamp"].startswith("2026-12-20")  # the trace's own start: fixed, so a re-push updates
     d = got[("T1", "fiden.judge_disagrees")]
     assert d["value"] == 1 and d["comment"].startswith("the evaluator said fail")
-    assert ("T3", "fiden.failure_type") in got  # the crashed run's failure type
+    assert ("T1", "fiden.failure_type") in got
+    # the crashed run's rate limit is infra: no failure type of the agent's, but its error class
+    assert ("T3", "fiden.failure_type") not in got and got[("T3", "fiden.error_class")][
+        "value"
+    ] == "infra/rate_limit"
+    assert got[("T1", "fiden.error_class")]["value"] == "tool/raised"
     assert all(s["name"].startswith("fiden.") for s in fake.scores.values())
     first = dict(fake.scores)
     assert cli.main(args) == 0  # again: the same ids, nothing added
