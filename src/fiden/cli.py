@@ -19,6 +19,7 @@
   fiden init                       (write a fiden.toml)
   fiden comment  GATE.md           (post / update the gate's pull-request comment in CI)
   fiden import    EXPORT.json [--feedback NAME]   (OTLP/JSON, LangSmith runs, Langfuse traces)
+  fiden import    langfuse | langsmith [--since 7d]   (read the service's API)
   fiden push langfuse --run DIR | --scores T.jsonl [--dry-run]   (scores, experiments, certified prompts)
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
   fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
@@ -1501,7 +1502,7 @@ def _fetch_langfuse(a) -> tuple[str, list]:
 
     now = time.time()
     try:
-        api = LangfuseAPI.from_env(per_minute=a.rate)
+        api = LangfuseAPI.from_env(per_minute=30 if a.rate is None else a.rate)
         print(f"reading {api.host} (v4 API)", flush=True)
         bundle = fetch(
             api,
@@ -1522,12 +1523,50 @@ def _fetch_langfuse(a) -> tuple[str, list]:
     return "langfuse API", from_langfuse([bundle], feedback=a.feedback, threshold=a.threshold)
 
 
+def _fetch_langsmith(a) -> tuple[str, list]:
+    from fiden.tracing.importers import from_langsmith
+    from fiden.tracing.langsmith_api import (
+        DEFAULT_PROJECT,
+        ENV_PROJECT,
+        ENV_PROJECT_FALLBACK,
+        LangSmithAPI,
+        LangSmithError,
+        fetch,
+    )
+
+    now = time.time()
+    project = (
+        a.project or os.environ.get(ENV_PROJECT) or os.environ.get(ENV_PROJECT_FALLBACK) or DEFAULT_PROJECT
+    )
+    try:
+        api = LangSmithAPI.from_env(per_minute=60 if a.rate is None else a.rate)
+        print(f"reading {api.host} (v2 API), project {project}", flush=True)
+        bundle = fetch(
+            api,
+            _when(a.since, now),
+            _when(a.until, now) if a.until else None,
+            project=project,
+            thread=a.thread,
+            trace=a.trace,
+            max_runs=a.max_runs,
+            progress=lambda m: print("  " + m, flush=True),
+        )
+    except LangSmithError as exc:
+        raise SystemExit(f"fiden import langsmith: {exc}") from None
+    if a.save_raw:
+        Path(a.save_raw).write_text(json.dumps(bundle))
+        print(f"  saved the raw rows to {a.save_raw} (fiden import {a.save_raw} reads them again)")
+    return "langsmith API", from_langsmith([bundle], feedback=a.feedback, threshold=a.threshold)
+
+
 def cmd_import(a) -> int:
     from fiden.tracing.importers import import_file
 
     out = _traces_out(a)
     if a.file == "langfuse":  # the API; a file of that name is ./langfuse
         fmt, traces = _fetch_langfuse(a)
+    elif a.file == "langsmith":  # likewise
+        fmt, traces = _fetch_langsmith(a)
     else:
         fmt, traces = import_file(a.file, a.format, a.feedback, a.threshold, a.observations)
     store = TraceStore(out)
@@ -1966,7 +2005,10 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_show)
 
     p = sub.add_parser("import", help="import traces from OTLP/JSON, LangSmith or Langfuse")
-    p.add_argument("file", help="an export (JSON or JSON Lines), or `langfuse` to read Langfuse's API")
+    p.add_argument(
+        "file",
+        help="an export (JSON or JSON Lines), or `langfuse` / `langsmith` to read that service's API",
+    )
     p.add_argument("--format", choices=["otlp", "langsmith", "langfuse", "fiden"], help="default: detected")
     p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
     p.add_argument(
@@ -1974,19 +2016,31 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--threshold", type=float, default=0.5)
     p.add_argument("--observations", help="Langfuse observations exported separately from the traces")
+    g = p.add_argument_group("fiden import langfuse | langsmith", "read the service's API")
+    g.add_argument("--since", default="7d", help="runs started since: 7d, 36h or a date (default 7d)")
+    g.add_argument("--until", help="and before: a duration ago or a date (default now)")
+    g.add_argument("--trace", help="one trace id")
+    g.add_argument(
+        "--rate",
+        type=float,
+        help="requests per minute (default 30 for Langfuse, its Hobby limit; 60 for LangSmith)",
+    )
+    g.add_argument("--save-raw", metavar="PATH", help="also write the rows as read, to import again later")
     g = p.add_argument_group(
         "fiden import langfuse",
-        "read Langfuse's v4 API; keys from LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_HOST",
+        "Langfuse's v4 API; keys from LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_HOST",
     )
-    g.add_argument("--since", default="7d", help="observations started since: 7d, 36h or a date (default 7d)")
-    g.add_argument("--until", help="and before: a duration ago or a date (default now)")
     g.add_argument("--session", help="one session id")
-    g.add_argument("--trace", help="one trace id")
     g.add_argument("--environment", action="append", help="only this environment (repeatable)")
     g.add_argument("--max-observations", type=int, help="stop after this many observation rows")
     g.add_argument("--experiments", action="store_true", help="also read experiment items (expected outputs)")
-    g.add_argument("--rate", type=float, default=30, help="requests per minute (default 30, the Hobby limit)")
-    g.add_argument("--save-raw", metavar="PATH", help="also write the rows as read, to import again later")
+    g = p.add_argument_group(
+        "fiden import langsmith",
+        "LangSmith's v2 API; key from LANGSMITH_API_KEY (or LANGCHAIN_API_KEY), host from LANGSMITH_ENDPOINT",
+    )
+    g.add_argument("--project", help="project name or id (default: LANGSMITH_PROJECT, else `default`)")
+    g.add_argument("--thread", help="one thread (conversation) id")
+    g.add_argument("--max-runs", type=int, help="stop after this many runs")
     p.set_defaults(fn=cmd_import)
 
     add_push_parser(sub)

@@ -161,7 +161,7 @@ No re-instrumenting: import from where your traces already live, or point an Ope
 exporter at fiden.
 
 ```bash
-fiden import langsmith_runs.jsonl --feedback user_score   # LangSmith runs (Client.list_runs)
+fiden import langsmith --since 7d --feedback thumbs       # LangSmith's API (v2), see below
 fiden import langfuse --since 7d --feedback thumbs        # Langfuse's API (v4), see below
 fiden import otel_export.json                             # OTLP/JSON: OTel GenAI, OpenInference, OpenLLMetry
 fiden collect --port 4318                                 # live OTLP/HTTP endpoint, any language
@@ -213,6 +213,56 @@ fiden import langfuse.json                              # the saved rows again, 
 Files keep importing too. That covers API pages saved as JSON or JSON Lines, rows one per line, and
 exports of the old v3 API, which are traces with observations nested in them or passed with
 `--observations obs.json`. The format is detected row by row.
+
+#### LangSmith
+
+`fiden import langsmith` reads LangSmith's v2 API, which replaces `Client.list_runs` (deprecated,
+removed from the SDK after 2027-02-15) and the server's `POST /runs/query`. It resolves the project,
+pages through its runs (`POST /api/v2/runs/query`) by cursor, reads the feedback given since
+`--since` (`GET /api/v1/feedback`), and rebuilds each trace:
+
+```bash
+export LANGSMITH_API_KEY=lsv2_...                               # or LANGCHAIN_API_KEY
+export LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com    # default https://api.smith.langchain.com
+fiden import langsmith --project support-bot --since 7d --feedback thumbs --save-raw langsmith.json
+fiden import langsmith --thread 0193f000-... --max-runs 5000    # one conversation, at most 5,000 runs
+fiden import langsmith.json                                     # the saved rows again, offline
+```
+
+- **Keys.** The key is read only from `LANGSMITH_API_KEY` (or `LANGCHAIN_API_KEY`) and sent as
+  `X-API-Key`; it is never printed, logged or saved with `--save-raw`. An org-scoped key also needs
+  `LANGSMITH_WORKSPACE_ID`. `--project` takes a name or an id, defaulting to `LANGSMITH_PROJECT`, else
+  `default`.
+- **The window.** Runs that started in `[--since, --until)` are read. Both bounds are always sent,
+  because the API reads only the last day by default and at most 401 days at a time.
+- **Pacing.** Requests are spaced to `--rate`, default 60 a minute. LangSmith Cloud's published limit
+  for the old run query is 15 requests per 10 s per key. A 429 waits for its `Retry-After` when it has
+  one, and otherwise backs off.
+- **The tree.** It is rebuilt from `parent_run_ids` (the ancestors, root first), or `dotted_order`, or
+  `parent_run_id`, whatever order the rows come in. A run whose parent was not read hangs off its
+  nearest ancestor that was, counted in `meta.orphan_spans`.
+- **Span kinds.** Run types are read in any case (v2 writes `LLM`, `TOOL`): LLM calls are model calls,
+  tools and retrievers keep their kind, embeddings count as retrievers, and chains, prompts and
+  parsers are components. The run type stays in `attrs.langsmith_type`.
+- **Span details.** Tokens (with their cache and reasoning breakdowns), cost (`cost_usd`), model, time
+  to first token and timing are carried over for model calls. A chain's subtree totals are not counted
+  again.
+- **Errors and runs that did not finish.** An `ERROR` run is a failed span, and an `ERROR` root is a
+  crashed run. A `CANCELLED` or `INTERRUPTED` run (a stop button, a graph waiting for a human) is not
+  an error: such a root leaves the trace not run, like a case stopped by a usage limit. It is never
+  counted as a failure and never drafted into a test, whatever its feedback. So is a root still
+  `PENDING` when read.
+- **Feedback.** Numeric and boolean feedback is the trace's feedback, from most specific to least: the
+  root run's, then its other runs', then its thread's. Within each level the newest wins; the runs'
+  `feedback_stats` count as oldest. Categorical feedback lands in `outcome.feedback_labels`. A
+  correction becomes the expected value of a test drafted from the trace.
+- **Threads.** A thread is one unit, kept in `meta.group`: the run's `thread_id`, else the `thread_id`,
+  `session_id` or `conversation_id` metadata LangSmith groups threads by. Its turns land in the same
+  split and are resampled together by the gate's bootstrap. A `list_runs` row's top-level
+  `session_id` is its project, not a thread.
+
+Dumps of `Client.list_runs` keep importing (lower-case types, `parent_run_id`, `extra.metadata`), as
+do saved v2 pages and rows one per line. The format is detected row by row, so one file may mix them.
 
 `fiden collect` is how agents in other languages send traces: set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses

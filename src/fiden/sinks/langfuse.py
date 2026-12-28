@@ -1,7 +1,7 @@
 """Write fiden's results to Langfuse (v4 API), for `fiden push langfuse` and `fiden gate --push langfuse`.
 
 Every endpoint and field is from https://cloud.langfuse.com/generated/api/openapi.yml (info.version
-4) and the docs it links; requests go through `LangfuseAPI.request` (HTTP Basic auth, the spec's only
+4) and the docs it links; requests go through `LangfuseAPI.send` (`fiden.tracing.http_api`) (HTTP Basic auth, the spec's only
 security scheme; pacing; 429 retried after Retry-After). Credentials come only from
 LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and LANGFUSE_HOST, and a dry run reads none of them.
 
@@ -38,6 +38,7 @@ from collections.abc import Mapping
 from fiden import __version__
 from fiden.sinks.base import CERTIFIED_LABEL, PromptVersion, PushResult, Score, Scrub
 from fiden.sinks.records import Experiment, experiment_scores, experiments
+from fiden.tracing.http_api import BatchResult
 from fiden.tracing.langfuse_api import FIDEN_ENVIRONMENT, LangfuseAPI, LangfuseError, iso
 
 SCORES = "/api/public/scores"
@@ -207,18 +208,15 @@ class LangfuseSink:
             res.ids += [b["id"] for b in batch]
             if self.dry_run:
                 continue
-            try:
-                status, body = self.api.request("POST", SCORES, body=batch)  # ids make a retry safe
+            try:  # the ids make sending a batch again safe
+                done = BatchResult.of(self.api.send("POST", SCORES, body=batch), len(batch))
             except LangfuseError as exc:
                 res.errors.append(str(exc))
                 res.rejected += len(batch)
                 continue
-            if status == 207 or {"accepted", "rejected"} <= set(body):
-                res.written += int(body.get("accepted") or 0)
-                res.rejected += int(body.get("rejected") or 0)
-                res.errors += [str(e.get("message", e))[:300] for e in body.get("errors") or []]
-            else:
-                res.written += len(batch)
+            res.written += done.accepted
+            res.rejected += done.rejected
+            res.errors += done.errors
         return res
 
     # -- experiments --------------------------------------------------------------------------------------
@@ -263,8 +261,8 @@ class LangfuseSink:
                 if self.dry_run:
                     continue
                 try:
-                    self.api.request("POST", OTEL, body=otel_payload(exp, chunk),
-                                     headers={"x-langfuse-ingestion-version": "4"})  # fmt: skip
+                    self.api.send("POST", OTEL, body=otel_payload(exp, chunk),
+                                  headers={"x-langfuse-ingestion-version": "4"})  # fmt: skip
                 except LangfuseError as exc:
                     res.errors.append(str(exc))
                     failed = True
@@ -314,9 +312,7 @@ class LangfuseSink:
                                   f"{version.config_key} holds a {kind} prompt")  # fmt: skip
                 return res
             config = current.get("config") if isinstance(current.get("config"), dict) else {}
-            _, made = self.api.request(
-                "POST", PROMPTS, body=prompt_payload(version, config), idempotent=False
-            )
+            made = self.api.send("POST", PROMPTS, body=prompt_payload(version, config), idempotent=False).body
         except LangfuseError as exc:
             res.errors.append(str(exc))
             return res
