@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import json
 import os
-import urllib.error
-import urllib.request
+import urllib.parse
 from typing import Any
 
 from fiden.text import md_code, md_text
+from fiden.tracing.http_api import JSONAPI, APIError
 
 MARKER = "<!-- fiden-gate -->"
 COMMENT_LIMIT = 65_536  # characters GitHub accepts in one comment
@@ -90,40 +90,77 @@ def pr_from_env(env: dict | None = None) -> tuple[str, int] | None:
     return (repo, int(number)) if number else None
 
 
+class GitHubError(APIError):
+    pass
+
+
+class GitHubAPI(JSONAPI):
+    """The GitHub REST API on fiden's one HTTP client (`fiden.tracing.http_api`): http(s) only, the
+    token never sent across a redirect to another origin, a bounded Retry-After, errors typed."""
+
+    error = GitHubError
+    name = "GitHub API"
+
+    def __init__(self, token: str, api: str = "https://api.github.com", **kw: Any):
+        headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+                   "X-GitHub-Api-Version": "2022-11-28"}  # fmt: skip
+        kw.setdefault("per_minute", 0)  # GitHub's limits are per hour; a 429/403 says when
+        kw.setdefault("retries", 3)
+        kw.setdefault("timeout", 30)
+        super().__init__(api, headers, secrets=(token,), **kw)
+
+
 def _request(method: str, url: str, token: str, body: dict | None = None) -> Any:
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode() if body is not None else None,
-        method=method,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "Content-Type": "application/json",
-            "User-Agent": "fiden",
-        },
-    )
+    """One GitHub API call by full URL (a thin wrapper over `GitHubAPI.send`): the parsed body, or None.
+    A POST is not retried after a dropped connection (it may have been applied)."""
+    u = urllib.parse.urlsplit(url)
+    api = GitHubAPI(token, f"{u.scheme}://{u.netloc}")
+    path = u.path + (f"?{u.query}" if u.query else "")
+    res = api.send(method, path, body=body, idempotent=method != "POST")
+    return res.body if res.body != {} else None
+
+
+ACTIONS_BOT = "github-actions[bot]"
+
+
+def comment_authors(token: str, api: str = "https://api.github.com") -> set[str]:
+    """The logins whose comment fiden may take over as its own: the token's user (a personal or app
+    token can say who it is), and the GitHub Actions bot that a workflow's GITHUB_TOKEN posts as (that
+    token cannot read /user)."""
+    who = {ACTIONS_BOT}
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = resp.read()
-            return json.loads(data) if data else None
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:300]
-        raise RuntimeError(f"GitHub API {method} {url}: {exc.code} {detail}") from exc
+        me = _request("GET", f"{api.rstrip('/')}/user", token) or {}
+    except GitHubError:
+        return who
+    if isinstance(me, dict) and me.get("login"):
+        who.add(str(me["login"]))
+    return who
+
+
+def _ours(c: Any, authors: set[str]) -> bool:
+    """fiden's own earlier comment: the hidden marker, written by one of `authors`. Anyone can paste
+    the marker into a comment; only one we wrote ourselves is edited."""
+    if not isinstance(c, dict) or MARKER not in (c.get("body") or ""):
+        return False
+    return str((c.get("user") or {}).get("login") or "") in authors
 
 
 def upsert_comment(repo: str, pr: int, body: str, token: str, api: str = "https://api.github.com") -> dict:
     """Edit fiden's existing comment on the pull request, or post one. Returns
-    {"action": "updated" | "created", "url": ...}."""
+    {"action": "updated" | "created", "url": ...}. The comment edited is the first with the marker
+    whose author is this token's user or the Actions bot (`comment_authors`), never someone else's."""
     if MARKER not in body:
         body = MARKER + "\n" + body
     if len(body.encode("utf-16-le")) // 2 > COMMENT_LIMIT:
         raise ValueError(f"the comment is longer than GitHub's {COMMENT_LIMIT:,} characters")
+    authors = comment_authors(token, api)
     base = f"{api.rstrip('/')}/repos/{repo}/issues/{pr}/comments"
     page = 1
     while True:
         comments = _request("GET", f"{base}?per_page=100&page={page}", token) or []
-        mine = next((c for c in comments if MARKER in (c.get("body") or "")), None)
+        if not isinstance(comments, list):
+            raise GitHubError(f"GitHub API {base}: expected a list of comments")
+        mine = next((c for c in comments if _ours(c, authors)), None)
         if mine is not None:
             out = _request(
                 "PATCH", f"{api.rstrip('/')}/repos/{repo}/issues/comments/{mine['id']}", token, {"body": body}

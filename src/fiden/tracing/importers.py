@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -45,16 +45,20 @@ from fiden.tracing.span import KINDS, Span, Trace
 
 
 def _time(value: Any) -> float:
-    """Seconds since the epoch from an ISO string, epoch seconds/milliseconds, or OTLP nanoseconds."""
+    """Seconds since the epoch from an ISO string, epoch seconds/milliseconds, or OTLP nanoseconds.
+    An ISO time without a zone (LangSmith's run rows) is UTC, never the machine's local time."""
     if value is None or value == "":
         return 0.0
     if isinstance(value, (int, float)) or (isinstance(value, str) and value.strip().isdigit()):
         x = float(value)
         return x / 1e9 if x > 1e14 else x / 1e3 if x > 1e11 else x
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+        when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return 0.0
+    if when.tzinfo is None:  # no zone: UTC, as every API fiden reads means it (never the local zone)
+        when = when.replace(tzinfo=UTC)
+    return when.timestamp()
 
 
 parse_time = _time
@@ -162,23 +166,34 @@ def _any(v: dict) -> Any:
         return v
     if "stringValue" in v:
         return v["stringValue"]
-    if "intValue" in v:
-        return int(v["intValue"])
-    if "doubleValue" in v:
-        return float(v["doubleValue"])
+    try:
+        if "intValue" in v:
+            return int(v["intValue"])
+        if "doubleValue" in v:
+            return float(v["doubleValue"])
+    except (TypeError, ValueError):  # a malformed number: kept as sent, never a crash
+        return v.get("intValue", v.get("doubleValue"))
     if "boolValue" in v:
         return bool(v["boolValue"])
     if "arrayValue" in v:
-        return [_any(x) for x in v["arrayValue"].get("values", [])]
+        inner = v["arrayValue"] if isinstance(v["arrayValue"], dict) else {}
+        return [_any(x) for x in _list(inner.get("values"))]
     if "kvlistValue" in v:
-        return {kv["key"]: _any(kv.get("value", {})) for kv in v["kvlistValue"].get("values", [])}
+        inner = v["kvlistValue"] if isinstance(v["kvlistValue"], dict) else {}
+        return _attrs(inner.get("values"))
     if "bytesValue" in v:
         return v["bytesValue"]
     return None
 
 
+def _list(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
 def _attrs(items: list[dict] | None) -> dict[str, Any]:
-    return {a["key"]: _any(a.get("value", {})) for a in items or [] if "key" in a}
+    return {
+        str(a["key"]): _any(a.get("value", {})) for a in _list(items) if isinstance(a, dict) and "key" in a
+    }
 
 
 def _indexed(attrs: dict, prefix: str) -> list[dict] | None:
@@ -629,13 +644,17 @@ def _otlp_row(s: dict) -> dict:
         "name": s.get("name", "span"),
         "start": _nanos(s.get("startTimeUnixNano")),
         "end": _nanos(s.get("endTimeUnixNano")),
-        "status": s.get("status") or {},
+        "status": s.get("status") if isinstance(s.get("status"), dict) else {},
         "attrs": _attrs(s.get("attributes")),
         "events": [
-            {"name": e.get("name"), "attributes": _attrs(e.get("attributes"))} for e in s.get("events") or []
+            {"name": e.get("name"), "attributes": _attrs(e.get("attributes"))}
+            for e in _list(s.get("events"))
+            if isinstance(e, dict)
         ],
         "links": [
-            {"trace_id": ln.get("traceId"), "span_id": ln.get("spanId")} for ln in s.get("links") or []
+            {"trace_id": ln.get("traceId"), "span_id": ln.get("spanId")}
+            for ln in _list(s.get("links"))
+            if isinstance(ln, dict)
         ],
         "resource": s.get("_resource") or {},
     }
@@ -706,7 +725,10 @@ def otel_traces(
             )
         if len(spans) < min_spans:
             continue
-        roots = [s for s in spans if s.parent_id is None]
+        # the run is the true root (a span with no parent at all), the earliest one if several; only
+        # without one is it an orphan (a span whose parent was not exported), which may start earlier
+        true_roots = {r["span_id"] for r in group if not r["parent_id"]}
+        roots = [s for s in spans if s.span_id in true_roots] or [s for s in spans if s.parent_id is None]
         root = min(roots or spans, key=lambda s: s.start)
         orphans -= next((1 for r in group if r["span_id"] == root.span_id and r["parent_id"]), 0)
         # the root is the run itself, not a component of it, unless it is a bare model or tool call
@@ -1183,7 +1205,10 @@ def _lf_trace(
         top_errors = [s.error for s in spans if s.error and s.parent_id is None]
         error = top_errors[0] if top_errors else None
         attrs_src = head
-        end = 0.0
+        # the run ends with its last observation; without any, at start + the trace's `latency` (s)
+        latency = _num(head.get("latency"))
+        end = max((s.end for s in spans), default=start + (latency if latency and latency > 0 else 0.0))
+        end = max(end, start)
     else:
         assert root is not None and root_span is not None
         name = root.get("traceName") or root.get("name")

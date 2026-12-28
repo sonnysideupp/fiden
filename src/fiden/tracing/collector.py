@@ -15,6 +15,7 @@ import base64
 import contextlib
 import json
 import signal
+import sys
 import threading
 import time
 import zlib
@@ -22,6 +23,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from fiden.httpd import BodyError, read_body, same_origin
 from fiden.tracing.importers import from_otlp
 from fiden.tracing.span import Trace
 
@@ -51,9 +53,68 @@ def validate(doc: Any) -> dict:
         for ss in rs.get("scopeSpans", []):
             if not isinstance(ss, dict) or not isinstance(ss.get("spans", []), list):
                 raise ValueError("each scopeSpans entry is an object with a spans list")
-            if not all(isinstance(sp, dict) for sp in ss.get("spans", [])):
-                raise ValueError("each span is an object")
+            for sp in ss.get("spans", []):
+                _check_span(sp)
     return doc
+
+
+def _check_value(v: Any, where: str, depth: int = 0) -> None:
+    if not isinstance(v, dict):
+        raise ValueError(f"{where}: an attribute value is an object (AnyValue)")
+    if depth > 16:
+        raise ValueError(f"{where}: attribute values nested too deep")
+    if "intValue" in v:
+        x = v["intValue"]
+        if isinstance(x, bool) or not (
+            isinstance(x, int) or (isinstance(x, str) and x.lstrip("-").isdigit())
+        ):
+            raise ValueError(f"{where}: intValue must be an integer")
+    if "doubleValue" in v and (
+        isinstance(v["doubleValue"], bool) or not isinstance(v["doubleValue"], (int, float, str))
+    ):
+        raise ValueError(f"{where}: doubleValue must be a number")
+    for key in ("arrayValue", "kvlistValue"):
+        if key in v:
+            inner = v[key]
+            if not isinstance(inner, dict) or not isinstance(inner.get("values", []), list):
+                raise ValueError(f"{where}: {key} holds a values list")
+            for x in inner.get("values", []):
+                if key == "kvlistValue":
+                    _check_attrs([x], where, depth + 1)
+                else:
+                    _check_value(x, where, depth + 1)
+
+
+def _check_attrs(items: Any, where: str, depth: int = 0) -> None:
+    if not isinstance(items, list):
+        raise ValueError(f"{where}: attributes are a list")
+    for a in items:
+        if not isinstance(a, dict) or not isinstance(a.get("key", ""), str):
+            raise ValueError(f"{where}: each attribute is an object with a string key")
+        _check_value(a.get("value", {}), where, depth)
+
+
+def _check_span(sp: Any) -> None:
+    """One span's fields have the types OTLP/JSON gives them, or ValueError (answered with 400)."""
+    if not isinstance(sp, dict):
+        raise ValueError("each span is an object")
+    for key in ("traceId", "spanId", "parentSpanId", "name"):
+        if key in sp and not isinstance(sp[key], str):
+            raise ValueError(f"span {key} must be a string")
+    for key in ("startTimeUnixNano", "endTimeUnixNano"):
+        x = sp.get(key)
+        if x is not None and (
+            isinstance(x, bool) or not (isinstance(x, int) or (isinstance(x, str) and x.isdigit()))
+        ):
+            raise ValueError(f"span {key} must be an integer (nanoseconds)")
+    if "status" in sp and not isinstance(sp["status"], dict):
+        raise ValueError("span status must be an object ({code, message})")
+    _check_attrs(sp.get("attributes", []), "span attributes")
+    for key in ("events", "links"):
+        if not isinstance(sp.get(key, []), list) or not all(isinstance(e, dict) for e in sp.get(key, [])):
+            raise ValueError(f"span {key} must be a list of objects")
+    for e in sp.get("events", []):
+        _check_attrs(e.get("attributes", []), "event attributes")
 
 
 def _gunzip(body: bytes, limit: int) -> bytes:
@@ -103,7 +164,10 @@ class Collector:
         self._last: dict[str, float] = {}
         self._rooted: set[str] = set()
         self._lock = threading.Lock()
+        self._flushing = threading.Lock()
         self.written = 0
+        self.bad = 0  # traces dropped because they could not be read
+        self.errors: list[str] = []  # the last few, for `fiden collect` to show
 
     def add(self, doc: dict) -> int:
         """Buffer one (validated) export request. Returns the number of spans accepted. A span seen
@@ -132,29 +196,57 @@ class Collector:
     def flush(self, force: bool = False) -> int:
         """Write every trace that is done. `force` writes everything buffered."""
         now = self.clock()
-        with self._lock:
-            done = [
-                t
-                for t, last in self._last.items()
-                if force or (t in self._rooted and now - last >= self.grace) or now - last >= self.idle
-            ]
-            batches = [(t, list(self._spans.pop(t, {}).values())) for t in done]
-            self._buffered -= sum(len(rows) for _, rows in batches)
-            for t in done:
-                self._last.pop(t, None)
-                self._rooted.discard(t)
-        n = 0
-        for _, rows in batches:
-            doc = {
-                "resourceSpans": [
-                    {"resource": r["resource"] or {}, "scopeSpans": [{"spans": [r["span"]]}]} for r in rows
+        with self._flushing:  # one flush at a time: the flusher thread and a final forced one
+            with self._lock:
+                done = [
+                    t
+                    for t, last in self._last.items()
+                    if force or (t in self._rooted and now - last >= self.grace) or now - last >= self.idle
                 ]
-            }
-            for trace in from_otlp(doc, self.feedback, self.threshold):
-                self.sink(trace)
-                n += 1
-        self.written += n
-        return n
+                batches = [(t, list(self._spans.get(t, {}).values())) for t in done]
+            n = 0
+            for tid, rows in batches:
+                doc = {
+                    "resourceSpans": [
+                        {"resource": r["resource"] or {}, "scopeSpans": [{"spans": [r["span"]]}]}
+                        for r in rows
+                    ]
+                }
+                try:
+                    traces = from_otlp(doc, self.feedback, self.threshold)
+                except Exception as exc:  # noqa: BLE001 - one malformed trace never stops the others
+                    self.bad += 1
+                    self.errors.append(f"trace {tid[:32]}: {type(exc).__name__}: {str(exc)[:200]}")
+                    del self.errors[:-20]
+                    self._drop(tid, rows)
+                    continue
+                try:
+                    for trace in traces:
+                        self.sink(trace)
+                        n += 1
+                except Exception as exc:  # noqa: BLE001 - the write failed: keep the trace, try again next tick
+                    self.errors.append(f"writing trace {tid[:32]}: {type(exc).__name__}: {str(exc)[:200]}")
+                    del self.errors[:-20]
+                    if force:
+                        raise
+                    continue
+                self._drop(tid, rows)
+            self.written += n
+            return n
+
+    def _drop(self, tid: str, rows: list) -> None:
+        """Forget a trace once it is written (or found unreadable): spans that arrived since stay."""
+        with self._lock:
+            spans = self._spans.get(tid, {})
+            for r in rows:
+                sid = str(r["span"].get("spanId", ""))
+                if spans.get(sid) is r:
+                    del spans[sid]
+                    self._buffered -= 1
+            if not spans:
+                self._spans.pop(tid, None)
+                self._last.pop(tid, None)
+                self._rooted.discard(tid)
 
     @property
     def pending(self) -> int:
@@ -187,16 +279,24 @@ def serve(
 
         def do_POST(self):  # noqa: N802 - http.server's naming
             if self.path.rstrip("/") != "/v1/traces":
+                self.close_connection = True
                 return self._reply(404, {"error": "fiden collects traces at /v1/traces"})
+            refused = same_origin(self.headers, host)
+            if refused:  # a web page open in the developer's browser, or DNS rebinding
+                self.close_connection = True
+                return self._reply(403, {"error": refused})
+            kind = (self.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if kind not in ("application/json", "application/x-protobuf"):
+                # OTLP/HTTP always says which; a browser's no-preflight text/plain POST is refused
+                self.close_connection = True
+                return self._reply(
+                    415, {"error": "send application/json or application/x-protobuf (OTLP/HTTP)"}
+                )
             try:
-                length = int(self.headers.get("content-length") or 0)
-            except ValueError:
-                return self._reply(400, {"error": "bad content-length"})
-            if length > max_body:
-                self.close_connection = True  # the unread body must not be parsed as the next request
-                return self._reply(413, {"error": f"body over {max_body} bytes"})
-            body = self.rfile.read(length)
-            kind = (self.headers.get("content-type") or "").split(";")[0].strip()
+                body = read_body(self, max_body, required=True)
+            except BodyError as exc:
+                self.close_connection = True
+                return self._reply(exc.status, {"error": str(exc)})
             try:
                 if self.headers.get("content-encoding") == "gzip":
                     body = _gunzip(body, max_body)
@@ -236,7 +336,12 @@ def serve(
 
     def flusher():
         while not stop.wait(0.5):
-            collector.flush()
+            try:
+                collector.flush()
+            except Exception as exc:  # noqa: BLE001 - the flusher must outlive any one bad tick
+                print(
+                    f"[fiden collect] flush failed, will retry: {type(exc).__name__}: {exc}", file=sys.stderr
+                )
 
     threading.Thread(target=flusher, daemon=True).start()
     threading.Thread(target=server.serve_forever, daemon=True).start()

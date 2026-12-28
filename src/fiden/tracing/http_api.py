@@ -305,7 +305,7 @@ class JSONAPI:
                         f"{self.name} {path}: HTTP 429, rate limited for {asked:,.0f} s (Retry-After), more "
                         f"than the {self.max_retry_after:,.0f} s this client waits; try again later",
                         429,
-                    )
+                    ) from None
                 return asked
         return wait
 

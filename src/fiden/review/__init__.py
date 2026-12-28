@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, urlparse
 
 from fiden import history
 from fiden.groundtruth import KEYS, ExpectationStore, ReviewConflict, redact, review_stats
+from fiden.httpd import BodyError, read_body
 from fiden.judge import Label, LabelStore, calibrate, judge_vs_labels, output_key
 from fiden.review.supabase import SignInError, SupabaseAuth
 from fiden.settings import Settings
@@ -592,8 +593,11 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, page, "text/html; charset=utf-8", cookies)
 
     def _login(self) -> None:
-        n = min(int(self.headers.get("Content-Length") or 0), 4096)
-        raw = self.rfile.read(n).decode(errors="replace")
+        try:  # before sign-in: a small form, bounded by the bytes read (not by what Content-Length says)
+            raw = read_body(self, 4096).decode(errors="replace")
+        except BodyError as exc:
+            self.close_connection = True
+            return self._send(exc.status, {"error": str(exc)})
         key = (parse_qs(raw).get("key") or [""])[0]
         name = self.reviewers.check(key) if key and self.reviewers else None
         if name is None:
@@ -680,10 +684,12 @@ class _Handler(BaseHTTPRequestHandler):
             self.sessions.drop(self._sid())  # type: ignore[union-attr]
             return self._send(200, {"ok": True}, headers={"Set-Cookie": self._cookie("", 0)})
         try:
-            n = int(self.headers.get("Content-Length") or 0)
-            if n > 4 * 1024 * 1024:
-                return self._send(413, {"error": "request too large"})
-            body = json.loads(self.rfile.read(n) or b"{}")
+            try:
+                raw = read_body(self, 4 * 1024 * 1024)
+            except BodyError as exc:
+                self.close_connection = True
+                return self._send(exc.status, {"error": str(exc)})
+            body = json.loads(raw or b"{}")
             if not isinstance(body, dict):
                 raise ValueError("send a JSON object")
             if self.user is not None:
