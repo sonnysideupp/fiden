@@ -295,3 +295,35 @@ def test_the_callers_source_directories_are_swapped_for_the_sides(tmp_path):
         "/usr/lib/python3.12",
         sys.prefix,
     ]
+
+
+def test_a_change_gate_pushes_its_verdict_to_langfuse(repo, monkeypatch, capsys):
+    from test_writeback import PUBLIC, SECRET, FakeLangfuse
+
+    fake = FakeLangfuse()
+    try:
+        monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", PUBLIC)
+        monkeypatch.setenv("LANGFUSE_SECRET_KEY", SECRET)
+        monkeypatch.setenv("LANGFUSE_HOST", fake.url)
+        out = repo / "out"
+        code = cli.main(["gate", "fiden_project.py:project", "--base", "main", "--head", "fix", "--quiet",
+                         "--out", str(out), "--push", "langfuse", "--push-rate", "0"])  # fmt: skip
+        printed = capsys.readouterr()
+        assert code == 0 and "PUSH  written:" in printed.out and "rejected: 0" in printed.out
+        assert SECRET not in printed.out + printed.err
+        gate = [s for s in fake.scores.values() if s["name"] == "fiden.gate"]
+        assert len(gate) == 1 and gate[0]["value"] == "accepted"
+        assert gate[0]["datasetRunId"].endswith("-candidate") and fake.spans
+    finally:
+        fake.close()
+    assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
+
+
+def test_a_change_gate_with_push_and_no_keys_stops_before_running(repo, monkeypatch):
+    for k in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["gate", "fiden_project.py:project", "--base", "main", "--head", "fix", "--quiet",
+                  "--push", "langfuse"])  # fmt: skip
+    assert "LANGFUSE_PUBLIC_KEY" in str(e.value)
+    assert not (repo / ".fiden" / "cache").exists()
