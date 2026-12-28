@@ -46,7 +46,8 @@ fiden collect --port 4318                                 # live OTLP/HTTP endpo
 The format is detected. `--feedback NAME` turns production feedback into verdicts: a trace whose
 score of that name is below `--threshold` (default 0.5; thumbs down is 0) fails, so failure types
 come from what users actually disliked. Crashed traces fail regardless; the rest stay unscored
-rather than counted as passes. Re-importing skips traces already in the file.
+rather than counted as passes. Re-importing adds the traces the file lacks and refreshes the ones
+it has with feedback and scores that arrived since (a verdict `fiden rescore` gave stands).
 
 ## LangChain and LangGraph
 

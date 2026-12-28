@@ -2811,15 +2811,14 @@ def cmd_import(a) -> int:
         fmt, traces = _fetch_braintrust(a)
     else:
         fmt, traces = import_file(a.file, a.format, a.feedback, a.threshold, a.observations)
-    store = TraceStore(out)
-    have = {t.trace_id for t in store} if out.exists() else set()
-    new = [t for t in traces if t.trace_id not in have]
-    store.save_all(new)
+    new, refreshed = TraceStore(out).merge(traces)  # traces already there get feedback that came later
     failed = sum(t.passed is False for t in new)
     scored = sum(t.passed is not None for t in new)
     print(
         f"imported {len(new)} traces from {fmt} into {out}"
-        + (f" ({len(traces) - len(new)} already there)" if len(new) < len(traces) else "")
+        + (f" ({len(traces) - len(new)} already there" if len(new) < len(traces) else "")
+        + (f", {len(refreshed)} with new feedback or scores" if refreshed else "")
+        + (")" if len(new) < len(traces) else "")
     )
     print(f"  {sum(len(t.spans) for t in new)} spans; {failed} failed of {scored} scored"
           + ("" if a.feedback else "; pass --feedback NAME to score them from production feedback"))  # fmt: skip
