@@ -241,12 +241,20 @@ class GateResult:
         default_factory=dict
     )  # per phase: wall time, runs made/reused, judge calls, concurrency
     errors: dict = field(default_factory=dict)  # error classes per side (fiden.attribution.breakdown)
+    # the stratified bootstrap on a test-set version: plain and stratified CI (fiden.evals.testsets)
+    variance: dict = field(default_factory=dict)
+    # a continuation look (fiden gate --continue): the e-process decision and every look so far
+    evidence: dict = field(default_factory=dict)
 
     @property
     def insufficient(self) -> bool:
-        """No candidate could have been accepted on this test split, and nothing else failed: the
-        evidence was missing, not the improvement."""
-        if self.accepted or self.inconclusive or self.power is None or self.power.possible is not False:
+        """No candidate could have been accepted on this test split, or a continuation has not yet
+        gathered enough evidence either way, and nothing else failed: the evidence was missing, not
+        the improvement."""
+        if self.accepted or self.inconclusive:
+            return False
+        undecided = self.evidence.get("decision") == "continue"
+        if not undecided and (self.power is None or self.power.possible is not False):
             return False
         return all(c.passed or c.name == "test improvement" for c in self.checks)
 
@@ -279,6 +287,8 @@ class GateResult:
             **({"early_stop": self.early.to_dict()} if self.early is not None else {}),
             **({"timing": self.timing} if self.timing else {}),
             **({"errors": self.errors} if self.errors else {}),
+            **({"variance_reduction": self.variance} if self.variance else {}),
+            **({"continuation": self.evidence} if self.evidence else {}),
             "cases": self.cases,
         }
 
@@ -410,6 +420,7 @@ def gate(
     actual_fingerprint: str | None = None,
     early: EarlyStop | None = None,
     errors: ErrorRules | None = None,
+    continuation: dict | None = None,
 ) -> GateResult:
     """`expected_fingerprint` is the fingerprint taken before optimizing (or on the base branch); it is
     compared with `actual_fingerprint`, or with fingerprint(cases, scorer) when that is not given.
@@ -419,8 +430,17 @@ def gate(
     ran, and the test checks take its decision; in sequential mode run to the end, its final decision
     (the group-sequential boundary at the last look) replaces the fixed sign test.
 
+    `continuation`: this is a later look of a gate (`fiden gate --continue`), {"looks": GateLooks,
+    "target_effect": float | None}; the e-process over every group judged so far replaces the sign
+    test (`fiden.evals.continuation.decide`).
+
+    On a test-set version (`fiden.evals.testsets`), the CI comes from a bootstrap stratified by
+    design (each aim's quota, and the parent's cases), and both intervals are reported.
+
     `errors` says what counts as a tool error in the error-class breakdown (`fiden.attribution`);
     which runs are infra does not depend on it."""
+    from fiden.evals.testsets import design_strata
+
     policy = policy or GatePolicy()
     ids = {c.id for c in cases}
     ran = ids
@@ -455,9 +475,14 @@ def gate(
         )
     complete = Check("all test cases scored", not missing or (not left and infra.passed), detail)
     b_scores = {k: v for k, v in baseline.scores().items() if k not in dropped}
-    primary = paired_compare(b_scores, candidate.scores(), _groups(cases), confidence=policy.confidence)
+    strata = design_strata(cases)
+    primary = paired_compare(
+        b_scores, candidate.scores(), _groups(cases), confidence=policy.confidence, strata=strata
+    )
+    variance = _variance(b_scores, candidate, cases, policy, strata, primary) if strata else {}
     improved = shows_improvement(primary, policy.min_delta, policy.confidence)
     few = primary.losses <= policy.max_loss_share * max(primary.n, 1)
+    evidence: dict = {}
     detail = (
         f"Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI [{primary.ci_low:+.3f}, {primary.ci_high:+.3f}], "
         f"n={primary.n}; {primary.wins} better / {primary.losses} worse, one-sided sign-test "
@@ -475,6 +500,17 @@ def gate(
                 f"; group-sequential sign test: {look.wins} better needed {look.boundary} at the last look "
                 f"(alpha {policy.alpha:.3g} over {len(early.looks)} looks)"
             )
+    if continuation is not None:
+        from fiden.evals.continuation import decide
+
+        looks = continuation["looks"]
+        d = decide(primary.wins, primary.losses, looks, (primary.ci_low, primary.ci_high), few,
+                   policy.min_delta, continuation.get("target_effect"))  # fmt: skip
+        improved = d.decision == "accept"
+        detail = (f"Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI [{primary.ci_low:+.3f}, "
+                  f"{primary.ci_high:+.3f}], n={primary.n}; {primary.wins} better / {primary.losses} worse; "
+                  f"continuation look {len(looks.looks) + 1}: {d.reason}")  # fmt: skip
+        evidence = {**d.to_dict(), "looks": looks.to_dict()}
     checks = [
         Check("test improvement", improved, detail),
         Check(
@@ -526,7 +562,7 @@ def gate(
             )
         )
     checks.insert(0, complete)
-    power = best_case(baseline.scores(), _groups(cases), policy, top=_top(baseline, candidate))
+    power = best_case(b_scores, _groups(cases), policy, top=_top(baseline, candidate))
     if power.possible is False and not primary_check_passed(checks):
         for c in checks:
             if c.name == "test improvement":
@@ -547,7 +583,31 @@ def gate(
             "base": attribution.breakdown(baseline.traces, errors),
             "candidate": attribution.breakdown(candidate.traces, errors),
         },
+        variance=variance,
+        evidence=evidence,
     )
+
+
+def _variance(b_scores: dict, candidate, cases, policy, strata, primary: PairedResult) -> dict:
+    """What the stratified bootstrap did: both intervals, and why it is valid here. `b_scores`: the
+    base's case scores, less the cases infra noise left out of both sides."""
+    plain = paired_compare(b_scores, candidate.scores(), _groups(cases), confidence=policy.confidence)
+    wide, narrow = plain.ci_high - plain.ci_low, primary.ci_high - primary.ci_low
+    scored = set(b_scores) & set(candidate.scores())
+    counts: dict[str, int] = {}
+    for g in {c.group for c in cases if c.id in scored}:
+        counts[strata.get(g, "")] = counts.get(strata.get(g, ""), 0) + 1
+    return {
+        "method": "stratified bootstrap",
+        "strata": dict(sorted(counts.items())),
+        "ci_plain": [plain.ci_low, plain.ci_high],
+        "ci_stratified": [primary.ci_low, primary.ci_high],
+        "width_ratio": narrow / wide if wide > 0 else 1.0,
+        "used": True,
+        "why": "each stratum's size (the parent test set, and each aim's quota of new cases) was fixed before "
+        "any of its cases ran, so the test set is a stratified sample by design and the spread between "
+        "strata is not sampling noise; the point estimate is the plain mean either way",
+    }
 
 
 def primary_check_passed(checks: list[Check]) -> bool:

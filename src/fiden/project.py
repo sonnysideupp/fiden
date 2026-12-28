@@ -63,6 +63,7 @@ class Project:
     # What counts as a tool error, and how infra errors are retried (fiden.attribution.ErrorRules);
     # None: `[errors]` in fiden.toml, else the defaults
     errors: ErrorRules | None = None
+    testgen: Any = None  # a fiden.evals.testsets.CaseSpec: how `tests generate --to-power` writes a case
     behavior: str | None = None  # intended behavior; default: BEHAVIOR.md (see fiden.behavior)
     # Where the agent runs: None runs it in this process; a `fiden.certify.WorktreeRunner` runs each
     # evaluation in a subprocess inside the project's own checkout (`fiden gate --base/--head`). Called
