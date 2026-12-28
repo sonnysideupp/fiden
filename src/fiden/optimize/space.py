@@ -62,7 +62,7 @@ class SearchSpace:
     def describe(self) -> str:
         lines = []
         for p in self.params:
-            kind = "text" if p.text else f"one of {p.choices}"
+            kind = f"text, at most {p.max_chars} chars" if p.text else f"one of {p.choices}"
             lines.append(f"- {p.name} ({kind})" + (f": {p.describe}" if p.describe else ""))
         return "\n".join(lines)
 

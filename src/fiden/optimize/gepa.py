@@ -73,8 +73,19 @@ them in the instruction: they may not be available to the assistant later. If th
 general strategy that worked, include it too.
 Fix general causes: never mention a specific input, entity or expected answer from these runs (it \
 would not generalize, and is rejected on held-out cases).
+The new instruction must be at most {max_chars} characters long (the current one is {length}): a longer \
+one is rejected. Prefer replacing what does not work over adding to it.
 
 Reply with one line `Rationale: <what you changed and why>`, then the new instruction within ``` blocks."""
+
+SHORTEN_PROMPT = """This instruction (the `{param}` parameter of an AI agent) is {length} characters long, \
+but the parameter takes at most {max_chars}. Rewrite it in at most {target} characters. Keep every rule, \
+fact and constraint it states; cut repetition, filler and wording, not substance.
+```
+{text}
+```
+
+Reply with the shortened instruction within ``` blocks."""
 
 
 @dataclass
@@ -160,6 +171,15 @@ def ancestors(parents: list[tuple[int, ...]], i: int) -> set[int]:
     return out
 
 
+def nearest_common_ancestor(parents: list[tuple[int, ...]], i: int, j: int) -> int | None:
+    """The closest candidate both i and j descend from: a common ancestor that is not itself an ancestor
+    of another common ancestor (the latest one, if merges leave several). The merge base, as in git: a
+    farther one would count edits both lineages inherited as changes one side made."""
+    common = ancestors(parents, i) & ancestors(parents, j)
+    lowest = [a for a in common if not any(a in ancestors(parents, b) for b in common if b != a)]
+    return max(lowest) if lowest else None
+
+
 def merge_configs(
     anc: dict, a: dict, b: dict, names: list[str], a_better: bool | None, rng: random.Random
 ) -> dict:
@@ -187,26 +207,24 @@ def merge_pairs(
     front: set[int],
     names: list[str],
 ) -> list[tuple[int, int, int]]:
-    """(i, j, common ancestor) for Pareto candidates i < j from different lineages (neither descends
-    from the other) whose ancestor scores no better than either and where one changed a parameter the
-    other left as it was."""
+    """(i, j, nearest common ancestor) for Pareto candidates i < j from different lineages (neither
+    descends from the other) whose nearest common ancestor scores no better than either and where one
+    changed a parameter (since that ancestor) the other left as it was."""
     out = []
     members = sorted(front)
     for x, i in enumerate(members):
         ai = ancestors(parents, i)
         for j in members[x + 1 :]:
-            aj = ancestors(parents, j)
-            if i in aj or j in ai:
+            if i in ancestors(parents, j) or j in ai:
                 continue
-            for a in sorted(ai & aj, reverse=True):  # nearest common ancestor first
-                if means[a] > min(means[i], means[j]):
-                    continue
-                ci, cj, c0 = configs[i], configs[j], configs[a]
-                if any(
-                    (c0.get(n) == ci.get(n) != cj.get(n)) or (c0.get(n) == cj.get(n) != ci.get(n))
-                    for n in names
-                ):
-                    out.append((i, j, a))
+            a = nearest_common_ancestor(parents, i, j)
+            if a is None or means[a] > min(means[i], means[j]):
+                continue
+            ci, cj, c0 = configs[i], configs[j], configs[a]
+            if any(
+                (c0.get(n) == ci.get(n) != cj.get(n)) or (c0.get(n) == cj.get(n) != ci.get(n)) for n in names
+            ):
+                out.append((i, j, a))
     return out
 
 
@@ -300,6 +318,8 @@ class GEPAProposer:
             "rejected": 0,
             "skipped_perfect": 0,
             "reflection_failed": 0,
+            "shortened": 0,  # over-long rewrites shortened by a second call, then used
+            "too_long": 0,  # over-long rewrites that stayed too long, dropped
             "merges_tried": 0,
             "merges_accepted": 0,
             "rollouts": 0,
@@ -487,6 +507,8 @@ class GEPAProposer:
                 param=param.name,
                 about=about,
                 text=current,
+                max_chars=param.max_chars,
+                length=len(current),
                 records=records,
                 behavior=section(state.behavior),
                 others=("The agent's other settings (not yours to change):\n" + "\n".join(others) + "\n\n")
@@ -516,7 +538,44 @@ class GEPAProposer:
             if line.lower().startswith("rationale:"):
                 rationale = line.split(":", 1)[1].strip()
                 break
+        if len(text) > param.max_chars:
+            text = self._shorten(state, param, text)
+            if text is None:
+                return None
         return text, rationale[:300]
+
+    def _shorten(self, state, param: Param, text: str) -> str | None:
+        """One call asking for an over-long rewrite in fewer characters (cheaper than another reflection,
+        which would need the runs again), or None if it is still too long."""
+        long = len(text)
+        prompt = SHORTEN_PROMPT.format(
+            param=param.name,
+            length=long,
+            max_chars=param.max_chars,
+            target=int(param.max_chars * 0.9),
+            text=text,
+        )
+        try:
+            short = fenced(self.llm.complete([{"role": "user", "content": prompt}]))
+        except Unavailable as exc:
+            if str(exc).startswith("budget:"):
+                state.log(f"gepa: model budget spent ({exc}); stopping the search")
+                self._llm_spent = True
+            short = None
+        except (ValueError, RuntimeError):
+            short = None
+        if short and len(short) <= param.max_chars:
+            self.stats["shortened"] += 1
+            state.log(
+                f"gepa: {param.name} rewrite was {long} chars (limit {param.max_chars}); shortened to {len(short)}"
+            )
+            return short
+        self.stats["too_long"] += 1
+        got = f"still {len(short)}" if short else "no usable reply"
+        state.log(
+            f"gepa: {param.name} rewrite was {long} chars (limit {param.max_chars}), shortening gave {got}; dropped"
+        )
+        return None
 
     def _merge_step(self, state, params: list[Param]) -> bool:
         tr = state.train
@@ -573,14 +632,30 @@ class GEPAProposer:
         return False
 
     # -- the hand-off ------------------------------------------------------------------------------
+    @staticmethod
+    def _step(m: Member, why: bool = True) -> str:
+        """One pool member's own step: "#3 edit qa_goal: <rationale>", "#4 merge of #2 and #3 (...)"."""
+        if m.op == "merge":
+            return f"#{m.idx} {m.rationale or 'merge'}"
+        head = f"#{m.idx} edit {m.component}"
+        return head + (f": {m.rationale}" if why and m.rationale else "")
+
     def _lineage(self, m: Member) -> list[str]:
-        steps: list[str] = []
-        cur: Member | None = m
-        while cur is not None and cur.op != "seed":
-            what = f"edit {cur.component}" if cur.op == "mutate" else cur.op
-            steps.append(f"#{cur.idx} {what}" + (f": {cur.rationale}" if cur.rationale else ""))
-            cur = self.pool[cur.parents[0]] if cur.parents else None
-        return steps[::-1]
+        """Every step from the seed to `m`, through both parents of a merge, oldest first."""
+        idx = ancestors([x.parents for x in self.pool], m.idx) | {m.idx}
+        return [self._step(self.pool[k]) for k in sorted(idx) if self.pool[k].op != "seed"]
+
+    def _describe(self, m: Member) -> str:
+        """`m`'s own step first (so a log line or report row says which candidate this is), then what it
+        was built on, briefly."""
+        before = sorted(
+            k for k in ancestors([x.parents for x in self.pool], m.idx) if self.pool[k].op != "seed"
+        )
+        own = self._step(m)
+        if not before:
+            return own[:600]
+        built = "; built on " + ", ".join(self._step(self.pool[k], why=False) for k in before)
+        return own[: max(120, 600 - len(built))] + built
 
     def _root(self, state, m: Member) -> str | None:
         """The nearest ancestor the engine has already evaluated (its lineage in the report)."""
@@ -606,7 +681,7 @@ class GEPAProposer:
                 Candidate(
                     dict(m.config),
                     self.name,
-                    "; ".join(steps)[:600] or m.rationale,
+                    self._describe(m),
                     self._root(state, m),
                     {
                         "op": m.op,

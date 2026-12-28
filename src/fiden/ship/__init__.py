@@ -163,7 +163,11 @@ def render_report(r: OptimizationReport) -> str:
         steps = lineage(r)
         if steps:
             out += ["", "How it was found:", ""]
-            out += [f"{i}. [{e.candidate.origin}] {e.candidate.rationale}" for i, e in enumerate(steps, 1)]
+            for i, e in enumerate(steps, 1):
+                out.append(f"{i}. [{e.candidate.origin}] {e.candidate.rationale}")
+                inner = e.candidate.meta.get("lineage") or []  # a searching proposer's own steps (GEPA)
+                if len(inner) > 1:
+                    out += [f"   - {_fmt(step, 300)}" for step in inner]
         out += ["", "## Checks", "", "| check | result | detail |", "|---|---|---|"]
         for c in r.gate.checks:
             out.append(f"| {c.name} | {'pass' if c.passed else '**FAIL**'} | {c.detail} |")

@@ -30,6 +30,7 @@ from fiden.optimize.gepa import (
     merge_configs,
     merge_pairs,
     merge_subsample,
+    nearest_common_ancestor,
     pareto_fronts,
     remove_dominated,
     select_parent,
@@ -99,6 +100,25 @@ def test_merge_pairs_need_different_lineages_and_different_changes():
     assert (1, 4, 0) not in pairs  # 1 and 4 changed the same parameter, the other never stayed as base
     # an ancestor better than a descendant is no common ground
     assert merge_pairs(configs, parents, [0.9, 0.5, 0.5, 0.6, 0.5], {1, 2}, ["a", "b"]) == []
+
+
+def test_merge_pairs_name_the_nearest_common_ancestor_only():
+    """#2 and #3 both grew from #1, which grew from the seed #0: the merge base is #1, never #0 too (a
+    merge against #0 would take #1's edit, which both sides share, as a change of one side)."""
+    configs = [
+        {"a": "0", "b": "0", "c": "0"},
+        {"a": "1", "b": "0", "c": "0"},  # from 0: changed a
+        {"a": "1", "b": "2", "c": "0"},  # from 1: changed b
+        {"a": "1", "b": "0", "c": "3"},  # from 1: changed c
+    ]
+    parents = [(), (0,), (1,), (1,)]
+    means = [0.3, 0.2, 0.5, 0.5]  # #1 scored below the seed, as in the crewAI run
+    assert merge_pairs(configs, parents, means, {2, 3}, ["a", "b", "c"]) == [(2, 3, 1)]
+    # with merges in the graph: 4 = merge(2, 3), 5 from 4, 6 from 3. 5 and 6 meet at 3, not 1 or 0
+    parents += [(2, 3), (4,), (3,)]
+    assert nearest_common_ancestor(parents, 5, 6) == 3
+    assert nearest_common_ancestor(parents, 2, 3) == 1
+    assert nearest_common_ancestor(parents, 0, 1) is None  # 0 has no ancestor
 
 
 def test_merge_subsample_covers_where_each_parent_wins():
@@ -219,6 +239,25 @@ def test_gepa_merges_two_lineages():
     assert g.stats["merges_accepted"] == 1
     out = g._finalists(state)
     assert out[0].config == merged.config and out[0].meta["op"] == "merge"
+    # the merge's description is its own step, and its lineage covers both parents
+    assert out[0].rationale.startswith("#3 merge of #1 and #2 (a, b)")
+    assert "built on #1 edit a, #2 edit b" in out[0].rationale
+    assert [x.split(" ", 1)[0] for x in out[0].meta["lineage"]] == ["#1", "#2", "#3"]
+
+
+def test_gepa_finalists_each_describe_their_own_step():
+    """Finalists down one lineage don't all read like its first mutation."""
+    tr = FakeTrain(TWO, kinds=("x", "y"))
+    state = _state(TWO, {"a": "", "b": ""}, tr)
+    g = GEPAProposer(ScriptedChat([]), finalists=3)
+    g._seed(state)
+    g._add(tr, {"a": "RULE_x", "b": ""}, parents=(0,), op="mutate", component="a", rationale="add x")
+    g._add(tr, {"a": "RULE_x", "b": "RULE_y"}, parents=(1,), op="mutate", component="b", rationale="add y")
+    out = g._finalists(state)
+    assert [c.meta["pool_index"] for c in out] == [2, 1]
+    assert out[0].rationale == "#2 edit b: add y; built on #1 edit a"
+    assert out[1].rationale == "#1 edit a: add x"
+    assert out[0].meta["lineage"] == ["#1 edit a: add x", "#2 edit b: add y"]
 
 
 class Conflicting(FakeTrain):
@@ -258,6 +297,53 @@ def test_gepa_budget_counts_every_rollout_and_keeps_validation_runs():
     assert tr.used <= 40 - 5  # at least one finalist's validation is kept back
     assert g.stats["rollouts"] == tr.used
     assert any("budget" in m for m in state.messages)
+
+
+SHORT = SearchSpace([Param("a", text=True, max_chars=200), Param("b", text=True, max_chars=200)])
+
+
+def test_gepa_tells_the_model_the_length_limit_and_shortens_an_over_long_rewrite():
+    prompts: list[str] = []
+
+    def reply(prompt):
+        prompts.append(prompt)
+        need = "RULE_" + prompt.split("needs RULE_", 1)[1][0] if "needs RULE_" in prompt else "RULE_x"
+        if prompt.startswith("This instruction"):  # the shorten call
+            return f"```\nAlways {need}.\n```"
+        return f"Rationale: add {need}\n```\n{'Be thorough. ' * 30}{need}\n```"  # 370 chars
+
+    tr = FakeTrain(SHORT, kinds=("x",))
+    state = _state(SHORT, {"a": "Start.", "b": ""}, tr)
+    g = GEPAProposer(ScriptedChat(reply), max_iterations=1, merge=False, params=["a"])
+    out = g.propose(state)
+    assert "at most 200 characters long (the current one is 6)" in prompts[0]
+    assert (
+        prompts[1].startswith("This instruction (the `a` parameter")
+        and "at most 180 characters" in prompts[1]
+    )
+    assert g.stats["shortened"] == 1 and g.stats["too_long"] == 0
+    assert out and out[0].config["a"] == "Always RULE_x."
+    assert any("shortened to 14" in m for m in state.messages)
+
+
+def test_gepa_drops_a_rewrite_that_stays_too_long():
+    calls: list[str] = []
+
+    def reply(prompt):
+        calls.append(prompt)
+        return "Rationale: r\n```\n" + "x" * 300 + "\n```"
+
+    tr = FakeTrain(SHORT, kinds=("x",))
+    state = _state(SHORT, {"a": "Start.", "b": ""}, tr)
+    g = GEPAProposer(ScriptedChat(reply), max_iterations=1, merge=False, params=["a"])
+    assert g.propose(state) == []
+    assert len(calls) == 2  # one reflection, one shorten attempt, no more
+    assert g.stats["too_long"] == 1 and g.stats["proposed"] == 0 and tr.used == 0
+    assert any("still 300; dropped" in m for m in state.messages)
+
+
+def test_the_space_summary_states_each_text_limit():
+    assert "- a (text, at most 200 chars)" in SHORT.describe()
 
 
 def test_gepa_max_rollouts_caps_its_own_spend():
@@ -492,6 +578,24 @@ def test_no_validation_or_test_trace_reaches_a_proposer(tiny):
             st.train.run(st.best.config, [report.test_ids[0]])
     # the engine's own state still has validation results
     assert all(e.val is not None for e in report.history[:1])
+
+
+def test_the_report_lists_a_searching_proposers_own_steps(tiny):
+    from fiden.ship import render_report
+
+    class Found:
+        name = "gepa"
+
+        def propose(self, state):
+            cfg = {**state.best.config, "instructions": "x " + ACTIVE_RULE}
+            lineage = ["#1 edit instructions: count active staff", "#2 edit instructions: tighten"]
+            return [Candidate(cfg, "gepa", "#2 edit instructions: tighten; built on #1 edit instructions",
+                              state.best.key, {"lineage": lineage})]  # fmt: skip
+
+    text = render_report(Optimizer(tiny, [Found()], rounds=1, verbose=False, simplify=False).run())
+    found = text.split("How it was found:", 1)[1]
+    assert "1. [gepa] #2 edit instructions: tighten; built on #1 edit instructions" in found
+    assert "   - #1 edit instructions: count active staff\n   - #2 edit instructions: tighten" in found
 
 
 def test_gepa_end_to_end_sees_only_training_cases(tiny):

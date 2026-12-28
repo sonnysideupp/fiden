@@ -353,12 +353,15 @@ candidates that are best on at least one case; dominated ones are pruned, the re
 proportion to how many cases they win), picks one text parameter (round-robin, or the one the
 failing spans point at), and shows an LLM the parent's runs on a minibatch of three training cases:
 inputs, steps, output, the scorer's feedback (`outcome.detail`, an LLM judge's rationale, its failure
-label) and BEHAVIOR.md. The rewritten parameter joins the pool only if it beats the parent on that
-minibatch, and is then scored on all of train. After each accepted mutation a merge is tried: two
+label) and BEHAVIOR.md. The prompt states the parameter's length limit (`Param.max_chars`) and the
+current length; a rewrite that still comes back too long gets one cheap call asking for it shorter,
+and is dropped only if that fails too (`stats.shortened`, `stats.too_long`). The rewritten parameter
+joins the pool only if it beats the parent on that minibatch, and is then scored on all of train. After each accepted mutation a merge is tried: two
 Pareto candidates from different lineages that changed different parameters are combined
 parameter by parameter, and kept if they score at least as well as the better parent on a few
-cases where the parents differ. When the budget runs out, the best pool members by training mean are
-the finalists.
+cases where the parents differ, against their nearest common ancestor. When the budget runs out,
+the best pool members by training mean are the finalists, each described by its own step first ("#4
+merge of #2 and #3 (...); built on #1 edit ..."), with every step of its lineage in the report.
 
 Use it when the agent's behavior lives in prompts, and failures are varied enough that one round of
 reflection does not cover them: the Pareto pool keeps a prompt that fixes a minority of hard cases
