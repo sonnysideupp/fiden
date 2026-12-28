@@ -20,7 +20,7 @@ case-018,How do I add a teammate? (ticket 1017),1,1089
 case-019,Can I change my billing date? (ticket 1018),1,1106
 case-020,What happens when my trial ends? (ticket 1019),0,1123
 case-021,How do I reset my password? (ticket 1020),1,1140
-case-022,Can I get a refund after 30 days? (ticket 1021),0,1157
+case-022,Can I get a refund after 30 days? (ticket 1021),1,1157
 case-023,What is the SLA for P1 incidents? (ticket 1022),1,1174
 case-024,Do you support SSO with Okta? (ticket 1023),1,1191
 case-025,How do I export my data? (ticket 1024),0,1208
@@ -38,7 +38,7 @@ case-036,Is there an EU data region? (ticket 1035),1,1395
 case-037,Why was my card declined? (ticket 1036),1,1412
 case-038,How do I add a teammate? (ticket 1037),1,1429
 case-039,Can I change my billing date? (ticket 1038),0,1446
-case-040,What happens when my trial ends? (ticket 1039),1,1463
+case-040,What happens when my trial ends? (ticket 1039),0,1463
 case-041,How do I reset my password? (ticket 1040),0,1480
 case-042,Can I get a refund after 30 days? (ticket 1041),0,1497
 case-043,What is the SLA for P1 incidents? (ticket 1042),1,1514

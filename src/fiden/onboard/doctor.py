@@ -7,7 +7,7 @@ read into a message. The checks:
 - **python**: the interpreter, fiden's version and where it is installed;
 - **fiden.toml**: found and valid (paths, sections);
 - **extras**: which optional extras are installed (mcp, deepeval, langchain, langgraph, otlp, yaml);
-- **platforms**: which trace platforms the environment configures (Langfuse, LangSmith, Phoenix, and
+- **platforms**: which trace platforms the environment configures (Langfuse, LangSmith, Phoenix, Braintrust, and
   any registered one), and whether one is half set up;
 - **models**: the model providers fiden can use (keys present, the `claude` CLI on PATH), and
   whether the model fiden.toml names has what it needs;

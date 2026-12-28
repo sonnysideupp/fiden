@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
@@ -46,6 +47,19 @@ class Window:
     @property
     def env(self) -> Mapping[str, str]:
         return os.environ if self.environ is None else self.environ
+
+    @property
+    def rows(self) -> int:
+        """Raw rows (spans, runs, observations) to read at most: `max_rows`, else 50 per trace."""
+        return self.max_rows or self.limit * 50
+
+    def newest(self, traces: list[Trace], capped: bool) -> list[Trace]:
+        """The `limit` newest traces. When the row cap stopped the read (`capped`), the oldest trace
+        read is likely cut (rows come newest first), so it is left out."""
+        traces = sorted(traces, key=lambda t: t.start, reverse=True)
+        if capped and len(traces) > 1:
+            traces = traces[:-1]
+        return sorted(traces[: self.limit], key=lambda t: t.start)
 
 
 @dataclass(frozen=True)
@@ -109,7 +123,7 @@ def _load() -> None:
             obj = ep.load()
             register(obj() if callable(obj) and not isinstance(obj, Platform) else obj)
         except Exception as exc:  # a broken plugin must not break fiden's own commands
-            print(f"[fiden] could not load platform {ep.name!r} ({ep.value}): {exc}")
+            print(f"[fiden] could not load platform {ep.name!r} ({ep.value}): {exc}", file=sys.stderr)
 
 
 def platforms() -> list[Platform]:

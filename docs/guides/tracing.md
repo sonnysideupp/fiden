@@ -38,6 +38,7 @@ exporter at fiden.
 fiden import langsmith --since 7d --feedback thumbs       # LangSmith's API (v2), see below
 fiden import langfuse --since 7d --feedback thumbs        # Langfuse's API (v4), see below
 fiden import phoenix --since 7d --feedback thumbs         # Arize Phoenix's REST API, see below
+fiden import braintrust --since 7d --feedback thumbs      # Braintrust's REST API, see below
 fiden import otel_export.json                             # OTLP/JSON: OpenInference, OTel GenAI, OpenLLMetry
 fiden collect --port 4318                                 # live OTLP/HTTP endpoint, any language
 ```

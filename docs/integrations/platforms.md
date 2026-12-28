@@ -1,4 +1,4 @@
-# Langfuse, LangSmith, Phoenix and OpenTelemetry
+# Trace platforms: Langfuse, LangSmith, Phoenix, Braintrust, OpenTelemetry
 
 ## Langfuse
 
@@ -174,6 +174,46 @@ fiden import phoenix.json                               # the saved rows again, 
   evaluations as feedback. A run with no trace, such as one that failed, becomes a trace of its own.
 - **License.** Phoenix is under the Elastic License 2.0. fiden only talks to a Phoenix you run, or
   to Phoenix Cloud, over its public API, and includes none of Phoenix's code.
+
+## Braintrust
+
+`fiden import braintrust` reads a Braintrust project over its REST API: the project's logs, and
+optionally experiments and a dataset. Logs come from Braintrust's SQL endpoint (`POST /btql`), one
+page per batch of whole traces (`project_logs('<id>', shape => 'traces')`, newest first, the next
+page from the `x-bt-cursor` header). Experiments and datasets come from `POST /v1/experiment/{id}/fetch`
+and `POST /v1/dataset/{id}/fetch`, page by page. Those pages can repeat an older version of a row,
+so only each row's newest version (`_xact_id`) is kept.
+
+```bash
+export BRAINTRUST_API_KEY=...                                             # never printed, logged or saved
+export BRAINTRUST_API_URL=https://api-eu.braintrust.dev                   # only off the default, https://api.braintrust.dev
+export BRAINTRUST_PROJECT=support-bot                                     # or pass --project
+fiden import braintrust --since 7d --feedback thumbs --save-raw bt.json   # the project's logs
+fiden import braintrust --trace ROOT_SPAN_ID                              # one trace
+fiden import braintrust --experiment prompt-v2 --dataset refunds          # also an experiment and a dataset
+fiden import braintrust --experiments --no-logs                           # every experiment since --since, no logs
+fiden import bt.json                                                      # the saved rows again, offline
+```
+
+- **Configuration.** The key and the URL are read only from the environment, as Braintrust's own
+  SDK reads them (`BRAINTRUST_API_KEY`, `BRAINTRUST_API_URL`, `BRAINTRUST_ORG_NAME`). The key goes
+  out as a bearer token. The project is `--project` (a name or an id), else `BRAINTRUST_PROJECT`.
+- **Pacing.** Braintrust allows 20 SQL queries a minute per organization, and `/fetch` calls count
+  against it too, so `--rate` defaults to 20 a minute. A 429 waits as long as its `Retry-After`
+  says. A large result that Braintrust hands over from object storage (a redirect to another host)
+  is followed without the API key.
+- **Spans.** Each row is a span: `llm` rows are model calls (tokens, cached tokens, cost and time to
+  first token from `metrics`, the model from `metadata.model`), `tool` rows are tool calls, and the
+  rest are components. A `task` or `eval` root is the run itself, so its children become the
+  trace's top-level spans. Parents come from `span_parents`. A conversation (`metadata.thread_id`,
+  `session_id` or `conversation_id`) is one unit for splits and the bootstrap, as elsewhere.
+- **Scores.** A row's scores are feedback: the trace's own, then its spans' (a scorer's span). Rows
+  an online scoring automation wrote (`span_attributes.purpose: scorer`) are not part of the trace.
+- **Experiments and datasets.** An experiment's rows become traces with `meta.experiment` and their
+  `expected` output. A row that ran a dataset record (its `origin`) gets that record's expected
+  output, and a log trace that a record was curated from gets it too, with `meta.dataset`.
+- **fiden's own output** is skipped: `fiden_*` scores, experiments named `fiden-gate-*` or with
+  `fiden_run` in their metadata.
 
 `fiden collect` is how agents in other languages send traces: set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses

@@ -17,14 +17,14 @@ No agent code needed. Each step reads what you already have:
 ```bash
 pip install git+https://github.com/sonnysideupp/fiden   # `pip install fiden` from the first PyPI release
 fiden start --demo        # a first verdict on bundled traces: no keys, no network
-fiden start               # the same on your own traces (Langfuse, LangSmith or Phoenix keys in the env)
+fiden start               # your own traces (Langfuse, LangSmith, Phoenix or Braintrust keys in the env)
 fiden doctor              # what is set up, what is missing, and the fix for each
 fiden verify A B          # recheck an A/B you already ran: is that +6 pts real?
 ```
 
 [First verdict](guides/first-verdict.md) explains each line of their output. Then pick a quickstart:
 [Langfuse](quickstart/langfuse.md), [LangSmith](quickstart/langsmith.md),
-[Phoenix](quickstart/phoenix.md), [LangGraph](quickstart/langgraph.md) or
+[Phoenix](quickstart/phoenix.md), [Braintrust](quickstart/braintrust.md), [LangGraph](quickstart/langgraph.md) or
 [plain Python](quickstart/python.md).
 
 ## What fiden checks before it says "better"

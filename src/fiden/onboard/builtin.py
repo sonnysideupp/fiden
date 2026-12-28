@@ -1,6 +1,7 @@
 """The built-in platforms: Langfuse, LangSmith and Phoenix, read through their importers' API clients
-(`fiden.tracing.langfuse_api`, `langsmith_api`, `phoenix_api`). Experiments are read the way each
-platform stores them:
+(`fiden.tracing.langfuse_api`, `langsmith_api`, `phoenix_api`); Braintrust comes in through the
+`fiden.platforms` entry point, as any other package's platform would (`fiden.onboard.braintrust`).
+Experiments are read the way each platform stores them:
 
 - **Langfuse** (v4 API): `GET /api/public/experiment-items` gives each run of an experiment, with its
   dataset item (`experimentItemId`), input, output and trace id; `GET /api/public/v3/scores` gives
@@ -17,20 +18,6 @@ from collections.abc import Mapping
 
 from fiden.onboard.platforms import Platform, PlatformError, Window, register
 from fiden.tracing.span import Trace
-
-
-def _newest(traces: list[Trace], limit: int, capped: bool) -> list[Trace]:
-    """The `limit` newest traces. When the row cap stopped the read, the oldest trace read is likely
-    cut (rows come newest first), so it is left out."""
-    traces = sorted(traces, key=lambda t: t.start, reverse=True)
-    if capped and len(traces) > 1:
-        traces = traces[:-1]
-    return sorted(traces[:limit], key=lambda t: t.start)
-
-
-def _rows(window: Window) -> int:
-    return window.max_rows or window.limit * 50
-
 
 # -- Langfuse ---------------------------------------------------------------------------------------------
 
@@ -52,11 +39,11 @@ def langfuse_recent(window: Window) -> list[Trace]:
     window.progress(f"reading {api.host} (Langfuse v4 API)")
     try:
         bundle = fetch(
-            api, window.since, window.until, max_observations=_rows(window), progress=window.progress
+            api, window.since, window.until, max_observations=window.rows, progress=window.progress
         )
     except LangfuseError as exc:
         raise PlatformError(str(exc)) from None
-    return _newest(from_langfuse([bundle]), window.limit, len(bundle["observations"]) >= _rows(window))
+    return window.newest(from_langfuse([bundle]), len(bundle["observations"]) >= window.rows)
 
 
 def langfuse_experiment(name: str, window: Window) -> list[Trace]:
@@ -155,8 +142,8 @@ def _langsmith_read(project: str, window: Window, max_runs: int | None) -> tuple
 
 
 def langsmith_recent(window: Window) -> list[Trace]:
-    traces, rows = _langsmith_read(_langsmith_project(window.env), window, _rows(window))
-    return _newest(traces, window.limit, rows >= _rows(window))
+    traces, rows = _langsmith_read(_langsmith_project(window.env), window, window.rows)
+    return window.newest(traces, rows >= window.rows)
 
 
 def langsmith_experiment(name: str, window: Window) -> list[Trace]:
@@ -212,11 +199,11 @@ def phoenix_recent(window: Window) -> list[Trace]:
     window.progress(f"reading {api.host} (Phoenix), project {project}")
     try:
         bundle = fetch(
-            api, project, window.since, window.until, max_spans=_rows(window), progress=window.progress
+            api, project, window.since, window.until, max_spans=window.rows, progress=window.progress
         )
     except PhoenixError as exc:
         raise PlatformError(str(exc)) from None
-    return _newest(from_phoenix([bundle]), window.limit, len(bundle["spans"]) >= _rows(window))
+    return window.newest(from_phoenix([bundle]), len(bundle["spans"]) >= window.rows)
 
 
 def phoenix_experiment(name: str, window: Window) -> list[Trace]:

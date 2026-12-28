@@ -23,6 +23,8 @@ REQUIRED = [  # read at run time from the installed package
     "fiden/onboard/demo/baseline.csv",
     "fiden/onboard/demo/candidate.csv",
     "fiden/templates/__init__.py",
+    "fiden/compare/assets/report.css",  # fiden compare --html inlines them
+    "fiden/compare/assets/report.js",
 ]
 FORBIDDEN = re.compile(r"(__pycache__|\.pyc$|(^|/)\.fiden/|(^|/)tests/|\.env$|\.sqlite$)")
 

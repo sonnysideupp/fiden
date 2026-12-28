@@ -29,7 +29,8 @@ PLATFORM_ENV = (
     "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY",
     "LANGSMITH_ENDPOINT", "LANGCHAIN_ENDPOINT", "LANGSMITH_PROJECT", "LANGCHAIN_PROJECT", "LANGSMITH_WORKSPACE_ID",
     "PHOENIX_API_KEY", "PHOENIX_ENDPOINT", "PHOENIX_COLLECTOR_ENDPOINT", "PHOENIX_BASE_URL", "PHOENIX_PROJECT",
-    "PHOENIX_PROJECT_NAME", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FIDEN_API_KEY",
+    "PHOENIX_PROJECT_NAME", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FIDEN_API_KEY", "BRAINTRUST_API_KEY",
+    "BRAINTRUST_API_URL", "BRAINTRUST_ORG_NAME", "BRAINTRUST_PROJECT",
 )  # fmt: skip
 SECRET = "sk-lf-SECRET-never-printed"
 
@@ -103,6 +104,7 @@ def test_power_without_regressions_is_the_gates_exact_rule():
     assert detectable_lift(4) is None  # under 5 groups nothing can be accepted
     assert cases_needed(0.05) < cases_needed(0.075, 0.025) < cases_needed(0.04, 0.02)  # churn costs cases
     assert cases_needed(0.10, 0.10) is None  # no net improvement: no number of cases shows one
+    assert cases_needed(0.16, 0.10) is None  # 10% worse is the gate's limit: more cases never get to 80%
 
 
 def test_power_matches_a_simulation_of_the_gate():
@@ -115,7 +117,8 @@ def test_power_matches_a_simulation_of_the_gate():
             for i in range(n):
                 u = rng.random()
                 b[str(i)], c[str(i)] = (0, 1) if u < win else (1, 0) if u < win + loss else (1, 1)
-            accepted += shows_improvement(paired_compare(b, c, resamples=400), 0.0, 0.95)
+            r = paired_compare(b, c, resamples=400)
+            accepted += shows_improvement(r, 0.0, 0.95) and r.losses <= 0.10 * r.n  # the gate's rule
         return accepted / reps
 
     for n, win, loss in ((80, 0.15, 0.05), (60, 0.10, 0.0)):
@@ -174,18 +177,30 @@ def ab(tmp_path, pattern, ids=True):
 
 
 def test_verify_a_naive_gain_that_is_not_shown(tmp_path, capsys):
-    # +6 pts on a dashboard: 3 more cases pass of 50, from 8 better and 5 worse
-    a, b = ab(tmp_path, [(1, 1)] * 22 + [(0, 0)] * 15 + [(0, 1)] * 8 + [(1, 0)] * 5)
+    # +6 pts on a dashboard: 3 more cases pass of 50, from 7 better and 4 worse
+    a, b = ab(tmp_path, [(1, 1)] * 23 + [(0, 0)] * 16 + [(0, 1)] * 7 + [(1, 0)] * 4)
     code, out, _ = run_cli(capsys, "verify", a, b)
     assert code == 2
     assert "your dashboard says +6.0 pts (54.0 -> 60.0" in out
-    assert "fiden: not shown to help (+6.0 pts, 95% CI [−" in out and "sign test p = 0.29" in out
-    assert "8 cases better, 5 worse, 37 the same, of 50 paired" in out
-    assert "about " in out and "paired cases (you have 50)" in out
+    assert "fiden: not shown to help (+6.0 pts, 95% CI [\u22126.0, +18.0], sign test p = 0.27)" in out
+    assert "7 cases better, 4 worse, 39 the same, of 50 paired" in out
+    assert "about 480 paired cases (you have 50)" in out
     data = json.loads(run_cli(capsys, "verify", a, b, "--json")[1])
     m = data["metrics"][0]
-    assert m["verdict"] == "not shown to help" and m["paired"]["wins"] == 8 and m["cases_needed_80"] > 50
+    assert m["verdict"] == "not shown to help" and m["paired"]["wins"] == 7 and m["cases_needed_80"] == 480
     assert abs(m["dashboard"]["delta"] - 0.06) < 1e-9
+
+
+def test_verify_applies_the_gates_limit_on_cases_made_worse(tmp_path, capsys):
+    # CI and sign test both pass, but 8 of 60 cases (13%) got worse: the gate would not accept it
+    a, b = ab(tmp_path, [(1, 1)] * 10 + [(0, 0)] * 12 + [(0, 1)] * 30 + [(1, 0)] * 8)
+    code, out, _ = run_cli(capsys, "verify", a, b, "--quiet")
+    assert code == 2 and "fiden: not shown to help" in out
+    assert "13% of cases got worse, at or over the gate's limit (10%)" in out
+    # 8 better and 5 worse of 50: 10% worse, at the limit, so more such cases never reach 80% power
+    a, b = ab(tmp_path, [(1, 1)] * 22 + [(0, 0)] * 15 + [(0, 1)] * 8 + [(1, 0)] * 5)
+    code, out, _ = run_cli(capsys, "verify", a, b, "--quiet")
+    assert code == 2 and "10% of cases got worse, at or over the gate's limit" in out
 
 
 def test_verify_shown_to_help_and_shown_to_hurt(tmp_path, capsys):
@@ -630,3 +645,64 @@ def test_a_model_file_wins_over_a_same_named_module_loaded_before(tmp_path, monk
     monkeypatch.setitem(sys.modules, "judge", types.ModuleType("judge"))  # another `judge`, imported earlier
     (tmp_path / "judge.py").write_text(JUDGE)
     assert make_llm(f"{tmp_path / 'judge.py'}:Chat").complete([{"content": "hello"}]).startswith("{")
+
+
+# -- Braintrust: a platform registered through the fiden.platforms entry point -----------------------
+
+
+@pytest.fixture
+def braintrust(monkeypatch):
+    import copy
+
+    import braintrust_fake as bf
+
+    fake = bf.FakeBraintrust()
+    second = "0e000000-0000-4000-8000-000000000002"
+    fake.experiments.append({**bf.EXPERIMENTS[0], "id": second, "name": "prompt-v3", "created": bf.when(15)})
+    for r in bf.EXPERIMENT_ROWS:  # the same dataset records, run again: rec1 now passes
+        r = copy.deepcopy(r) | {"experiment_id": second}
+        if "scores" in r:
+            r["scores"] = {"accuracy": 1}
+        fake.versions.setdefault(f"experiment:{second}", []).append(r)
+    monkeypatch.setenv("BRAINTRUST_API_KEY", bf.KEY)
+    monkeypatch.setenv("BRAINTRUST_API_URL", fake.url)
+    monkeypatch.setenv("BRAINTRUST_PROJECT", bf.PROJECT_NAME)
+    yield fake, bf
+    fake.close()
+
+
+def test_braintrust_comes_in_through_the_entry_point():
+    from importlib.metadata import entry_points
+
+    (ep,) = [ep for ep in entry_points(group=registry.ENTRY_POINT_GROUP) if ep.name == "braintrust"]
+    assert ep.load() is registry.get("braintrust")
+
+
+def test_start_reads_braintrust_logs(braintrust, capsys):
+    fake, bf = braintrust
+    code, out, err = run_cli(capsys, "start", "braintrust", "--rate", "0", "--feedback", "thumbs")
+    assert code == 0, err
+    assert f"traces from Braintrust ({fake.url}, project {bf.PROJECT_NAME})" in out
+    assert "fiden verify braintrust:BASELINE braintrust:CANDIDATE" in out
+    assert bf.KEY not in out + err
+
+
+def test_verify_braintrust_experiments_pairs_by_dataset_record(braintrust, capsys):
+    fake, bf = braintrust
+    code, out, err = run_cli(capsys, "verify", "braintrust:prompt-v2", f"braintrust:{bf.PROJECT_NAME}/prompt-v3",
+                             "--rate", "0", "--json", "--quiet")  # fmt: skip
+    assert code == 2, err
+    data = json.loads(out)
+    assert data["paired_by"] == "id" and data["paired_cases"] == 2
+    (m,) = data["metrics"]
+    assert m["metric"] == "accuracy" and m["paired"]["wins"] == 1 and m["paired"]["losses"] == 0
+    assert bf.KEY not in out + err
+    code, _, err = run_cli(capsys, "verify", "braintrust:prompt-v9", "braintrust:prompt-v2", "--rate", "0")
+    assert code == 4 and "no experiment named 'prompt-v9'" in err
+
+
+def test_doctor_names_a_missing_braintrust_project(monkeypatch, capsys):
+    monkeypatch.setenv("BRAINTRUST_API_KEY", "bt-VALUE-never-printed")
+    code, out, _ = run_cli(capsys, "doctor")
+    assert code == 1 and "FAIL  platform braintrust: partly configured: BRAINTRUST_PROJECT not set" in out
+    assert "never-printed" not in out

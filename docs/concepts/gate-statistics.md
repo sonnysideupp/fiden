@@ -17,16 +17,18 @@ is not evidence that it does nothing; the power line says how many cases would t
 
 ## How many cases a gate needs
 
-`fiden.evals.power` answers "how many paired cases to show a change of this size, 80% of the time":
+`fiden.evals.power` answers "how many paired cases to show a change of this size, 80% of the time".
+The answer is an exact sum over the numbers of better and worse groups (`fiden.evals.plan`, the
+engine of `fiden power --plan`), with the gate's whole rule: the sign test, the CI's lower bound, and
+at most `GatePolicy.max_loss_share` (10%) of the groups worse.
 
-- **A change that breaks nothing** (it fixes a share `p` of groups, breaks none). The gate's rule is
-  then exact: it passes when at least `needed_groups(n)` groups improve, so the power is a binomial
-  tail. At the default policy, +5 pts needs about 134 groups.
-- **A change that also breaks cases** (it fixes `win` and breaks `loss`; net lift `win − loss`). Both
-  tests lose power to the churn: the power is the lower of the normal-approximation CI power and the
-  exact sign-test power. +5 pts from fixing 7.5% and breaking 2.5% needs about 307 groups; from 16%
-  and 10% (+6 pts, the `fiden verify --demo` case), about 560. Checked against simulations of the
-  gate's rule, these are within a few points of the simulated power.
+- **A change that breaks nothing.** +5 pts needs about 134 groups at the default policy.
+- **A change that also breaks cases** (it fixes a share `win` and breaks `loss`; net lift
+  `win − loss`). The churn costs power: +5 pts from fixing 7.5% and breaking 2.5% needs about 291
+  groups; +6 pts from 14% better and 8% worse (the `fiden verify --demo` case), about 480.
+- **A change that breaks 10% of groups or more** never reaches 80% power, however many cases: as the
+  test set grows, the share of worse groups lands over the gate's limit at least half the time.
+  `fiden verify` says so instead of printing a number.
 
 `cases_needed(win, loss)` and `detectable_lift(n)` are the two directions; `fiden start` prints both
 for your traces, and `fiden verify` prints the cases needed when a result is not shown.
@@ -71,18 +73,3 @@ checks this before runs are spent:
   groups or far fewer than its share (hash assignment is lumpy on small sets) and suggests
   fractions; `fiden splits --list` shows every group and its split. Choose fractions or a salt from
   sizes alone, before any run.
-
-`fiden gate --trials N` and `fiden eval --trials N` set runs per case. Long evaluations print a
-progress line on stderr (`--quiet` turns it off).
-
-`optimize` writes three files:
-
-- `report.md`: the PR description, with the verdict, the change (a diff for each changed prompt),
-  how it was found, the checks, per-case, per-tag and per-failure-type deltas, latency / model-call /
-  token deltas with confidence intervals, and the search log. "Pass rate" and "mean score" are
-  labeled apart: with partial-credit scores, the optimizer compares the mean;
-- `config.json`: the winning config;
-- `run.json`: everything, machine-readable.
-
-`fiden.ship.commit_branch` commits the config on a new **local** branch. Pushing is left to you.
-`templates/github/fiden-gate.yml` is a CI template (copy it into your agent repo's `.github/workflows/`) that runs the gate on pull requests that change the config file.

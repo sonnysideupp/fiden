@@ -180,8 +180,8 @@ def main() -> None:
 
 
 def write_experiments() -> None:
-    """Two runs of one 50-case dataset: B passes 3 more cases than A (+6 pts on a dashboard), from 8
-    cases better and 5 worse. fiden: not shown to help."""
+    """Two runs of one 50-case dataset: B passes 3 more cases than A (+6 pts on a dashboard), from 7
+    cases better and 4 worse. fiden: not shown to help."""
     import csv
 
     questions = [
@@ -190,7 +190,7 @@ def write_experiments() -> None:
         "Why was my card declined?", "How do I add a teammate?", "Can I change my billing date?",
         "What happens when my trial ends?",
     ]  # fmt: skip
-    pattern = ["11"] * 22 + ["00"] * 15 + ["01"] * 8 + ["10"] * 5  # (A, B) per case
+    pattern = ["11"] * 23 + ["00"] * 16 + ["01"] * 7 + ["10"] * 4  # (A, B) per case
     random.Random(7).shuffle(pattern)
     for side, path in ((0, DEMO / "baseline.csv"), (1, DEMO / "candidate.csv")):
         with path.open("w", newline="") as f:

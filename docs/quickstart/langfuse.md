@@ -34,4 +34,4 @@ experiment would need to show a gain that size.
 - Wire the agent up so fiden can gate a change: `fiden init --auto --llm SPEC`
   ([Your own agent](../guides/your-agent.md)).
 - Send verdicts back as Langfuse scores: `fiden push langfuse` ([Writing results back](../guides/writing-back.md)).
-- Everything the importer reads: [Langfuse, LangSmith, Phoenix and OpenTelemetry](../integrations/platforms.md#langfuse).
+- Everything the importer reads: [Trace platforms](../integrations/platforms.md#langfuse).

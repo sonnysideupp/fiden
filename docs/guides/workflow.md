@@ -13,6 +13,8 @@ fiden tests generate -n 20 --aim                           # or invent scenarios
 fiden review                                               # confirm tests, label outputs, see the dashboard
 fiden optimize --out out                                   # search for a better config, gated on test cases
 fiden gate --candidate out/config.json --comment gate.md   # the verdict, as a pull-request comment
+fiden graph traces.jsonl                                   # the system graph: components, calls, data flow
+fiden improve --traces runs.jsonl --llm SPEC --plan        # optimize one component at a time, in blame order
 fiden gate --base main --head my-branch                    # or certify any change between two commits
 fiden mcp                                                  # or let a coding agent do it (guides/mcp.md)
 ```

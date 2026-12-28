@@ -12,7 +12,7 @@ For every scenario it reports, over `--sims` gates:
   and the reverse;
 - the mean share of the candidate's test groups each early-stopping mode ran.
 
-    uv run python scripts/sequential_sim.py                 # the table in the README
+    uv run python scripts/sequential_sim.py                 # the table in docs/guides/fast-gates.md
     uv run python scripts/sequential_sim.py --sims 20000 --scenario aa
     uv run python scripts/sequential_sim.py --json out.json
 

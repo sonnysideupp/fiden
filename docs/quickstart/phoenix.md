@@ -31,4 +31,4 @@ share a name, the newest is used.
 - `fiden import phoenix --dataset refunds --experiments` keeps a dataset, its experiments and their
   runs for the rest of fiden.
 - Live OTLP instead of the API: `fiden collect --port 4318` ([Tracing](../guides/tracing.md)).
-- Everything the importer reads: [Langfuse, LangSmith, Phoenix and OpenTelemetry](../integrations/platforms.md#phoenix).
+- Everything the importer reads: [Trace platforms](../integrations/platforms.md#phoenix).

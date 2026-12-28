@@ -40,6 +40,7 @@ nav:
       - Langfuse: quickstart/langfuse.md
       - LangSmith: quickstart/langsmith.md
       - Phoenix: quickstart/phoenix.md
+      - Braintrust: quickstart/braintrust.md
       - LangGraph: quickstart/langgraph.md
       - Plain Python: quickstart/python.md
   - Concepts:
@@ -57,8 +58,11 @@ nav:
       - Describing the project: guides/project.md
       - Optimize and gate: guides/optimize.md
       - Fast gates: guides/fast-gates.md
+      - Comparing base and candidate: guides/compare.md
+      - "From \"can't tell\" to a verdict": guides/to-a-verdict.md
       - Certify any PR: guides/certify-a-pr.md
       - Ground truth: guides/ground-truth.md
+      - The system graph and fiden improve: guides/system-graph.md
       - An LLM judge: guides/llm-judge.md
       - Deterministic checks in CI: guides/checks.md
       - pytest: guides/pytest.md
@@ -68,7 +72,7 @@ nav:
       - Cost: guides/cost.md
       - One system for a team: guides/team.md
   - Integrations:
-      - Langfuse, LangSmith, Phoenix, OpenTelemetry: integrations/platforms.md
+      - Trace platforms: integrations/platforms.md
       - LangGraph: integrations/langgraph.md
       - DeepEval: integrations/deepeval.md
   - Reference:

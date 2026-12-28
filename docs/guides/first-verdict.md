@@ -42,9 +42,11 @@ Platforms are found from the environment:
 | Langfuse | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | `LANGFUSE_HOST` |
 | LangSmith | `LANGSMITH_API_KEY` (or `LANGCHAIN_API_KEY`) | `LANGSMITH_PROJECT`, `LANGSMITH_ENDPOINT` |
 | Phoenix | `PHOENIX_COLLECTOR_ENDPOINT` (or `PHOENIX_ENDPOINT`, `PHOENIX_BASE_URL`) | `PHOENIX_API_KEY`, `PHOENIX_PROJECT` |
+| Braintrust | `BRAINTRUST_API_KEY`, `BRAINTRUST_PROJECT` | `BRAINTRUST_API_URL`, `BRAINTRUST_ORG_NAME` |
 
-A package can add a platform: register a `fiden.onboard.platforms.Platform` under the
-`fiden.platforms` entry point group, and `start`, `doctor` and `verify` all see it.
+A package can add a platform: expose a `fiden.onboard.platforms.Platform` under the
+`fiden.platforms` entry point group, and `start`, `doctor` and `verify` all see it. Braintrust comes in
+this way (`fiden.onboard.braintrust`), so the path is exercised by fiden's own install.
 
 ## fiden doctor
 
@@ -69,6 +71,7 @@ fails. `--json` for scripts.
 fiden verify "langfuse:prompt v4" "langfuse:prompt v5"
 fiden verify langsmith:exp-baseline-1a2b langsmith:exp-candidate-3c4d
 fiden verify phoenix:refunds/baseline phoenix:refunds/candidate
+fiden verify braintrust:prompt-v2 braintrust:prompt-v3      # or braintrust:PROJECT/EXPERIMENT
 fiden verify baseline.csv candidate.csv  # per-case scores: CSV, JSON, JSON Lines, or trace files
 fiden verify --demo
 ```
@@ -76,12 +79,12 @@ fiden verify --demo
 ```
   correct (scores on 0-1, shown as points)
     your dashboard says +6.0 pts (54.0 -> 60.0, every run)
-    fiden: not shown to help (+6.0 pts, 95% CI [−8.0, +20.0], sign test p = 0.29)
-    8 cases better, 5 worse, 37 the same, of 50 paired
-    to show a change this size at 80% power: about 560 paired cases (you have 50)
+    fiden: not shown to help (+6.0 pts, 95% CI [−6.0, +18.0], sign test p = 0.27)
+    7 cases better, 4 worse, 39 the same, of 50 paired
+    to show a change this size at 80% power: about 480 paired cases (you have 50)
 ```
 
-Cases are paired by dataset item, example or case id when both sides name them, otherwise by a hash
+Cases are paired by dataset item, example, record or case id when both sides name them, otherwise by a hash
 of the input (`--pair` forces either). Repetitions of a case are averaged, a crashed run counts as 0,
 and cases on one side only are left out and counted. Every numeric score both sides carry is checked
 (`--metric` picks one). The statistics are the gate's own ([Gate statistics](../concepts/gate-statistics.md)):

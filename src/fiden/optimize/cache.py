@@ -81,8 +81,14 @@ class ResultCache:
 
     @staticmethod
     def run_key(prefix: str, case: Case, trial: int) -> str:
+        """A case's run is keyed on everything about the case except fiden's own record of where it
+        came from (`meta["fiden_testset"]`, see `fiden.evals.testsets`): the agent and scorer never
+        read it, and a case added to a new test-set version runs exactly as it would anywhere else."""
         h = hashlib.sha256(prefix.encode())
-        h.update(json.dumps(case.to_dict(), sort_keys=True, default=str).encode())
+        body = case.to_dict()
+        if "fiden_testset" in body["meta"]:
+            body["meta"] = {k: v for k, v in body["meta"].items() if k != "fiden_testset"}
+        h.update(json.dumps(body, sort_keys=True, default=str).encode())
         h.update(f"|{trial}".encode())
         return h.hexdigest()[:32]
 

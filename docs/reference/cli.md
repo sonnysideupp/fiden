@@ -15,6 +15,7 @@ another). `fiden --version` prints the version.
 | [`fiden optimize`](#fiden-optimize) | search for a better config and gate it on test cases |
 | [`fiden simplify`](#fiden-simplify) | revert the parts of a candidate config it doesn't need (validation runs only) |
 | [`fiden gate`](#fiden-gate) | accept or reject a candidate config or a code change (exit 1 rejected, 2 inconclusive, 3 insufficient evidence) |
+| [`fiden compare`](#fiden-compare) | a saved gate (fiden gate --out DIR), baseline vs candidate case by case |
 | [`fiden fingerprint`](#fiden-fingerprint) | print the fingerprint of the test cases, scorer and guards |
 | [`fiden power`](#fiden-power) | could a gate on this project accept any change? (runs nothing) |
 | [`fiden mcp`](#fiden-mcp) | serve fiden's tools to coding agents over MCP (needs fiden[mcp]) |
@@ -29,10 +30,12 @@ another). `fiden --version` prints the version.
 | [`fiden reviewers`](#fiden-reviewers) | who may sign in to a shared review server |
 | [`fiden clusters`](#fiden-clusters) | group failed traces into failure types |
 | [`fiden blame`](#fiden-blame) | which component caused each failure: re-run it with one component swapped |
+| [`fiden graph`](#fiden-graph) | the system graph: components, calls and data flow, from traces |
+| [`fiden improve`](#fiden-improve) | optimize one component at a time, in blame order, each gated |
 | [`fiden rescore`](#fiden-rescore) | apply the current scorer to recorded runs (no agent runs) |
 | [`fiden show`](#fiden-show) | print readable trace summaries |
-| [`fiden import`](#fiden-import) | import traces from OTLP/JSON, Phoenix, LangSmith or Langfuse |
-| [`fiden push`](#fiden-push) | write fiden's results back to Langfuse: scores, experiments, certified prompts |
+| [`fiden import`](#fiden-import) | import traces from OTLP/JSON, Phoenix, LangSmith, Langfuse or Braintrust |
+| [`fiden push`](#fiden-push) | write fiden's results back to Langfuse, LangSmith, Phoenix or Braintrust: scores, experiments, certified prompts |
 | [`fiden collect`](#fiden-collect) | receive traces from any OpenTelemetry exporter (OTLP/HTTP) |
 | [`fiden otlp`](#fiden-otlp) | export traces as OTLP/JSON |
 
@@ -42,7 +45,7 @@ Read a recent window of traces (from a platform the environment configures, a lo
 
 | Argument | |
 | --- | --- |
-| `platform` (optional) | where the traces are (langfuse, langsmith, phoenix; default: the first configured) |
+| `platform` (optional) | where the traces are (langfuse, langsmith, phoenix, braintrust; default: the first configured) |
 | `--traces FILE` | a local traces file: any format `fiden import` reads |
 | `--demo` | the bundled demo traces (no keys, no network) |
 | `--since SINCE` | traces started since: 7d, 36h or a date (default 7d) |
@@ -74,7 +77,7 @@ One PASS/WARN/FAIL line per check, each with a fix. Sends nothing and calls no m
 
 ## fiden verify
 
-Pair two experiments case by case and recompute the delta with fiden's gate statistics: a paired bootstrap CI, the exact sign test, better/worse counts, power and a verdict. Each side is langfuse:<experiment name or id>; langsmith:<experiment name or id>; phoenix:<dataset>/<experiment> or phoenix:<experiment id>, or a file of per-case scores (CSV, JSON, JSON Lines) or traces. Exit 0: shown to help; 1: shown to hurt; 2: not shown either way; 4: could not read.
+Pair two experiments case by case and recompute the delta with fiden's gate statistics: a paired bootstrap CI, the exact sign test, better/worse counts, power and a verdict. Each side is langfuse:<experiment name or id>; langsmith:<experiment name or id>; phoenix:<dataset>/<experiment> or phoenix:<experiment id>; braintrust:<experiment> or braintrust:<project>/<experiment>, or a file of per-case scores (CSV, JSON, JSON Lines) or traces. Exit 0: shown to help; 1: shown to hurt; 2: not shown either way; 4: could not read.
 
 | Argument | |
 | --- | --- |
@@ -147,7 +150,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--no-wait` | when a usage limit is reached, leave the rest unscored instead of waiting for its reset |
 | `--max-wait DURATION` | longest wait for a usage limit to reset (default 6h; e.g. 90m, 1h30m) |
 | `--concurrency N` | agent runs (and scorer calls) at once; the agent must be thread-safe above 1 (default: [concurrency] runs in fiden.toml, else the project's workers). Model calls are also limited per provider: [concurrency] in fiden.toml, $FIDEN_CLAUDE_CODE_WORKERS |
-| `--sequential` | stop the gate as soon as the evidence is clear either way (group-sequential sign test at the same alpha; see the README). Default: stop only when the fixed gate's verdict is already certain |
+| `--sequential` | stop the gate as soon as the evidence is clear either way (group-sequential sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the fixed gate's verdict is already certain |
 | `--no-early-stop` | run the candidate on every test group, even once the verdict is certain |
 
 ## fiden simplify
@@ -178,6 +181,9 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--trials TRIALS` | runs per test case (default: the project's trials) |
 | `--run-anyway` | run every test case even when the verdict is decided before (changed tests, no power) |
 | `--quiet` | no progress lines |
+| `--continue DIR` | continue the INSUFFICIENT_EVIDENCE / INCONCLUSIVE gate in DIR on added evidence: its looks share one alpha (an e-process; see docs/guides/to-a-verdict.md) |
+| `--test-set VERSION` | judge on a test-set version from `fiden tests generate --to-power` |
+| `--effect EFFECT` | with --continue: the effect (0..1 points) the evidence was planned for; a CI below it rejects for futility |
 | `--llm LLM` | the component judge's model, with --component (or --judge) |
 | `--max-llm-calls MAX_LLM_CALLS` | model calls for this command |
 | `--component NAME` | optimize/gate one component: its own calls, upstream replayed, end-to-end test set as a guard |
@@ -188,12 +194,27 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--no-wait` | when a usage limit is reached, leave the rest unscored instead of waiting for its reset |
 | `--max-wait DURATION` | longest wait for a usage limit to reset (default 6h; e.g. 90m, 1h30m) |
 | `--concurrency N` | agent runs (and scorer calls) at once; the agent must be thread-safe above 1 (default: [concurrency] runs in fiden.toml, else the project's workers). Model calls are also limited per provider: [concurrency] in fiden.toml, $FIDEN_CLAUDE_CODE_WORKERS |
-| `--sequential` | stop the gate as soon as the evidence is clear either way (group-sequential sign test at the same alpha; see the README). Default: stop only when the fixed gate's verdict is already certain |
+| `--sequential` | stop the gate as soon as the evidence is clear either way (group-sequential sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the fixed gate's verdict is already certain |
 | `--no-early-stop` | run the candidate on every test group, even once the verdict is certain |
-| `--push {langfuse}` | also write the run and its verdict there (opt-in) |
+| `--push {braintrust,langfuse,langsmith,phoenix}` | also write the run and its verdict there (opt-in) |
 | `--push-prompt NAME=KEY` | with --push, on ACCEPTED: certify prompt NAME from config KEY (as fiden push --prompt) |
 | `--report-url REPORT_URL` | with --push: where the evidence lives, linked from a certified version |
-| `--push-rate PUSH_RATE` | with --push: requests per minute (default 30) |
+| `--push-rate PUSH_RATE` | with --push: requests per minute (default: the sink's, as fiden push --rate) |
+| `--sort {regressions,delta,case}` | case order: regressions first (default), largest score change, or case id |
+| `--only {regressions,improvements,tradeoffs}` | only the cases of this class |
+| `--limit N` | case rows to print (default 15) |
+
+## fiden compare
+
+| Argument | |
+| --- | --- |
+| `dir` | the gate's --out directory (gate.json, gate_run.json), or fiden optimize --out |
+| `--sort {regressions,delta,case}` | case order: regressions first (default), largest score change, or case id |
+| `--only {regressions,improvements,tradeoffs}` | only the cases of this class |
+| `--limit N` | case rows to print (default all) |
+| `--html FILE` | also write the self-contained HTML report here |
+| `--md FILE` | also write the markdown report here |
+| `--no-color` | no color, even on a terminal |
 
 ## fiden fingerprint
 
@@ -206,6 +227,11 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | Argument | |
 | --- | --- |
 | `project` (optional) |  |
+| `--plan` | how many more groups or trials 80%% power needs, what each costs in runs, and the minimum detectable effect now |
+| `--gate DIR` | plan for continuing the gate in DIR (implies --plan) |
+| `--effect EFFECT` | the change to plan for, in points of pass rate (0..1) |
+| `--fix FIX` | ... or as the share of failing runs it fixes (default 0.5) |
+| `--json` |  |
 
 ## fiden mcp
 
@@ -354,6 +380,12 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
+| `--to-power` | held-out cases aimed at what the base fails, as many as `fiden power --plan` needs, into a new test-set version (reviewed before they count) |
+| `--gate DIR` | with --to-power: plan and aim for continuing this gate |
+| `--groups GROUPS` | with --to-power: this many cases, not the plan's number |
+| `--accept` | with --to-power: count them without review |
+| `--effect EFFECT` | with --to-power: the change to plan for (points, 0..1) |
+| `--fix FIX` | with --to-power: ... or the share of failing runs it fixes |
 | `-n N` |  |
 | `--seed SEED` |  |
 | `--aim` | aim scenarios at the failure types in the traces |
@@ -491,6 +523,55 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--no-wait` | when a usage limit is reached, leave the rest unscored instead of waiting for its reset |
 | `--max-wait DURATION` | longest wait for a usage limit to reset (default 6h; e.g. 90m, 1h30m) |
 
+## fiden graph
+
+| Argument | |
+| --- | --- |
+| `traces` (optional) | recorded runs (default: `traces` in fiden.toml), or a saved graph |
+| `--project PROJECT` | PROJECT: show which parameters tune each node, and accepted changes |
+| `--blame FILE` | a blame.json: each component's blame share and CI |
+| `--config FILE` | only runs whose config has these values (a config.json) |
+| `--format {text,json,mermaid}` |  |
+| `--clusters` | text: also list the failure types through each node |
+| `--diff ('A', 'B')` | compare two graphs (traces files or saved graphs): two configs or code versions |
+| `--out OUT` | write here instead of printing |
+
+## fiden improve
+
+| Argument | |
+| --- | --- |
+| `project` (optional) |  |
+| `--traces TRACES` | recorded runs of the base config on every split (e.g. fiden eval --traces) |
+| `--blame FILE` | a blame.json of these runs: reused for the first ranking |
+| `--llm LLM` | the proposers' model (and the component judges', unless --judge) |
+| `--judge SPEC` | the component judges' model |
+| `--proposers PROPOSERS` | comma-separated, from: sweep, reflect, gepa, fewshot |
+| `--rules` | reflect and gepa: failure types as numbered rules |
+| `--seed SEED` |  |
+| `--rounds ROUNDS` | optimizer rounds per component step |
+| `--max-candidates MAX_CANDIDATES` | candidates per round |
+| `--max-runs MAX_RUNS` | agent runs for the whole loop: blame, measuring, searches, gates |
+| `--max-steps MAX_STEPS` | component gates at most, each one look at the end-to-end test set (default: the components blame ranks at the start) |
+| `--blame-runs BLAME_RUNS` | swap runs per blame at most |
+| `--sources SOURCES` | blame's known-good sources, in order |
+| `--stronger VALUE` | blame: set each component's model param to this |
+| `--stronger-config NAME:KEY=VALUE` | blame: the config change that makes component NAME stronger (repeat) |
+| `--match {order,key}` |  |
+| `--calls {each,first}` | a component case per call, or per run's first call |
+| `--rubric NODE=FILE` | a component judge's criteria (default: drafted into .fiden/components/NODE/rubric.md) |
+| `--plan` | print the ranking, the looks and the cost, then stop |
+| `--anyway` | search a component even when its test calls most likely can't certify a change |
+| `--min-failing N` | fewest failing train runs blame must rank on; below it the loop stops (default 10) |
+| `--out OUT` |  |
+| `--concurrency N` | agent runs (and scorer calls) at once; the agent must be thread-safe above 1 (default: [concurrency] runs in fiden.toml, else the project's workers). Model calls are also limited per provider: [concurrency] in fiden.toml, $FIDEN_CLAUDE_CODE_WORKERS |
+| `--sequential` | stop the gate as soon as the evidence is clear either way (group-sequential sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the fixed gate's verdict is already certain |
+| `--no-early-stop` | run the candidate on every test group, even once the verdict is certain |
+| `--max-llm-calls MAX_LLM_CALLS` | model calls for this command |
+| `--max-llm-usd MAX_LLM_USD` | model spend for this command, in USD |
+| `--quiet` | no progress lines |
+| `--no-wait` | when a usage limit is reached, leave the rest unscored instead of waiting for its reset |
+| `--max-wait DURATION` | longest wait for a usage limit to reset (default 6h; e.g. 90m, 1h30m) |
+
 ## fiden rescore
 
 | Argument | |
@@ -513,8 +594,8 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `file` | an export (JSON or JSON Lines), or `langfuse` / `langsmith` / `phoenix` to read that service's API |
-| `--format {otlp,phoenix,langsmith,langfuse,fiden}` | default: detected |
+| `file` | an export (JSON or JSON Lines), or `langfuse` / `langsmith` / `phoenix` / `braintrust` to read that service's API |
+| `--format {otlp,phoenix,langsmith,langfuse,braintrust,fiden}` | default: detected |
 | `--out OUT` | traces file to add to (default: `traces` in fiden.toml) |
 | `--feedback NAME` | score name that marks a trace failed when below --threshold |
 | `--threshold THRESHOLD` |  |
@@ -522,18 +603,20 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--since SINCE` | runs started since: 7d, 36h or a date (default 7d) |
 | `--until UNTIL` | and before: a duration ago or a date (default now) |
 | `--trace TRACE` | one trace id |
-| `--project PROJECT` | LangSmith: project name or id (default LANGSMITH_PROJECT); Phoenix: the project (default PHOENIX_PROJECT); else `default` |
+| `--project PROJECT` | LangSmith: project name or id (default LANGSMITH_PROJECT); Phoenix: the project (default PHOENIX_PROJECT); else `default`; Braintrust: project name or id (default BRAINTRUST_PROJECT; required) |
 | `--session SESSION` | Langfuse or Phoenix: one session id |
-| `--experiments` | also read experiments: Langfuse's experiment items, or the Phoenix --dataset's experiment runs |
-| `--rate RATE` | requests per minute (default 30 for Langfuse, its Hobby limit; 60 for LangSmith and Phoenix) |
+| `--experiments` | also read experiments: Langfuse's experiment items, the Phoenix --dataset's experiment runs, or every Braintrust experiment created since --since |
+| `--rate RATE` | requests per minute (default 30 for Langfuse, its Hobby limit; 60 for LangSmith and Phoenix; 20 for Braintrust, its query limit) |
 | `--save-raw PATH` | also write the rows as read, to import again later |
 | `--environment ENVIRONMENT` | only this environment (repeatable) |
 | `--max-observations MAX_OBSERVATIONS` | stop after this many observation rows |
 | `--thread THREAD` | one thread (conversation) id |
 | `--max-runs MAX_RUNS` | stop after this many runs |
-| `--max-spans MAX_SPANS` | stop after this many spans |
-| `--dataset DATASET` | also read this dataset's examples (their expected outputs) |
+| `--max-spans MAX_SPANS` | stop after this many spans (Phoenix and Braintrust) |
+| `--dataset DATASET` | also read this dataset's examples (Phoenix) or records (Braintrust): expected outputs |
 | `--no-annotations` | skip span, trace and session annotations |
+| `--experiment NAME` | also read this experiment's rows (repeatable) |
+| `--no-logs` | read only --experiment/--dataset, not the logs |
 
 ## fiden push
 
@@ -556,7 +639,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--component COMPONENT` | score this component's call (its observation), not the whole trace |
 | `--call CALL` | which call of --component (default the first) |
 | `--dry-run` | print each request and its ids; send nothing |
-| `--rate RATE` | requests per minute (default 30, the Hobby limit) |
+| `--rate RATE` | requests per minute (default: Langfuse 30, its Hobby limit; Braintrust 60; LangSmith and Phoenix 300) |
 
 ## fiden collect
 

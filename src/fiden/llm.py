@@ -623,7 +623,7 @@ def _adapter(obj: Any, spec: str) -> ChatModel:
 
 
 def _load_reference(spec: str) -> ChatModel:
-    from fiden.project import load_attr  # the file named wins over a same-named module loaded before
+    from fiden.project import load_attr  # a same-named file loaded before is not mistaken for this one
 
     return _adapter(load_attr(spec, spec.partition(":")[2]), spec)
 

@@ -2,7 +2,7 @@
 
 > fiden improves production AI agents with changes proven before they merge: it records what an agent does, finds the failures that repeat, proposes config and prompt changes, and accepts one only if a paired bootstrap CI and an exact sign test on held-out test cases show it helps, with tool calls replayed from recordings. Python, stdlib-only core, Apache-2.0. Runs locally or in CI; traces stay in the user's storage.
 
-Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmith or Phoenix keys in the environment, or `--traces FILE`), `fiden doctor`, and `fiden verify A B` to recheck an A/B already run. Exit codes matter: `fiden gate` and `fiden verify` exit 0 accepted/shown to help, 1 rejected/shown to hurt, 2 inconclusive.
+Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmith, Phoenix or Braintrust keys in the environment, or `--traces FILE`), `fiden doctor`, and `fiden verify A B` to recheck an A/B already run. Exit codes matter: `fiden gate` and `fiden verify` exit 0 accepted/shown to help, 1 rejected/shown to hurt, 2 inconclusive.
 
 ## Start here
 
@@ -14,6 +14,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Langfuse](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/langfuse.md): You have traces and scores in Langfuse (Cloud or self-hosted, v4 API).
 - [LangSmith](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/langsmith.md): You have runs and feedback in LangSmith.
 - [Phoenix](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/phoenix.md): You have spans and annotations in Arize Phoenix (self-hosted or Phoenix Cloud).
+- [Braintrust](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/braintrust.md): You have logs, experiments and scores in Braintrust.
 - [LangGraph](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/langgraph.md): You have a compiled LangGraph graph.
 - [Plain Python](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/python.md): Any agent you can call from Python.
 
@@ -35,8 +36,11 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Describing the project](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/project.md): Prefer checkable scorers, such as executing the SQL or running the tests, over LLM judges.
 - [Optimize and gate](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/optimize.md): fiden optimize: proposers (sweep, reflect, GEPA, few-shot/MIPROv2, rules), validation selection, the gate, report.md.
 - [Fast gates](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/fast-gates.md): A gate on a cached base and an early stop takes seconds of fiden's time; the rest is your agent.
+- [Comparing base and candidate](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/compare.md): fiden compare: a saved gate, case by case (regressions first, trade-offs), as terminal text, report.md and report.html.
+- [From "can't tell" to a verdict](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/to-a-verdict.md): fiden power --plan, tests generate --to-power and gate --continue: the cheapest error-controlled path from INCONCLUSIVE or INSUFFICIENT_EVIDENCE to a verdict.
 - [Certify any PR](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/certify-a-pr.md): fiden gate --base REF --head REF: certify any change between two commits (code, prompts, models) on the base's test set.
 - [Ground truth](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/ground-truth.md): Most agents have no labeled answers, and an LLM judge alone is a noisy scorer.
+- [The system graph and fiden improve](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/system-graph.md): fiden graph: components, calls and data flow from traces; fiden improve: optimize one component at a time, in blame order.
 - [An LLM judge](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/llm-judge.md): When there is no checkable answer, fd.llm_judge is a ready scorer.
 - [Deterministic checks in CI](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/checks.md): An LLM judge is slow, costs money and is noisy.
 - [pytest](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/pytest.md): fiden installs a pytest plugin (it loads itself, and does nothing in tests that don't use it).
@@ -48,7 +52,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 
 ## Integrations
 
-- [Langfuse, LangSmith, Phoenix, OpenTelemetry](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/platforms.md): What fiden import and fiden start read from Langfuse (v4), LangSmith (v2), Phoenix and OTLP (OpenInference, GenAI conventions).
+- [Trace platforms](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/platforms.md): What fiden import and fiden start read from Langfuse (v4), LangSmith (v2), Phoenix, Braintrust and OTLP (OpenInference, GenAI conventions).
 - [LangGraph](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/langgraph.md): fiden init --from-langgraph my_agent.graph:graph sets up a LangGraph project in one step.
 - [DeepEval](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/deepeval.md): Any single-turn DeepEval metric can be a fiden scorer.
 

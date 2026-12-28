@@ -32,4 +32,4 @@ for what the output means.
 - `fiden import langsmith --since 7d --feedback thumbs` keeps the traces for the rest of fiden.
 - `fiden init --auto --llm SPEC` wires a LangChain or LangGraph agent up
   ([LangGraph quickstart](langgraph.md)).
-- Everything the importer reads: [Langfuse, LangSmith, Phoenix and OpenTelemetry](../integrations/platforms.md#langsmith).
+- Everything the importer reads: [Trace platforms](../integrations/platforms.md#langsmith).

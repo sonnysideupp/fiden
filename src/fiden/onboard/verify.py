@@ -29,7 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from fiden.evals.power import cases_needed
+from fiden.evals.gate import GatePolicy
+from fiden.evals.power import cases_needed, outcome_of
 from fiden.evals.stats import PairedResult, paired_compare, paired_diffs, shows_improvement, sign_test_greater
 from fiden.onboard import platforms as registry
 from fiden.onboard.platforms import Window
@@ -102,7 +103,9 @@ def runs_from_traces(traces: list[Trace]) -> list[Run]:
         if t.outcome.get("unavailable") or t.meta.get("status") in ("cancelled", "interrupted", "pending"):
             continue  # never ran to the end: no evidence either way
         exp = t.meta.get("experiment") if isinstance(t.meta.get("experiment"), dict) else {}
-        item = exp.get("item") or exp.get("example") or t.meta.get("reference_example") or t.case_id
+        ds = t.meta.get("dataset")
+        record = ds.get("record") if isinstance(ds, dict) else None  # a Braintrust dataset record
+        item = exp.get("item") or exp.get("example") or record or t.meta.get("reference_example") or t.case_id
         scores = {k: float(v) for k, v in (t.outcome.get("feedback") or {}).items() if _number(v) is not None}
         if not scores and isinstance(t.outcome.get("score"), (int, float)):
             scores = {"score": float(t.outcome["score"])}
@@ -243,6 +246,11 @@ class MetricVerdict:
     only_b: int = 0
     crashed: int = 0
     repeated: bool = False  # some case ran more than once on a side (its runs are averaged)
+    max_loss_share: float = GatePolicy.max_loss_share  # the gate's limit on the share of cases worse
+
+    @property
+    def too_many_worse(self) -> bool:
+        return self.result.losses > self.max_loss_share * max(self.result.n, 1) + 1e-9
 
     @property
     def naive_delta(self) -> float | None:
@@ -280,6 +288,7 @@ class MetricVerdict:
             "helps": self.helps,
             "hurts": self.hurts,
             "cases_needed_80": self.needed,
+            "too_many_worse": self.too_many_worse,
             "only_a": self.only_a,
             "only_b": self.only_b,
             "crashed_runs": self.crashed,
@@ -306,7 +315,7 @@ def judge_metric(p: Pairing, metric: str, confidence: float = 0.95) -> MetricVer
         _mean(all_a, metric),
         _mean(all_b, metric),
         r,
-        shows_improvement(r, 0.0, confidence),
+        shows_improvement(r, 0.0, confidence) and r.losses <= GatePolicy.max_loss_share * r.n + 1e-9,
         hurts,
         unit,
         scale,
@@ -317,10 +326,7 @@ def judge_metric(p: Pairing, metric: str, confidence: float = 0.95) -> MetricVer
     )
     if r.delta > 0 and not v.helps:
         _, diffs, _, _ = paired_diffs(a, b)
-        binary = all(abs(d) in (0.0, 1.0) for d in diffs)
-        sd = None if binary else math.sqrt(sum((d - r.delta) ** 2 for d in diffs) / max(len(diffs) - 1, 1))
-        v.needed = cases_needed(r.wins / r.n, r.losses / r.n, confidence=confidence,
-                                mean=None if binary else r.delta, sd=sd)  # fmt: skip
+        v.needed = cases_needed(r.wins / r.n, r.losses / r.n, confidence=confidence, group=outcome_of(diffs))
     return v
 
 
@@ -365,8 +371,13 @@ class Verification:
             if m.needed is not None:
                 lines.append(f"    to show a change this size at 80% power: about {m.needed:,} paired cases "
                              f"(you have {r.n})")  # fmt: skip
+            elif r.delta > 0 and not m.helps and r.losses / max(r.n, 1) >= m.max_loss_share - 1e-9:
+                lines.append(f"    {r.losses / r.n:.0%} of cases got worse, at or over the gate's limit "
+                             f"({m.max_loss_share:.0%}): more cases like these would not reach 80% power")  # fmt: skip
             elif r.delta > 0 and not m.helps:
-                lines.append("    no number of cases would show a change this small at 80% power")
+                lines.append(
+                    "    no number of cases (up to 4,096) would show a change this small at 80% power"
+                )
             if m.crashed:
                 lines.append(f"    {m.crashed} crashed runs counted as 0")
             if m.repeated:

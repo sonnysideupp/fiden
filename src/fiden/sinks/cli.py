@@ -1,8 +1,9 @@
-"""`fiden push SINK` and `fiden gate --push SINK`: the command-line side of write-back.
+"""`fiden push SINK` and `fiden gate --push SINK`: the command-line side of write-back. SINK is
+langfuse, langsmith, phoenix or braintrust.
 
-fiden push langfuse --run DIR [--prompt NAME=KEY ...] [--report-url URL] [--include-content]
-fiden push langfuse --scores TRACES.jsonl [--labels F] [--votes F] [--blame F] [--audit | --view F:fn]
-fiden push langfuse ... --dry-run        (prints each request with its ids; sends nothing, reads no key)
+fiden push SINK --run DIR [--prompt NAME=KEY ...] [--report-url URL] [--include-content]
+fiden push SINK --scores TRACES.jsonl [--labels F] [--votes F] [--blame F] [--audit | --view F:fn]
+fiden push SINK ... --dry-run        (prints each request with its ids; sends nothing, reads no key)
 """
 
 from __future__ import annotations
@@ -27,12 +28,17 @@ def _prompts(items: list[str] | None) -> dict[str, str]:
     return out
 
 
-def _sink(name: str, settings: Any, dry_run: bool, rate: float):
-    from fiden.tracing.langfuse_api import LangfuseError
+def _sink(name: str, settings: Any, dry_run: bool, rate: float | None, runs: bool = False):
+    """The sink, or exit with what is missing. `runs`: it will be given a gate run, so whatever that
+    needs beyond the credentials (Braintrust: the project to write experiments to) is checked now."""
+    from fiden.tracing.http_api import APIError
 
     try:
-        return make_sink(name, dry_run=dry_run, scrub=Scrub.from_settings(settings), per_minute=rate)
-    except (LangfuseError, ValueError) as exc:
+        sink = make_sink(name, dry_run=dry_run, scrub=Scrub.from_settings(settings), per_minute=rate)
+        if runs and not dry_run and hasattr(sink, "check_runs"):
+            sink.check_runs()
+        return sink
+    except (APIError, ValueError) as exc:
         raise SystemExit(f"fiden push {name}: {exc}") from None
 
 
@@ -109,7 +115,7 @@ def _scores(a, settings) -> tuple[list, list[str]]:
 def cmd_push(a, settings) -> int:
     if not (a.run or a.scores):
         raise SystemExit("fiden push: pass --run (a gate run) or --scores (traces), or both")
-    sink = _sink(a.sink, settings, a.dry_run, a.rate)
+    sink = _sink(a.sink, settings, a.dry_run, a.rate, runs=bool(a.run))
     res = PushResult()
     if a.run:
         try:
@@ -132,7 +138,9 @@ def cmd_push(a, settings) -> int:
 
 def add_push_parser(sub) -> None:
     p = sub.add_parser(
-        "push", help="write fiden's results back to Langfuse: scores, experiments, certified prompts"
+        "push",
+        help="write fiden's results back to Langfuse, LangSmith, Phoenix or Braintrust: scores, experiments, "
+        "certified prompts",
     )
     p.add_argument("sink", choices=sorted(SINKS))
     p.add_argument("--run", metavar="DIR", help="a gate run: `fiden gate --out DIR` (or DIR/gate_run.json)")
@@ -164,7 +172,11 @@ def add_push_parser(sub) -> None:
     p.add_argument("--component", help="score this component's call (its observation), not the whole trace")
     p.add_argument("--call", type=int, default=0, help="which call of --component (default the first)")
     p.add_argument("--dry-run", action="store_true", help="print each request and its ids; send nothing")
-    p.add_argument("--rate", type=float, default=30, help="requests per minute (default 30, the Hobby limit)")
+    p.add_argument(
+        "--rate",
+        type=float,
+        help="requests per minute (default: Langfuse 30, its Hobby limit; Braintrust 60; LangSmith and Phoenix 300)",
+    )
 
 
 # -- fiden gate --push ----------------------------------------------------------------------------------
@@ -176,7 +188,9 @@ def add_gate_flags(p) -> None:
         "--report-url", help="with --push: where the evidence lives, linked from a certified version"
     )
     p.add_argument(
-        "--push-rate", type=float, default=30, help="with --push: requests per minute (default 30)"
+        "--push-rate",
+        type=float,
+        help="with --push: requests per minute (default: the sink's, as fiden push --rate)",
     )
 
 
@@ -185,7 +199,7 @@ def gate_sink(a, settings):
     if not getattr(a, "push", None):
         return None
     _prompts(a.push_prompt)  # a malformed NAME=KEY fails before any run
-    return _sink(a.push, settings, False, a.push_rate)
+    return _sink(a.push, settings, False, a.push_rate, runs=True)
 
 
 def gate_writeback(a, project: str, run, sink) -> None:
@@ -196,9 +210,7 @@ def gate_writeback(a, project: str, run, sink) -> None:
     record = gate_record(run, project)
     if a.out:
         path = save_gate_record(record, a.out)
-        print(
-            f"gate run {record['run_id']}: {path}" + ("" if sink else f" (fiden push langfuse --run {a.out})")
-        )
+        print(f"gate run {record['run_id']}: {path}" + ("" if sink else f" (fiden push SINK --run {a.out})"))
     if sink is not None:
         try:
             res = push_gate(sink, record, prompts=_prompts(a.push_prompt), report_url=a.report_url)

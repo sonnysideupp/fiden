@@ -17,27 +17,28 @@ No agent code. Each command reads what you already have, and nothing leaves your
 ```bash
 pip install git+https://github.com/sonnysideupp/fiden   # `pip install fiden` from the first PyPI release
 fiden start --demo        # a first verdict on bundled traces: no keys, no network
-fiden start               # on your traces: Langfuse, LangSmith or Phoenix keys in the env, or --traces FILE
+fiden start               # your traces: Langfuse, LangSmith, Phoenix or Braintrust keys, or --traces FILE
 fiden doctor              # what is set up, what is missing, and the fix for each
 fiden verify A B          # recheck an A/B you already ran
 ```
 
 `fiden start` reports the failure types that repeat, whether your judge contradicts the agent's own
 tool results, how many cases a gate needs to certify a fix, and how many tool calls are recorded well
-enough to replay. `fiden verify` takes two experiments (Langfuse, LangSmith, Phoenix, or two files of
-per-case scores) and recomputes the delta with fiden's gate statistics:
+enough to replay. `fiden verify` takes two experiments (Langfuse, LangSmith, Phoenix, Braintrust, or
+two files of per-case scores) and recomputes the delta with fiden's gate statistics:
 
 ```
   correct (scores on 0-1, shown as points)
     your dashboard says +6.0 pts (54.0 -> 60.0, every run)
-    fiden: not shown to help (+6.0 pts, 95% CI [−8.0, +20.0], sign test p = 0.29)
-    8 cases better, 5 worse, 37 the same, of 50 paired
-    to show a change this size at 80% power: about 560 paired cases (you have 50)
+    fiden: not shown to help (+6.0 pts, 95% CI [−6.0, +18.0], sign test p = 0.27)
+    7 cases better, 4 worse, 39 the same, of 50 paired
+    to show a change this size at 80% power: about 480 paired cases (you have 50)
 ```
 
 Quickstarts: [Langfuse](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/langfuse.md) ·
 [LangSmith](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/langsmith.md) ·
 [Phoenix](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/phoenix.md) ·
+[Braintrust](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/braintrust.md) ·
 [LangGraph](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/langgraph.md) ·
 [plain Python](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/python.md)
 
@@ -48,8 +49,10 @@ fiden init --auto --llm claude-code:sonnet                 # read the repo, writ
 fiden eval --repeat-failures 2                             # which failures repeat, which were chance
 fiden tests draft --failed --llm SPEC && fiden review      # failing traces -> reviewed tests
 fiden optimize --out out                                   # search on train, select on validation
-fiden gate --candidate out/config.json --comment gate.md   # judge once on test: the PR comment
+fiden gate --candidate out/config.json --out gate          # judge once on test; keeps the per-case report
+fiden compare gate                                         # what changed, case by case, regressions first
 fiden gate --base main --head my-branch                    # or certify any change between two commits
+fiden improve --traces runs.jsonl --llm SPEC --plan        # a multi-agent system: one component at a time
 ```
 
 ## What makes the verdict hold
@@ -59,6 +62,8 @@ fiden gate --base main --head my-branch                    # or certify any chan
 - **A paired bootstrap CI and an exact sign test** on case groups; both must agree. Before spending
   runs, fiden checks whether the test split could show any change at all.
   [Gate statistics](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/gate-statistics.md)
+- **"Can't tell" comes with a plan**: the cheapest added evidence that would decide, with its cost,
+  and a continuation that keeps the error rate. [To a verdict](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/to-a-verdict.md)
 - **A test-set ledger**: each test set is good for a limited number of looks.
   [The ledger](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/test-set-ledger.md)
 - **Replayed tool calls**: a gate with too many live calls gives no verdict.
@@ -82,6 +87,7 @@ All of it is in [`docs/`](https://github.com/sonnysideupp/fiden/tree/main/docs) 
 [tracing](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/tracing.md),
 [optimize and gate](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/optimize.md),
 [ground truth](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/ground-truth.md),
+[the system graph](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/system-graph.md),
 [pytest](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/pytest.md),
 [`fiden mcp`](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/mcp.md) for coding agents,
 and the [CLI reference](https://github.com/sonnysideupp/fiden/blob/main/docs/reference/cli.md).

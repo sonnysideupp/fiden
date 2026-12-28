@@ -1,10 +1,12 @@
-"""The JSON-over-HTTP client under fiden's trace importers (`langfuse_api`, `langsmith_api`, `phoenix_api`).
+"""The JSON-over-HTTP client under fiden's trace importers and sinks (`langfuse_api`, `langsmith_api`,
+`phoenix_api`, `braintrust_api`).
 
 Standard library only. Requests are spaced to a per-minute budget, a 429 is retried after its
 Retry-After (or Retry-After-Ms) header, and server errors and dropped connections are retried with
 exponential backoff; for a write, only when it is idempotent (`JSONAPI.send`). Credentials live
 only in the headers a subclass builds: they appear in no message, log line, exception or repr, and
-one a server echoes back in an error is masked.
+one a server echoes back in an error is masked. A redirect to another host (Braintrust hands large
+query results over from object storage) drops the credential headers first.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 from fiden import __version__
@@ -33,6 +36,34 @@ class APIError(RuntimeError):
 class Response(NamedTuple):
     status: int
     body: Any
+    headers: Mapping[str, str] = MappingProxyType({})  # names in lower case
+
+
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect, but never carries a credential header to another host: a pre-signed
+    object-storage URL needs none, and must never see the API key."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and _origin(newurl) != _origin(req.full_url):
+            for name in list(new.headers):
+                if name.lower() in _CREDENTIAL_HEADERS:
+                    del new.headers[name]
+            for name in list(new.unredirected_hdrs):
+                if name.lower() in _CREDENTIAL_HEADERS:
+                    del new.unredirected_hdrs[name]
+        return new
+
+
+_CREDENTIAL_HEADERS = {"authorization", "x-api-key", "x-tenant-id", "x-langfuse-public-key", "cookie"}
+
+
+def _origin(url: str) -> tuple[str, str]:
+    u = urllib.parse.urlsplit(url)
+    return u.scheme.lower(), u.netloc.lower()
+
+
+safe_urlopen = urllib.request.build_opener(_SafeRedirect).open
 
 
 @dataclass
@@ -72,7 +103,7 @@ class JSONAPI:
         per_minute: float = 30,
         retries: int = 6,
         timeout: float = 60,
-        urlopen: Callable[..., Any] = urllib.request.urlopen,
+        urlopen: Callable[..., Any] = safe_urlopen,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         secrets: tuple[str, ...] = (),
@@ -129,7 +160,8 @@ class JSONAPI:
                 with self._urlopen(req, timeout=self.timeout) as resp:
                     raw = resp.read()
                     status = getattr(resp, "status", None) or resp.getcode()
-                    return Response(status, json.loads(raw) if raw and raw.strip() else {})
+                    got = {k.lower(): v for k, v in (getattr(resp, "headers", None) or {}).items()}
+                    return Response(status, json.loads(raw) if raw and raw.strip() else {}, got)
             except urllib.error.HTTPError as exc:
                 retry = exc.code == 429 or (idempotent and exc.code in RETRY_STATUSES)
                 if retry and attempt < self.retries:

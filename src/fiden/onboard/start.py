@@ -38,7 +38,8 @@ from fiden.tracing.store import TraceStore
 
 DEMO = Path(__file__).with_name("demo") / "traces.jsonl"
 FORMATS = {"fiden": "fiden traces", "otlp": "OTLP", "langfuse": "a Langfuse export", "langsmith": "a LangSmith export",
-           "phoenix": "a Phoenix export", "openinference": "OpenInference spans"}  # fmt: skip
+           "phoenix": "a Phoenix export", "braintrust": "a Braintrust export",
+           "openinference": "OpenInference spans"}  # fmt: skip
 GENERIC_CRITERIA = (
     "The reply does what the request asked, completely and correctly.",
     "Every specific fact in the reply (numbers, names, dates, settings, policies) is supported by the "
