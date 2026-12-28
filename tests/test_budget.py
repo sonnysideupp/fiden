@@ -60,13 +60,27 @@ def test_optimizer_stays_within_its_run_budget_and_keeps_the_gate(tmp_path):
     assert est["max_total"] == est["base"] * (1 + est["max_candidates"]) + est["simplify"] + est["gate"]
     with pytest.raises(ValueError, match="too small"):
         Optimizer(p, [SweepProposer()], cache=False, verbose=False, max_runs=est["base"]).run()
-    cap = est["base"] + est["gate"] + 2 * est["per_candidate"]  # room for exactly one candidate
+    # a candidate costs at most train + val once (validating and completing a win run each val case once):
+    # one per_candidate of room is exactly one candidate, not two
+    cap = est["base"] + est["gate"] + est["per_candidate"]
     opt = Optimizer(p, [SweepProposer()], cache=False, verbose=False, max_runs=cap)
     report = opt.run()
     assert opt.evaluations <= cap
-    assert any("budget: stopping the search" in line for line in report.messages)
+    assert any("budget: stopping the search" in line and "needs up to" in line for line in report.messages)
     tried = [h for h in report.history if h.candidate.origin != "base"]
     assert len(tried) == 1
+
+
+def test_a_budget_that_evaluates_no_candidate_says_so_and_names_the_cap_that_would(tmp_path):
+    p = _project()
+    p.workdir = tmp_path
+    est = Optimizer(p, [SweepProposer()], cache=False, verbose=False).estimate()
+    cap = est["base"] + est["gate"] + est["per_candidate"] - 1
+    report = Optimizer(p, [SweepProposer()], cache=False, verbose=False, max_runs=cap).run()
+    assert [h for h in report.history if h.candidate.origin != "base"] == []
+    line = next(m for m in report.messages if "no candidate was evaluated" in m)
+    assert f"--max-runs {cap + 1}" in line
+    assert not any("no candidate beat the base config" in m for m in report.messages)
 
 
 def test_cli_estimate_and_budget_settings(tmp_path, monkeypatch, capsys):

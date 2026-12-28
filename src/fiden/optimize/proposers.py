@@ -151,6 +151,7 @@ class ReflectiveProposer:
             behavior=section(behavior),
         )
         out = self._rules(state, space, clusters) if self.rules else []
+        ruled = len(out)
         try:
             spec = extract_json(self.llm.complete([{"role": "user", "content": prompt}]))
         except (ValueError, RuntimeError) as exc:
@@ -164,7 +165,10 @@ class ReflectiveProposer:
             cfg, rationale, edited = proposal
             meta = {"prompt_chars": len(prompt), **({"edits": edited} if edited else {})}
             out.append(Candidate(cfg, self.name, rationale, state.best.key, meta))
-        state.log(f"reflect: {len(out)} usable of {len(items)} proposed")
+        state.log(
+            f"reflect: {len(out) - ruled} usable of {len(items)} proposed"
+            + (f", plus {ruled} from failure rules" if ruled else "")
+        )
         return out
 
     def _proposal(self, state: OptState, space: SearchSpace, item) -> tuple[dict, str, list[str]] | None:

@@ -112,6 +112,20 @@ def test_reflect_rules_are_vetted_too(tiny):
     assert len(report.history) == 1
 
 
+
+def test_reflect_counts_rule_candidates_apart_from_its_own_proposals(tiny):
+    tiny = _long_tiny(tiny)
+
+    def reply(prompt):
+        if "numbered rules" in prompt:
+            return json.dumps({"rules": ["Count active staff only."]})
+        return json.dumps([{"edits": {"instructions": [{"append": "- " + ACTIVE_RULE}]}, "rationale": "active"}])
+
+    report = Optimizer(tiny, [ReflectiveProposer(ScriptedChat(reply), rules=True)], rounds=1,
+                       verbose=False).run()  # fmt: skip
+    line = next(m for m in report.messages if m.startswith("reflect: ") and "usable of" in m)
+    assert line == "reflect: 1 usable of 1 proposed, plus 1 from failure rules"
+
 SPACE = SearchSpace([Param("a", text=True, max_chars=20_000), Param("b", text=True)])
 BASE_A = "Base. " + "Keep answers grounded in the tool results. " * 40  # 1,726 chars
 
