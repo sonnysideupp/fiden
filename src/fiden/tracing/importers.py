@@ -510,6 +510,10 @@ def otel_span_attrs(attrs: dict, kind: str) -> dict[str, Any]:
     for k in GRAPH_KEYS:
         if attrs.get(k) not in (None, ""):
             out[k] = str(attrs[k])
+    reasons = _maybe_json(attrs.get("gen_ai.response.finish_reasons"))
+    if reasons and model_call:  # why the model stopped: max tokens, a content filter (fiden.attribution)
+        first = reasons[0] if isinstance(reasons, (list, tuple)) else reasons
+        out["finish_reason"] = str(first)
     return out
 
 
@@ -531,6 +535,16 @@ def _otel_error(status: dict, events: list[dict], attrs: dict) -> str | None:
             if t or m:
                 return f"{t}: {m}" if t and m else str(m or t)
     return str(attrs.get("error.type") or "error")
+
+
+def otel_error_type(events: list[dict], attrs: dict) -> str | None:
+    """The exception type a failed span recorded (`exception.type` in its exception event, else
+    `error.type`): kept beside the status message, which often leaves it out, so the error can be
+    classified (`fiden.attribution`)."""
+    for e in events or []:
+        if e.get("name") == "exception" and (t := _event_attrs(e).get("exception.type")):
+            return str(t)
+    return str(attrs["error.type"]) if attrs.get("error.type") else None
 
 
 # -- feedback recorded on spans --------------------------------------------------------------------------
@@ -678,6 +692,10 @@ def otel_traces(
             attrs = r["attrs"]
             inputs, output = _otel_io(attrs, r["events"])
             kind = _otel_kind(attrs, r["name"])
+            error = _otel_error(r["status"], r["events"], attrs)
+            span_attrs = otel_span_attrs(attrs, kind)  # its typed keys (model, usage, ...) go to Span fields
+            if error and (etype := otel_error_type(r["events"], attrs)) and etype != error:
+                span_attrs["error_type"] = etype
             parent = r["parent_id"]
             if parent and parent not in ids:
                 orphans += 1  # its parent was not exported (another service, outside the time window)
@@ -689,10 +707,10 @@ def otel_traces(
                     kind=kind,
                     inputs=encode(inputs),
                     output=encode(output),
-                    error=_otel_error(r["status"], r["events"], attrs),
+                    error=error,
                     start=r["start"],
                     end=max(r["end"], r["start"]),
-                    attrs=otel_span_attrs(attrs, kind),
+                    attrs=span_attrs,
                     replay=attrs.get("fiden.replay"),
                 )
             )

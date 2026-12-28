@@ -25,7 +25,7 @@ def span_tokens(span) -> tuple[int, int]:
     `usage={"input_tokens", "output_tokens"}` (Anthropic, fiden), `{"prompt_tokens",
     "completion_tokens"}` (OpenAI), or the counts directly on the span's attributes."""
     attrs = span.attrs or {}
-    usage = plain(attrs.get("usage"))
+    usage = plain(span.usage)
     src = usage if isinstance(usage, dict) else attrs
     i = _int(src.get("input_tokens") or src.get("prompt_tokens"))
     o = _int(src.get("output_tokens") or src.get("completion_tokens"))
