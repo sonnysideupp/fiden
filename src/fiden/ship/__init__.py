@@ -130,12 +130,16 @@ def _fewshot_search(r: OptimizationReport) -> list[str]:
         if not scored:
             continue
         rungs = [x["cases"] for x in s["rungs"]]
-        tried = ", ".join(f"{x['evaluated']} on {x['cases']} cases" for x in s["rungs"])
+        tried = ", ".join(
+            f"{x['evaluated']} on {x['cases']}" + (" cases" if k == 0 else "")
+            for k, x in enumerate(s["rungs"])
+        )
         out += [
             "",
             "## Few-shot search" + (f" {n}" if len(searches) > 1 else ""),
             "",
-            f"{s['tried']} of {s['combinations']:,} combinations scored on training minibatches ({tried}).",
+            f"{s['tried']} of {s['combinations']:,} combinations scored on growing training minibatches "
+            f"(successive halving: {tried}).",
         ]
         if s.get("ingredients"):
             out += [
@@ -151,7 +155,7 @@ def _fewshot_search(r: OptimizationReport) -> list[str]:
             "",
             "<details><summary>Every combination scored</summary>",
             "",
-            "| # | new instructions (variant) | demos (count) | "
+            "| # | new instructions (variant) | demos (set: how many) | "
             + " | ".join(f"{c} cases" for c in rungs)
             + " |",
             "|" + "---|" * (3 + len(rungs)),
@@ -159,7 +163,7 @@ def _fewshot_search(r: OptimizationReport) -> list[str]:
         for i, row in enumerate(scored, 1):
             at = {x["cases"]: x["mean"] for x in row["scores"]}
             instr = ", ".join(f"`{k}` v{v}" for k, v in row["instructions"].items()) or "–"
-            demos = ", ".join(f"`{k}` {v}" for k, v in row["demos"].items()) or "–"
+            demos = ", ".join(f"`{k}` set {j}: {n}" for k, (j, n) in row["demos"].items()) or "–"
             cells = " | ".join(f"{at[c]:.1%}" if c in at else "" for c in rungs)
             mark = " (finalist)" if row.get("finalist") else ""
             out.append(f"| {i}{mark} | {instr} | {demos} | {cells} |")

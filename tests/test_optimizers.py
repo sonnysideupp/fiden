@@ -605,7 +605,11 @@ def test_fewshot_end_to_end(tiny):
 
     text = render_report(report)
     assert "## Few-shot search" in text and "| neither |" in text and "Every combination scored" in text
-    assert "(finalist)" in text
+    assert "(finalist)" in text and "successive halving: " in text
+    with_demos = [r for x in report.proposers["fewshot"]["searches"] for r in x["scored"] if r["demos"]]
+    if with_demos:  # a demo set is named, so two combinations with different demos don't look alike
+        (name, (j, n)), *_ = with_demos[0]["demos"].items()
+        assert f"`{name}` set {j}: {n}" in text
     held = {c.inputs["question"] for c in tiny.cases if c.id in report.val_ids + report.test_ids}
     train = {c.inputs["question"] for c in tiny.cases if c.id in report.train_ids}
     assert not any(q in p for p in seen for q in held - train)

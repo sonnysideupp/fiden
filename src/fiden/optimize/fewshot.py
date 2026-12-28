@@ -499,8 +499,8 @@ class FewShotProposer:
                     "instructions": {
                         p.name: i for (p, _v, _s), (i, _j) in zip(dims, combo, strict=True) if i
                     },
-                    "demos": {
-                        p.name: len(sets[j])
+                    "demos": {  # param -> [demo set, how many demos in it]
+                        p.name: [j, len(sets[j])]
                         for (p, _v, sets), (_i, j) in zip(dims, combo, strict=True)
                         if sets[j]
                     },
