@@ -433,6 +433,29 @@ def test_induce_rules_reads_failure_clusters():
     assert why == "r"
 
 
+def test_rules_the_model_numbered_itself_are_numbered_once():
+    """A model shown "Rules:\n1. ..." tends to number its reply too; that rendered as "1. 1. ..."."""
+    from fiden.cluster import cluster_failures
+
+    fails = [Trace(f"t{i}", "agent", {"q": i}, "x", case_id=f"c{i}",
+                   outcome={"passed": False, "score": 0.0, "detail": "wrong"}) for i in range(2)]  # fmt: skip
+    current = with_block("Write SQL.", RULES, "Rules:\n1. Count only active staff.")
+    numbered = [
+        "1. Count only active staff.",
+        "2) Use SQLite syntax.",
+        "Rule 3: Order by hired.",
+        "- Be brief.",
+    ]
+    llm = ScriptedChat([json.dumps({"rules": numbered, "rationale": "r"})])
+    text, _ = induce_rules(llm, cluster_failures(fails), "instructions", current)
+    assert block(text, RULES) == (
+        "Rules:\n1. Count only active staff.\n2. Use SQLite syntax.\n3. Order by hired.\n4. Be brief."
+    )
+    kept = ["2024 rules apply.", "3.5 is the cap."]  # a number that starts a rule's text is not a list mark
+    text, _ = induce_rules(ScriptedChat([json.dumps({"rules": kept})]), cluster_failures(fails), "i", "W")
+    assert block(text, RULES) == "Rules:\n1. 2024 rules apply.\n2. 3.5 is the cap."
+
+
 def test_reflect_with_rules_adds_a_rules_candidate(tiny):
     tiny.base_config = {**tiny.base_config, "few_shot_k": 0, "max_attempts": 2}
 
