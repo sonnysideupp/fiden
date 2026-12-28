@@ -8,7 +8,7 @@ config's test runs are known before the candidate starts (cached, or run first: 
 them), so after each batch only the candidate's remaining groups are unknown. Two ways to stop:
 
 `exact` (the default): stop only when the fixed rule's verdict on the full test set is already
-decided. Every unknown candidate score lies in [0, top], and the rule is monotone in every group's
+decided. Every unknown candidate score lies in the scorer's declared scale [lo, hi], and the rule is monotone in every group's
 difference (`stats.bootstrap_interval` resamples positions that do not depend on the values; more
 wins and fewer losses never raise the sign test's p), so filling the unknown groups with the worst
 case and the best case bounds every possible completion:
@@ -207,7 +207,10 @@ class GroupSequential:
         mode: str = "exact",
         batch: int = 4,
         seed: int = 0,
+        scale: tuple[float, float] = (0.0, 1.0),
     ):
+        """`scale` is the scorer's (lowest, highest) score (`fiden.evals.scoring.scale_of`): the worst
+        and best completions are filled with them, so a score outside it raises ScaleError."""
         if mode not in MODES:
             raise ValueError(f"early stopping is one of {MODES}, not {mode!r}")
         self.base, self.policy, self.mode = dict(base), policy, mode
@@ -219,8 +222,14 @@ class GroupSequential:
         random.Random(seed).shuffle(order)  # fixed before any candidate run: the order says nothing
         self.batch = max(1, batch)
         self.alpha = sign_alpha(policy.confidence)
-        self.lo = min([0.0, *self.base.values()])
-        self.top = max([1.0, *self.base.values()])
+        from fiden.evals.scoring import ScaleError
+
+        self.lo, self.top = float(scale[0]), float(scale[1])
+        outside = [v for v in self.base.values() if not self.lo - 1e-9 <= v <= self.top + 1e-9]
+        if outside:
+            raise ScaleError(
+                f"a base score of {outside[0]:g} is outside the scorer's scale [{self.lo:g}, {self.top:g}]"
+            )
         self.state = EarlyStop(mode, len(order), self.batch, seed, order)
         self._increments: list[int] = []
         self._times: list[float] = []
@@ -243,7 +252,14 @@ class GroupSequential:
         st = self.state
         seen = min(len(st.order), (len(st.looks) + 1) * self.batch)
         known = {g for g in st.order[:seen] if all(c in cand for c in self.by_group[g])}
-        top = max([self.top, *(cand[c] for g in known for c in self.by_group[g])])
+        top = self.top
+        outside = [cand[c] for g in known for c in self.by_group[g]
+                   if not self.lo - 1e-9 <= cand[c] <= self.top + 1e-9]  # fmt: skip
+        if outside:  # the best and worst completions would be wrong: never decide on them
+            from fiden.evals.scoring import ScaleError
+
+            raise ScaleError(f"a candidate score of {outside[0]:g} is outside the scorer's scale "
+                             f"[{self.lo:g}, {self.top:g}]")  # fmt: skip
         pairs = []  # (group, candidate - base), in run order
         for g in st.order[:seen]:
             if g in known:
@@ -255,9 +271,7 @@ class GroupSequential:
         look = Look(seen, wins, losses)
         st.looks.append(look)
         last = seen >= len(st.order)
-        if self.mode == "off" or top > self.top + 1e-9:
-            # off, or a score above every base score and 1: the scale is not known, so neither are
-            # the best and worst completions; run everything
+        if self.mode == "off":
             return None
         decision, reason = None, ""
         if not fixed_rule(self.base, self._filled(cand, known, top), self.groups, self.policy):

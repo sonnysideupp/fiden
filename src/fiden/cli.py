@@ -5,7 +5,7 @@
   fiden doctor    (environment, keys present, project, replay coverage, ledger, cache: PASS/WARN/FAIL)
   fiden verify    A B   (recompute an A/B you already ran: paired CI, sign test, power; exit 0 helps,
                              1 hurts, 2 not shown)
-  fiden eval      PROJECT [--config c.json] [--split all|train|val|test] [--traces out.jsonl]
+  fiden eval      PROJECT [--config c.json] [--split val|train|test|all [--spend-test-look]] [--traces out.jsonl]
                              [--repeat-failures K]   (re-run failures: which repeat, which were chance)
   fiden splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
   fiden optimize  PROJECT [--rounds N] [--proposers sweep,reflect,gepa,fewshot] [--llm SPEC] [--out DIR]
@@ -249,11 +249,32 @@ def cmd_eval(a) -> int:
             store.save(t)
             saved.add(t.trace_id)
 
+    from fiden.actions import HeldOutSplitError
+
+    wait = _usage_wait(a)  # (a bad --max-wait is reported first)
+    if a.split in ("val", "train") and not project.splits()[a.split]:
+        sizes = ", ".join(f"{k} {len(project.splits()[k])}" for k in ("train", "val", "test"))
+        other = "train" if a.split == "val" and project.splits().train else None
+        raise SystemExit(f"fiden eval: the {a.split} split has no cases ({sizes}): "
+                         + (f"pass --split {other}, or " if other else "pass ")
+                         + "--split test --spend-test-look (a candidate's test runs spend a look)")  # fmt: skip
+    if a.split in ("test", "all") and a.spend_test_look:
+        print(f"NOTE  --split {a.split} looks at the test split: a candidate config's runs on it spend one of "
+              "the test set's looks, as a gate does (the base config's do not)", file=sys.stderr)  # fmt: skip
     try:
         run = run_eval(project, config, a.split, repeat_failures=a.repeat_failures or 0, cache=not a.no_cache,
-                       on_trace=keep, usage_wait=_usage_wait(a), progress=not a.quiet)  # fmt: skip
+                       on_trace=keep, usage_wait=wait, progress=not a.quiet,
+                       allow_test=a.spend_test_look)  # fmt: skip
+    except HeldOutSplitError as exc:
+        raise SystemExit(f"fiden eval: {exc}: pass --spend-test-look") from None
     except ValueError as exc:  # the config changes something the search space doesn't declare
         raise SystemExit(f"fiden: {a.config or 'base config'}: {exc}") from None
+    if run.looks:
+        from fiden.evals.gate import GatePolicy
+
+        limit = GatePolicy().max_test_uses
+        print(f"NOTE  this evaluation spent a look at the test set: it has had {run.test_uses} "
+              f"(the gate's limit is {limit})", file=sys.stderr)  # fmt: skip
     result, rates, clusters = run.result, run.rates, run.clusters
     if store is not None:
         store.save_all(t for t in run.traces if t.trace_id not in saved)  # cached runs
@@ -2669,7 +2690,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("eval", help="score a config and summarize its failures")
     p.add_argument("project", nargs="?")
     p.add_argument("--config")
-    p.add_argument("--split", choices=["all", "train", "val", "test"], default="all")
+    p.add_argument("--split", choices=["val", "train", "test", "all"], default="val",
+                   help="the cases to run (default val; test and all include the gate's test split)")  # fmt: skip
+    p.add_argument("--spend-test-look", action="store_true",
+                   help="allow --split test or all: a candidate config's test runs spend one of the test set's "
+                        "looks, as a gate does")  # fmt: skip
     p.add_argument("--traces")
     p.add_argument("--no-cache", action="store_true")
     p.add_argument("--repeat-failures", type=int, metavar="K", help="re-run each failing case K more times")

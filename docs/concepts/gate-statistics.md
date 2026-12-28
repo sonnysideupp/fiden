@@ -59,8 +59,8 @@ checks this before runs are spent:
   When that chance is under 5% it stops and says what to change (more test cases, other
   fractions); `--anyway` searches regardless.
 - **From an earlier gate on the same tests.** Every gate saves the base config's per-case test
-  scores in `.fiden/gate_base.json`, keyed on the project fingerprint (test cases, scorer, guards)
-  and a hash of the base config. When both match, `fiden optimize` uses those outcomes instead of
+  scores in the evidence store (`.fiden/cache/runs.sqlite`), keyed on the project fingerprint (test
+  cases, scorer, guards) and a hash of the base config. When both match, `fiden optimize` uses those outcomes instead of
   the estimate and computes what a perfect candidate would get. If that can't clear the margin, it
   stops before even the base config runs, with exit code 4: "the gate can't accept any change (based
   on the earlier gate run on 2026-12-20: the base config fails 2 of 13 test groups, and the gate

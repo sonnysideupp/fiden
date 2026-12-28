@@ -11,9 +11,11 @@ evidence-backed change, and the evidence is built to be hard to fool:
   check) form one group that lands in one split, so no case has a near-copy on the other side, and
   copies don't count as independent evidence. A training case that nearly copies a val/test case is
   dropped. Assignment is a stable hash: adding cases never moves an existing test case into train.
-- **Test-set budget.** A ledger counts how many candidates each test set has judged; past the limit
-  the gate fails until the test set is refreshed (pick the best of enough candidates on a fixed test
-  set and one passes by chance).
+- **Test-set budget.** The evidence store (`.fiden/cache/runs.sqlite`, beside the cached runs)
+  counts the looks each test set has had: a look is a candidate's fresh runs on test cases, whatever
+  command made them. Re-reading runs an earlier look counted is free. Past the limit the gate fails
+  until the test set is refreshed (pick the best of enough candidates on a fixed test set and one
+  passes by chance).
 - **Paired statistics.** A cluster bootstrap CI and an exact sign test are computed on per-case
   differences. Variants count as one unit, not as independent evidence. The gate needs both: the
   CI's lower bound above the margin, and the exact one-sided sign test on groups better vs worse at

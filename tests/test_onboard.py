@@ -5,7 +5,6 @@ real provider, no key, no network."""
 import csv
 import json
 import random
-import sqlite3
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -613,10 +612,7 @@ def test_doctor_checks_project_coverage_ledger_and_cache(tiny, tmp_path, capsys,
     ledger = GateLedger(workdir)
     for i in range(9):
         ledger.record(fp, {"c": i})
-    (workdir / "cache").mkdir(parents=True)
-    sqlite3.connect(workdir / "cache" / "runs.sqlite").executescript(
-        "CREATE TABLE runs (key TEXT PRIMARY KEY, case_id TEXT, trial INTEGER, trace TEXT NOT NULL, at REAL);"
-    )
+    assert (workdir / "cache" / "runs.sqlite").exists()  # the looks live beside the cached runs
     (workdir / "verdicts.sqlite").write_bytes(b"this is not a database at all, just bytes " * 100)
     code, out, _ = run_cli(capsys, "doctor")
     assert code == 1

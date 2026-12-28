@@ -20,6 +20,20 @@ project = fd.Project(
 
 Prefer checkable scorers, such as executing the SQL or running the tests, over LLM judges.
 
+A scorer on a scale other than 0 to 1 declares it, so the gate knows the best and worst score a
+case can get (early stopping and power depend on both); `version` marks a change to what it does
+that its source does not show (a model behind it, a rubric file). Both are part of the test set's
+fingerprint:
+
+```python
+from fiden.evals.scoring import declare
+
+scorer = declare(rubric_scorer, scale=(0, 5), version="rubric-2")
+```
+
+An undeclared scorer is taken to score in [0, 1]; a graded one gets a warning saying so, and a
+score outside the scale stops the gate with an error rather than a wrong verdict.
+
 ## Generating more cases
 
 These live in `fiden.evals`:
