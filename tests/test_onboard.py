@@ -1,0 +1,632 @@
+"""fiden start, doctor and verify, end to end through the CLI, against local fake servers that speak
+the Langfuse, LangSmith and Phoenix APIs (shapes from tests/fixtures/<platform>) and local files. No
+real provider, no key, no network."""
+
+import csv
+import json
+import random
+import sqlite3
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from fiden import cli
+from fiden.evals.power import cases_needed, detectable_lift, needed_groups, paired_power
+from fiden.evals.stats import paired_compare, shows_improvement
+from fiden.onboard import platforms as registry
+from fiden.onboard.platforms import Platform, Window
+from fiden.tracing.codec import encode
+from fiden.tracing.coverage import coverage
+from fiden.tracing.importers import from_langfuse, from_langsmith, from_phoenix
+from fiden.tracing.span import Span, Trace
+from fiden.tracing.store import TraceStore
+
+FIX = Path(__file__).parent / "fixtures"
+PLATFORM_ENV = (
+    "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY",
+    "LANGSMITH_ENDPOINT", "LANGCHAIN_ENDPOINT", "LANGSMITH_PROJECT", "LANGCHAIN_PROJECT", "LANGSMITH_WORKSPACE_ID",
+    "PHOENIX_API_KEY", "PHOENIX_ENDPOINT", "PHOENIX_COLLECTOR_ENDPOINT", "PHOENIX_BASE_URL", "PHOENIX_PROJECT",
+    "PHOENIX_PROJECT_NAME", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FIDEN_API_KEY",
+)  # fmt: skip
+SECRET = "sk-lf-SECRET-never-printed"
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch, tmp_path):
+    for k in PLATFORM_ENV:
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.chdir(tmp_path)
+
+
+class Fake:
+    """A local HTTP server: `routes` maps (method, path) to fn(query, body) -> (status, json body).
+    Every request is recorded."""
+
+    def __init__(self, routes):
+        self.routes, self.requests = routes, []
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _serve(self, method):
+                url = urllib.parse.urlsplit(self.path)
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n)) if n else None
+                fake.requests.append({"method": method, "path": url.path, "headers": dict(self.headers)})
+                route = fake.routes.get((method, urllib.parse.unquote(url.path)))
+                code, out = (
+                    (404, {"message": "not found"})
+                    if route is None
+                    else route(urllib.parse.parse_qs(url.query), body)
+                )
+                data = json.dumps(out).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self._serve("GET")
+
+            def do_POST(self):
+                self._serve("POST")
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def run_cli(capsys, *argv):
+    code = cli.main(list(argv))
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+# -- power ----------------------------------------------------------------------------------------------
+
+
+def test_power_without_regressions_is_the_gates_exact_rule():
+    from fiden.evals.gate import GatePolicy
+
+    need = needed_groups(40, GatePolicy())
+    assert paired_power(40, 1.0) == 1.0 and need == 5
+    assert detectable_lift(4) is None  # under 5 groups nothing can be accepted
+    assert cases_needed(0.05) < cases_needed(0.075, 0.025) < cases_needed(0.04, 0.02)  # churn costs cases
+    assert cases_needed(0.10, 0.10) is None  # no net improvement: no number of cases shows one
+
+
+def test_power_matches_a_simulation_of_the_gate():
+    rng = random.Random(3)
+
+    def simulated(n, win, loss, reps=200):
+        accepted = 0
+        for _ in range(reps):
+            b, c = {}, {}
+            for i in range(n):
+                u = rng.random()
+                b[str(i)], c[str(i)] = (0, 1) if u < win else (1, 0) if u < win + loss else (1, 1)
+            accepted += shows_improvement(paired_compare(b, c, resamples=400), 0.0, 0.95)
+        return accepted / reps
+
+    for n, win, loss in ((80, 0.15, 0.05), (60, 0.10, 0.0)):
+        assert abs(paired_power(n, win, loss) - simulated(n, win, loss)) < 0.12
+
+
+# -- replay coverage ------------------------------------------------------------------------------------
+
+
+def _trace(tid, tools, passed=True, detail=None, **kw):
+    spans = [Span(f"{tid}-{i}", None, name, "tool", encode(args), encode(out), err)
+             for i, (name, args, out, err) in enumerate(tools)]  # fmt: skip
+    outcome = {"passed": passed, "score": float(passed)} if passed is not None else {}
+    if detail:
+        outcome["detail"] = detail
+    return Trace(tid, "agent", encode(kw.get("inputs", {"q": tid})), encode(kw.get("output", "ok")), spans=spans,
+                 outcome=outcome, case_id=kw.get("case_id"), meta=kw.get("meta", {}))  # fmt: skip
+
+
+def test_coverage_finds_cut_missing_and_capped_results():
+    capped = [_trace(f"c{i}", [("search", {"q": i}, "x" * 1990 + f"{i:010d}", None)]) for i in range(3)]
+    traces = capped + [
+        _trace("m", [("lookup", {"id": 1}, None, None)]),
+        _trace("t", [("lookup", {"id": 2}, "a long page ... [truncated]", None)]),
+        _trace("e", [("lookup", {"id": 3}, None, "Timeout")]),
+        _trace("ok", [("lookup", {"id": 4}, {"plan": "pro"}, None)]),
+    ]
+    cov = coverage(traces)
+    assert (cov.calls, cov.replayable, cov.truncated, cov.missing_output) == (7, 2, 4, 1)
+    assert cov.caps == [2000] and cov.worst_tools()[0][0] == "search"
+
+
+def test_coverage_does_not_call_one_result_fetched_three_times_a_cap():
+    page = "same page " * 50
+    cov = coverage([_trace(f"t{i}", [("read", {"p": 1}, page, None)]) for i in range(3)])
+    assert cov.caps == [] and cov.replayable == 3
+
+
+# -- verify ---------------------------------------------------------------------------------------------
+
+
+def write_csv(path, rows):
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    return str(path)
+
+
+def ab(tmp_path, pattern, ids=True):
+    """Two CSVs from a list of (A, B) per-case scores."""
+    rows = [({"case_id": f"c{i}"} if ids else {}) | {"input": f"question {i}"} for i in range(len(pattern))]
+    a = write_csv(tmp_path / "a.csv", [r | {"accuracy": p[0]} for r, p in zip(rows, pattern, strict=True)])
+    b = write_csv(tmp_path / "b.csv", [r | {"accuracy": p[1]} for r, p in zip(rows, pattern, strict=True)])
+    return a, b
+
+
+def test_verify_a_naive_gain_that_is_not_shown(tmp_path, capsys):
+    # +6 pts on a dashboard: 3 more cases pass of 50, from 8 better and 5 worse
+    a, b = ab(tmp_path, [(1, 1)] * 22 + [(0, 0)] * 15 + [(0, 1)] * 8 + [(1, 0)] * 5)
+    code, out, _ = run_cli(capsys, "verify", a, b)
+    assert code == 2
+    assert "your dashboard says +6.0 pts (54.0 -> 60.0" in out
+    assert "fiden: not shown to help (+6.0 pts, 95% CI [−" in out and "sign test p = 0.29" in out
+    assert "8 cases better, 5 worse, 37 the same, of 50 paired" in out
+    assert "about " in out and "paired cases (you have 50)" in out
+    data = json.loads(run_cli(capsys, "verify", a, b, "--json")[1])
+    m = data["metrics"][0]
+    assert m["verdict"] == "not shown to help" and m["paired"]["wins"] == 8 and m["cases_needed_80"] > 50
+    assert abs(m["dashboard"]["delta"] - 0.06) < 1e-9
+
+
+def test_verify_shown_to_help_and_shown_to_hurt(tmp_path, capsys):
+    a, b = ab(tmp_path, [(1, 1)] * 20 + [(0, 1)] * 12)
+    code, out, _ = run_cli(capsys, "verify", a, b, "--quiet")
+    assert code == 0 and "fiden: shown to help" in out and "80% power" not in out
+    code, out, _ = run_cli(capsys, "verify", b, a, "--quiet")
+    assert code == 1 and "fiden: shown to hurt" in out
+
+
+def test_verify_pairs_by_input_averages_repetitions_and_counts_crashes(tmp_path, capsys):
+    a = write_csv(
+        tmp_path / "a.csv", [{"input": "q1", "s": 1}, {"input": "q2", "s": 0}, {"input": "q3", "s": 1}]
+    )
+    b = write_csv(tmp_path / "b.csv", [
+        {"input": "q1", "s": 1, "error": ""}, {"input": "q1", "s": 0, "error": ""},  # two repetitions: 0.5
+        {"input": "q2", "s": "", "error": "TimeoutError"},  # crashed: counts as 0
+        {"input": "q4", "s": 1, "error": ""},  # only in B: left out
+    ])  # fmt: skip
+    code, out, _ = run_cli(capsys, "verify", a, b, "--json", "--quiet")
+    data = json.loads(out)
+    assert data["paired_by"] == "input" and data["paired_cases"] == 2
+    m = data["metrics"][0]
+    assert m["paired"]["baseline"] == 0.5 and m["paired"]["candidate"] == 0.25
+    assert m["crashed_runs"] == 1 and m["repetitions_averaged"] and m["only_b"] == 1
+
+
+def test_verify_reads_json_rows_score_maps_and_traces(tmp_path, capsys):
+    rows = [{"id": f"c{i}", "scores": {"helpful": i % 2, "safe": 1}} for i in range(10)]
+    (tmp_path / "a.jsonl").write_text("\n".join(json.dumps(r) for r in rows))
+    (tmp_path / "b.json").write_text(json.dumps({f"c{i}": 1 for i in range(10)}))
+    code, out, err = run_cli(capsys, "verify", str(tmp_path / "a.jsonl"), str(tmp_path / "b.json"))
+    assert code == 4 and "share no score" in err  # helpful/safe vs score
+    traces = tmp_path / "t.jsonl"
+    TraceStore(traces).save_all([_trace(f"t{i}", [], passed=bool(i % 3), case_id=f"c{i}") for i in range(10)])
+    code, out, err = run_cli(capsys, "verify", str(traces), str(traces), "--metric", "score", "--quiet")
+    assert code == 2 and "no difference shown" in out and "10 cases in both" in out
+    code, _, err = run_cli(
+        capsys, "verify", str(tmp_path / "a.jsonl"), str(tmp_path / "a.jsonl"), "--metric", "x"
+    )
+    assert code == 4 and "on both: helpful, safe" in err
+
+
+def test_verify_demo_needs_nothing(capsys):
+    code, out, _ = run_cli(capsys, "verify", "--demo", "--quiet")
+    assert code == 2 and "your dashboard says +6.0 pts" in out and "not shown to help" in out
+
+
+def langfuse_experiment_server(scores_comment=None):
+    def item(i, exp, trace):
+        return {"id": f"ei-{exp}-{i}", "traceId": trace, "startTime": "2026-12-20T10:01:00.000Z",
+                "endTime": "2026-12-20T10:01:02.000Z", "level": "DEFAULT", "environment": "sdk-experiment",
+                "experimentId": f"exp-{exp}", "experimentName": f"prompt {exp}", "experimentItemId": f"item-{i}",
+                "experimentDatasetId": "ds-1", "input": json.dumps(f"question {i}"), "output": json.dumps("answer"),
+                "expectedOutput": json.dumps("gold")}  # fmt: skip
+
+    pattern = [(1, 1)] * 22 + [(0, 0)] * 15 + [(0, 1)] * 8 + [(1, 0)] * 5
+    items, scores = [], []
+    for i, p in enumerate(pattern):
+        for exp, v in (("v4", p[0]), ("v5", p[1])):
+            tid = f"T-{exp}-{i}"
+            items.append(item(i, exp, tid))
+            scores.append({"id": f"s-{tid}", "name": "correctness", "dataType": "NUMERIC", "value": v,
+                           "comment": scores_comment, "timestamp": "2026-12-20T10:05:00.000Z",
+                           "subject": {"kind": "trace", "id": tid}})  # fmt: skip
+    scores.append({"id": "s-other", "name": "correctness", "value": 0, "dataType": "NUMERIC",
+                   "subject": {"kind": "trace", "id": "unrelated"}, "timestamp": "2026-12-20T10:05:00.000Z"})  # fmt: skip
+    return Fake({
+        ("GET", "/api/public/experiment-items"): lambda q, b: (200, {"data": items, "meta": {}}),
+        ("GET", "/api/public/v3/scores"): lambda q, b: (200, {"data": scores, "meta": {}}),
+    })  # fmt: skip
+
+
+def test_verify_langfuse_experiments(monkeypatch, capsys):
+    fake = langfuse_experiment_server()
+    try:
+        monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+        monkeypatch.setenv("LANGFUSE_SECRET_KEY", SECRET)
+        monkeypatch.setenv("LANGFUSE_HOST", fake.url)
+        code, out, err = run_cli(capsys, "verify", "langfuse:prompt v4", "langfuse:exp-v5", "--rate", "0")
+    finally:
+        fake.close()
+    assert code == 2, err
+    assert "A = Langfuse experiment 'prompt v4'" in out and "50 cases in both, matched by id" in out
+    assert "your dashboard says +6.0 pts" in out and "not shown to help" in out
+    assert SECRET not in out + err
+    assert all(r["method"] == "GET" for r in fake.requests)  # verify only reads
+
+
+def test_verify_langfuse_unknown_experiment_lists_what_exists(monkeypatch, capsys):
+    fake = langfuse_experiment_server()
+    try:
+        monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+        monkeypatch.setenv("LANGFUSE_SECRET_KEY", SECRET)
+        monkeypatch.setenv("LANGFUSE_HOST", fake.url)
+        code, _, err = run_cli(capsys, "verify", "langfuse:prompt v9", "langfuse:prompt v5", "--rate", "0")
+    finally:
+        fake.close()
+    assert code == 4 and "no Langfuse experiment named 'prompt v9'" in err and "prompt v4, prompt v5" in err
+
+
+def test_verify_langsmith_experiments(monkeypatch, capsys):
+    pattern = [(1, 1)] * 10 + [(0, 1)] * 7
+    projects = {
+        "exp-a": "b3f1c0de-0000-4000-8000-00000000000a",
+        "exp-b": "b3f1c0de-0000-4000-8000-00000000000b",
+    }
+    runs = {pid: [] for pid in projects.values()}
+    feedback = []
+    for i, p in enumerate(pattern):
+        for side, pid in enumerate(projects.values()):
+            rid = f"0194{side:04d}-0000-7000-8000-{i:012d}"
+            runs[pid].append({"id": rid, "name": "target", "run_type": "CHAIN", "status": "SUCCESS",
+                              "start_time": "2026-12-20T10:04:00.000Z", "end_time": "2026-12-20T10:04:01.000Z",
+                              "trace_id": rid, "parent_run_ids": [], "is_root": True, "project_id": pid,
+                              "dotted_order": f"20261220T100400000000Z{rid}", "inputs": {"question": f"q{i}"},
+                              "outputs": {"answer": "a"}, "reference_example_id": f"ex-{i}", "metadata": {}})  # fmt: skip
+            feedback.append({"id": f"f-{rid}", "key": "correct", "score": p[side], "run_id": rid, "trace_id": rid,
+                             "session_id": pid, "created_at": "2026-12-20T10:05:00.000Z",
+                             "modified_at": "2026-12-20T10:05:00.000Z", "comment": "graded"})  # fmt: skip
+
+    def sessions(q, b):
+        name = q["name"][0]
+        return 200, {
+            "items": [{"id": projects[name], "name": name}] if name in projects else [],
+            "next_cursor": None,
+        }
+
+    def query(q, b):
+        return 200, {"items": runs[b["project_ids"][0]], "next_cursor": None}
+
+    def fb(q, b):
+        pid = q["session"][0]
+        return 200, [f for f in feedback if f["session_id"] == pid][int(q["offset"][0]) :][
+            : int(q["limit"][0])
+        ]
+
+    fake = Fake({("GET", "/api/v2/sessions"): sessions, ("POST", "/api/v2/runs/query"): query,
+                 ("GET", "/api/v1/feedback"): fb})  # fmt: skip
+    try:
+        monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2-test-key")
+        monkeypatch.setenv("LANGSMITH_ENDPOINT", fake.url)
+        code, out, err = run_cli(
+            capsys, "verify", "langsmith:exp-a", "langsmith:exp-b", "--rate", "0", "--quiet"
+        )
+    finally:
+        fake.close()
+    assert code == 0, err
+    assert "17 cases in both, matched by id" in out and "fiden: shown to help" in out
+
+
+def test_verify_phoenix_experiments(monkeypatch, capsys):
+    data = json.loads((FIX / "phoenix" / "datasets.json").read_text())
+    ds = data["dataset"]
+    exps = [
+        dict(data["experiments"][0], id="EXP-A", name="baseline"),
+        dict(data["experiments"][0], id="EXP-B", name="candidate"),
+    ]
+    pattern = [(1, 1)] * 6 + [(0, 1)] * 2 + [(1, 0)] * 1
+
+    def runs_of(side):
+        return [dict(data["runs"][0], example_id=f"ex-{i}", trace_id=None, input={"question": f"q{i}"},
+                     annotations=[dict(data["runs"][0]["annotations"][0], score=float(p[side]), explanation="ok")])
+                for i, p in enumerate(pattern)]  # fmt: skip
+
+    fake = Fake({
+        ("GET", "/v1/datasets"): lambda q, b: (200, {"data": [ds], "next_cursor": None}),
+        ("GET", f"/v1/datasets/{ds['id']}/experiments"): lambda q, b: (200, {"data": exps, "next_cursor": None}),
+        ("GET", "/v1/experiments/EXP-A/json"): lambda q, b: (200, runs_of(0)),
+        ("GET", "/v1/experiments/EXP-B/json"): lambda q, b: (200, runs_of(1)),
+    })  # fmt: skip
+    try:
+        monkeypatch.setenv("PHOENIX_ENDPOINT", fake.url)
+        code, out, err = run_cli(
+            capsys, "verify", "phoenix:refunds/baseline", "phoenix:EXP-B", "--rate", "0", "--quiet"
+        )
+    finally:
+        fake.close()
+    assert code == 2, err
+    assert "9 cases in both" in out and "2 cases better, 1 worse" in out and "correctness" in out
+
+
+# -- importers: what verify and start need from them ------------------------------------------------------
+
+
+def test_langfuse_items_without_observations_become_traces_with_reasons():
+    item = json.loads((FIX / "langfuse" / "experiment_items_page1.json").read_text())["data"][0]
+    score = {"id": "s", "name": "correctness", "dataType": "NUMERIC", "value": 0, "comment": "wrong date",
+             "timestamp": "2026-12-20T10:05:00.000Z", "subject": {"kind": "trace", "id": item["traceId"]}}  # fmt: skip
+    (t,) = from_langfuse([{"source": "langfuse", "experimentItems": [item], "scores": [score]}])
+    assert t.trace_id == "T2" and t.meta["experiment"]["item"] == "item-8" and t.spans == []
+    assert (
+        t.outcome["feedback"] == {"correctness": 0.0}
+        and t.outcome["feedback_reasons"]["correctness"] == "wrong date"
+    )
+    assert t.outcome["expected"] == "Order 8 was refunded on Dec 3."
+
+
+def test_platform_reasons_are_imported():
+    runs = json.loads((FIX / "langsmith" / "runs_page1.json").read_text())["items"]
+    root = next(r for r in runs if r.get("is_root") and r["status"] == "SUCCESS")
+    fb = {"id": "f", "key": "correct", "score": 0, "comment": "cites the wrong policy", "run_id": root["id"],
+          "trace_id": root["trace_id"], "created_at": "2026-12-20T10:05:00.000Z"}  # fmt: skip
+    traces = from_langsmith([{"runs": runs, "feedback": [fb]}])
+    t = next(t for t in traces if t.trace_id == root["trace_id"])
+    assert t.outcome["feedback_reasons"]["correct"] == "cites the wrong policy"
+    bundle = json.loads((FIX / "phoenix" / "datasets.json").read_text())
+    entry = {
+        "dataset": bundle["dataset"],
+        "experiments": [{"experiment": bundle["experiments"][0], "runs": bundle["runs"]}],
+    }
+    ph = [t for t in from_phoenix([{"source": "phoenix", "datasets": [entry]}]) if t.trace_id == "E1"]
+    assert ph[0].outcome["feedback_reasons"] == {"correctness": "matches"}
+
+
+# -- start ----------------------------------------------------------------------------------------------
+
+
+def test_start_demo_reports_every_section(tmp_path, capsys):
+    code, out, err = run_cli(capsys, "start", "--demo")
+    assert code == 0
+    assert out.startswith("fiden start: 150 traces from the bundled demo")
+    assert "verdicts: score 'correctness'" in out and "44 of 150 judged runs failed" in out
+    assert "after: tool get_account returned" in out and "in 12/12 failing runs, 0/106 passing" in out
+    assert "10 of them cite facts that are in the agent's tool results" in out
+    assert "could certify a fix of" in out and "to certify +5 pts: about" in out
+    assert "16 results stop at exactly 2,000 characters" in out
+    assert out.count("\n  fiden ") == 3 and "fiden verify --demo" in out
+    assert "Sent: nothing; no model calls." in out
+    assert "[1/5] reading traces" in err and "[5/5]" in err
+    report = json.loads((tmp_path / ".fiden" / "start" / "report.json").read_text())
+    assert report["failed"] == 44 and report["coverage"]["truncated"] == 16
+    assert len(TraceStore(tmp_path / ".fiden" / "start" / "traces.jsonl").load()) == 150
+
+
+def test_start_on_a_local_file_audits_fd_llm_judge_verdicts(tmp_path, capsys):
+    page = "The default max_iter is 25. " + "Other settings follow. " * 40
+    traces = [
+        _trace(f"t{i}", [("search_docs", {"q": "max_iter"}, page, None)], passed=i % 2 == 0, case_id=f"c{i % 6}",
+               detail=None if i % 2 == 0 else "The default of 25 is not supported by the docs shown.",
+               output="The default is 25.", meta={"verdict": "judged"})
+        for i in range(12)
+    ]  # fmt: skip
+    path = tmp_path / "runs.jsonl"
+    TraceStore(path).save_all(traces)
+    code, out, _ = run_cli(capsys, "start", "--traces", str(path), "--quiet")
+    assert code == 0
+    assert "verdicts: the verdicts recorded in the traces" in out and "6 of 12 judged runs failed" in out
+    assert "6 of 6 failed verdicts say support was missing; 6 of them cite facts" in out
+    assert "the judge's input (fd.llm_judge's default view" in out and "it sees 100% of the facts" in out
+    assert "6 case groups" in out
+
+
+def test_start_errors_say_what_to_do(tmp_path, capsys):
+    code, _, err = run_cli(capsys, "start")
+    assert code == 2 and "no trace platform is configured" in err and "LANGFUSE_PUBLIC_KEY" in err
+    assert "fiden start --demo" in err
+    code, _, err = run_cli(capsys, "start", "--demo", "--feedback", "thumbs")
+    assert code == 2 and "no trace has a score named 'thumbs'" in err and "correctness" in err
+    code, _, err = run_cli(capsys, "start", "langfuse")
+    assert code == 2 and "Langfuse is not configured" in err
+
+
+def langfuse_trace_server():
+    pages = [
+        json.loads((FIX / "langfuse" / f).read_text())["data"]
+        for f in ("observations_page1.json", "observations_page3.json")
+    ]
+    scores = [
+        s
+        for f in ("scores_page1.json", "scores_page2.json")
+        for s in json.loads((FIX / "langfuse" / f).read_text())["data"]
+    ]
+    return Fake({
+        ("GET", "/api/public/v2/observations"): lambda q, b: (200, {"data": pages[0] + pages[1], "meta": {}}),
+        ("GET", "/api/public/v3/scores"): lambda q, b: (200, {"data": scores, "meta": {}}),
+    })  # fmt: skip
+
+
+def test_start_detects_langfuse_and_keeps_content_local(monkeypatch, tmp_path, capsys):
+    fake = langfuse_trace_server()
+    try:
+        monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+        monkeypatch.setenv("LANGFUSE_SECRET_KEY", SECRET)
+        monkeypatch.setenv("LANGFUSE_HOST", fake.url)
+        monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2-also")  # configured too: named, not read
+        code, out, err = run_cli(capsys, "start", "--rate", "0", "--since", "3650d")
+    finally:
+        fake.close()
+    assert code == 0, err
+    assert f"traces from Langfuse ({fake.url})" in out and "also configured: langsmith" in out
+    assert "fiden verify langfuse:BASELINE langfuse:CANDIDATE" in out
+    assert SECRET not in out + err
+    assert {r["method"] for r in fake.requests} == {"GET"}  # read only: nothing was sent
+    assert (tmp_path / ".fiden" / "start" / "traces.jsonl").exists()
+
+
+JUDGE = """
+import json
+
+
+class Chat:
+    calls = 0
+
+    def complete(self, messages, **kw):
+        Chat.calls += 1
+        prompt = messages[-1]["content"]
+        verdict = "fail" if "refund" in prompt else "pass"
+        return json.dumps({"reasoning": "scripted", "verdict": verdict, "problem": "refund" if verdict == "fail" else "",
+                           "confidence": 0.9})
+"""
+
+
+def test_start_with_a_scripted_judge_then_cached(tmp_path, capsys):
+    (tmp_path / "judge.py").write_text(JUDGE)
+    traces = [_trace(f"t{i}", [("lookup", {"id": i}, f"record {i}", None)], passed=None,
+                     inputs={"q": "refund please" if i < 4 else "hello"}) for i in range(10)]  # fmt: skip
+    path = tmp_path / "unscored.jsonl"
+    TraceStore(path).save_all(traces)
+    args = ("start", "--traces", str(path), "--judge", "judge.py:Chat")
+    code, out, err = run_cli(capsys, *args)
+    assert (
+        code == 0
+        and "4 of 10 judged runs failed" in out
+        and "fiden's judge on up to 50 unscored traces" in out
+    )
+    assert "judged 10 of 10 (0 from the cache)" in err
+    assert "Sent: 11 model calls (judge, failure labels), through the [privacy] filter; nothing else" in out
+    assert "the judge's input (the judge this run used)" in out
+    code, out, err = run_cli(
+        capsys, *args
+    )  # the verdicts come from the cache; only the labels are asked again
+    assert code == 0 and "4 of 10 judged runs failed" in out and "judged 10 of 10 (10 from the cache)" in err
+    assert "Sent: 1 model call (judge, failure labels)" in out
+
+
+# -- the registry ---------------------------------------------------------------------------------------
+
+
+def test_a_registered_platform_is_found_and_used(monkeypatch, capsys):
+    rows = [_trace(f"x{i}", [], passed=i % 4 != 0, case_id=f"c{i}") for i in range(8)]
+    exp = {
+        "old": [_trace(f"o{i}", [], passed=i < 3, case_id=f"c{i}") for i in range(8)],
+        "new": [_trace(f"n{i}", [], passed=True, case_id=f"c{i}") for i in range(8)],
+    }
+    monkeypatch.setattr(registry, "_REGISTRY", dict(registry._REGISTRY))
+    registry.register(Platform("acme", "Acme Traces", secrets=("ACME_KEY",), required=(("ACME_KEY",),),
+                               setup="export ACME_KEY=...", experiment_syntax="acme:<run>",
+                               recent=lambda w: rows, experiment=lambda name, w: exp[name]))  # fmt: skip
+    monkeypatch.setenv("ACME_KEY", "k")
+    code, out, _ = run_cli(capsys, "start", "--quiet")
+    assert code == 0 and "8 traces from Acme Traces (acme)" in out and "2 of 8 judged runs failed" in out
+    code, out, _ = run_cli(capsys, "verify", "acme:old", "acme:new", "--quiet")
+    assert code == 0 and "A = Acme Traces experiment 'old'" in out and "5 cases better, 0 worse" in out
+    assert [p.name for p in registry.detect()] == ["acme"]
+    assert registry.get("acme").configured() and not registry.get("langfuse").configured()
+
+
+def test_platform_window_default_reads_os_environ(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_HOST", "http://example.invalid")
+    assert Window(0).env["LANGFUSE_HOST"] == "http://example.invalid"
+
+
+# -- doctor ---------------------------------------------------------------------------------------------
+
+
+def test_doctor_in_an_empty_directory_warns_with_fixes(capsys):
+    code, out, _ = run_cli(capsys, "doctor")
+    assert code == 0
+    assert out.startswith("PASS  python: Python 3.")
+    assert "WARN  fiden.toml: none" in out and "fix: fiden init" in out
+    assert "WARN  platforms: no trace platform configured" in out
+    assert "WARN  project: none configured" in out
+    assert out.rstrip().endswith("0 failed")
+
+
+def test_doctor_never_prints_a_key_and_flags_half_set_platforms(monkeypatch, capsys):
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", SECRET)
+    monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2-VALUE-never-printed")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-VALUE-never-printed")
+    code, out, _ = run_cli(capsys, "doctor", "--json")
+    assert code == 1
+    assert "never-printed" not in out and SECRET not in out
+    checks = {c["name"]: c for c in json.loads(out)["checks"]}
+    assert (
+        checks["platform langfuse"]["status"] == "FAIL"
+        and "LANGFUSE_PUBLIC_KEY not set" in checks["platform langfuse"]["detail"]
+    )
+    assert (
+        checks["platform langsmith"]["status"] == "PASS"
+        and "LANGSMITH_API_KEY set" in checks["platform langsmith"]["detail"]
+    )
+    assert "anthropic" in checks["models"]["detail"]
+
+
+def test_doctor_checks_project_coverage_ledger_and_cache(tiny, tmp_path, capsys, monkeypatch):
+    from fiden.evals.gate import GateLedger, project_fingerprint
+
+    workdir = Path(tiny.workdir)
+    (tmp_path / "fiden.toml").write_text(
+        f'project = "{Path(__file__).parents[1] / "examples/tiny_sql_agent/project.py"}:project"\n'
+        f'traces = "runs.jsonl"\nworkdir = "{workdir}"\n[draft]\nllm = "anthropic:claude-x"\n'
+    )
+    TraceStore(tmp_path / "runs.jsonl").save_all([_trace("t", [("q", {"a": 1}, None, None)])])
+    import project as tiny_project
+
+    p = tiny_project.project
+    p.workdir = str(workdir)
+    fp = project_fingerprint(p, p.splits().test)
+    ledger = GateLedger(workdir)
+    for i in range(9):
+        ledger.record(fp, {"c": i})
+    (workdir / "cache").mkdir(parents=True)
+    sqlite3.connect(workdir / "cache" / "runs.sqlite").executescript(
+        "CREATE TABLE runs (key TEXT PRIMARY KEY, case_id TEXT, trial INTEGER, trace TEXT NOT NULL, at REAL);"
+    )
+    (workdir / "verdicts.sqlite").write_bytes(b"this is not a database at all, just bytes " * 100)
+    code, out, _ = run_cli(capsys, "doctor")
+    assert code == 1
+    assert "PASS  project: tiny-sql: 48 cases" in out
+    assert "FAIL  models:" in out and "export ANTHROPIC_API_KEY=..." in out
+    assert "WARN  replay coverage:" in out and "0 of 1 tool calls" in out
+    assert "WARN  test-set ledger: 9 of 10 looks used on this test set (1 left)" in out
+    assert "FAIL  cache:" in out and "verdicts.sqlite" in out and "mv FILE FILE.bad" in out
+
+
+def test_doctor_reports_a_project_that_does_not_load(tmp_path, capsys):
+    (tmp_path / "broken.py").write_text("raise RuntimeError('missing OPENAI client')\n")
+    code, out, _ = run_cli(capsys, "doctor", "--project", "broken.py:project")
+    assert (
+        code == 1
+        and "FAIL  project: broken.py:project does not load: RuntimeError: missing OPENAI client" in out
+    )
+
+
+def test_a_model_file_wins_over_a_same_named_module_loaded_before(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    from fiden.llm import make_llm
+
+    monkeypatch.setitem(sys.modules, "judge", types.ModuleType("judge"))  # another `judge`, imported earlier
+    (tmp_path / "judge.py").write_text(JUDGE)
+    assert make_llm(f"{tmp_path / 'judge.py'}:Chat").complete([{"content": "hello"}]).startswith("{")

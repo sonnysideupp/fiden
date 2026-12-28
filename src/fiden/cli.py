@@ -1,5 +1,10 @@
 """fiden command line.
 
+  fiden start     [PLATFORM | --traces FILE | --demo]   (a first verdict on traces you have: failure
+                             types, judge trust, power, replay coverage; no agent code)
+  fiden doctor    (environment, keys present, project, replay coverage, ledger, cache: PASS/WARN/FAIL)
+  fiden verify    A B   (recompute an A/B you already ran: paired CI, sign test, power; exit 0 helps,
+                             1 hurts, 2 not shown)
   fiden eval      PROJECT [--config c.json] [--split all|train|val|test] [--traces out.jsonl]
                              [--repeat-failures K]   (re-run failures: which repeat, which were chance)
   fiden splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
@@ -1810,6 +1815,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--settings", help="fiden.toml to use (default: the nearest one)")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    from fiden.onboard.cli import add_parsers as add_onboard_parsers
+
+    add_onboard_parsers(sub)  # start, doctor, verify: the first commands a new user runs
 
     p = sub.add_parser(
         "init", help="set up fiden here: fiden.toml, and a project from a template or your repo"

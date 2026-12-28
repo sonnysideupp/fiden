@@ -1,0 +1,51 @@
+case_id,input,correct,latency_ms
+case-001,How do I reset my password? (ticket 1000),0,800
+case-002,Can I get a refund after 30 days? (ticket 1001),0,817
+case-003,What is the SLA for P1 incidents? (ticket 1002),1,834
+case-004,Do you support SSO with Okta? (ticket 1003),0,851
+case-005,How do I export my data? (ticket 1004),1,868
+case-006,Is there an EU data region? (ticket 1005),1,885
+case-007,Why was my card declined? (ticket 1006),1,902
+case-008,How do I add a teammate? (ticket 1007),1,919
+case-009,Can I change my billing date? (ticket 1008),0,936
+case-010,What happens when my trial ends? (ticket 1009),0,953
+case-011,How do I reset my password? (ticket 1010),0,970
+case-012,Can I get a refund after 30 days? (ticket 1011),0,987
+case-013,What is the SLA for P1 incidents? (ticket 1012),0,1004
+case-014,Do you support SSO with Okta? (ticket 1013),1,1021
+case-015,How do I export my data? (ticket 1014),1,1038
+case-016,Is there an EU data region? (ticket 1015),1,1055
+case-017,Why was my card declined? (ticket 1016),1,1072
+case-018,How do I add a teammate? (ticket 1017),1,1089
+case-019,Can I change my billing date? (ticket 1018),1,1106
+case-020,What happens when my trial ends? (ticket 1019),0,1123
+case-021,How do I reset my password? (ticket 1020),1,1140
+case-022,Can I get a refund after 30 days? (ticket 1021),0,1157
+case-023,What is the SLA for P1 incidents? (ticket 1022),1,1174
+case-024,Do you support SSO with Okta? (ticket 1023),1,1191
+case-025,How do I export my data? (ticket 1024),0,1208
+case-026,Is there an EU data region? (ticket 1025),1,1225
+case-027,Why was my card declined? (ticket 1026),0,1242
+case-028,How do I add a teammate? (ticket 1027),1,1259
+case-029,Can I change my billing date? (ticket 1028),0,1276
+case-030,What happens when my trial ends? (ticket 1029),1,1293
+case-031,How do I reset my password? (ticket 1030),0,1310
+case-032,Can I get a refund after 30 days? (ticket 1031),1,1327
+case-033,What is the SLA for P1 incidents? (ticket 1032),0,1344
+case-034,Do you support SSO with Okta? (ticket 1033),0,1361
+case-035,How do I export my data? (ticket 1034),0,1378
+case-036,Is there an EU data region? (ticket 1035),1,1395
+case-037,Why was my card declined? (ticket 1036),1,1412
+case-038,How do I add a teammate? (ticket 1037),1,1429
+case-039,Can I change my billing date? (ticket 1038),0,1446
+case-040,What happens when my trial ends? (ticket 1039),1,1463
+case-041,How do I reset my password? (ticket 1040),0,1480
+case-042,Can I get a refund after 30 days? (ticket 1041),0,1497
+case-043,What is the SLA for P1 incidents? (ticket 1042),1,1514
+case-044,Do you support SSO with Okta? (ticket 1043),0,1531
+case-045,How do I export my data? (ticket 1044),1,1548
+case-046,Is there an EU data region? (ticket 1045),1,1565
+case-047,Why was my card declined? (ticket 1046),0,1582
+case-048,How do I add a teammate? (ticket 1047),0,1599
+case-049,Can I change my billing date? (ticket 1048),1,1616
+case-050,What happens when my trial ends? (ticket 1049),1,1633

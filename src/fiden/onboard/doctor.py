@@ -1,0 +1,332 @@
+"""`fiden doctor`: is this environment ready for fiden, and if not, what to do about it.
+
+Each check prints one line, PASS, WARN or FAIL, and every WARN and FAIL comes with the fix. Nothing is
+sent anywhere and no model is called: keys are checked for presence only, and their values are never
+read into a message. The checks:
+
+- **python**: the interpreter, fiden's version and where it is installed;
+- **fiden.toml**: found and valid (paths, sections);
+- **extras**: which optional extras are installed (mcp, deepeval, langchain, langgraph, otlp, yaml);
+- **platforms**: which trace platforms the environment configures (Langfuse, LangSmith, Phoenix, and
+  any registered one), and whether one is half set up;
+- **models**: the model providers fiden can use (keys present, the `claude` CLI on PATH), and
+  whether the model fiden.toml names has what it needs;
+- **project**: whether the project loads, with its cases and splits;
+- **replay coverage**: how many recorded tool calls a gate could replay (`fiden.tracing.coverage`);
+- **test-set ledger**: how many looks the test set has left before the gate stops trusting it;
+- **cache**: the result and verdict caches open and pass SQLite's integrity check; the work dir is
+  writable."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import sqlite3
+import sys
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
+
+EXTRAS = {  # extra -> the module it provides
+    "mcp": "mcp",
+    "deepeval": "deepeval",
+    "langchain": "langchain_core",
+    "langgraph": "langgraph",
+    "otlp": "opentelemetry.proto",
+    "yaml": "yaml",
+}
+MODEL_KEYS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "fiden": "FIDEN_API_KEY"}
+
+
+@dataclass
+class Check:
+    name: str
+    status: str
+    detail: str
+    fix: str = ""
+
+    def line(self) -> str:
+        text = f"{self.status}  {self.name}: {self.detail}"
+        return text + (f"\n      fix: {self.fix}" if self.fix and self.status != PASS else "")
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "status": self.status, "detail": self.detail, "fix": self.fix or None}
+
+
+@dataclass
+class Doctor:
+    settings_path: str | None = None
+    project: str | None = None
+    traces: str | None = None
+    environ: Mapping[str, str] = field(default_factory=lambda: os.environ)
+    which: Callable[[str], str | None] = shutil.which
+    checks: list[Check] = field(default_factory=list)
+
+    def add(self, name: str, status: str, detail: str, fix: str = "") -> Check:
+        c = Check(name, status, detail, fix)
+        self.checks.append(c)
+        return c
+
+    @property
+    def code(self) -> int:
+        return 1 if any(c.status == FAIL for c in self.checks) else 0
+
+    def run(self) -> Doctor:
+        self.python()
+        st = self.settings()
+        self.extras()
+        self.platforms()
+        self.models(st)
+        project = self.load_project(st)
+        self.replay(st)
+        self.ledger(project)
+        self.cache(st, project)
+        return self
+
+    def render(self) -> str:
+        counts = {s: sum(c.status == s for c in self.checks) for s in (PASS, WARN, FAIL)}
+        tail = f"\n{counts[PASS]} passed, {counts[WARN]} warnings, {counts[FAIL]} failed"
+        return "\n".join(c.line() for c in self.checks) + tail
+
+    # -- checks --------------------------------------------------------------------------------------
+
+    def python(self) -> None:
+        from fiden import __version__
+
+        v = sys.version_info
+        where = Path(__file__).resolve().parents[1]
+        detail = f"Python {v.major}.{v.minor}.{v.micro}, fiden {__version__} at {where}"
+        if v < (3, 12):
+            self.add("python", FAIL, detail, "fiden needs Python 3.12 or later")
+        else:
+            self.add("python", PASS, detail)
+
+    def settings(self):
+        from fiden import settings as settings_mod
+
+        try:
+            st = settings_mod.load(path=self.settings_path)
+        except (ValueError, OSError) as exc:
+            self.add("fiden.toml", FAIL, str(exc), "correct the file (fiden init writes a commented one)")
+            return None
+        except Exception as exc:  # a TOML syntax error
+            self.add("fiden.toml", FAIL, f"cannot be read: {exc}", "correct the TOML syntax")
+            return None
+        if st.path is None:
+            self.add("fiden.toml", WARN, "none in this directory or its parents (defaults apply)",
+                     "fiden init (writes fiden.toml); fiden start --traces FILE works without one")  # fmt: skip
+        else:
+            self.add("fiden.toml", PASS, f"{st.path}")
+        return st
+
+    def extras(self) -> None:
+        have, missing = [], []
+        for extra, mod in EXTRAS.items():
+            try:
+                found = importlib.util.find_spec(mod) is not None
+            except (ImportError, ValueError):  # a parent package missing
+                found = False
+            (have if found else missing).append(extra)
+        detail = f"installed: {', '.join(have) or 'none'}" + (
+            f"; not installed: {', '.join(missing)}" if missing else ""
+        )
+        self.add("extras", PASS, detail + " (all optional; e.g. pip install 'fiden[mcp]')")
+
+    def platforms(self) -> None:
+        from fiden.onboard import platforms as registry
+
+        env, configured = self.environ, []
+        for p in registry.platforms():
+            if p.configured(env):
+                configured.append(p)
+                keys = ", ".join(k for k in p.secrets if (env.get(k) or "").strip())
+                where = p.where(env) if p.where else ""
+                self.add(f"platform {p.name}", PASS, f"configured ({keys + ' set' if keys else 'no key needed'}"
+                         f"{'; ' + where if where else ''})")  # fmt: skip
+            elif p.partly_configured(env):
+                self.add(
+                    f"platform {p.name}",
+                    FAIL,
+                    f"partly configured: {', '.join(p.missing(env))} not set",
+                    p.setup,
+                )
+        if not configured and not any(
+            c.status == FAIL and c.name.startswith("platform") for c in self.checks
+        ):
+            names = ", ".join(p.title for p in registry.platforms())
+            self.add("platforms", WARN, f"no trace platform configured ({names})",
+                     "set one platform's keys (see fiden start), or use a local file: fiden start --traces FILE")  # fmt: skip
+
+    def models(self, st) -> None:
+        env = self.environ
+        ready = [p for p, k in MODEL_KEYS.items() if (env.get(k) or "").strip()]
+        if self.which("claude"):
+            ready.append("claude-code")
+        detail = f"usable: {', '.join(ready) or 'none'} (keys checked for presence only)"
+        named = getattr(st, "draft_llm", None) if st is not None else None
+        if named:
+            provider = named.partition(":")[0]
+            need = MODEL_KEYS.get(provider)
+            spec_base = named.partition("@")[2]
+            local = spec_base.startswith(("http://localhost", "http://127.0.0.1"))
+            if provider == "claude-code" and "claude-code" not in ready:
+                self.add("models", FAIL, f"{detail}; fiden.toml's [draft] llm is {named}",
+                         "install Claude Code (the `claude` CLI) and sign in, or name another model")  # fmt: skip
+                return
+            if need and provider not in ready and not local:
+                self.add(
+                    "models", FAIL, f"{detail}; fiden.toml's [draft] llm is {named}", f"export {need}=..."
+                )
+                return
+            detail += f"; [draft] llm {named}"
+        status = PASS if ready or named else WARN
+        self.add("models", status, detail,
+                 "only drafting, proposing and judging need a model; scoring, gating, start and verify don't")  # fmt: skip
+
+    def load_project(self, st):
+        spec = self.project or (st.project if st is not None else None)
+        if not spec:
+            self.add("project", WARN, "none configured",
+                     "set `project` in fiden.toml (fiden init --auto writes one), or pass --project")  # fmt: skip
+            return None
+        from fiden.actions import configured_project
+        from fiden.project import load_project
+
+        try:
+            project = configured_project(st, self.project) if st is not None else load_project(spec)
+            splits = project.splits()
+        except SystemExit as exc:
+            self.add("project", FAIL, f"{spec} exited while loading: {exc}", "run it with python to see why")
+            return None
+        except Exception as exc:  # whatever the user's code raises
+            self.add("project", FAIL, f"{spec} does not load: {type(exc).__name__}: {str(exc)[:300]}",
+                     "fix the error above; fiden init --auto can rewrite a project that loads")  # fmt: skip
+            return None
+        from fiden.judge.audit import find_judge
+
+        judge = find_judge(project.scorer)
+        sizes = "/".join(str(len(getattr(splits, k))) for k in ("train", "val", "test"))
+        detail = f"{project.name}: {len(project.cases)} cases, train/val/test {sizes}" + (
+            f"; judge {type(judge).__name__}" if judge is not None else ""
+        )
+        if len({c.group for c in splits.test}) < 5:
+            self.add("project", WARN, detail + "; under 5 test groups: no change can be accepted",
+                     "add cases (fiden tests generate, fiden tests draft) or raise the test fraction")  # fmt: skip
+        else:
+            self.add("project", PASS, detail)
+        return project
+
+    def replay(self, st) -> None:
+        path = self.traces or (str(st.traces) if st is not None and st.traces else None)
+        if not path:
+            self.add("replay coverage", WARN, "no traces file to check",
+                     "set `traces` in fiden.toml, or pass --traces FILE")  # fmt: skip
+            return
+        if not Path(path).exists():
+            self.add("replay coverage", WARN, f"{path} does not exist yet",
+                     "fiden import ... --out it, or fiden start writes .fiden/start/traces.jsonl")  # fmt: skip
+            return
+        from fiden.tracing.coverage import coverage
+        from fiden.tracing.store import TraceStore
+
+        try:
+            traces = TraceStore(path).load()
+        except (OSError, ValueError) as exc:
+            self.add("replay coverage", FAIL, f"{path} cannot be read: {exc}", "re-import it")
+            return
+        cov = coverage(traces)
+        detail = f"{path}: {cov.summary()}"
+        if cov.miss_rate is not None:
+            detail += f"; on replay {cov.miss_rate:.0%} of calls ran live"
+        if cov.calls and cov.share is not None and cov.share < 0.9:
+            worst = ", ".join(f"{n} {ok}/{t}" for n, t, ok in cov.worst_tools())
+            cap = f"; results stop at exactly {cov.caps[0]:,} characters (a size cap)" if cov.caps else ""
+            self.add("replay coverage", WARN, f"{detail} (worst: {worst}){cap}",
+                     "record tool results whole: wrap tools with fd.tool, or raise the exporter's or "
+                     "platform's size limit for span attributes")  # fmt: skip
+        elif not cov.calls:
+            self.add("replay coverage", WARN, detail,
+                     "a gate replays tool calls: record them (fd.tool, an OpenInference/GenAI instrumentor)")  # fmt: skip
+        else:
+            self.add("replay coverage", PASS, detail)
+
+    def ledger(self, project) -> None:
+        if project is None:
+            return
+        from fiden.evals.gate import GateLedger, GatePolicy, project_fingerprint
+
+        limit = GatePolicy().max_test_uses
+        try:
+            fp = project_fingerprint(project, project.splits().test)
+            uses = len(GateLedger(project.workdir)._load().get(fp, []))
+        except (OSError, ValueError) as exc:
+            self.add("test-set ledger", FAIL, f"cannot be read: {exc}",
+                     f"move {Path(project.workdir) / 'test_ledger.json'} aside (the count starts again)")  # fmt: skip
+            return
+        if limit is None:
+            self.add("test-set ledger", PASS, f"{uses} candidates judged on this test set (no limit set)")
+            return
+        left = limit - uses
+        detail = f"{uses} of {limit} looks used on this test set ({max(left, 0)} left)"
+        if left < 0:
+            self.add("test-set ledger", FAIL, detail + ": the gate's 'test set fresh' check fails",
+                     "add new test cases (a new fingerprint starts a new count): fiden tests generate / draft")  # fmt: skip
+        elif left <= 2:
+            self.add("test-set ledger", WARN, detail, "plan new test cases before the next few gates")
+        else:
+            self.add("test-set ledger", PASS, detail)
+
+    def cache(self, st, project) -> None:
+        workdir = (
+            Path(project.workdir)
+            if project is not None
+            else (st.workdir if st is not None else Path(".fiden"))
+        )
+        if not workdir.exists():
+            self.add("cache", PASS, f"{workdir} not created yet (made on first use)")
+            return
+        if not os.access(workdir, os.W_OK):
+            self.add(
+                "cache", FAIL, f"{workdir} is not writable", f"chmod u+w {workdir} (or run as its owner)"
+            )
+            return
+        problems, notes = [], []
+        for name in ("cache/runs.sqlite", "verdicts.sqlite"):
+            db = workdir / name
+            if not db.exists():
+                continue
+            try:
+                con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+                try:
+                    ok = con.execute("PRAGMA quick_check").fetchone()[0]
+                    table = "runs" if name.startswith("cache") else None
+                    rows = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] if table else None
+                finally:
+                    con.close()
+            except sqlite3.Error as exc:
+                problems.append(f"{db}: {exc}")
+                continue
+            if ok != "ok":
+                problems.append(f"{db}: integrity check says {ok}")
+            else:
+                size = db.stat().st_size / 1e6
+                notes.append(f"{name} ok ({f'{rows:,} runs, ' if rows is not None else ''}{size:.1f} MB)")
+        legacy = list((workdir / "cache").glob("*.jsonl")) if (workdir / "cache").exists() else []
+        if legacy:
+            notes.append(f"{len(legacy)} cache files from earlier fiden versions (read and copied in on use)")
+        for name in ("test_ledger.json", "gate_base.json"):
+            f = workdir / name
+            if f.exists():
+                try:
+                    json.loads(f.read_text())
+                except ValueError as exc:
+                    problems.append(f"{f}: not valid JSON ({exc})")
+        if problems:
+            self.add("cache", FAIL, "; ".join(problems),
+                     "move the damaged file aside (mv FILE FILE.bad): fiden rebuilds caches, at the cost of re-running")  # fmt: skip
+        else:
+            self.add("cache", PASS, f"{workdir}: " + ("; ".join(notes) or "empty"))
