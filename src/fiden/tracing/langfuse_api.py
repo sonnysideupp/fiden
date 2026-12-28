@@ -1,4 +1,5 @@
-"""Read traces out of Langfuse's public API (v4), for `fiden import langfuse`.
+"""Read traces out of Langfuse's public API (v4), for `fiden import langfuse` (and write fiden's
+results back, for `fiden push langfuse`: `fiden.sinks.langfuse`).
 
 Credentials come only from the environment: LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and
 LANGFUSE_HOST (default https://cloud.langfuse.com, the EU region). They are sent as HTTP Basic auth,
@@ -46,6 +47,11 @@ SCORE_FIELDS = "subject,details"
 EXPERIMENT_ITEM_FIELDS = "core,dataset,io"
 OBSERVATION_PAGE, SCORE_PAGE, EXPERIMENT_PAGE = 1000, 100, 100
 
+# What fiden writes back (`fiden push langfuse`): scores named fiden.*, and experiment traces in the
+# `fiden` environment. The importer skips both, so fiden never reads its own output as feedback.
+FIDEN_SCORE_PREFIX = "fiden."
+FIDEN_ENVIRONMENT = "fiden"
+
 
 class LangfuseError(RuntimeError):
     def __init__(self, message: str, status: int | None = None):
@@ -54,7 +60,8 @@ class LangfuseError(RuntimeError):
 
 
 class LangfuseAPI:
-    """A read-only client for the endpoints above. `urlopen`, `sleep` and `clock` are injectable so
+    """A client for the endpoints above (and, through `request`, the ones `fiden.sinks.langfuse`
+    writes to). `urlopen`, `sleep` and `clock` are injectable so
     tests run against a local fake server without waiting."""
 
     def __init__(
@@ -104,32 +111,55 @@ class LangfuseAPI:
         self._last = self._clock()
 
     def get(self, path: str, params: Mapping[str, Any] | None = None) -> dict:
+        return self.request("GET", path, params)[1]
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        params: Mapping[str, Any] | None = None,
+        body: Any = None,
+        *,
+        headers: Mapping[str, str] | None = None,
+        idempotent: bool = True,
+    ) -> tuple[int, dict]:
+        """(HTTP status, parsed JSON body). A 429 is always retried: the request was refused, not
+        applied. Server errors and dropped connections are retried only when sending the request
+        again cannot apply it twice (`idempotent`): a GET, or a write keyed on an id fiden chose."""
         # a list is a repeated parameter (?environment=a&environment=b, the spec's array params)
         query = urllib.parse.urlencode(
             {k: _param(v) for k, v in (params or {}).items() if v is not None and v != "" and v != []},
             doseq=True,
         )
         url = f"{self.host}{path}" + (f"?{query}" if query else "")
-        headers = {
+        sent = {
             "Authorization": self._auth,
             "X-Langfuse-Public-Key": self._public_key,
             "Accept": "application/json",
             "User-Agent": f"fiden/{__version__}",
+            **(headers or {}),
         }
+        data = None
+        if body is not None:
+            data = json.dumps(body, default=str).encode()
+            sent["Content-Type"] = "application/json"
         for attempt in range(self.retries + 1):
             self._pace()
             self.requests += 1
-            req = urllib.request.Request(url, headers=headers)
+            req = urllib.request.Request(url, data=data, headers=sent, method=method)
             try:
                 with self._urlopen(req, timeout=self.timeout) as resp:
-                    return json.loads(resp.read() or b"{}")
+                    raw = resp.read()
+                    status = getattr(resp, "status", None) or resp.getcode()
+                    return status, json.loads(raw) if raw and raw.strip() else {}
             except urllib.error.HTTPError as exc:
-                if exc.code in (429, 500, 502, 503, 504) and attempt < self.retries:
+                retry = exc.code == 429 or (idempotent and exc.code in (500, 502, 503, 504))
+                if retry and attempt < self.retries:
                     self._sleep(self._backoff(attempt, exc))
                     continue
                 raise LangfuseError(_http_message(path, exc), exc.code) from None
             except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-                if attempt < self.retries:
+                if idempotent and attempt < self.retries:
                     self._sleep(min(60.0, 2.0**attempt))
                     continue
                 reason = getattr(exc, "reason", exc)
@@ -194,7 +224,7 @@ def _http_message(path: str, exc: urllib.error.HTTPError) -> str:
         detail = None
     hint = {
         401: f"check {ENV_PUBLIC} and {ENV_SECRET}, and that {ENV_HOST} is your project's region",
-        403: "this API key may not read this project",
+        403: "this API key may not read (or write) this project",
         404: "this Langfuse does not serve this endpoint (v4 API needed; self-hosted: upgrade)",
         429: "rate limited, and still after retrying: lower --rate or try later",
     }.get(exc.code)

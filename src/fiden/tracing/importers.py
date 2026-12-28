@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from fiden.tracing.codec import encode
+from fiden.tracing.langfuse_api import FIDEN_ENVIRONMENT, FIDEN_SCORE_PREFIX
 from fiden.tracing.span import Span, Trace
 
 # -- shared --------------------------------------------------------------------------------------------
@@ -578,6 +579,8 @@ class _Scores:
         self.by: dict[tuple[str, str], list[dict]] = defaultdict(list)
 
     def add(self, s: dict, trace_id: str | None = None) -> None:
+        if str(s.get("name") or "").startswith(FIDEN_SCORE_PREFIX):
+            return  # fiden's own results, written back by `fiden push`: never feedback
         subject = s.get("subject") if isinstance(s.get("subject"), dict) else None
         if subject:  # v3: {kind: trace|observation|session|experiment, id, traceId?}
             kind, sid = str(subject.get("kind", "")), subject.get("id")
@@ -743,6 +746,8 @@ def from_langfuse(
     experiments: dict[str, dict] = {}
     for r in langfuse_records(list(records) + list(observations or [])):
         kind = langfuse_row_kind(r)
+        if kind == "observation" and r.get("environment") == FIDEN_ENVIRONMENT:
+            continue  # a gate's experiment trace that `fiden push` wrote, not the agent's traffic
         if kind == "observation":
             rows.append(r)
         elif kind == "score":
