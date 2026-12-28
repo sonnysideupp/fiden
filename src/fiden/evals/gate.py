@@ -191,10 +191,12 @@ class GateLedger:
             return data
         return data.get(f"{test_fingerprint}:{config_hash(base_config)}") or {}
 
-    def record(self, test_fingerprint: str, config: dict) -> int:
-        """Record that `config` was judged on this test set; returns how many distinct configs have been."""
+    def record(self, test_fingerprint: str, config: dict, code: str | None = None) -> int:
+        """Record that `config` was judged on this test set; returns how many distinct candidates
+        have been. A candidate that is a code change (`fiden gate --base/--head`) is the config and
+        the code it ran on (`code`, the head's code version): each distinct head is one more look."""
         data = self._load()
-        key = config_hash(config)
+        key = config_hash(config) if code is None else f"{config_hash(config)}@{code}"
         seen = data.setdefault(test_fingerprint, [])
         if key not in seen:
             seen.append(key)

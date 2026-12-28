@@ -1,4 +1,5 @@
-"""Read traces out of Langfuse's public API (v4), for `fiden import langfuse`.
+"""Read traces out of Langfuse's public API (v4), for `fiden import langfuse` (and write fiden's
+results back, for `fiden push langfuse`: `fiden.sinks.langfuse`).
 
 Credentials come only from the environment: LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY and
 LANGFUSE_HOST (default https://cloud.langfuse.com, the EU region). They are sent as HTTP Basic auth,
@@ -25,17 +26,13 @@ authoritative. Server errors and dropped connections are retried with exponentia
 from __future__ import annotations
 
 import base64
-import json
 import os
 import time
 import urllib.error
-import urllib.parse
-import urllib.request
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
-from fiden import __version__
-from fiden.limits import retry_after
+from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso
 
 DEFAULT_HOST = "https://cloud.langfuse.com"
 ENV_PUBLIC, ENV_SECRET, ENV_HOST = "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST"
@@ -46,40 +43,32 @@ SCORE_FIELDS = "subject,details"
 EXPERIMENT_ITEM_FIELDS = "core,dataset,io"
 OBSERVATION_PAGE, SCORE_PAGE, EXPERIMENT_PAGE = 1000, 100, 100
 
+# What fiden writes back (`fiden push langfuse`): scores named fiden.*, and experiment traces in the
+# `fiden` environment. The importer skips both, so fiden never reads its own output as feedback.
+FIDEN_SCORE_PREFIX = "fiden."
+FIDEN_ENVIRONMENT = "fiden"
 
-class LangfuseError(RuntimeError):
-    def __init__(self, message: str, status: int | None = None):
-        super().__init__(message)
-        self.status = status
+__all__ = ["LangfuseAPI", "LangfuseError", "fetch", "iso"]
 
 
-class LangfuseAPI:
-    """A read-only client for the endpoints above. `urlopen`, `sleep` and `clock` are injectable so
-    tests run against a local fake server without waiting."""
+class LangfuseError(APIError):
+    pass
 
-    def __init__(
-        self,
-        host: str,
-        public_key: str,
-        secret_key: str,
-        *,
-        per_minute: float = 30,
-        retries: int = 6,
-        timeout: float = 60,
-        urlopen: Callable[..., Any] = urllib.request.urlopen,
-        sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic,
-    ):
+
+class LangfuseAPI(JSONAPI):
+    """A client for the endpoints above, and through `send` for the ones `fiden.sinks.langfuse` writes
+    to (pacing, retries and write safety: `fiden.tracing.http_api`)."""
+
+    error = LangfuseError
+    name = "Langfuse"
+
+    def __init__(self, host: str, public_key: str, secret_key: str, **kw: Any):
         if not public_key or not secret_key:
             raise LangfuseError(f"set {ENV_PUBLIC} and {ENV_SECRET}")
-        self.host = host.rstrip("/")
-        self._auth = "Basic " + base64.b64encode(f"{public_key}:{secret_key}".encode()).decode()
-        self._public_key = public_key  # Langfuse's SDKs also send it on its own, to route the request
-        self.interval = 60.0 / per_minute if per_minute and per_minute > 0 else 0.0
-        self.retries, self.timeout = retries, timeout
-        self._urlopen, self._sleep, self._clock = urlopen, sleep, clock
-        self._last: float | None = None
-        self.requests = 0
+        auth = "Basic " + base64.b64encode(f"{public_key}:{secret_key}".encode()).decode()
+        # Langfuse's SDKs also send the public key on its own, to route the request
+        headers = {"Authorization": auth, "X-Langfuse-Public-Key": public_key}
+        super().__init__(host, headers, secrets=(secret_key, auth), **kw)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None, **kw: Any) -> LangfuseAPI:
@@ -92,57 +81,19 @@ class LangfuseAPI:
             )
         return cls(env.get(ENV_HOST) or DEFAULT_HOST, env[ENV_PUBLIC], env[ENV_SECRET], **kw)
 
-    def __repr__(self) -> str:  # never the keys
-        return f"LangfuseAPI({self.host!r})"
-
-    # -- requests -------------------------------------------------------------------------------------
-    def _pace(self) -> None:
-        if self._last is not None and self.interval:
-            wait = self._last + self.interval - self._clock()
-            if wait > 0:
-                self._sleep(wait)
-        self._last = self._clock()
-
-    def get(self, path: str, params: Mapping[str, Any] | None = None) -> dict:
-        # a list is a repeated parameter (?environment=a&environment=b, the spec's array params)
-        query = urllib.parse.urlencode(
-            {k: _param(v) for k, v in (params or {}).items() if v is not None and v != "" and v != []},
-            doseq=True,
+    def _http_message(self, path: str, exc: urllib.error.HTTPError) -> str:
+        detail = error_detail(exc)
+        hint = {
+            401: f"check {ENV_PUBLIC} and {ENV_SECRET}, and that {ENV_HOST} is your project's region",
+            403: "this API key may not read (or write) this project",
+            404: "this Langfuse does not serve this endpoint (v4 API needed; self-hosted: upgrade)",
+            429: "rate limited, and still after retrying: lower --rate or try later",
+        }.get(exc.code)
+        return (
+            f"Langfuse {path}: HTTP {exc.code}"
+            + (f": {detail[:300]}" if detail else "")
+            + (f" ({hint})" if hint else "")
         )
-        url = f"{self.host}{path}" + (f"?{query}" if query else "")
-        headers = {
-            "Authorization": self._auth,
-            "X-Langfuse-Public-Key": self._public_key,
-            "Accept": "application/json",
-            "User-Agent": f"fiden/{__version__}",
-        }
-        for attempt in range(self.retries + 1):
-            self._pace()
-            self.requests += 1
-            req = urllib.request.Request(url, headers=headers)
-            try:
-                with self._urlopen(req, timeout=self.timeout) as resp:
-                    return json.loads(resp.read() or b"{}")
-            except urllib.error.HTTPError as exc:
-                if exc.code in (429, 500, 502, 503, 504) and attempt < self.retries:
-                    self._sleep(self._backoff(attempt, exc))
-                    continue
-                raise LangfuseError(_http_message(path, exc), exc.code) from None
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-                if attempt < self.retries:
-                    self._sleep(min(60.0, 2.0**attempt))
-                    continue
-                reason = getattr(exc, "reason", exc)
-                raise LangfuseError(f"{self.host}{path}: could not connect ({reason})") from None
-        raise AssertionError("unreachable")
-
-    def _backoff(self, attempt: int, exc: urllib.error.HTTPError) -> float:
-        wait = min(60.0, 2.0**attempt)
-        if exc.code == 429:
-            resets = retry_after(exc.headers.get("retry-after") if exc.headers else None)
-            if resets is not None:  # authoritative, per Langfuse: wait exactly as long as it says
-                return max(0.0, resets - time.time())
-        return wait
 
     def pages(self, path: str, params: Mapping[str, Any], max_rows: int | None = None) -> Iterator[dict]:
         """Every row of a cursor-paginated endpoint. Paging ends only when `meta.cursor` is absent:
@@ -178,38 +129,6 @@ class LangfuseAPI:
         return self.pages("/api/public/experiment-items", params, max_rows)
 
 
-def _param(v: Any) -> str | list[str]:
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if isinstance(v, (list, tuple)):
-        return [str(x) for x in v]
-    return str(v)
-
-
-def _http_message(path: str, exc: urllib.error.HTTPError) -> str:
-    try:
-        body = json.loads(exc.read() or b"{}")
-        detail = body.get("message") or body.get("error") if isinstance(body, dict) else None
-    except (ValueError, OSError):
-        detail = None
-    hint = {
-        401: f"check {ENV_PUBLIC} and {ENV_SECRET}, and that {ENV_HOST} is your project's region",
-        403: "this API key may not read this project",
-        404: "this Langfuse does not serve this endpoint (v4 API needed; self-hosted: upgrade)",
-        429: "rate limited, and still after retrying: lower --rate or try later",
-    }.get(exc.code)
-    return (
-        f"Langfuse {path}: HTTP {exc.code}"
-        + (f": {str(detail)[:300]}" if detail else "")
-        + (f" ({hint})" if hint else "")
-    )
-
-
-def iso(t: float) -> str:
-    """A Unix time as the ISO 8601 UTC timestamp the API takes."""
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int(t % 1 * 1000):03d}Z"
-
-
 def fetch(
     api: LangfuseAPI,
     since: float,
@@ -234,12 +153,12 @@ def fetch(
     )
     if progress:
         n_obs, n_traces = len({o.get("id") for o in obs}), len({o.get("traceId") for o in obs})
-        progress(f"{n_obs} observations from {n_traces} traces")  # pages may repeat a row
+        progress(f"{count(n_obs, 'observation')} from {count(n_traces, 'trace')}")  # pages may repeat a row
     subject = {"traceId": trace} if trace else {"sessionId": session} if session else {}
     envs = ",".join(environment) if environment else None  # a comma-separated list on this endpoint
     scores = list(api.scores(fromTimestamp=iso(since), environment=envs, **subject))
     if progress:
-        progress(f"{len(scores)} scores")
+        progress(count(len(scores), "score"))
     bundle: dict[str, Any] = {
         "source": "langfuse",
         "api": "v4",
@@ -253,5 +172,5 @@ def fetch(
         items = list(api.experiment_items(**window))
         bundle["experimentItems"] = items
         if progress:
-            progress(f"{len(items)} experiment items")
+            progress(count(len(items), "experiment item"))
     return bundle

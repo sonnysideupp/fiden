@@ -112,12 +112,17 @@ class Trace:
         if "expected" in self.outcome:
             lines.append(f"expected: {_short(self.outcome['expected'], 400)}")
         if self.outcome:
-            verdict = "PASS" if self.outcome.get("passed") else "FAIL"
+            passed = self.outcome.get("passed")
+            verdict = (
+                "PASS" if passed else "FAIL" if passed is False
+                else "NOT RUN" if self.outcome.get("unavailable") else "UNSCORED"
+            )  # fmt: skip
             detail = self.outcome.get("detail")
             lines.append(f"verdict: {verdict}" + (f" ({detail})" if detail else ""))
-        for s in self.spans:
-            depth = _depth(self, s)
+        for s, depth in _tree_order(self.spans):
             out = f"ERROR {s.error}" if s.error else _short(plain(s.output), 300)
+            if not s.error and s.attrs.get("status") in ("cancelled", "interrupted", "pending"):
+                out = s.attrs["status"].upper() + ("" if s.output is None else f" {out}")  # did not finish
             lines.append(f"{'  ' * depth}- {s.kind}:{s.name} -> {out}")
         text = "\n".join(lines)
         return text if len(text) <= max_chars else text[:max_chars] + "\n... [trace cut]"
@@ -179,12 +184,26 @@ def _expand(value: Any, blobs: dict[str, Any]) -> Any:
     return value
 
 
-def _depth(trace: Trace, span: Span) -> int:
-    by_id = {s.span_id: s for s in trace.spans}
-    depth, parent = 0, span.parent_id
-    while parent in by_id:
-        depth, parent = depth + 1, by_id[parent].parent_id
-    return depth
+def _tree_order(spans: list[Span]) -> list[tuple[Span, int]]:
+    """Spans depth first, each followed by its children, with their depth; siblings keep the list's
+    order (start time). A span whose parent is not in the list is a top-level one."""
+    ids = {s.span_id for s in spans}
+    children: dict[str | None, list[Span]] = {}
+    for s in spans:
+        children.setdefault(s.parent_id if s.parent_id in ids else None, []).append(s)
+    out: list[tuple[Span, int]] = []
+    seen: set[int] = set()
+
+    def walk(parent: str | None, depth: int) -> None:
+        for s in children.get(parent, []):
+            if id(s) not in seen:  # a cycle in bad data must not recurse forever
+                seen.add(id(s))
+                out.append((s, depth))
+                walk(s.span_id, depth + 1)
+
+    walk(None, 0)
+    out += [(s, 0) for s in spans if id(s) not in seen]  # only in a cycle: still shown
+    return out
 
 
 def _brief(value: Any) -> Any:

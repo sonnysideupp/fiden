@@ -1,0 +1,669 @@
+"""Certify any change: `fiden gate --base REF --head REF`.
+
+A change is whatever differs between two checkouts of the agent's repository: a prompt edited in
+code, a new verifier, a model swap, a config file, written by a person, a coding agent or another
+platform's optimizer. The gate judges it the way it judges a candidate config, on the base side's
+pinned test set:
+
+1. Each side is materialized: a git ref in a temporary `git worktree` (removed afterwards with
+   `git worktree remove`), a path as it is.
+2. The project is loaded from each side, in that side's checkout, so each has its own build, config,
+   guards and code version (the result cache keys runs on it).
+3. A head whose test set (cases, scorer, guard suites) differs from the base's is refused before
+   anything runs: a change must not edit the tests that judge it.
+4. `fiden.actions.run_gate` pairs base and head on the test cases and every guard suite. Every agent
+   run happens in a subprocess inside its side's checkout (`WorktreeRunner`), so the code runs as
+   committed: its own imports, files and module state, never the other side's.
+5. Each distinct head spends one look at the test set (the gate ledger), as a candidate config does.
+
+The report says what changed: files, and the prompts, models and parameters that changed where they
+can be found (the config, prompt files, string and number constants in Python files)."""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from fiden.project import Project, load_project
+
+
+class ChangeError(RuntimeError):
+    """A side could not be materialized or loaded, or a run in it failed."""
+
+
+def _git(cwd: str | Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if check and out.returncode != 0:
+        raise ChangeError(f"git {' '.join(args)}: {(out.stderr or out.stdout).strip()}")
+    return out
+
+
+def _within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+# -- the two sides --------------------------------------------------------------------------------
+@dataclass
+class Side:
+    """One side of a change. `top` is the checkout's top-level directory and `dir` the directory the
+    project is loaded from inside it (the caller's position in its own checkout, mirrored)."""
+
+    name: str  # "base" or "head"
+    ref: str  # as given: a git ref or a path
+    top: Path
+    dir: Path
+    commit: str | None = None  # the full sha, for a git ref
+    worktree: bool = False  # materialized by us; removed afterwards
+    project: Project | None = None
+    files: dict[str, str] = field(default_factory=dict)  # path -> git blob id
+
+    def to_dict(self) -> dict:
+        return {
+            "ref": self.ref,
+            "commit": self.commit,
+            "code_version": self.project.code_version if self.project else None,
+        }
+
+
+def resolve(repo: Path, ref: str) -> str | None:
+    """The commit `ref` names in `repo`, or None."""
+    out = _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False)
+    return (out.stdout.strip() or None) if out.returncode == 0 else None
+
+
+@contextlib.contextmanager
+def worktrees() -> Iterator[Callable[[Path, str, str], Path]]:
+    """Yields add(repo, commit, name) -> the new worktree's path, each in one temporary directory;
+    on exit, every worktree added is removed with `git worktree remove` and the directory with it.
+    Nothing else is deleted: a worktree git refuses to remove is left in place with a warning."""
+    parent = Path(tempfile.mkdtemp(prefix="fiden-change-"))
+    added: list[tuple[Path, Path]] = []
+
+    def add(repo: Path, commit: str, name: str) -> Path:
+        path = parent / name
+        _git(repo, "worktree", "add", "--detach", "--quiet", str(path), commit)
+        added.append((repo, path))
+        return path
+
+    try:
+        yield add
+    finally:
+        for repo, path in reversed(added):
+            # --force: the runs leave untracked files (bytecode, caches) in a checkout made for them
+            out = _git(repo, "worktree", "remove", "--force", str(path), check=False)
+            if out.returncode != 0:
+                print(f"[fiden] could not remove the worktree {path}: {out.stderr.strip()}", file=sys.stderr)
+        for repo in {r for r, _ in added}:
+            _git(repo, "worktree", "prune", check=False)
+        with contextlib.suppress(OSError):
+            parent.rmdir()  # only when empty: never a recursive delete
+
+
+def _top(path: Path) -> Path | None:
+    out = _git(path, "rev-parse", "--show-toplevel", check=False)
+    return Path(out.stdout.strip()).resolve() if out.returncode == 0 else None
+
+
+def open_side(name: str, ref: str, repo: Path | None, rel: Path, add) -> Side:
+    """A git ref in `repo` (materialized with `add`), else an existing directory."""
+    commit = resolve(repo, ref) if repo is not None else None
+    path = Path(ref).expanduser()
+    if path.is_dir() and (commit is None or ref in (".", "..") or os.sep in ref):
+        top = _top(path.resolve()) or path.resolve()
+        return Side(name, ref, top, top / rel)
+    if commit is None:
+        where = f"in {repo}" if repo is not None else "(not in a git repository)"
+        raise ChangeError(f"--{name} {ref}: neither a git ref {where} nor a directory")
+    top = add(repo, commit, name).resolve()
+    return Side(name, ref, top, top / rel, commit=commit, worktree=True)
+
+
+# -- loading a side -------------------------------------------------------------------------------
+def _side_paths(entries: list[str], caller: Path | None, top: Path) -> list[str]:
+    """`entries` (sys.path) with every directory of the caller's checkout swapped for the same
+    directory in this side's checkout (an editable install's `src`, PYTHONPATH). The interpreter's
+    own environment stays (a virtualenv inside the checkout)."""
+    if caller is None or caller == top:
+        return entries
+    env = _environment()
+    out = []
+    for e in entries:
+        p = Path(e or ".").resolve()
+        if _within(p, caller) and not any(_within(p, v) for v in env):
+            mirrored = top / p.relative_to(caller)
+            out.append(str(mirrored) if mirrored.exists() else e)
+        else:
+            out.append(e)
+    return out
+
+
+def _environment() -> list[Path]:
+    return list({Path(p).resolve() for p in (sys.prefix, sys.base_prefix, sys.exec_prefix)})
+
+
+def _user_module(name: str, module, env: list[Path]) -> bool:
+    """A module loaded from a source file outside the interpreter's environment and not fiden's:
+    one that a side's code could mean by the same name (an `agent` or `app` of another checkout)."""
+    if name == "fiden" or name.startswith("fiden."):
+        return False  # fiden itself, even when it is installed from a checkout
+    file = getattr(module, "__file__", None)
+    if not file:
+        return False
+    where = Path(file).resolve()
+    return not any(_within(where, v) for v in env) and "site-packages" not in where.parts
+
+
+@contextlib.contextmanager
+def inside(directory: Path, top: Path, caller: Path | None) -> Iterator[None]:
+    """Import from `directory` (the working directory and first on sys.path) as a fresh process
+    would: modules other checkouts loaded under the same names are hidden meanwhile, and on exit
+    every module the side loaded is forgotten (the other side imports its own) and the hidden ones
+    come back."""
+    env, path, cwd = _environment(), list(sys.path), os.getcwd()
+    hidden = {n: m for n, m in list(sys.modules.items()) if _user_module(n, m, env)}
+    for name in hidden:
+        del sys.modules[name]
+    before = set(sys.modules)
+    sys.path[:] = [str(directory), *_side_paths(sys.path, caller, top)]
+    os.chdir(directory)
+    try:
+        yield
+    finally:
+        os.chdir(cwd)
+        sys.path[:] = path
+        for name in set(sys.modules) - before:
+            if _user_module(name, sys.modules.get(name), env):
+                del sys.modules[name]
+        for name, module in hidden.items():
+            sys.modules.setdefault(name, module)
+
+
+def side_spec(spec: str, caller: Path | None, side: Side) -> str:
+    """The project spec as it reads in `side`'s checkout: a file path in the caller's checkout
+    becomes the same file in the side's; a module name stays (imported from the side's directory)."""
+    target, sep, attr = spec.partition(":")
+    if not target.endswith(".py"):
+        return spec
+    path = Path(target).expanduser().resolve()
+    if caller is not None and _within(path, caller):
+        path = side.top / path.relative_to(caller)
+    elif not Path(target).is_absolute():
+        path = side.dir / target
+    return str(path) + sep + attr
+
+
+def use_workdir(project: Project, workdir: str | Path) -> None:
+    project.workdir = str(workdir)
+    for scorer in [project.scorer, *(g.scorer for g in project.guards)]:
+        bind = getattr(scorer, "bind_workdir", None)
+        if bind is not None:
+            bind(project.workdir)
+
+
+def load_side(side: Side, spec: str, caller: Path | None) -> Project:
+    if not side.dir.is_dir():
+        raise ChangeError(f"--{side.name} {side.ref}: there is no {side.dir.relative_to(side.top)} in it")
+    with inside(side.dir, side.top, caller):
+        try:
+            project = load_project(spec)
+        except Exception as exc:  # the side's own code failed to import: say which side
+            raise ChangeError(
+                f"--{side.name} {side.ref}: loading {spec}: {type(exc).__name__}: {exc}"
+            ) from exc
+        if project.runner is not None:
+            raise ChangeError(f"--{side.name} {side.ref}: the project sets its own runner")
+        # computed here, while this side's modules are importable: splitting may embed case text
+        project.splits()
+    return project
+
+
+# -- running a side -------------------------------------------------------------------------------
+class WorktreeRunner:
+    """Runs a project's evaluations in a subprocess inside its own checkout: `python -m fiden.certify`
+    with that directory as the working directory and first on sys.path. Each run's trace is streamed
+    back as it finishes (progress lines keep moving); the traces come back in the order `evaluate`
+    returns them. The agent's prints go to stderr, never to the gate's output."""
+
+    def __init__(self, side: Side, spec: str, workdir: str | Path, caller: Path | None,
+                 python: str = sys.executable):  # fmt: skip
+        self.side, self.spec, self.workdir, self.caller, self.python = (
+            side,
+            spec,
+            str(workdir),
+            caller,
+            python,
+        )
+
+    def __call__(self, suite, config: dict, cases: list, *, trials: int, name: str, on_trace=None, wait=None,
+                 jobs=None, score_workers=None):  # fmt: skip
+        from fiden.evals.runner import RunResult
+        from fiden.tracing.span import Trace
+
+        with tempfile.TemporaryDirectory(prefix="fiden-run-") as tmp:
+            t = Path(tmp)
+            request = {
+                "spec": self.spec,
+                "dir": str(self.side.dir),
+                "top": str(self.side.top),
+                "caller": str(self.caller) if self.caller else None,
+                "workdir": self.workdir,
+                "suite": suite.name,
+                "config": config,
+                "cases": [c.id for c in cases],
+                "trials": trials,
+                # only these (case, trial) runs, when the result cache holds the others
+                "jobs": [[c.id, k] for c, k in jobs] if jobs is not None else None,
+                "score_workers": score_workers,
+                "name": name,
+                "max_wait": wait.max_wait if wait is not None else None,
+                "events": str(t / "events.jsonl"),
+                "result": str(t / "result.jsonl"),
+                "error": str(t / "error.txt"),
+            }
+            (t / "request.json").write_text(json.dumps(request, default=str))
+            proc = subprocess.Popen([self.python, "-m", "fiden.certify", str(t / "request.json")],
+                                    cwd=self.side.dir, stdin=subprocess.DEVNULL)  # fmt: skip
+            offset = 0
+            try:
+                while True:
+                    finished = proc.poll() is not None
+                    offset = _follow(Path(request["events"]), offset, on_trace)
+                    if finished:
+                        break
+                    time.sleep(0.05)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+            if proc.returncode != 0:
+                err = Path(request["error"])
+                why = err.read_text().strip() if err.exists() else f"exit code {proc.returncode}"
+                raise ChangeError(f"the {self.side.name} side's runs failed in {self.side.dir}: {why}")
+            lines = Path(request["result"]).read_text().splitlines()
+            return RunResult(config, [Trace.from_dict(json.loads(x)) for x in lines if x])
+
+
+def _follow(path: Path, offset: int, on_trace) -> int:
+    """Hand each complete new line of `path` from `offset` to `on_trace`; the new offset."""
+    if not path.exists():
+        return offset
+    with path.open("rb") as f:
+        f.seek(offset)
+        data = f.read()
+    end = data.rfind(b"\n") + 1
+    if on_trace is not None and end:
+        from fiden.tracing.span import Trace
+
+        for line in data[:end].splitlines():
+            if line.strip():
+                on_trace(Trace.from_dict(json.loads(line)))
+    return offset + end
+
+
+def _child(request_file: str) -> int:
+    """The subprocess side of WorktreeRunner: run one evaluation of this checkout's project."""
+    os.dup2(2, 1)  # the agent's prints go to stderr
+    req = json.loads(Path(request_file).read_text())
+    try:
+        from fiden.evals.runner import evaluate
+        from fiden.limits import UsageWait
+
+        top, caller = Path(req["top"]), Path(req["caller"]) if req["caller"] else None
+        sys.path[:] = [req["dir"], *_side_paths(sys.path, caller, top)]
+        project = load_project(req["spec"])
+        use_workdir(project, req["workdir"])
+        suites = {"primary": project.primary, **{g.name: g for g in project.guards}}
+        suite = suites.get(req["suite"])
+        if suite is None:
+            raise ChangeError(f"no suite {req['suite']!r} in {req['spec']}")
+        by_id = {c.id: c for c in (project.cases if suite.name == "primary" else suite.cases)}
+        missing = [i for i in req["cases"] + [i for i, _ in req.get("jobs") or []] if i not in by_id]
+        if missing:
+            raise ChangeError(
+                f"{len(missing)} cases are not in this side's {suite.name} suite: {missing[:5]}"
+            )
+        lock = threading.Lock()
+        events = open(req["events"], "a")  # noqa: SIM115 - written to from the evaluation's threads
+
+        def emit(t) -> None:
+            with lock:
+                events.write(json.dumps(t.to_dict(), default=str) + "\n")
+                events.flush()
+
+        wait = UsageWait(max_wait=req["max_wait"]) if req["max_wait"] is not None else None
+        result = evaluate(
+            suite.build or project.build,
+            req["config"],
+            [by_id[i] for i in req["cases"]],
+            suite.scorer,
+            trials=req["trials"],
+            workers=project.workers,
+            cassettes=suite.cassettes,
+            name=req["name"],
+            on_trace=emit,
+            replay=suite.replay,
+            wait=wait,
+            jobs=[(by_id[i], k) for i, k in req["jobs"]] if req.get("jobs") is not None else None,
+            score_workers=req.get("score_workers"),
+        )
+        events.close()
+        body = "".join(json.dumps(t.to_dict(), default=str) + "\n" for t in result.traces)
+        tmp = Path(req["result"] + ".tmp")
+        tmp.write_text(body)
+        tmp.replace(req["result"])
+        return 0
+    except BaseException as exc:
+        import traceback
+
+        Path(req["error"]).write_text(f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()[-4000:]}")
+        print(traceback.format_exc(), file=sys.stderr)
+        return 1
+
+
+# -- what changed ---------------------------------------------------------------------------------
+_SKIP_DIRS = {
+    ".git",
+    ".fiden",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "node_modules",
+    ".pytest_cache",
+    ".ruff_cache",
+}
+
+
+def _blob(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324 - git's blob id
+
+
+def tree(side: Side) -> dict[str, str]:
+    """Every file of the side's checkout (path -> git blob id): the commit's tree for a git ref; for a
+    directory, the files git tracks or would (ignored ones left out), else every file but caches."""
+    if side.commit is not None:
+        out = _git(side.top, "ls-tree", "-r", "-z", side.commit).stdout
+        files = {}
+        for entry in filter(None, out.split("\0")):
+            meta, _, path = entry.partition("\t")
+            files[path] = meta.split()[2]
+        return files
+    if _top(side.top) == side.top:
+        out = _git(side.top, "ls-files", "-z", "--cached", "--others", "--exclude-standard").stdout
+        paths = [p for p in out.split("\0") if p and (side.top / p).is_file()]
+    else:
+        paths = []
+        for d, dirs, names in os.walk(side.top):
+            dirs[:] = sorted(x for x in dirs if x not in _SKIP_DIRS)  # pruned before descending
+            paths += [str((Path(d) / f).relative_to(side.top)) for f in names]
+    return {p: _blob((side.top / p).read_bytes()) for p in sorted(paths)}
+
+
+def _read(side: Side, path: str) -> str | None:
+    file = side.top / path
+    try:
+        return file.read_text()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+_PROMPT_NAME = re.compile(r"prompt|instruction|system|template|persona|guideline|rubric|preamble", re.I)
+_MODEL = re.compile(
+    r"^(?:[\w.-]+[:/])?(?:claude|gpt|o[1-9]|gemini|llama|mistral|mixtral|command|qwen|deepseek|grok|"
+    r"sonnet|opus|haiku|phi|gemma)[\w.:@/-]*$",
+    re.I,
+)
+_PARAMS = {"temperature", "top_p", "top_k", "max_tokens", "max_output_tokens", "max_completion_tokens",
+           "seed", "n", "frequency_penalty", "presence_penalty", "max_retries", "timeout", "k",
+           "max_steps", "max_iterations", "reasoning_effort", "effort", "thinking_budget"}  # fmt: skip
+_PROMPT_FILES = {".prompt", ".j2", ".jinja", ".jinja2", ".mustache", ".hbs", ".liquid"}
+
+
+def _short(text: Any, n: int = 4000) -> Any:
+    if isinstance(text, str) and len(text) > n:
+        return text[:n] + "…"
+    return text
+
+
+def _is_prompt(name: str, value: Any) -> bool:
+    return isinstance(value, str) and (bool(_PROMPT_NAME.search(name)) or "\n" in value or len(value) >= 200)
+
+
+def _is_model(name: str, value: Any) -> bool:
+    return isinstance(value, str) and ("model" in name.lower() or bool(_MODEL.match(value.strip())))
+
+
+def _python_facts(source: str) -> dict | None:
+    """What a Python file says about prompts, models and parameters: string constants assigned to a
+    name ({name: [values]}), model-name strings anywhere (counted), and number constants given to a
+    known model parameter (`temperature=0.2`, `MAX_TOKENS = 512`, counted)."""
+    try:
+        tree_ = ast.parse(source)
+    except SyntaxError:
+        return None
+    strings: dict[str, list[str]] = {}
+    models: Counter = Counter()
+    params: Counter = Counter()
+
+    def name_of(target) -> str | None:
+        if isinstance(target, ast.Name):
+            return target.id
+        if isinstance(target, ast.Attribute):
+            return target.attr
+        if isinstance(target, ast.Constant) and isinstance(target.value, str):
+            return target.value  # a dict key
+        return None
+
+    def number(node) -> bool:
+        return (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, (int, float))
+            and not isinstance(node.value, bool)
+        )
+
+    for node in ast.walk(tree_):
+        pairs = []
+        if isinstance(node, ast.Assign):
+            pairs = [(name_of(t), node.value) for t in node.targets]
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+            pairs = [(name_of(node.target), node.value)]
+        elif isinstance(node, ast.Dict):
+            pairs = [(name_of(k), v) for k, v in zip(node.keys, node.values, strict=False) if k is not None]
+        elif isinstance(node, ast.Call):
+            pairs = [(k.arg, k.value) for k in node.keywords if k.arg]
+        for name, value in pairs:
+            if name is None:
+                continue
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                strings.setdefault(name, []).append(value.value)
+            elif number(value) and name.lower() in _PARAMS:
+                params[f"{name}={value.value}"] += 1
+        text = node.value.strip() if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
+        if text and len(text) <= 80 and " " not in text and _MODEL.match(text):
+            models[text] += 1
+    return {"strings": strings, "models": models, "params": params}
+
+
+def _counter_change(where: str, a: Counter, b: Counter) -> dict | None:
+    gone, new = sorted((a - b).elements()), sorted((b - a).elements())
+    if not gone and not new:
+        return None
+    return {
+        "where": where,
+        "base": ", ".join(dict.fromkeys(gone)) or None,
+        "head": ", ".join(dict.fromkeys(new)) or None,
+    }
+
+
+def describe_change(base: Side, head: Side) -> dict:
+    """The change from base to head: files added, modified and deleted; the config's changed keys; and
+    the prompts, models and parameters that changed, where they can be found (the config, prompt files,
+    and string or number constants in changed Python files). What is not listed may still have changed:
+    code that builds a prompt at run time is a changed file, not a changed prompt."""
+    a, b = base.files, head.files
+    files = [{"path": p, "status": "deleted"} for p in sorted(set(a) - set(b))]
+    files += [{"path": p, "status": "added"} for p in sorted(set(b) - set(a))]
+    files += [{"path": p, "status": "modified"} for p in sorted(set(a) & set(b)) if a[p] != b[p]]
+    files.sort(key=lambda f: f["path"])
+    out: dict = {"base": base.to_dict(), "head": head.to_dict(), "files": files, "config": {},
+                 "prompts": [], "models": [], "params": []}  # fmt: skip
+    bc = base.project.base_config if base.project else {}
+    hc = head.project.base_config if head.project else {}
+    for key in sorted(set(bc) | set(hc), key=str):
+        x, y = bc.get(key), hc.get(key)
+        if x == y:
+            continue
+        out["config"][key] = {"base": _short(x, 400), "head": _short(y, 400)}
+        entry = {"where": f"config: {key}", "base": _short(x), "head": _short(y)}
+        if _is_prompt(str(key), x) or _is_prompt(str(key), y):
+            out["prompts"].append(entry)
+        elif _is_model(str(key), x) or _is_model(str(key), y):
+            out["models"].append(entry)
+        else:
+            out["params"].append(entry)
+    for f in files:
+        path = f["path"]
+        old = _read(base, path) if f["status"] != "added" else ""
+        new = _read(head, path) if f["status"] != "deleted" else ""
+        if old is None or new is None:
+            continue  # binary
+        suffix = Path(path).suffix.lower()
+        if suffix in _PROMPT_FILES or (
+            "prompt" in path.lower() and suffix in {".txt", ".md", ".yaml", ".yml", ""}
+        ):
+            out["prompts"].append({"where": path, "base": _short(old) or None, "head": _short(new) or None})
+            continue
+        if suffix != ".py":
+            continue
+        fa, fb = _python_facts(old), _python_facts(new)
+        if fa is None or fb is None:
+            continue
+        sa, sb = fa["strings"], fb["strings"]
+        for name in sorted(set(sa) | set(sb)):
+            x, y = sa.get(name, []), sb.get(name, [])
+            if x == y:
+                continue
+            xs, ys = "\n---\n".join(x) or None, "\n---\n".join(y) or None
+            entry = {"where": f"{path}: {name}", "base": _short(xs), "head": _short(ys)}
+            if any(_is_prompt(name, v) for v in x + y):
+                out["prompts"].append(entry)
+            elif "model" in name.lower() and any(_MODEL.match(v.strip()) for v in x + y):
+                out["models"].append(entry)
+        moved = _counter_change(path, fa["models"], fb["models"])
+        if moved and not any(m["where"].startswith(f"{path}: ") for m in out["models"]):
+            out["models"].append(moved)
+        changed = _counter_change(path, fa["params"], fb["params"])
+        if changed:
+            out["params"].append(changed)
+    return out
+
+
+def change_lines(diff: dict, limit: int = 12) -> list[str]:
+    """The change in a few lines, for the terminal."""
+    b, h = diff["base"], diff["head"]
+
+    def label(s: dict) -> str:
+        return f"{s['ref']} ({s['commit'][:12]})" if s.get("commit") else s["ref"]
+
+    files = diff["files"]
+    lines = [f"CHANGE {label(b)} -> {label(h)}: {len(files)} file{'s' * (len(files) != 1)} changed"]
+    for f in files[:limit]:
+        lines.append(f"  {f['status']:<8} {f['path']}")
+    if len(files) > limit:
+        lines.append(f"  ... {len(files) - limit} more in gate.json")
+    for kind in ("prompts", "models", "params"):
+        for e in diff[kind][:limit]:
+            lines.append(f"  {kind[:-1]:<8} {e['where']}" + _arrow(e))
+    return lines
+
+
+def _arrow(e: dict) -> str:
+    def one(v):
+        if v is None:
+            return "(none)"
+        text = " ".join(str(v).split())
+        return text if len(text) <= 40 else text[:40] + "…"
+
+    return f": {one(e['base'])} -> {one(e['head'])}"
+
+
+# -- the gate -------------------------------------------------------------------------------------
+def certify(
+    base: str,
+    head: str = "HEAD",
+    spec: str | None = None,
+    *,
+    start: str | Path | None = None,
+    workdir: str | Path | None = None,
+    **gate: Any,
+):
+    """The held-out gate for the change from `base` to `head` (git refs, or directories holding a
+    checkout). `spec` names the project as in the caller's checkout (`module:attr` or
+    `path/file.py:attr`); `start` is where in the checkout it is loaded from (default: the working
+    directory); `workdir` is where the result cache, gate ledger and history live (default: the
+    project's own, outside any temporary checkout). The rest goes to `fiden.actions.run_gate`.
+    Returns its GateRun, with `diff` set."""
+    from fiden.actions import run_gate
+
+    if not spec:
+        raise ValueError("no project: pass PROJECT (module:attr) or set `project` in fiden.toml")
+    if "candidate" in gate or "head" in gate:
+        raise TypeError("certify gates the head's own config: no candidate or head argument")
+    start = Path(start or Path.cwd()).resolve()
+    caller = _top(start)
+    rel = start.relative_to(caller) if caller is not None else Path()
+    with worktrees() as add:
+        sides = [open_side("base", base, caller, rel, add), open_side("head", head, caller, rel, add)]
+        for side in sides:
+            side.files = tree(side)
+            side.project = load_side(side, side_spec(spec, caller, side), caller)
+        b, h = sides
+        if b.project.code_version == h.project.code_version and b.files != h.files:
+            # a code version the project declares itself, the same on both sides of a change: the cache
+            # would answer the head with the base's runs. Make each side's its own.
+            for side in sides:
+                ident = (
+                    side.commit[:12]
+                    if side.commit
+                    else hashlib.sha256(json.dumps(side.files, sort_keys=True).encode()).hexdigest()[:12]
+                )
+                side.project.code_version = f"{side.project.code_version}@{ident}"
+        shared = Path(workdir) if workdir is not None else _outside(Path(b.project.workdir), b, caller)
+        shared = shared.resolve()
+        for side in sides:
+            use_workdir(side.project, shared)
+            side.project.runner = WorktreeRunner(side, side_spec(spec, caller, side), shared, caller)
+        diff = {"project": b.project.name, **describe_change(b, h)}
+        run = run_gate(b.project, h.project.base_config, head=h.project, **gate)
+        run.diff = diff
+        return run
+
+
+def _outside(workdir: Path, side: Side, caller: Path | None) -> Path:
+    """The project's work dir, moved out of a temporary checkout into the caller's own."""
+    if not workdir.is_absolute():
+        return Path.cwd() / workdir
+    if side.worktree and _within(workdir.resolve(), side.top):
+        return (caller or Path.cwd()) / workdir.resolve().relative_to(side.top)
+    return workdir
+
+
+if __name__ == "__main__":
+    sys.exit(_child(sys.argv[1]))
