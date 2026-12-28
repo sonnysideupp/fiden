@@ -8,6 +8,8 @@
                                     (revert what a candidate doesn't need, on validation only)
   fiden gate      PROJECT --candidate c.json [--out DIR]     (exit 1 rejected, 2 inconclusive,
                                                              3 insufficient evidence: no change could pass)
+  fiden gate      PROJECT --base REF [--head REF]   (certify any change between two commits: code,
+                                                     prompts, models; the base's test set, pinned)
   fiden checks synth PROJECT --traces T.jsonl --llm SPEC [--checks F] [--brief TEXT]
   fiden checks ci    PROJECT [--checks F] [--split S] [--limit N] [--update | --accept]
                                     (agent runs + deterministic checks only; exit 1 on new failures)
@@ -421,9 +423,13 @@ def _write_gate(a, payload: dict, comment: str | None = None) -> None:
 
 def cmd_gate(a) -> int:
     from fiden.actions import fingerprint_beside, run_gate
-    from fiden.evals.costs import describe
     from fiden.evals.gate import GatePolicy
 
+    if a.base or a.head:
+        return _gate_change(a)
+    if not a.candidate:
+        raise SystemExit("fiden gate: pass --candidate CONFIG (a config change), or --base REF [--head REF] "
+                         "(any change between two commits)")  # fmt: skip
     project, _ = _component_project(a, _project(a))
     if a.trials:
         project.trials = a.trials
@@ -435,23 +441,66 @@ def cmd_gate(a) -> int:
     policy = GatePolicy()
     try:
         run = run_gate(project, candidate, expected_fingerprint=expected, run_anyway=a.run_anyway, policy=policy,
-                       usage_wait=_usage_wait(a), progress=not a.quiet)  # fmt: skip
+                       max_runs=a.max_runs, usage_wait=_usage_wait(a), progress=not a.quiet)  # fmt: skip
     except ValueError as exc:  # the candidate changes something the search space doesn't declare
         raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
+    return _report_gate(a, project.name, project.base_config, run, policy, expected)
+
+
+def _gate_change(a) -> int:
+    """`fiden gate --base REF [--head REF]`: the change between two checkouts (fiden.certify)."""
+    from fiden.certify import ChangeError, certify, change_lines
+    from fiden.evals.gate import GatePolicy
+
+    if a.candidate:
+        raise SystemExit("fiden gate: --candidate and --base/--head are two ways to name the change: pass one. "
+                         "With --base/--head the candidate is the head's own config.")  # fmt: skip
+    if getattr(a, "component", None):
+        raise SystemExit("fiden gate: --component does not take --base/--head yet")
+    if not a.base:
+        raise SystemExit("fiden gate: --head needs --base, the commit the change is judged against")
+    st = _settings(a)
+    spec = a.project or st.project
+    if not spec:
+        raise SystemExit("no project: pass PROJECT (module:attr) or set `project` in fiden.toml")
+    from_settings = st.path is not None and a.project is None
+    policy = GatePolicy()
+    try:
+        run = certify(a.base, a.head or "HEAD", spec, start=st.root if from_settings else None,
+                      workdir=st.workdir if from_settings else None, expected_fingerprint=a.expect_fingerprint,
+                      run_anyway=a.run_anyway, policy=policy, trials=a.trials, max_runs=a.max_runs,
+                      usage_wait=_usage_wait(a), progress=not a.quiet)  # fmt: skip
+    except (ChangeError, ValueError) as exc:
+        raise SystemExit(f"fiden: {exc}") from None
+    for line in change_lines(run.diff):
+        print(line)
+    # the base side is the reference: its fingerprint is the one the head is checked against
+    return _report_gate(a, run.diff["project"], None, run, policy, run.fingerprint)
+
+
+def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) -> int:
+    """Print a gate's verdict and write gate.json and the pull-request comment. `base_config` is None
+    for a code change: its comment shows the change (run.diff) instead of a config table."""
+    from fiden.evals.costs import describe
+
     result = run.result
-    if result is None and run.verdict == "REJECTED":  # the tests changed: decided before any run
-        for c in run.checks:
-            print(f"FAIL  {c.name}: {c.detail}")
-        print("REJECTED: the test cases, scorer or a guard suite differ from the ones this candidate is "
-              "judged against; no test case was run (--run-anyway runs them)")  # fmt: skip
-        _write_gate(a, run.payload())
-        return run.exit_code
-    if result is None:  # INSUFFICIENT_EVIDENCE before the candidate ran
-        print(f"INSUFFICIENT_EVIDENCE: {run.power.summary()}")
-        print(f"The candidate was not run ({run.not_run} runs saved): on this test split no change could be "
-              "accepted, so a verdict would say nothing about it. Add test cases the base config fails "
-              "(--run-anyway runs it regardless).")  # fmt: skip
-        _write_gate(a, run.payload())
+    if result is None:  # decided before (all) runs: changed tests, a budget too small, no power
+        if run.stopped == "fingerprint":
+            for c in run.checks:
+                print(f"FAIL  {c.name}: {c.detail}")
+            if run.diff is not None:
+                print(f"REJECTED: {run.note}; no test case was run")
+            else:
+                print("REJECTED: the test cases, scorer or a guard suite differ from the ones this candidate is "
+                      "judged against; no test case was run (--run-anyway runs them)")  # fmt: skip
+        elif run.stopped == "power":
+            print(f"INSUFFICIENT_EVIDENCE: {run.power.summary()}")
+            print(f"The candidate was not run ({run.not_run} runs saved): on this test split no change could be "
+                  "accepted, so a verdict would say nothing about it. Add test cases the base config fails "
+                  "(--run-anyway runs it regardless).")  # fmt: skip
+        else:
+            print(f"{run.verdict}: {run.note or run.headline}")
+        _write_gate(a, run.report(), _gate_comment(name, base_config, run))
         return run.exit_code
     for c in result.checks:
         print(f"{'PASS' if c.passed else 'FAIL'}  {c.name}: {c.detail}")
@@ -469,7 +518,7 @@ def cmd_gate(a) -> int:
     for w in run.warnings:
         print(f"WARN  {w}")
     print(f"{result.verdict}: {result.reason}" if result.reason else result.verdict)
-    _write_gate(a, run.payload(), _gate_comment(project, run.candidate, result))
+    _write_gate(a, run.report(), _gate_comment(name, base_config, run))
     return run.exit_code  # 1 rejected, 2 inconclusive (no verdict, re-run), 3 insufficient evidence
 
 
@@ -1263,10 +1312,13 @@ def cmd_worker(a) -> int:
     return 0
 
 
-def _gate_comment(project, candidate: dict, result) -> str:
-    from fiden.ship.github import gate_comment
+def _gate_comment(name: str, base_config: dict | None, run) -> str:
+    """The pull-request comment: the verdict with the test numbers, or why nothing (more) was run."""
+    from fiden.ship.github import gate_comment, stopped_comment
 
-    return gate_comment(project.name, project.base_config, candidate, result)
+    if run.result is None:
+        return stopped_comment(name, run, base_config)
+    return gate_comment(name, base_config or {}, run.candidate, run.result, diff=run.diff)
 
 
 def cmd_comment(a) -> int:
@@ -1633,10 +1685,16 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser(
         "gate",
-        help="accept or reject a candidate config (exit 1 rejected, 2 inconclusive, 3 insufficient evidence)",
+        help="accept or reject a candidate config or a code change (exit 1 rejected, 2 inconclusive, 3 insufficient evidence)",
     )
     p.add_argument("project", nargs="?")
-    p.add_argument("--candidate", required=True)
+    p.add_argument("--candidate", help="a config change: config.json (only the changed keys, or all of them)")
+    p.add_argument("--base", metavar="REF",
+                   help="certify any change: the commit (or a checkout's directory) it is judged against")  # fmt: skip
+    p.add_argument("--head", metavar="REF",
+                   help="with --base: the change, as a commit or a checkout's directory (default HEAD)")  # fmt: skip
+    p.add_argument("--max-runs", type=int,
+                   help="agent runs the gate may make (cached ones are free); more needed: INCONCLUSIVE, nothing run")  # fmt: skip
     p.add_argument("--out")
     p.add_argument("--comment", help="also write the verdict as a pull-request comment (markdown) here")
     p.add_argument(

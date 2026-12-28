@@ -60,6 +60,10 @@ class Project:
     workdir: str = ".fiden"
     groundtruth: Any = None  # a fiden.groundtruth.GroundTruthSpec: drafting brief, extra keys, verify
     behavior: str | None = None  # intended behavior; default: BEHAVIOR.md (see fiden.behavior)
+    # Where the agent runs: None runs it in this process; a `fiden.certify.WorktreeRunner` runs each
+    # evaluation in a subprocess inside the project's own checkout (`fiden gate --base/--head`). Called
+    # as runner(suite, config, cases, trials=, name=, on_trace=, wait=) -> RunResult.
+    runner: Callable[..., Any] | None = field(default=None, repr=False, compare=False)
     _splits: tuple[str, Splits] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
