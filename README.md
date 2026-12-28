@@ -91,6 +91,7 @@ All of it is in [`docs/`](https://github.com/sonnysideupp/fiden/tree/main/docs) 
 [optimize and gate](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/optimize.md),
 [ground truth](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/ground-truth.md),
 [the system graph](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/system-graph.md),
+[post-training a component](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/post-training.md),
 [pytest](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/pytest.md),
 [`fiden mcp`](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/mcp.md) for coding agents,
 and the [CLI reference](https://github.com/sonnysideupp/fiden/blob/main/docs/reference/cli.md).

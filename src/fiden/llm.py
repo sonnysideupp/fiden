@@ -7,6 +7,8 @@ A model is named by a spec string, resolved by `make_llm`:
 - `fiden:<name>` (fiden's hosted, continuously tuned models, with $FIDEN_API_KEY);
 - `anthropic:<model>`, `openai:<model>[@base_url]` (any OpenAI-compatible server: vLLM, Ollama,
   OpenRouter, Together, Azure...), `claude-code:<model>` (the local Claude Code CLI);
+- `local:<name>[@<digest>]`: an open model (and its fine-tuned adapter) served on this machine
+  (`fiden.train.local`; loopback only, no API key, zero API cost);
 - a provider you registered: `register("bedrock", lambda model: BedrockChat(model))`, or one an
   installed package registers through the `fiden.llm` entry point group;
 - your own adapter by reference: `mymodule:MyChat` or `path/to/adapters.py:make_chat`, an object
@@ -82,19 +84,27 @@ def complete(
 
 
 def _post(
-    url: str, body: dict, headers: dict, timeout: float, retries: int = 3, provider: str | None = None
+    url: str,
+    body: dict,
+    headers: dict,
+    timeout: float,
+    retries: int = 3,
+    provider: str | None = None,
+    follow_redirects: bool = True,
 ) -> dict:
     """POST JSON, holding a slot of `provider`'s concurrency limit (`fiden.concurrency`) while the
-    request is in flight; a rate limit shrinks that limit and is retried after a backoff."""
+    request is in flight; a rate limit shrinks that limit and is retried after a backoff.
+    `follow_redirects=False` makes a redirect an error (a local model stays on loopback)."""
     data = json.dumps(body).encode()
     slots = provider_limit(provider) if provider else None
+    opts = {} if follow_redirects else {"follow_redirects": False}
     for attempt in range(retries + 1):
         req = urllib.request.Request(url, data=data, headers={"content-type": "application/json", **headers})  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
         try:
             if slots is None:
-                with safe_urlopen(req, timeout=timeout) as resp:
+                with safe_urlopen(req, timeout=timeout, **opts) as resp:
                     return json.loads(resp.read())
-            with slots, safe_urlopen(req, timeout=timeout) as resp:
+            with slots, safe_urlopen(req, timeout=timeout, **opts) as resp:
                 out = json.loads(resp.read())
             slots.succeeded()
             return out
@@ -427,6 +437,7 @@ class OpenAICompatChat(_Usage):
         host = urllib.parse.urlparse(self.base_url).hostname or ""
         local = host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".local")  # noqa: S104 - compares a host name, binds nothing
         self.provider = "local" if local else "openai"  # whose concurrency limit its calls take
+        self.follow_redirects = True  # LocalChat turns this off: a local model is never sent elsewhere
 
     def complete(
         self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
@@ -439,7 +450,8 @@ class OpenAICompatChat(_Usage):
             **({"stop": list(stop)[:4]} if stop else {}),  # OpenAI takes at most 4; the rest are cut here
         }
         headers = {"authorization": f"Bearer {self.key}"} if self.key else {}
-        out = _post(f"{self.base_url}/chat/completions", body, headers, self.timeout, provider=self.provider)
+        out = _post(f"{self.base_url}/chat/completions", body, headers, self.timeout, provider=self.provider,
+                    follow_redirects=self.follow_redirects)  # fmt: skip
         u = out.get("usage") or {}
         self._count(u.get("prompt_tokens", 0), u.get("completion_tokens", 0))
         return cut_at_stop(out["choices"][0]["message"]["content"] or "", stop)
@@ -579,6 +591,7 @@ def label(chat: Any) -> str:
         "ClaudeCodeChat": "claude-code",
         "OpenAICompatChat": "openai",
         "FidenChat": "fiden",
+        "LocalChat": "local",
     }.get(type(chat).__name__)
     model = getattr(chat, "model", None)
     model = model if isinstance(model, str) else None
@@ -606,6 +619,15 @@ register("anthropic", lambda rest: AnthropicChat(rest or "claude-sonnet-5-5"))
 register("claude-code", lambda rest: ClaudeCodeChat(rest or "haiku"))  # billed to the signed-in plan
 register("openai", _openai)
 register("fiden", lambda rest: FidenChat(rest or "judge"))  # hosted, with FIDEN_API_KEY
+
+
+def _local(rest: str) -> ChatModel:
+    from fiden.train.local import make_local_chat  # an open model served on this machine
+
+    return make_local_chat(rest)
+
+
+register("local", _local)
 _ENTRY_POINTS_LOADED = False
 
 

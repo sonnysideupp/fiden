@@ -250,6 +250,14 @@ def _checks(comp: Comparison, t: Text) -> list[str]:
             for c in comp.checks]  # fmt: skip
 
 
+def _models(comp: Comparison, t: Text) -> list[str]:
+    out = []
+    for m in comp.models:
+        out.append(f"- **{t(m.param, 60)}** = {t(m.detail, 600)}")
+        out += [f"  - {t(where, 60)}: {t(line, 400)}" for where, line in m.usage.items()]
+    return out
+
+
 def _errors(comp: Comparison, t: Text) -> list[str]:
     out = ["| error class | base runs | this change | kinds (base/this change) |", "|---|---:|---:|---|"]
     out += [f"| {cls} | {b} | {c} | {t(note, 200)} |" for cls, b, c, note in comp.error_rows]
@@ -326,6 +334,8 @@ def comment(
         failed = sum(not c.get("passed") for c in comp.checks)
         sections.append((f"Checks ({len(comp.checks)}, {'all passed' if not failed else f'{failed} failed'})",
                          _checks(comp, t)))  # fmt: skip
+    if comp.models:
+        sections.append((f"Models in this change ({len(comp.models)})", _models(comp, t)))
     sections.append(("What changed", _change(comp, t)))
     if comp.timing:
         sections.append(("Time", [f"- {t(x, 300)}" for x in comp.timing]))
@@ -399,6 +409,8 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
                 "not run and are left out of the scores.", "", *_errors(comp, t), ""]  # fmt: skip
     if comp.checks:
         out += ["## Checks", "", *_checks(comp, t), ""]
+    if comp.models:
+        out += ["## Models in this change", "", *_models(comp, t), ""]
     out += ["## What changed", "", *_change(comp, t), ""]
     if comp.timing:
         out += ["## Time", "", *[f"- {t(x, 400)}" for x in comp.timing], ""]

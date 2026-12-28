@@ -497,6 +497,19 @@ def _errors_section(c: Comparison) -> str:
     return _fold("Errors", c.error_brief, body)
 
 
+def _models_section(c: Comparison) -> str:
+    if not c.models:
+        return ""
+    items = "".join(
+        f'<li><span class="nm mono">{e(m.param)}</span><span class="dt">{e(m.detail)}'
+        + "".join(f"<br>{e(where)}: {e(line)}" for where, line in m.usage.items())
+        + "</span></li>"
+        for m in c.models
+    )
+    return _fold("Models in this change", fmt.plural(len(c.models), "local model"),
+                 f'<ul class="checks models">{items}</ul>', True)  # fmt: skip
+
+
 def _checks_section(c: Comparison) -> str:
     if not c.checks:
         return ""
@@ -582,7 +595,7 @@ def render(c: Comparison) -> str:
         f"<title>{e(title)}</title><style>{stylesheet()}</style></head><body>"
         f"{_header(c)}<main>{_notes(c)}"
         f"{f'<div class=cards>{cards}</div>' if cards else ''}"
-        f"{cases_html}{_scrollable(_groups_section(c) + _slices_section(c) + _errors_section(c) + _checks_section(c) + _change_section(c))}"
+        f"{cases_html}{_scrollable(_groups_section(c) + _slices_section(c) + _errors_section(c) + _checks_section(c) + _models_section(c) + _change_section(c))}"
         f"{_footer(c)}</main>"
         f'<script type="application/json" id="fiden-data">{script_json({"cases": data})}</script>'
         f"<script>{_asset('report.js')}</script></body></html>\n"

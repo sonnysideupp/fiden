@@ -155,6 +155,10 @@ class GateRun:
     )  # per phase: wall time, runs made/reused, judge calls, concurrency
     # the gate's identity and looks (fiden.evals.continuation), what it judged, and its next step
     evidence: dict = field(default_factory=dict)
+    # local models the change puts in the config (fiden.train.report.models_in), and what serving
+    # each cost where the candidate ran it ("test", "guard: NAME" -> spec -> calls, tokens, seconds)
+    models: list[dict] = field(default_factory=list)
+    local_usage: dict = field(default_factory=dict)
 
     @property
     def next_step(self) -> dict | None:
@@ -214,7 +218,8 @@ class GateRun:
         return {**self.payload(), "summary": self.summary(), **({"diff": self.diff} if self.diff else {}),
                 **({"evidence": self.evidence} if self.evidence else {}),
                 **({"warnings": self.warnings} if self.warnings else {}),
-                **({"next_step": self.next_step} if self.next_step else {})}  # fmt: skip
+                **({"next_step": self.next_step} if self.next_step else {}),
+                **({"models": self.models, "local_usage": self.local_usage} if self.models else {})}  # fmt: skip
 
     def summary(self) -> str:
         if self.result is None and self.verdict == "INSUFFICIENT_EVIDENCE" and self.power is not None:
@@ -431,6 +436,20 @@ def run_gate(
                     "against; no test case was run")  # fmt: skip
         run.record = history_record(verdict="REJECTED", checks=[c.__dict__ for c in run.checks])
         return run
+    from fiden.train.report import held_out_check, local_usage, models_in
+
+    run.models = models_in(change)
+    trained = held_out_check(run.models, project)  # None when the change holds no local model
+    if trained is not None and not trained.passed:
+        # decided before any run: a model trained on the cases that judge it can't be judged by them
+        run.checks = [trained]
+        run.not_run = gate_runs(project)
+        run.stopped = "training data"
+        run.headline = "the change's model was trained on validation or test cases; no test case was run"
+        run.note = ("a model fine-tuned on the cases that judge it would be graded on its own training data. "
+                    "Export its rows from the train split only (fiden train export) and train it again")  # fmt: skip
+        run.record = history_record(verdict="REJECTED", checks=[c.__dict__ for c in run.checks])
+        return run
     if continuation is None:
         earlier = earlier_gate(project.workdir, ancestors(project.workdir, actual), project.base_config,
                                candidate, head_code)  # fmt: skip
@@ -531,7 +550,8 @@ def run_gate(
         result = gate(base_run, cand_run, test, policy, guards=guards, test_uses=uses,
                       expected_fingerprint=run.expected_fingerprint, actual_fingerprint=head_fp, early=early,
                       trials=project.primary.trials or project.trials, scale=scale,
-                      errors=project.errors, continuation=continuation)  # fmt: skip
+                      errors=project.errors, continuation=continuation,
+                      extra_checks=[trained] if trained is not None else None)  # fmt: skip
         if early is not None and early.decision == "reject" and project.guards:
             result.checks.append(
                 Check("guards", True, "not run: the test checks had already decided the verdict")
@@ -550,6 +570,11 @@ def run_gate(
     ):  # a pass/fail scorer's scale is not in doubt; a graded one's is
         run.warnings.append("the scorer declares no scale: the gate assumes scores in [0, 1] (declare it with "
                             "fiden.evals.scoring.declare(scorer, scale=(lo, hi)))")  # fmt: skip
+    if run.models:  # what serving the local models cost where the candidate ran them
+        run.local_usage = {"test": local_usage(cand_run.traces)}
+        for k, (_, c) in run.guard_runs.items():
+            if used := local_usage(c.traces):
+                run.local_usage[f"guard: {k}"] = used
     from fiden.graph import fingerprint_of
 
     run.record = history_record(

@@ -273,6 +273,22 @@ class Coverage:
 
 
 @dataclass
+class ModelUse:
+    """A local (open, maybe fine-tuned) model the change puts in a config: what it is and was trained
+    on, and what serving it cost on each side of the gate that ran it."""
+
+    param: str
+    spec: str
+    summary: str  # base model, adapter, training job and data manifest, in one line
+    usage: dict[str, str] = field(default_factory=dict)  # where it ran ("test", "guard: NAME") -> usage line
+
+    @property
+    def detail(self) -> str:
+        """The summary without its leading "param = ": for a renderer that shows the param apart."""
+        return self.summary.removeprefix(f"{self.param} = ")
+
+
+@dataclass
 class Comparison:
     project: str
     verdict: str
@@ -303,6 +319,7 @@ class Comparison:
     thresholds: Thresholds = field(default_factory=Thresholds)
     has_runs: bool = False  # per-trial data (gate_run.json) was available
     run_id: str | None = None
+    models: list[ModelUse] = field(default_factory=list)  # local models in the change (fiden.train)
 
     @property
     def alpha(self) -> float:
@@ -735,7 +752,23 @@ def build(
         thresholds=th,
         has_runs=bool(rows["baseline"] or rows["candidate"]),
         run_id=record.get("run_id"),
+        models=_models(gate),
     )
+
+
+def _models(gate: dict) -> list[ModelUse]:
+    """gate.json's "models" (fiden.train.report.models_in) and "local_usage", one row per model."""
+    models = gate.get("models") or []
+    if not models:
+        return []
+    from fiden.train.report import describe, usage_line
+
+    usage = gate.get("local_usage") or {}
+    return [
+        ModelUse(m.get("param", ""), m.get("spec", ""), describe(m),
+                 {where: usage_line(m["spec"], per[m["spec"]]) for where, per in usage.items() if m.get("spec") in per})
+        for m in models
+    ]  # fmt: skip
 
 
 def from_run(

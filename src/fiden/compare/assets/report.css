@@ -186,6 +186,7 @@ details.input pre { margin-top: 6px; }
 .checks li { padding: 8px 12px; border-bottom: 1px solid var(--border); display: grid; grid-template-columns: 22px minmax(140px, max-content) 1fr; gap: 8px; }
 .checks li:last-child { border-bottom: 0; }
 .checks .nm { font-weight: 600; }
+.checks.models li { grid-template-columns: minmax(140px, max-content) 1fr; }
 .checks .dt { color: var(--muted); overflow-wrap: anywhere; }
 details.fold > summary { cursor: pointer; font-weight: 600; font-size: 15px; margin: 28px 0 10px; }
 details.fold > summary .count { color: var(--muted); font-weight: 500; }
@@ -214,6 +215,8 @@ footer p { margin: 4px 0; }
   .showing { margin-left: 0; }
   .search { flex: 1 1 100%; }
   .checks li { grid-template-columns: 22px 1fr; }
+  .checks.models li { grid-template-columns: 1fr; }
+  .checks.models .dt { grid-column: 1; }
   .checks .dt { grid-column: 2; }
 }
 @media print {

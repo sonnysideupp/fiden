@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 from fiden.evals.cases import Case
 from fiden.evals.gate import fingerprint
 from fiden.evals.runner import RunResult
-from fiden.provenance import error_rules_version, fiden_version, recording_digest
+from fiden.provenance import config_identity, error_rules_version, fiden_version, recording_digest
 from fiden.tracing.span import Trace
 
 if TYPE_CHECKING:
@@ -82,7 +82,7 @@ class ResultCache:
     def prefix(self, project: Project, suite: Suite, config: dict) -> str:
         """The part of a run's key shared by every run of `config` on `suite`."""
         h = hashlib.sha256()
-        h.update(json.dumps(config, sort_keys=True, default=str).encode())
+        h.update(json.dumps(config_identity(config), sort_keys=True, default=str).encode())
         h.update(
             f"|{project.code()}|{self.suite_name(suite)}|{self.scorer_fingerprint(suite)}|{fiden_version()}".encode()
         )

@@ -26,6 +26,9 @@
   components), hashed per case: the run cache keys each run on its own case's recording.
 - `fiden`: fiden's version.
 
+A config's own values are part of every run's key; `config_identity` adds what a value names but
+does not show: a `local:<name>` model is keyed on the digest of the weights registered now.
+
 The run cache keys a run on `code`, the run's recording, `fiden`, the scorer's fingerprint, the error
 rules' version and the case
 (`fiden.optimize.cache`); the gate refuses a test set whose `tests` changed; certify takes each side's
@@ -84,6 +87,26 @@ def provenance(project: Project) -> Provenance:
         for c in sorted(s.cases, key=lambda c: c.id):
             rec.update(f"{s.name}|{c.id}|{recording_digest(s, c) or '-'}\n".encode())
     return Provenance(project.code(), project_fingerprint(project), rec.hexdigest()[:16], fiden_version())
+
+
+def config_identity(config: Any) -> Any:
+    """`config` as the result cache and a gate's identity see it: every `local:` model spec in it
+    (at any depth) replaced by the weights it runs now (`fiden.train.local.identity`), so runs of an
+    adapter that was retrained since are never reused for the new weights. Anything else is as is."""
+    if isinstance(config, str):
+        if not config.startswith("local:"):
+            return config
+        from fiden.train.local import identity
+
+        try:
+            return identity(config)
+        except ValueError:  # a spec that can't be parsed (a non-loopback URL): it fails when it runs
+            return config
+    if isinstance(config, dict):
+        return {k: config_identity(v) for k, v in config.items()}
+    if isinstance(config, (list, tuple)):
+        return [config_identity(v) for v in config]
+    return config
 
 
 def error_rules_version(project) -> str | None:

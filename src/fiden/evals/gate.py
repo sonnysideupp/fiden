@@ -507,6 +507,7 @@ def gate(
     scale: tuple[float, float] | None = None,
     errors: ErrorRules | None = None,
     continuation: dict | None = None,
+    extra_checks: list[Check] | None = None,
 ) -> GateResult:
     """`trials` is the runs each case should have: a case with fewer scored runs is unscored. `scale`
     is the scorer's declared (lowest, highest) score (default [0, 1]); a score outside it raises
@@ -514,6 +515,7 @@ def gate(
 
     `expected_fingerprint` is the fingerprint taken before optimizing (or on the base branch); it is
     compared with `actual_fingerprint`, or with fingerprint(cases, scorer) when that is not given.
+    `extra_checks` are decided by the caller (a trained model's data held out) and must pass too.
 
     `early`: the candidate ran a batch of test groups at a time (`fiden.evals.sequential`). When it
     stopped before the last group, the candidate is expected to have scores only for the groups it
@@ -661,6 +663,7 @@ def gate(
                 + ("" if test_uses <= policy.max_test_uses else "; add new test cases before trusting it"),
             )
         )
+    checks.extend(extra_checks or [])
     checks.insert(0, complete)
     power = best_case(b_scores, _groups(cases), policy, top=scale[1])
     if power.possible is False and not primary_check_passed(checks):

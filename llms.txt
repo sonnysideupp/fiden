@@ -42,6 +42,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Certify any PR](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/certify-a-pr.md): fiden gate --base REF --head REF: certify any change between two commits (code, prompts, models) on the base's test set.
 - [Ground truth](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/ground-truth.md): Most agents have no labeled answers, and an LLM judge alone is a noisy scorer.
 - [The system graph and fiden improve](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/system-graph.md): fiden graph: components, calls and data flow from traces; fiden improve: optimize one component at a time, in blame order.
+- [Post-training a component](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/post-training.md): fiden train: SFT/DPO rows from train-split runs only, a LoRA adapter (MLX), served as local:NAME on 127.0.0.1 and gated like any change.
 - [An LLM judge](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/llm-judge.md): When there is no checkable answer, fd.llm_judge is a ready scorer.
 - [Deterministic checks in CI](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/checks.md): An LLM judge is slow, costs money and is noisy.
 - [pytest](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/pytest.md): fiden installs a pytest plugin (it loads itself, and does nothing in tests that don't use it).

@@ -32,6 +32,7 @@ another). `fiden --version` prints the version.
 | [`fiden blame`](#fiden-blame) | which component caused each failure: re-run it with one component swapped |
 | [`fiden graph`](#fiden-graph) | the system graph: components, calls and data flow, from traces |
 | [`fiden improve`](#fiden-improve) | optimize one component at a time, in blame order, each gated |
+| [`fiden train`](#fiden-train) | post-train an open model for a component: export rows, train, serve |
 | [`fiden rescore`](#fiden-rescore) | apply the current scorer to recorded runs (no agent runs) |
 | [`fiden show`](#fiden-show) | print readable trace summaries |
 | [`fiden import`](#fiden-import) | import traces from OTLP/JSON, Phoenix, LangSmith, Langfuse or Braintrust |
@@ -575,6 +576,81 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--quiet` | no progress lines |
 | `--no-wait` | when a usage limit is reached, leave the rest unscored instead of waiting for its reset |
 | `--max-wait DURATION` | longest wait for a usage limit to reset (default 6h; e.g. 90m, 1h30m) |
+
+## fiden train
+
+### fiden train export
+
+| Argument | |
+| --- | --- |
+| `project` (optional) |  |
+| `--split {train}` | always train: validation and test cases can never become training data |
+| `--format {sft,dpo}` |  |
+| `--unit {llm,component}` | a row per model call inside the component (as the model saw it), or per component call |
+| `--teacher KEY=VALUE` | a teacher config change (repeat), e.g. qa_model=sonnet: its passing outputs are rows too |
+| `--teacher-samples TEACHER_SAMPLES` | teacher passes: the first over every train case, later ones over cases still short |
+| `--min-per-case MIN_PER_CASE` | passing calls a case should have before later teacher passes skip it |
+| `--per-case PER_CASE` | at most this many passing calls per case in the rows |
+| `--max-runs MAX_RUNS` | teacher runs to make at most (cached ones are free) |
+| `--out OUT` | directory for train.jsonl, valid.jsonl, manifest.json |
+| `--llm LLM` | the component judge's model, with --component (or --judge) |
+| `--max-llm-calls MAX_LLM_CALLS` | model calls for this command |
+| `--quiet` | no progress lines |
+| `--component NAME` | optimize/gate one component: its own calls, upstream replayed, end-to-end test set as a guard |
+| `--component-traces FILE` | recorded runs of the base config on every split: the component's cases come from them |
+| `--judge SPEC` | the component judge's model (default: --llm) |
+| `--rubric FILE` | the component judge's criteria, one per '- ' line (default: drafted into .fiden/components/NAME/rubric.md) |
+| `--calls {each,first}` | a case per call to the component, or per run's first call |
+| `--no-wait` | when a usage limit is reached, leave the rest unscored instead of waiting for its reset |
+| `--max-wait DURATION` | longest wait for a usage limit to reset (default 6h; e.g. 90m, 1h30m) |
+
+### fiden train run
+
+| Argument | |
+| --- | --- |
+| `--data DATA` | a directory from fiden train export |
+| `--base BASE` | the base model, e.g. mlx-community/Qwen3-8B-4bit |
+| `--name NAME` | the local model's name: agents use local:NAME@DIGEST |
+| `--backend BACKEND` | training backend (built in: mlx) |
+| `--python PYTHON` | the Python with the backend installed (default $FIDEN_MLX_PYTHON) |
+| `--iters ITERS` |  |
+| `--rank RANK` |  |
+| `--scale SCALE` |  |
+| `--layers LAYERS` | blocks to adapt from the last; -1 all |
+| `--batch-size BATCH_SIZE` |  |
+| `--grad-accumulation GRAD_ACCUMULATION` |  |
+| `--learning-rate LEARNING_RATE` |  |
+| `--max-seq-length MAX_SEQ_LENGTH` |  |
+| `--steps-per-eval STEPS_PER_EVAL` |  |
+| `--save-every SAVE_EVERY` | checkpoint every N steps (default: only the last) |
+| `--seed SEED` |  |
+| `--thinking` | serve with the chat template's thinking on |
+| `--workdir WORKDIR` | where models are kept (default: fiden.toml's work dir, else .fiden) |
+| `--min-free-gb MIN_FREE_GB` | refuse to start with less free disk than this (default 5) |
+
+### fiden train register
+
+| Argument | |
+| --- | --- |
+| `name` |  |
+| `--base BASE` |  |
+| `--adapter ADAPTER` | an adapter directory (adapters.safetensors, adapter_config.json) |
+| `--thinking` | serve with the chat template's thinking on |
+| `--workdir WORKDIR` |  |
+
+### fiden train models
+
+| Argument | |
+| --- | --- |
+| `--workdir WORKDIR` |  |
+
+### fiden train serve
+
+| Argument | |
+| --- | --- |
+| `name` |  |
+| `--port PORT` |  |
+| `--workdir WORKDIR` |  |
 
 ## fiden rescore
 

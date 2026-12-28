@@ -109,8 +109,13 @@ def fixed_size(discordant: int, alpha: float) -> float:
 
 def gate_id(fingerprint: str, base_config: dict, candidate: dict, code: str | None = None) -> str:
     """One gate: a candidate (and the code it ran on) against a base config, starting from the test
-    set with this fingerprint. Its continuations keep the id though the test set grows."""
-    body = json.dumps([fingerprint, base_config, candidate, code], sort_keys=True, default=str)
+    set with this fingerprint. Its continuations keep the id though the test set grows. A `local:`
+    model counts as the weights it runs (`fiden.provenance.config_identity`): a retrained adapter is
+    a new candidate."""
+    from fiden.provenance import config_identity
+
+    body = json.dumps([fingerprint, config_identity(base_config), config_identity(candidate), code],
+                      sort_keys=True, default=str)  # fmt: skip
     return hashlib.sha256(body.encode()).hexdigest()[:16]
 
 

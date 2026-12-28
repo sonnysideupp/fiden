@@ -216,6 +216,10 @@ def summary(comp: Comparison, color: bool = False, width: int | None = None) -> 
     for m in comp.costs:
         mark, t = cost_mark(m.paired)
         row(f"{m.label.replace(' (s)', '')} / run", f"{_paired_text(m.paired, m.unit)}  {mark}", t)
+    for m in comp.models:  # a local model in the change: what it is, what it was trained on, what it cost
+        row("model", m.summary)
+        for where, line in m.usage.items():
+            row("local", f"{where}: {line}")
     for g in comp.guards:
         state = "PASS" if g.passed else "FAIL" if g.passed is False else ""
         text = _paired_text(g.paired, "score", comp.top) if g.paired else g.detail

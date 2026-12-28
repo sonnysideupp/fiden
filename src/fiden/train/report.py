@@ -1,0 +1,132 @@
+"""What a gate says about a change that swaps in a local or fine-tuned model: which model, what it
+was trained on, a check that none of that is a case the gate judges on, and what serving it cost
+(calls, tokens, generation speed; zero API dollars)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fiden.evals.gate import Check
+from fiden.train.local import is_local, resolve
+
+
+def models_in(change: dict, where=None) -> list[dict]:
+    """One record per config value in `change` that is a `local:` model."""
+    out = []
+    for param, value in sorted(change.items()):
+        if not is_local(value):
+            continue
+        row: dict[str, Any] = {"param": param, "spec": value}
+        try:
+            m = resolve(value, where)
+        except ValueError as exc:
+            row["error"] = str(exc)
+            out.append(row)
+            continue
+        if "://" in value:  # a server started by hand: nothing known about its weights
+            row.update(name=m.name, base_model=m.base_model)
+            out.append(row)
+            continue
+        row.update(name=m.name, base_model=m.base_model, adapter=m.adapter_path, digest=m.digest,
+                   backend=m.backend, serve=m.serve)  # fmt: skip
+        if m.training:
+            row["training"] = m.training
+        out.append(row)
+    return out
+
+
+def _held_out(project) -> tuple[set[str], set[str]]:
+    """Case ids (and the cases they come from) and groups the gate judges on or selected with."""
+    s = project.splits()
+    held = [*s.val, *s.test, *(c for g in project.guards for c in g.cases)]
+    ids = {c.id for c in held} | {c.meta.get("source_case") for c in held}
+    return ids - {None}, {c.group for c in held}
+
+
+def held_out_check(models: list[dict], project) -> Check | None:
+    """Fails when a model in the change was trained on a validation or test case (or one of their
+    groups), or when its record can't be read. None when the change holds no local model."""
+    if not models:
+        return None
+    ids, groups = _held_out(project)
+    problems, notes = [], []
+    for m in models:
+        if "error" in m:
+            problems.append(f"{m['spec']}: {m['error']}")
+            continue
+        data = (m.get("training") or {}).get("data")
+        if not data:
+            notes.append(f"{m['spec']}: no training record (a base model)")
+            continue
+        trained = set(data.get("cases", [])) | set(data.get("source_cases", []))
+        leaked = sorted(trained & ids)
+        shared = sorted(set(data.get("groups", [])) & groups)
+        if leaked or shared:
+            what = ", ".join(leaked[:5]) or "groups " + ", ".join(shared[:5])
+            problems.append(f"{m['spec']} was trained on held-out cases: {what}")
+        else:
+            rows = data.get("rows", {})
+            notes.append(
+                f"{m['spec']}: {rows.get('train', 0) + rows.get('valid', 0)} rows from "
+                f"{len(data.get('cases', []))} train-split calls ({len(data.get('source_cases', []))} cases), "
+                f"split {data.get('split_fingerprint')}; none is a validation or test case"
+            )
+    return Check("training data held out", not problems, "; ".join(problems or notes))
+
+
+def describe(m: dict) -> str:
+    """'qa_model = local:x@ab12: mlx-community/Qwen3-8B-4bit + LoRA (mlx, rank 8, 300 steps, 41 min,
+    peak 14.2 GB) on 73 rows from 46 train calls; teacher qa_model=sonnet (41 rows)'."""
+    if "error" in m:
+        return f"{m['param']} = {m['spec']}: {m['error']}"
+    head = f"{m['param']} = {m['spec']}: {m.get('base_model')}"
+    t = m.get("training")
+    if not t:
+        return head + (" (no adapter)" if not m.get("adapter") else " + adapter")
+    job, met, data = t.get("job", {}), t.get("metrics", {}), t.get("data", {})
+    mins = f"{met['seconds'] / 60:.0f} min" if met.get("seconds") else "?"
+    peak = f", peak {met['peak_memory_gb']} GB" if met.get("peak_memory_gb") else ""
+    rows = data.get("rows", {})
+    teacher = data.get("teacher") or {}
+    tconf = ", ".join(f"{k}={v}" for k, v in (teacher.get("config") or {}).items())
+    origin = ", ".join(f"{k} {v}" for k, v in (data.get("by_origin") or {}).items())
+    return (
+        f"{head} + LoRA ({m.get('backend')}, rank {job.get('rank')}, {met.get('steps')} steps, {mins}{peak}) "
+        f"on {rows.get('train', 0)} + {rows.get('valid', 0)} rows ({origin}) from "
+        f"{len(data.get('cases', []))} train calls"
+        + (f"; teacher {tconf}" if tconf else "")
+        + f"; data manifest split {data.get('split_fingerprint')}"
+    )
+
+
+def local_usage(traces) -> dict[str, dict]:
+    """Per local model: calls, tokens and generation time over these runs (from
+    `trace.meta["local_models"]`), with tokens per second and seconds per call."""
+    out: dict[str, dict] = {}
+    for t in traces:
+        for spec, row in ((t.meta or {}).get("local_models") or {}).items():
+            acc = out.setdefault(
+                spec, {"runs": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0, "seconds": 0.0}
+            )
+            acc["runs"] += 1
+            for k in ("calls", "input_tokens", "output_tokens", "seconds"):
+                acc[k] += row.get(k, 0)
+    for acc in out.values():
+        secs = acc["seconds"]
+        acc["output_tokens_per_s"] = round(acc["output_tokens"] / secs, 1) if secs else None
+        acc["seconds_per_call"] = round(secs / acc["calls"], 2) if acc["calls"] else None
+        acc["seconds"] = round(secs, 1)
+        acc["api_usd"] = 0.0
+    return out
+
+
+def usage_line(spec: str, u: dict) -> str:
+    return (
+        f"{spec}: {u['calls']} calls in {u['runs']} runs, {u['input_tokens']:,} prompt + "
+        f"{u['output_tokens']:,} completion tokens, {_or_dash(u.get('output_tokens_per_s'))} tok/s generated, "
+        f"{_or_dash(u.get('seconds_per_call'))} s/call; API cost $0.00 (served on this machine)"
+    )
+
+
+def _or_dash(v) -> str:
+    return "–" if v is None else f"{v:g}"

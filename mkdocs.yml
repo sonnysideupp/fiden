@@ -64,6 +64,7 @@ nav:
       - Certify any PR: guides/certify-a-pr.md
       - Ground truth: guides/ground-truth.md
       - The system graph and fiden improve: guides/system-graph.md
+      - Post-training a component: guides/post-training.md
       - An LLM judge: guides/llm-judge.md
       - Deterministic checks in CI: guides/checks.md
       - pytest: guides/pytest.md
