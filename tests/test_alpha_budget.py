@@ -108,8 +108,8 @@ def test_editing_a_test_case_keeps_the_generation_and_its_spent_alpha(tmp_path):
 
 def test_the_null_false_accept_rate_over_ten_re_gates_stays_under_alpha():
     """The reviewer's re-gate simulation in miniature: a null candidate gated again after each of nine
-    unrelated commits accepts in at most alpha of the experiments (it was ~40% when each re-gate
-    was a fresh gate). The full run is in the review's script (n02)."""
+    unrelated commits accepts in at most alpha of the experiments (7.5% in the review, when each
+    re-gate had the full alpha; 2% over 200 experiments now). The full run is the review's n02."""
     import tempfile
 
     random.seed(3)

@@ -31,6 +31,14 @@ def test_the_pure_split_moves_a_test_case_when_a_near_copy_merges_its_group():
     assert moved > 0
 
 
+def test_recorded_splits_reproduce_the_split_exactly_when_nothing_changed():
+    cases = [*_cases(), *(_near_copy(c, f"z{c.id}") for c in _cases()[:6])]  # some merged groups
+    first = split(cases)
+    again = split(cases, recorded=assignments(first))
+    for name in ("train", "val", "test"):  # the same cases, meta and all: the run cache keys on them
+        assert [c.to_dict() for c in again[name]] == [c.to_dict() for c in first[name]]
+
+
 def test_no_recorded_test_case_ever_moves_when_near_duplicates_are_added():
     cases = _cases()
     first = split(cases)

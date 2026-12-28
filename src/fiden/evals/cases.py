@@ -389,14 +389,17 @@ def _place_recorded(members: list[Case], known: dict[str, tuple[str, str]], pin:
 
     sides = {side_of(sp) for sp, _ in known.values()}
     group = min(g for _, g in known.values())
+    merged = len({m.group for m in members}) > 1  # as `split` writes it: a merged unit's group is explicit
+
+    def labelled(m: Case, g: str) -> Case:
+        return m if m.group == g and not merged else replace(m, meta={**m.meta, "group": g})
+
     for m in members:
         if m.id in known:
             sp, g = known[m.id]
-            out[side_of(sp)].append(m if m.group == g else replace(m, meta={**m.meta, "group": g}))
+            out[side_of(sp)].append(labelled(m, g))
         elif len(sides) == 1:
-            out[next(iter(sides))].append(
-                m if m.group == group else replace(m, meta={**m.meta, "group": group})
-            )
+            out[next(iter(sides))].append(labelled(m, group))
         else:
             excluded.append((m.id, f"near-copy of recorded cases on two splits ({', '.join(sorted(sides))})"))
 
