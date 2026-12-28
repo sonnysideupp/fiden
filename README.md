@@ -17,7 +17,7 @@ trace ──► re-run failures ──► cluster what repeats ──► propose
 ```bash
 pip install git+https://github.com/sonnysideupp/fiden     # not on PyPI yet
 fiden init                                                 # writes fiden.toml: set `project` and `traces` in it
-fiden import export.jsonl                                  # or bring traces from LangSmith, Langfuse or OpenTelemetry
+fiden import export.jsonl                                  # or from Phoenix, LangSmith, Langfuse or OpenTelemetry
 
 fiden eval --repeat-failures 2 --traces traces.jsonl       # score; which failures repeat, which were chance
 fiden clusters traces.jsonl --min-fail-rate 0.5            # the failure types that repeat
@@ -164,7 +164,8 @@ exporter at fiden.
 ```bash
 fiden import langsmith --since 7d --feedback thumbs       # LangSmith's API (v2), see below
 fiden import langfuse --since 7d --feedback thumbs        # Langfuse's API (v4), see below
-fiden import otel_export.json                             # OTLP/JSON: OTel GenAI, OpenInference, OpenLLMetry
+fiden import phoenix --since 7d --feedback thumbs         # Arize Phoenix's REST API, see below
+fiden import otel_export.json                             # OTLP/JSON: OpenInference, OTel GenAI, OpenLLMetry
 fiden collect --port 4318                                 # live OTLP/HTTP endpoint, any language
 ```
 
@@ -264,6 +265,89 @@ fiden import langsmith.json                                     # the saved rows
 
 Dumps of `Client.list_runs` keep importing (lower-case types, `parent_run_id`, `extra.metadata`), as
 do saved v2 pages and rows one per line. The format is detected row by row, so one file may mix them.
+
+#### OpenInference and the OpenTelemetry GenAI conventions
+
+OpenTelemetry traces say what each span is in one of two vocabularies, and fiden reads both: an
+OTLP/JSON file, `fiden collect`, the live `fd.instrument()` processor and `fiden import phoenix` all
+map spans the same way. Each span's convention is detected and kept in `attrs.semconv`
+(`openinference`, `genai`, or both). A span carrying both, as Phoenix stores converted GenAI spans,
+is read OpenInference first, as Phoenix does on a conflict.
+
+- **Span kinds.** fiden reads every kind of the current
+  [OpenInference spec](https://github.com/Arize-ai/openinference/blob/main/spec/general/span-kinds.md):
+  - Model calls are `LLM` and `DECISION` (a decision model answers typed questions).
+  - `TOOL` and `AGENT` keep their kind.
+  - Retrievers are `RETRIEVER`, `RERANKER` and `EMBEDDING`.
+  - Components are `CHAIN`, `PROMPT`, `GUARDRAIL` and `EVALUATOR`.
+
+  `UNKNOWN` is left to the other attributes. GenAI's `gen_ai.operation.name` maps the same way:
+  `chat`, `execute_tool`, `invoke_agent`, `retrieval`, `embeddings`, and so on. The original kind
+  stays in `attrs["openinference.span.kind"]` or `attrs["gen_ai.operation.name"]`. When the run's
+  root is the run itself, its kind moves to the trace's `meta`.
+- **Sessions.** `session.id` (GenAI: `gen_ai.conversation.id`) becomes `meta.session`, and
+  `meta.group` is `session:<id>`. A conversation's turns land in the same split and are resampled
+  together by the gate's bootstrap. `user.id` and `tag.tags` are kept too.
+- **The execution graph.** `graph.node.id`, `graph.node.parent_id` and `graph.node.name` are kept
+  in the span's attributes under the same names, for the system graph.
+- **Span details.** fiden carries over:
+  - the model, the provider and token counts (`usage`, with cache reads and reasoning tokens);
+  - cost (`llm.cost.*` as `cost_usd`, summed into the trace's `meta.cost_usd`);
+  - the messages, rebuilt from OpenInference's flattened `llm.input_messages.0.message.*`, and
+    GenAI's system instructions, put in front of the messages;
+  - the tool calls a model asked for (`tool_calls`), and each tool's name, arguments, result and
+    call id;
+  - retrieved and reranked documents (`documents`), and the prompt template, its version and
+    variables (`prompt`);
+  - embedded texts, but never their vectors.
+- **Errors.** A failed span's error is its status message, or else the recorded exception
+  (`RefundError: order 7 already refunded`), or else `error.type`.
+- **Feedback on spans.** OpenInference annotations and evaluations are scores. That covers span,
+  trace and session scope (`annotations.0.annotation.*`, `trace.evaluations.*`, and so on) and GenAI
+  `gen_ai.evaluation.result` events. A post-hoc carrier, an `EVALUATOR` span linked to a span of
+  another trace, scores the linked trace and is not imported as a trace of its own. The most
+  specific result of a name wins: the trace's own, then its spans', then its session's. Within a
+  level, the newest wins. Numeric scores are `outcome.feedback`, labels are
+  `outcome.feedback_labels`, and who judged (`HUMAN`, `LLM`, `CODE`) is `meta.annotators`.
+
+#### Phoenix
+
+`fiden import phoenix` reads a Phoenix server's REST API: self-hosted or Phoenix Cloud. It pages
+through the project's spans (`GET /v1/projects/{project}/spans`) with their cursor, in a time
+range. Then it reads the span, trace and session annotations of what it read. Phoenix stores
+OpenInference spans, so everything above applies.
+
+```bash
+export PHOENIX_COLLECTOR_ENDPOINT=https://app.phoenix.arize.com/s/my-space   # default http://localhost:6006
+export PHOENIX_API_KEY=...                                                    # if auth is on
+fiden import phoenix --project support --since 7d --feedback thumbs --save-raw phoenix.json
+fiden import phoenix --session sess-42                  # one session; or --trace ID
+fiden import phoenix --dataset refunds --experiments    # also a dataset and its experiments' runs
+fiden import phoenix.json                               # the saved rows again, offline
+```
+
+- **Configuration.** It is read only from the environment, as Phoenix's own client reads it:
+  - the server: `PHOENIX_ENDPOINT`, else `PHOENIX_COLLECTOR_ENDPOINT` (a trailing `/v1/traces` is
+    dropped), else `PHOENIX_BASE_URL`;
+  - the key: `PHOENIX_API_KEY`, sent as a bearer token and never printed, logged or saved;
+  - the project: `--project`, else `PHOENIX_PROJECT` or `PHOENIX_PROJECT_NAME`, else `default`.
+- **Pacing.** Requests are spaced to `--rate`, default 60 a minute. A 429 waits as long as its
+  `Retry-After` says. The ids whose annotations are read go in batches small enough for any URL
+  limit.
+- **The window.** `--since` and `--until` bound the spans' start times. A trace that began before
+  `--since` brings only its later spans. A span whose parent was not read becomes top-level, and is
+  counted in `meta.orphan_spans`.
+- **Annotations.** They are the traces' feedback, as above: a trace annotation, then its spans'
+  annotations, then its session's. A note, an explanation without a score or label, is no verdict.
+  `--no-annotations` skips them.
+- **Datasets and experiments.** `--dataset NAME` reads the dataset's examples. An example curated
+  from a production span gives that span's trace its expected output (`outcome.expected`) and
+  `meta.dataset`. `--experiments` also reads every run of the dataset's experiments
+  (`GET /v1/experiments/{id}/json`), with the runs' spans from each experiment's own project. Each
+  run's trace gets `meta.experiment`, the reference output as its expected output, and the run's
+  evaluations as feedback. A run with no trace, such as one that failed, becomes a trace of its own.
+- **License.** Phoenix is under the Elastic License 2.0. fiden only talks to a Phoenix you run, or
+  to Phoenix Cloud, over its public API, and includes none of Phoenix's code.
 
 `fiden collect` is how agents in other languages send traces: set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses

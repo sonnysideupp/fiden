@@ -1,13 +1,16 @@
-"""Traces from where teams already keep them: OpenTelemetry (OTLP/JSON), LangSmith and Langfuse.
+"""Traces from where teams already keep them: OpenTelemetry (OTLP/JSON), Phoenix, LangSmith and Langfuse.
 
 Nobody re-instruments a production agent to try a tool, so fiden reads the traces you already have.
 Each importer returns fiden `Trace`s: a tree of spans with the agent's inputs and outputs, every
 model and tool call, errors, timings and the model name.
 
-- OTLP/JSON reads the OpenTelemetry GenAI conventions (`gen_ai.*`, both the current message
-  attributes and the older prompt/completion events), OpenInference (Arize Phoenix: `input.value`,
-  `openinference.span.kind`), OpenLLMetry (`gen_ai.prompt.0.content`) and fiden's own export.
-  Any OTel-instrumented agent works, in any language.
+- OTLP/JSON reads OpenInference (every span kind, sessions, the execution graph, inline
+  annotations), the OpenTelemetry GenAI conventions (`gen_ai.*`, both the current message
+  attributes and the older prompt/completion events), OpenLLMetry (`gen_ai.prompt.0.content`) and
+  fiden's own export, detecting per span which one it uses. Any OTel-instrumented agent works, in
+  any language.
+- Phoenix reads the spans, annotations, dataset examples and experiment runs of Phoenix's REST API
+  (OpenInference underneath). `fiden.tracing.phoenix_api` fetches them.
 - LangSmith reads v2 run rows (`POST /api/v2/runs/query`, what `client.runs.query_v2` returns) and
   feedback, rebuilding each trace's tree and grouping its turns by thread; dumps of the deprecated
   `Client.list_runs` still import. `fiden.tracing.langsmith_api` fetches them.
@@ -29,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from fiden.tracing.codec import encode
-from fiden.tracing.span import Span, Trace
+from fiden.tracing.span import KINDS, Span, Trace
 
 # -- shared --------------------------------------------------------------------------------------------
 
@@ -87,28 +90,63 @@ def _finish(trace: Trace) -> Trace:
     return trace
 
 
-# -- OpenTelemetry ---------------------------------------------------------------------------------------
+# -- OpenTelemetry: OpenInference and the GenAI conventions ---------------------------------------------
+#
+# A span says what it is in one of two vocabularies. fiden reads both and records which it saw in
+# `attrs.semconv`; a span carrying both (Phoenix keeps the GenAI originals next to its conversion)
+# is read OpenInference first, as Phoenix does on a conflict.
+#
+# - OpenInference (https://github.com/Arize-ai/openinference/tree/main/spec, Apache-2.0):
+#   `openinference.span.kind` is one of the kinds in OPENINFERENCE_KINDS, lists of objects are
+#   flattened (`llm.input_messages.0.message.role`), `session.id` names the conversation and
+#   `graph.node.*` places the span in the agent's execution graph.
+# - OpenTelemetry GenAI (https://github.com/open-telemetry/semantic-conventions-genai):
+#   `gen_ai.operation.name` says what ran, messages are JSON (`gen_ai.input.messages`) and
+#   `gen_ai.conversation.id` names the conversation.
+#
+# OpenLLMetry's flattened prompts (`gen_ai.prompt.0.content`), the older GenAI prompt and completion
+# events, logfire's attributes and fiden's own export (`fiden.*`) are read too.
 
-_OTEL_KIND = {
-    "chat": "llm",
-    "text_completion": "llm",
-    "generate_content": "llm",
-    "completion": "llm",
-    "execute_tool": "tool",
-    "invoke_agent": "agent",
-    "create_agent": "agent",
-    "retrieve": "retriever",
-    "embeddings": "retriever",
-}
-_OPENINFERENCE_KIND = {
+# Every value of `openinference.span.kind` in the current spec (spec/general/span-kinds.md), and
+# what each is to fiden. The original stays in `attrs["openinference.span.kind"]`.
+OPENINFERENCE_KINDS = {
     "LLM": "llm",
+    "DECISION": "llm",  # a decision model: a model call whose answers are typed rather than text
     "TOOL": "tool",
     "AGENT": "agent",
     "RETRIEVER": "retriever",
+    "RERANKER": "retriever",
     "EMBEDDING": "retriever",
     "CHAIN": "component",
-    "RERANKER": "retriever",
+    "PROMPT": "component",  # the rendering of a prompt template
+    "GUARDRAIL": "component",
+    "EVALUATOR": "component",
+}  # UNKNOWN (an SDK's fallback) is left to the attributes, like a span with no kind
+# `gen_ai.operation.name` values (model/gen-ai/registry.yaml); unlisted ones (memory writes, user
+# speech) are components. The original stays in `attrs["gen_ai.operation.name"]`.
+GENAI_OPERATIONS = {
+    "chat": "llm",
+    "text_completion": "llm",
+    "generate_content": "llm",
+    "completion": "llm",  # pre-1.0 instrumentations
+    "realtime_inference": "llm",
+    "embeddings": "retriever",
+    "retrieval": "retriever",
+    "retrieve": "retriever",
+    "search_memory": "retriever",
+    "execute_tool": "tool",
+    "invoke_agent": "agent",
+    "create_agent": "agent",
+    "plan": "agent",
+    "invoke_runner": "agent",
+    "invoke_workflow": "component",
 }
+GRAPH_KEYS = ("graph.node.id", "graph.node.parent_id", "graph.node.name")
+_OI_KEYS = ("openinference.", "llm.model_name", "llm.input_messages", "llm.output_messages", "llm.token_count.",
+            "llm.cost.", "llm.provider", "llm.system", "llm.invocation_parameters", "llm.prompt_template.",
+            "llm.tools", "input.value", "output.value", "retrieval.", "reranker.",
+            "embedding.", "decision.", "tool.name", "tool.id", "session.id", "graph.node.", "agent.name",
+            "annotations.", "evaluations.", "trace.annotations.", "trace.evaluations.")  # fmt: skip
 
 
 def _any(v: dict) -> Any:
@@ -137,7 +175,8 @@ def _attrs(items: list[dict] | None) -> dict[str, Any]:
 
 
 def _indexed(attrs: dict, prefix: str) -> list[dict] | None:
-    """OpenLLMetry flattens messages: gen_ai.prompt.0.role, gen_ai.prompt.0.content, ..."""
+    """Flattened lists: `prefix.0.role`, `prefix.0.content`, ... as [{"role": ..., "content": ...}]
+    (OpenLLMetry's prompts, every OpenInference list of objects)."""
     rows: dict[int, dict] = defaultdict(dict)
     for k, v in attrs.items():
         if k.startswith(prefix + "."):
@@ -147,39 +186,126 @@ def _indexed(attrs: dict, prefix: str) -> list[dict] | None:
     return [rows[i] for i in sorted(rows)] or None
 
 
+def _num(v: Any) -> float | None:
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if x == x else None  # not NaN
+
+
+def _count(v: Any) -> int | None:
+    x = _num(v)
+    return int(x) if x is not None else None
+
+
+def _event_attrs(e: dict) -> dict:
+    a = e.get("attributes")
+    return a if isinstance(a, dict) else _attrs(a)
+
+
 def _event(events: list[dict], name: str, key: str) -> Any:
     for e in events or []:
         if e.get("name") == name:
-            a = _attrs(e.get("attributes"))
+            a = _event_attrs(e)
             if key in a:
                 return _maybe_json(a[key])
     return None
 
 
+def semconv(attrs: dict) -> str | None:
+    """Which conventions a span's attributes follow: "openinference", "genai", both, or None."""
+    oi = any(k.startswith(_OI_KEYS) for k in attrs)
+    genai = any(k.startswith("gen_ai.") for k in attrs)
+    return "openinference+genai" if oi and genai else "openinference" if oi else "genai" if genai else None
+
+
+def _oi_tool_call(c: dict) -> dict:
+    call = {
+        "id": c.get("tool_call.id"),
+        "name": c.get("tool_call.function.name"),
+        "arguments": _maybe_json(c.get("tool_call.function.arguments")),
+    }
+    return {k: v for k, v in call.items() if v is not None}
+
+
+def _oi_messages(attrs: dict, prefix: str) -> list[dict] | None:
+    """OpenInference messages (`llm.input_messages.0.message.role`, ...) as chat messages: role,
+    content (or the content parts), name, tool calls, the tool call answered."""
+    rows = _indexed(attrs, prefix)
+    if not rows:
+        v = _maybe_json(attrs.get(prefix))
+        return v if isinstance(v, list) and v else None
+    out = []
+    for r in rows:
+        m = {dst: r[src] for src, dst in (("message.role", "role"), ("message.content", "content"),
+             ("message.name", "name"), ("message.tool_call_id", "tool_call_id")) if r.get(src) is not None}  # fmt: skip
+        parts = _indexed(r, "message.contents")
+        if parts and "content" not in m:
+            m["content"] = [{k.removeprefix("message_content."): v for k, v in p.items()} for p in parts]
+        if calls := _indexed(r, "message.tool_calls"):
+            m["tool_calls"] = [_oi_tool_call(c) for c in calls]
+        if r.get("message.function_call_name"):
+            m["function_call"] = {"name": r["message.function_call_name"],
+                                  "arguments": _maybe_json(r.get("message.function_call_arguments_json"))}  # fmt: skip
+        out.append(m)
+    return out
+
+
+def _oi_documents(attrs: dict, prefix: str) -> list[dict] | None:
+    """OpenInference documents (`retrieval.documents.0.document.content`, ...) as
+    [{"id", "content", "score", "metadata"}]; metadata may be a JSON string or flattened further."""
+    rows = _indexed(attrs, prefix)
+    if not rows:
+        v = _maybe_json(attrs.get(prefix))
+        return v if isinstance(v, list) and v else None
+    docs = []
+    for r in rows:
+        d: dict[str, Any] = {}
+        for k, v in r.items():
+            key = k.removeprefix("document.")
+            if key.startswith("metadata."):
+                d.setdefault("metadata", {})[key[len("metadata.") :]] = v
+            else:
+                d[key] = _maybe_json(v) if key == "metadata" else v
+        docs.append(d)
+    return docs
+
+
+def _genai_messages(attrs: dict, key: str) -> Any:
+    """`gen_ai.input.messages` with `gen_ai.system_instructions` in front as a system message: the
+    current GenAI conventions keep the system prompt apart from the messages."""
+    messages = _maybe_json(attrs.get(key))
+    system = _maybe_json(attrs.get("gen_ai.system_instructions"))
+    if key == "gen_ai.input.messages" and system is not None and isinstance(messages, list):
+        parts = system if isinstance(system, list) else [{"type": "text", "content": system}]
+        return [{"role": "system", "parts": parts}, *messages]
+    return messages
+
+
 def _otel_io(attrs: dict, events: list[dict]) -> tuple[Any, Any]:
     if "fiden.inputs" in attrs or "fiden.output" in attrs:  # fiden's own export: exact values
         return _maybe_json(attrs.get("fiden.inputs")), _maybe_json(attrs.get("fiden.output"))
-    inputs = next(
-        (
-            _maybe_json(attrs[k])
-            for k in (
-                "gen_ai.input.messages",
-                "gen_ai.tool.call.arguments",
-                "input.value",
-                "gen_ai.prompt",
-                "tool_arguments",  # logfire / pydantic-ai
-            )
-            if k in attrs
-        ),
-        None,
-    )
+    inputs: Any = None
+    for k in (
+        "input.value",
+        "gen_ai.input.messages",
+        "gen_ai.tool.call.arguments",
+        "gen_ai.prompt",
+        "tool_arguments",
+    ):  # fmt: skip  (the last: logfire / pydantic-ai)
+        if k in attrs:
+            inputs = _genai_messages(attrs, k)
+            break
     output = next(
         (
             _maybe_json(attrs[k])
             for k in (
+                "output.value",
                 "gen_ai.output.messages",
                 "gen_ai.tool.call.result",
-                "output.value",
                 "gen_ai.completion",
                 "tool_response",  # logfire / pydantic-ai
                 "final_result",
@@ -189,68 +315,289 @@ def _otel_io(attrs: dict, events: list[dict]) -> tuple[Any, Any]:
         None,
     )
     if inputs is None:
-        inputs = _indexed(attrs, "gen_ai.prompt") or _event(events, "gen_ai.content.prompt", "gen_ai.prompt")
+        inputs = (
+            _oi_messages(attrs, "llm.input_messages")
+            or _maybe_json(attrs.get("gen_ai.retrieval.query.text"))
+            or _maybe_json(attrs.get("reranker.query"))
+            or _embedding_texts(attrs)
+            or _maybe_json(attrs.get("llm.prompt_template.variables"))
+            or _indexed(attrs, "gen_ai.prompt")
+            or _event(events, "gen_ai.content.prompt", "gen_ai.prompt")
+        )
     if output is None:
-        output = _indexed(attrs, "gen_ai.completion") or _event(
-            events, "gen_ai.content.completion", "gen_ai.completion"
+        output = (
+            _oi_messages(attrs, "llm.output_messages")
+            or _oi_documents(attrs, "retrieval.documents")
+            or _oi_documents(attrs, "reranker.output_documents")
+            or _maybe_json(attrs.get("gen_ai.retrieval.documents"))
+            or _indexed(attrs, "gen_ai.completion")
+            or _event(events, "gen_ai.content.completion", "gen_ai.completion")
         )
     return inputs, output
 
 
+def _embedding_texts(attrs: dict) -> list[str] | None:
+    """The texts an embedding call embedded (never the vectors: they are bulk, not behavior)."""
+    rows = _indexed(attrs, "embedding.embeddings") or []
+    texts = [r["embedding.text"] for r in rows if r.get("embedding.text") is not None]
+    return texts or None
+
+
 def _otel_kind(attrs: dict, name: str = "") -> str:
-    if attrs.get("fiden.kind") in ("agent", "llm", "tool", "retriever", "component"):
+    if attrs.get("fiden.kind") in KINDS:
         return attrs["fiden.kind"]
     if attrs.get("logfire.span_type") == "log":
         return "component"
-    op = attrs.get("gen_ai.operation.name")
-    if op in _OTEL_KIND:
-        return _OTEL_KIND[op]
     oi = str(attrs.get("openinference.span.kind", "")).upper()
-    if oi in _OPENINFERENCE_KIND:
-        return _OPENINFERENCE_KIND[oi]
+    if oi in OPENINFERENCE_KINDS:
+        return OPENINFERENCE_KINDS[oi]
+    op = attrs.get("gen_ai.operation.name")
+    if op in GENAI_OPERATIONS:
+        return GENAI_OPERATIONS[op]
+    if op:
+        return "component"
     if "gen_ai.tool.name" in attrs or "tool.name" in attrs:
         return "tool"
+    if "decision.model_name" in attrs:
+        return "llm"
     if any(
         k in attrs for k in ("gen_ai.request.model", "llm.model_name", "gen_ai.system")
     ) or name.startswith("chat "):
         return "llm"
-    if "gen_ai.agent.name" in attrs or "agent_name" in attrs:
+    if "gen_ai.agent.name" in attrs or "agent_name" in attrs or "agent.name" in attrs:
         return "agent"
     return "component"
 
 
+# (input, output, total, cache read, reasoning) token-count attributes, OpenInference first
+_USAGE = (
+    ("llm.token_count.prompt", "llm.token_count.completion", "llm.token_count.total",
+     "llm.token_count.prompt_details.cache_read", "llm.token_count.completion_details.reasoning"),
+    ("decision.token_count.input", "decision.token_count.output", None, None, None),
+    ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", None,
+     "gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.reasoning.output_tokens"),
+    ("gen_ai.usage.prompt_tokens", "gen_ai.usage.completion_tokens", None, None, None),
+    ("llm.usage.prompt_tokens", "llm.usage.completion_tokens", "llm.usage.total_tokens", None, None),
+)  # fmt: skip
+
+
 def otel_usage(attrs: dict) -> dict | None:
-    """Token counts of a model-call span, in GenAI (`gen_ai.usage.*`), OpenInference
-    (`llm.token_count.*`) or OpenLLMetry (`llm.usage.*`) attributes."""
-    pairs = (
-        ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"),
-        ("gen_ai.usage.prompt_tokens", "gen_ai.usage.completion_tokens"),
-        ("llm.token_count.prompt", "llm.token_count.completion"),
-        ("llm.usage.prompt_tokens", "llm.usage.completion_tokens"),
-    )
-    for i, o in pairs:
-        if attrs.get(i) is not None or attrs.get(o) is not None:
-            return {"input_tokens": int(attrs.get(i) or 0), "output_tokens": int(attrs.get(o) or 0)}
+    """Token counts of a model-call span, in OpenInference (`llm.token_count.*`, or
+    `decision.token_count.*` on a decision span), GenAI (`gen_ai.usage.*`) or OpenLLMetry
+    (`llm.usage.*`) attributes."""
+    for i, o, total, cached, reasoning in _USAGE:
+        if attrs.get(i) is None and attrs.get(o) is None and (total is None or attrs.get(total) is None):
+            continue
+        usage = {"input_tokens": _count(attrs.get(i)) or 0, "output_tokens": _count(attrs.get(o)) or 0}
+        for key, attr in (("total_tokens", total), ("cache_read_input_tokens", cached),
+                          ("reasoning_tokens", reasoning)):  # fmt: skip
+            if attr and (n := _count(attrs.get(attr))) is not None:
+                usage[key] = n
+        return usage
     return None
 
 
 def otel_model(attrs: dict) -> str | None:
-    return (
-        attrs.get("gen_ai.request.model") or attrs.get("gen_ai.response.model") or attrs.get("llm.model_name")
-    )
+    """The model a span called: OpenInference's LLM, decision, embedding or reranker model, else
+    the GenAI request's (what was configured) or response's model."""
+    for k in ("llm.model_name", "llm.response.model_name", "llm.request.model_name", "decision.model_name",
+              "decision.response.model_name", "decision.request.model_name", "embedding.model_name",
+              "reranker.model_name", "gen_ai.request.model", "gen_ai.response.model"):  # fmt: skip
+        if attrs.get(k):
+            return str(attrs[k])
+    return None
+
+
+def otel_cost(attrs: dict) -> float | None:
+    """A model call's cost in USD (OpenInference `llm.cost.*`; the GenAI conventions have none)."""
+    total = _num(attrs.get("llm.cost.total"))
+    if total is not None:
+        return total
+    parts = [
+        x
+        for x in (_num(attrs.get("llm.cost.prompt")), _num(attrs.get("llm.cost.completion")))
+        if x is not None
+    ]
+    return sum(parts) if parts else None
+
+
+def otel_session(attrs: dict) -> str | None:
+    """The conversation a span belongs to: OpenInference `session.id` or GenAI `gen_ai.conversation.id`."""
+    s = attrs.get("session.id") or attrs.get("gen_ai.conversation.id")
+    return str(s) if s not in (None, "") else None
 
 
 def otel_name(attrs: dict, default: str) -> str:
     """A span's name: the tool or agent it is, when the attributes say."""
     return str(
         attrs.get("gen_ai.tool.name") or attrs.get("tool.name") or attrs.get("gen_ai.agent.name")
-        or attrs.get("agent_name") or default
+        or attrs.get("agent.name") or attrs.get("agent_name") or default
     )  # fmt: skip
+
+
+def _tool_calls(attrs: dict) -> list[dict] | None:
+    """The tool calls a model call asked for, from its output messages in either convention."""
+    calls = [c for m in _oi_messages(attrs, "llm.output_messages") or [] if isinstance(m, dict)
+             for c in m.get("tool_calls") or []]  # fmt: skip
+    if not calls:
+        out = _maybe_json(attrs.get("gen_ai.output.messages"))
+        for m in out if isinstance(out, list) else []:
+            for p in (m.get("parts") or []) if isinstance(m, dict) else []:
+                if isinstance(p, dict) and p.get("type") == "tool_call":
+                    call = {
+                        "id": p.get("id"),
+                        "name": p.get("name"),
+                        "arguments": _maybe_json(p.get("arguments")),
+                    }
+                    calls.append({k: v for k, v in call.items() if v is not None})
+    return calls or None
+
+
+def _prompt(attrs: dict) -> dict | None:
+    """The prompt template a span rendered or used (OpenInference `llm.prompt_template.*`,
+    `prompt.*`; GenAI `gen_ai.prompt.name`/`version`)."""
+    p = {
+        "name": attrs.get("gen_ai.prompt.name"),
+        "id": attrs.get("prompt.id"),
+        "version": attrs.get("llm.prompt_template.version") or attrs.get("gen_ai.prompt.version"),
+        "template": attrs.get("llm.prompt_template.template"),
+        "variables": _maybe_json(
+            attrs.get("llm.prompt_template.variables") or attrs.get("gen_ai.prompt.variables")
+        ),
+        "url": attrs.get("prompt.url"),
+        "vendor": attrs.get("prompt.vendor"),
+    }
+    p = {k: v for k, v in p.items() if v not in (None, "")}
+    return p or None
+
+
+def otel_span_attrs(attrs: dict, kind: str) -> dict[str, Any]:
+    """What fiden keeps of a span's attributes: the convention and the original kind, the model,
+    tokens (`usage`), cost (`cost_usd`), provider, tool call id, the tool calls a model asked for,
+    retrieved documents, the prompt template, and the execution-graph node (`graph.node.*`)."""
+    out: dict[str, Any] = {}
+    if conv := semconv(attrs):
+        out["semconv"] = conv
+    oi = str(attrs.get("openinference.span.kind") or "").upper()
+    if oi:
+        out["openinference.span.kind"] = oi
+    if op := attrs.get("gen_ai.operation.name"):
+        out["gen_ai.operation.name"] = str(op)
+    if model := otel_model(attrs):
+        out["model"] = model
+    model_call = kind == "llm" or oi in ("EMBEDDING", "RERANKER") or op == "embeddings"
+    if model_call and (usage := otel_usage(attrs)):
+        out["usage"] = encode(usage)
+    if (cost := otel_cost(attrs)) is not None:
+        out["cost_usd"] = cost
+    provider = (attrs.get("llm.provider") or attrs.get("decision.provider") or attrs.get("gen_ai.provider.name")
+                or attrs.get("llm.system") or attrs.get("decision.system") or attrs.get("gen_ai.system"))  # fmt: skip
+    if provider:
+        out["provider"] = str(provider)
+    if call_id := attrs.get("tool.id") or attrs.get("gen_ai.tool.call.id"):
+        out["tool_call_id"] = str(call_id)
+    if calls := _tool_calls(attrs):
+        out["tool_calls"] = encode(calls)
+    if kind == "retriever" and (
+        docs := _oi_documents(attrs, "retrieval.documents")
+        or _oi_documents(attrs, "reranker.output_documents")
+        or _maybe_json(attrs.get("gen_ai.retrieval.documents"))
+    ):
+        out["documents"] = encode(docs)
+    if prompt := _prompt(attrs):
+        out["prompt"] = encode(prompt)
+    for k in GRAPH_KEYS:
+        if attrs.get(k) not in (None, ""):
+            out[k] = str(attrs[k])
+    return out
 
 
 # Public names for integrations (fiden.integrations.otel maps live spans with the same rules).
 otel_io = _otel_io
 otel_kind = _otel_kind
+
+
+def _otel_error(status: dict, events: list[dict], attrs: dict) -> str | None:
+    """A failed span's error: the status message, else the recorded exception, else `error.type`."""
+    if status.get("code") not in (2, "2", "STATUS_CODE_ERROR", "ERROR"):
+        return None
+    if status.get("message"):
+        return str(status["message"])
+    for e in events or []:
+        if e.get("name") == "exception":
+            a = _event_attrs(e)
+            t, m = a.get("exception.type"), a.get("exception.message")
+            if t or m:
+                return f"{t}: {m}" if t and m else str(m or t)
+    return str(attrs.get("error.type") or "error")
+
+
+# -- feedback recorded on spans --------------------------------------------------------------------------
+
+
+def otel_feedback(attrs: dict, events: list[dict] | None = None) -> list[dict]:
+    """Annotations and evaluations a span carries (OpenInference spec/feedback/annotations.md): span
+    (`annotations.0.annotation.*`), trace (`trace.annotations.*`) and session (`session.annotations.*`)
+    scoped, in annotation or evaluation terms, and GenAI `gen_ai.evaluation.result` events."""
+    out = []
+    for scope, pre in (("span", ""), ("trace", "trace."), ("session", "session.")):
+        for coll, item in (("annotations", "annotation"), ("evaluations", "evaluation")):
+            for r in _indexed(attrs, pre + coll) or []:
+                f = {k.removeprefix(item + "."): v for k, v in r.items()}
+                if f.get("name") and any(f.get(x) is not None for x in ("score", "label", "explanation")):
+                    keep = ("name", "score", "label", "explanation", "annotator_kind", "identifier")
+                    out.append({"scope": scope, **{k: f[k] for k in keep if f.get(k) is not None}})
+    for e in events or []:
+        if e.get("name") == "gen_ai.evaluation.result":
+            a = _event_attrs(e)
+            if a.get("gen_ai.evaluation.name"):
+                f = {"scope": "span", "name": a["gen_ai.evaluation.name"], "score": a.get("gen_ai.evaluation.score.value"),
+                     "label": a.get("gen_ai.evaluation.score.label"),
+                     "explanation": a.get("gen_ai.evaluation.explanation")}  # fmt: skip
+                out.append({k: v for k, v in f.items() if v is not None})
+    return out
+
+
+class Feedback:
+    """Feedback by what it is about. A trace's feedback is its own, then its spans' (an evaluator on
+    the final answer), then its session's (a thumbs-up on the conversation): for each name the most
+    specific wins, and among equals the newest. Numeric scores (booleans as 0/1) are the trace's
+    `feedback`, labels its `feedback_labels`; a result may have both."""
+
+    LEVELS = ("trace", "span", "session")
+
+    def __init__(self) -> None:
+        self.by: dict[tuple[str, str], list[dict]] = defaultdict(list)
+
+    def add(self, level: str, target: str | None, result: dict, at: float = 0.0) -> None:
+        if level in self.LEVELS and target and result.get("name"):
+            self.by[(level, str(target))].append({**result, "at": at})
+
+    def for_trace(
+        self, tid: str, session: str | None
+    ) -> tuple[dict[str, float], dict[str, str], dict[str, str]]:
+        """(numeric scores, labels, annotator kinds) by name."""
+        levels = [("trace", tid), ("span", tid)] + ([("session", session)] if session else [])
+        numeric: dict[str, float] = {}
+        labels: dict[str, str] = {}
+        kinds: dict[str, str] = {}
+        for level in reversed(levels):  # least specific first, so more specific ones overwrite
+            for r in sorted(self.by.get(level, []), key=lambda r: r["at"]):
+                name, score, label = str(r["name"]), r.get("score"), r.get("label")
+                if score is None and label is None:
+                    continue  # an explanation alone (a note) is no verdict
+                numeric.pop(name, None)
+                labels.pop(name, None)
+                if (x := _num(score)) is not None or isinstance(score, bool):
+                    numeric[name] = float(score) if isinstance(score, bool) else x  # type: ignore[assignment]
+                if label not in (None, ""):
+                    labels[name] = str(label)
+                if r.get("annotator_kind"):
+                    kinds[name] = str(r["annotator_kind"])
+        return numeric, labels, kinds
+
+
+# -- OpenTelemetry spans to traces -----------------------------------------------------------------------
 
 
 def otlp_spans(doc: Any) -> list[dict]:
@@ -264,48 +611,87 @@ def otlp_spans(doc: Any) -> list[dict]:
     return out
 
 
-def from_otlp(
-    docs: list[Any] | Any, feedback: str | None = None, threshold: float = 0.5, min_spans: int = 1
+def _otlp_row(s: dict) -> dict:
+    """One OTLP span in the form `otel_traces` reads."""
+    return {
+        "trace_id": s.get("traceId", ""),
+        "span_id": s.get("spanId", ""),
+        "parent_id": s.get("parentSpanId") or None,
+        "name": s.get("name", "span"),
+        "start": _nanos(s.get("startTimeUnixNano")),
+        "end": _nanos(s.get("endTimeUnixNano")),
+        "status": s.get("status") or {},
+        "attrs": _attrs(s.get("attributes")),
+        "events": [
+            {"name": e.get("name"), "attributes": _attrs(e.get("attributes"))} for e in s.get("events") or []
+        ],
+        "links": [
+            {"trace_id": ln.get("traceId"), "span_id": ln.get("spanId")} for ln in s.get("links") or []
+        ],
+        "resource": s.get("_resource") or {},
+    }
+
+
+def _is_carrier(row: dict) -> bool:
+    """A post-hoc feedback carrier: an EVALUATOR span linked to a span in another trace. Its
+    feedback is about the linked trace, not its own (OpenInference spec/feedback/annotations.md)."""
+    kind = str(row["attrs"].get("openinference.span.kind") or "").upper()
+    return kind == "EVALUATOR" and any(
+        ln.get("trace_id") and ln["trace_id"] != row["trace_id"] for ln in row["links"]
+    )
+
+
+def otel_traces(
+    rows: list[dict],
+    source: str,
+    feedback: str | None = None,
+    threshold: float = 0.5,
+    min_spans: int = 1,
+    results: Feedback | None = None,
 ) -> list[Trace]:
-    """Traces from OTLP/JSON export requests (a dict, or a list of them: one per batch)."""
-    raw = [s for d in (docs if isinstance(docs, list) else [docs]) for s in otlp_spans(d)]
+    """Traces from spans in the form `_otlp_row` makes (any order), with the feedback the spans carry
+    added to `results` (feedback known from elsewhere, such as an API's annotations)."""
+    results = results if results is not None else Feedback()
     by_trace: dict[str, list[dict]] = defaultdict(list)
-    for s in raw:
-        by_trace[s.get("traceId", "")].append(s)
-    traces = []
-    for tid, rows in by_trace.items():
-        ids = {r.get("spanId") for r in rows}
-        spans, scores = [], {}
-        for r in rows:
-            attrs = _attrs(r.get("attributes"))
-            inputs, output = _otel_io(attrs, r.get("events") or [])
-            kind = _otel_kind(attrs, r.get("name", ""))
-            name = attrs.get("gen_ai.tool.name") or attrs.get("tool.name") or r.get("name", "span")
-            status = r.get("status") or {}
-            error = (
-                (status.get("message") or "error") if status.get("code") in (2, "STATUS_CODE_ERROR") else None
+    for r in rows:
+        by_trace[str(r["trace_id"])].append(r)
+        attrs = r["attrs"]
+        target = r["trace_id"]
+        if _is_carrier(r):
+            target = next(
+                ln["trace_id"] for ln in r["links"] if ln.get("trace_id") and ln["trace_id"] != r["trace_id"]
             )
-            parent = r.get("parentSpanId") or None
-            model = otel_model(attrs)
-            usage = otel_usage(attrs) if kind == "llm" else None
-            for k, v in attrs.items():  # feedback recorded as span attributes, e.g. fiden.feedback.thumbs
-                if k.startswith(("fiden.feedback.", "feedback.")) and isinstance(v, (int, float)):
-                    scores[k.rsplit(".", 1)[1]] = float(v)
+        for f in otel_feedback(attrs, r["events"]):
+            scope = f.pop("scope")
+            results.add(scope, otel_session(attrs) if scope == "session" else target, f)
+        for k, v in attrs.items():  # feedback recorded as span attributes, e.g. fiden.feedback.thumbs
+            if k.startswith(("fiden.feedback.", "feedback.")) and isinstance(v, (int, float)):
+                results.add("trace", r["trace_id"], {"name": k.rsplit(".", 1)[1], "score": float(v)})
+    traces = []
+    for tid, group in by_trace.items():
+        if all(_is_carrier(r) for r in group):
+            continue  # only evaluations of other traces
+        ids = {r["span_id"] for r in group}
+        spans, orphans = [], 0
+        for r in group:
+            attrs = r["attrs"]
+            inputs, output = _otel_io(attrs, r["events"])
+            kind = _otel_kind(attrs, r["name"])
+            parent = r["parent_id"]
+            if parent and parent not in ids:
+                orphans += 1  # its parent was not exported (another service, outside the time window)
             spans.append(
                 Span(
-                    span_id=r.get("spanId", ""),
+                    span_id=r["span_id"],
                     parent_id=parent if parent in ids else None,
-                    name=str(name),
+                    name=str(attrs.get("gen_ai.tool.name") or attrs.get("tool.name") or r["name"]),
                     kind=kind,
                     inputs=encode(inputs),
                     output=encode(output),
-                    error=error,
-                    start=_nanos(r.get("startTimeUnixNano")),
-                    end=_nanos(r.get("endTimeUnixNano")),
-                    attrs={
-                        **({"model": model} if model else {}),
-                        **({"usage": encode(usage)} if usage else {}),
-                    },
+                    error=_otel_error(r["status"], r["events"], attrs),
+                    start=r["start"],
+                    end=max(r["end"], r["start"]),
+                    attrs=otel_span_attrs(attrs, kind),
                     replay=attrs.get("fiden.replay"),
                 )
             )
@@ -313,12 +699,33 @@ def from_otlp(
             continue
         roots = [s for s in spans if s.parent_id is None]
         root = min(roots or spans, key=lambda s: s.start)
+        orphans -= next((1 for r in group if r["span_id"] == root.span_id and r["parent_id"]), 0)
         # the root is the run itself, not a component of it, unless it is a bare model or tool call
         body = [s for s in spans if s is not root] if root.kind in ("agent", "component") else spans
         for s in body:
             if s.parent_id == root.span_id and root not in body:
                 s.parent_id = None
-        service = rows[0]["_resource"].get("service.name")
+        root_row = next(r for r in group if r["span_id"] == root.span_id)
+        ordered = [root_row, *(r for r in group if r is not root_row)]
+        meta: dict[str, Any] = {"source": source}
+        if root not in body:  # the run's own kind and graph node, which no span keeps now
+            keep = ("openinference.span.kind", "gen_ai.operation.name", *GRAPH_KEYS)
+            meta.update({k: root.attrs[k] for k in keep if k in root.attrs})
+        if service := root_row["resource"].get("service.name") or group[0]["resource"].get("service.name"):
+            meta["service"] = service
+        if session := next((s for r in ordered if (s := otel_session(r["attrs"]))), None):
+            # one conversation is one statistical unit: its turns share a split and a bootstrap draw
+            meta["session"] = session
+            meta["group"] = f"session:{session}"
+        if user := next((r["attrs"]["user.id"] for r in ordered if r["attrs"].get("user.id")), None):
+            meta["user"] = str(user)
+        if tags := next((r["attrs"]["tag.tags"] for r in ordered if r["attrs"].get("tag.tags")), None):
+            meta["tags"] = list(tags) if isinstance(tags, (list, tuple)) else [tags]
+        costs = [s.attrs["cost_usd"] for s in spans if "cost_usd" in s.attrs]
+        if costs:
+            meta["cost_usd"] = sum(costs)
+        if orphans > 0:
+            meta["orphan_spans"] = orphans
         trace = Trace(
             trace_id=tid,
             name=root.name,
@@ -326,12 +733,190 @@ def from_otlp(
             output=root.output,
             error=root.error,
             start=root.start,
-            end=root.end,
+            end=max(s.end for s in spans),  # a child can outlive the root (a detached tool call)
             spans=body,
-            meta={"source": "otlp", **({"service": service} if service else {})},
+            meta=meta,
         )
-        trace.outcome = _outcome(trace.error, scores, feedback, threshold)
+        _apply_feedback(trace, results, feedback, threshold)
         traces.append(_finish(trace))
+    return sorted(traces, key=lambda t: t.start)
+
+
+def _apply_feedback(trace: Trace, results: Feedback, feedback: str | None, threshold: float) -> None:
+    numeric, labels, kinds = results.for_trace(trace.trace_id, trace.meta.get("session"))
+    trace.outcome = {**trace.outcome, **_outcome(trace.error, numeric, feedback, threshold)}
+    if labels:
+        trace.outcome["feedback_labels"] = labels
+    if kinds:
+        trace.meta["annotators"] = kinds  # who judged: HUMAN, LLM, CODE, ...
+
+
+def from_otlp(
+    docs: list[Any] | Any, feedback: str | None = None, threshold: float = 0.5, min_spans: int = 1
+) -> list[Trace]:
+    """Traces from OTLP/JSON export requests (a dict, or a list of them: one per batch)."""
+    raw = [s for d in (docs if isinstance(docs, list) else [docs]) for s in otlp_spans(d)]
+    return otel_traces([_otlp_row(s) for s in raw], "otlp", feedback, threshold, min_spans)
+
+
+# -- Phoenix ---------------------------------------------------------------------------------------------
+#
+# Spans as Phoenix's REST API returns them (GET /v1/projects/{project}/spans): OpenInference spans
+# with the attributes flattened and the kind in `span_kind`; span, trace and session annotations
+# (GET /v1/projects/{project}/{span,trace,session}_annotations); and, from a dataset, its examples
+# (GET /v1/datasets/{id}/examples) and experiment runs (GET /v1/experiments/{id}/json).
+# `fiden.tracing.phoenix_api` fetches them; a saved bundle or the API pages import offline.
+
+_PHOENIX_BUNDLE_KEYS = ("spans", "span_annotations", "trace_annotations", "session_annotations", "datasets")
+
+
+def phoenix_row_kind(r: Any) -> str | None:
+    """What one Phoenix record is: "span", "span_annotation", "trace_annotation",
+    "session_annotation", "example", "experiment_run", or None."""
+    if not isinstance(r, dict):
+        return None
+    if isinstance(r.get("context"), dict) and "span_kind" in r:
+        return "span"
+    if "annotator_kind" in r and ("result" in r or "name" in r):
+        for key in ("span_id", "trace_id", "session_id"):
+            if r.get(key):
+                return key.removesuffix("_id") + "_annotation"
+    if "example_id" in r and "repetition_number" in r:
+        return "experiment_run"
+    if "_dataset" in r:
+        return "example"
+    return None
+
+
+def is_phoenix(doc: Any) -> bool:
+    """A Phoenix record, API page (`{"data": [...], "next_cursor": ...}`) or saved bundle."""
+    if not isinstance(doc, dict):
+        return False
+    if doc.get("source") == "phoenix":
+        return True
+    if "next_cursor" in doc and isinstance(doc.get("data"), list):
+        return not doc["data"] or phoenix_row_kind(doc["data"][0]) is not None
+    return phoenix_row_kind(doc) is not None
+
+
+def phoenix_records(doc: Any) -> list[dict]:
+    """The rows in a Phoenix file record: an API page, a `fiden import phoenix --save-raw` bundle
+    (its datasets' examples and runs tagged with their dataset and experiment), or a row itself."""
+    if isinstance(doc, list):
+        return [x for d in doc for x in phoenix_records(d)]
+    if not isinstance(doc, dict):
+        return []
+    if "next_cursor" in doc and isinstance(doc.get("data"), list):
+        return [x for x in doc["data"] if isinstance(x, dict)]
+    if doc.get("source") == "phoenix" or any(isinstance(doc.get(k), list) for k in _PHOENIX_BUNDLE_KEYS):
+        rows = [x for k in _PHOENIX_BUNDLE_KEYS[:4] for x in doc.get(k) or [] if isinstance(x, dict)]
+        for d in doc.get("datasets") or []:
+            ds = d.get("dataset") or {}
+            tag = {"id": ds.get("id"), "name": ds.get("name")}
+            rows += [{**ex, "_dataset": tag} for ex in d.get("examples") or [] if isinstance(ex, dict)]
+            rows += [x for x in d.get("spans") or [] if isinstance(x, dict)]  # the runs' spans
+            for e in d.get("experiments") or []:
+                exp = e.get("experiment") or {}
+                info = {"id": exp.get("id"), "name": exp.get("name"), "dataset": ds.get("name")}
+                rows += [{**run, "_experiment": info} for run in e.get("runs") or [] if isinstance(run, dict)]
+        return rows
+    return [doc]
+
+
+def _phoenix_row(s: dict) -> dict:
+    """One Phoenix REST span in the form `otel_traces` reads."""
+    ctx = s.get("context") or {}
+    attrs = dict(s.get("attributes") or {})
+    if s.get("span_kind") and str(s["span_kind"]).upper() != "UNKNOWN":
+        # Phoenix lifts the kind out of the attributes, and says UNKNOWN for a span that had none
+        attrs["openinference.span.kind"] = s["span_kind"]
+    return {
+        "trace_id": str(ctx.get("trace_id") or ""),
+        "span_id": str(ctx.get("span_id") or ""),
+        "parent_id": s.get("parent_id") or None,
+        "name": s.get("name") or "span",
+        "start": _time(s.get("start_time")),
+        "end": _time(s.get("end_time")),
+        "status": {"code": s.get("status_code"), "message": s.get("status_message")},
+        "attrs": attrs,
+        "events": [
+            {"name": e.get("name"), "attributes": e.get("attributes") or {}} for e in s.get("events") or []
+        ],
+        "links": [],
+        "resource": {},
+    }
+
+
+def _phoenix_result(a: dict) -> dict:
+    res = a.get("result") if isinstance(a.get("result"), dict) else a
+    f = {"name": a.get("name"), "score": res.get("score"), "label": res.get("label"),
+         "explanation": res.get("explanation"), "annotator_kind": a.get("annotator_kind")}  # fmt: skip
+    return {k: v for k, v in f.items() if v is not None}
+
+
+def from_phoenix(records: list[Any], feedback: str | None = None, threshold: float = 0.5) -> list[Trace]:
+    """Traces from Phoenix records in any mix: spans, annotations, dataset examples and experiment
+    runs, as API pages, saved bundles or rows. Annotations are the traces' feedback (`Feedback`
+    says which wins). A dataset example made from a span gives that span's trace its expected output;
+    an experiment run gives its trace the experiment and the reference output, and a run whose trace
+    was not read becomes a trace of its own."""
+    spans: dict[str, dict] = {}
+    notes: list[tuple[str, dict]] = []
+    examples: list[dict] = []
+    runs: list[dict] = []
+    for r in phoenix_records(list(records)):
+        kind = phoenix_row_kind(r)
+        if kind == "span":
+            row = _phoenix_row(r)
+            spans[row["span_id"]] = row  # pages may repeat a span: the last copy read wins
+        elif kind and kind.endswith("_annotation"):
+            notes.append((kind, r))
+        elif kind == "example":
+            examples.append(r)
+        elif kind == "experiment_run":
+            runs.append(r)
+    trace_of = {sid: row["trace_id"] for sid, row in spans.items()}
+    results = Feedback()
+    for kind, a in notes:
+        at = _time(a.get("updated_at") or a.get("created_at"))
+        if kind == "span_annotation":
+            results.add("span", trace_of.get(str(a["span_id"])), _phoenix_result(a), at)
+        elif kind == "trace_annotation":
+            results.add("trace", str(a["trace_id"]), _phoenix_result(a), at)
+        else:
+            results.add("session", str(a["session_id"]), _phoenix_result(a), at)
+    for run in runs:  # an experiment's evaluations are about its run's trace
+        for a in run.get("annotations") or []:
+            if run.get("trace_id") and isinstance(a, dict):
+                results.add("trace", str(run["trace_id"]), _phoenix_result(a), _time(a.get("end_time")))
+    traces = otel_traces(list(spans.values()), "phoenix", feedback, threshold, results=results)
+    by_id = {t.trace_id: t for t in traces}
+    for ex in examples:  # an example curated from a production span: its trace's expected output
+        source = ex.get("source") if isinstance(ex.get("source"), dict) else {}
+        t = by_id.get(trace_of.get(str(source.get("span_id")), ""))
+        if t is not None:
+            t.meta["dataset"] = {"id": ex["_dataset"].get("id"), "name": ex["_dataset"].get("name"),
+                                 "example": ex.get("id")}  # fmt: skip
+            t.outcome.setdefault("expected", ex.get("output"))
+    for run in runs:
+        info = {**{k: v for k, v in (run.get("_experiment") or {}).items() if v},
+                "example": run.get("example_id"), "repetition": run.get("repetition_number")}  # fmt: skip
+        t = by_id.get(str(run.get("trace_id")))
+        if t is None:  # the run's trace was not read: the run is the trace
+            tid = str(
+                run.get("trace_id")
+                or f"phoenix-run:{info.get('id')}:{run.get('example_id')}:{run.get('repetition_number')}"
+            )
+            t = Trace(trace_id=tid, name=str(info.get("name") or "experiment run"), inputs=encode(run.get("input")),
+                      output=encode(run.get("output")), error=run.get("error") or None,
+                      start=_time(run.get("start_time")), end=_time(run.get("end_time")),
+                      meta={"source": "phoenix"})  # fmt: skip
+            _apply_feedback(t, results, feedback, threshold)
+            by_id[tid] = t
+            traces.append(t)
+        t.meta["experiment"] = info
+        if run.get("reference_output") is not None:
+            t.outcome["expected"] = run["reference_output"]
     return sorted(traces, key=lambda t: t.start)
 
 
@@ -1079,10 +1664,12 @@ def read_json_records(path: str | Path) -> list[Any]:
 
 
 def detect(records: list[Any]) -> str:
-    """Which source a list of records came from: otlp, langsmith, langfuse, or fiden."""
+    """Which source a list of records came from: otlp, phoenix, langsmith, langfuse, or fiden."""
     first = next((r for r in records if isinstance(r, dict)), {})
     if "resourceSpans" in first:
         return "otlp"
+    if is_phoenix(first):  # before Langfuse: both APIs page as {"data": [...]}
+        return "phoenix"
     if "data" in first and isinstance(first["data"], list):  # Langfuse API page
         return "langfuse"
     if _is_langsmith_page(first):  # a v2 query page or a saved bundle
@@ -1095,7 +1682,9 @@ def detect(records: list[Any]) -> str:
         return "langfuse"
     if "trace_id" in first and "spans" in first:
         return "fiden"
-    raise ValueError("unrecognized trace format: expected OTLP/JSON, LangSmith runs or Langfuse traces")
+    raise ValueError(
+        "unrecognized trace format: expected OTLP/JSON, Phoenix spans, LangSmith runs or Langfuse traces"
+    )
 
 
 def import_file(
@@ -1109,6 +1698,8 @@ def import_file(
     fmt = fmt or detect(records)
     if fmt == "otlp":
         return fmt, from_otlp(records, feedback, threshold)
+    if fmt == "phoenix":
+        return fmt, from_phoenix(records, feedback, threshold)
     if fmt == "langsmith":
         return fmt, from_langsmith(records, feedback, threshold)
     if fmt == "langfuse":

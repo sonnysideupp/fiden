@@ -26,8 +26,8 @@ import json
 import threading
 from typing import Any
 
-from fiden.tracing.codec import encode
-from fiden.tracing.importers import otel_io, otel_kind, otel_model, otel_name, otel_usage
+from fiden.tracing.codec import encode, plain
+from fiden.tracing.importers import otel_io, otel_kind, otel_model, otel_name, otel_span_attrs, otel_usage
 from fiden.tracing.recorder import current_span_id, current_trace, end_span, start_span
 from fiden.tracing.span import Span
 
@@ -153,8 +153,10 @@ class FidenSpanProcessor(_Base):
         elif fs.kind == "agent" and attrs.get("gen_ai.aggregated_usage.input_tokens") is not None:
             extra["usage"] = {"input_tokens": attrs.get("gen_ai.aggregated_usage.input_tokens"),
                               "output_tokens": attrs.get("gen_ai.aggregated_usage.output_tokens")}  # fmt: skip
-        if "openinference.span.kind" in attrs:
-            extra["openinference.span.kind"] = attrs["openinference.span.kind"]
+        # the rest of what an import keeps: the convention and original kind, cost, provider, tool
+        # calls, documents, the prompt template and the execution-graph node
+        for k, v in otel_span_attrs(attrs, fs.kind).items():
+            extra.setdefault(k, plain(v))
         fs.inputs = encode(_plain(inputs))
         end_span(fs, _plain(output), _error(span), **extra)
         if note:
