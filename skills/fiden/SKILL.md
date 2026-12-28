@@ -37,9 +37,11 @@ table at the end; they run the same code.
      explains the failures.
    - Do not edit the base config file (e.g. `agent_config.json`) before gating. The gate compares
      the candidate against it.
-   - A change to the agent's code cannot be certified by the gate, because the base and the
-     candidate run the same code. If the fix needs code, make the behavior a config parameter, or
-     tell the user that the gate cannot judge it.
+   - The MCP `gate` tool judges config changes only: both sides run the same code. A fix that
+     needs code is certified from the command line once it is committed on a branch:
+     `fiden gate --base main --head <branch>` runs each commit's own code on the base's test set.
+     Never edit the test cases, the scorer or the guard suites in that branch: the gate refuses a
+     head whose test set differs from the base's.
 4. **Try it on validation.** Call `evaluate(candidate=..., split="val", confirm=true, max_runs=...)`
    and compare it with the base config's validation run. Iterate here: drop ideas that do not beat
    the base on validation. Validation runs cost the agent's calls but spend none of the test set.
@@ -107,3 +109,4 @@ facts, or disagrees with people, makes every verdict suspect. Check them when fa
 | project | `fiden splits`, and read the project file's `SearchSpace` |
 | validation | `fiden eval --config cand.json --split val` (cand.json holds the changes) |
 | gate | `fiden gate --candidate cand.json --out gate-out` (exit 0 is ACCEPTED, and nothing else is) |
+| gate a code change | `fiden gate --base main --head <branch> --out gate-out` (same exit codes) |

@@ -1,0 +1,297 @@
+"""Certify any change: `fiden gate --base REF --head REF` on a real git repository.
+
+The project is a tiny agent answering through a scripted model, committed to a temporary git repo:
+the base commit, a change that fixes it, one that breaks it and one that edits the test set. Every
+agent run happens in a subprocess inside its side's worktree, so no model is called and each side
+runs its own code."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from fiden import cli
+from fiden.certify import ChangeError, _python_facts, _side_paths, certify, describe_change, inside, tree
+from fiden.evals.gate import GateLedger
+
+PROJECT = """
+from pathlib import Path
+
+import fiden as fd
+
+HERE = Path(__file__).parent
+
+
+def build(config):
+    from agent import make  # imported at run time: the run must see this checkout's agent
+
+    return make(config)
+
+
+cases = [fd.Case(f"case-{i:02d}", {"question": f"w{i}a w{i}b w{i}c Answer{i}"}, f"ANSWER{i}")
+         for i in range(N_CASES)]
+
+
+def exact(case, output, trace):
+    ok = output == case.expected
+    return fd.Score(float(ok), ok, None if ok else f"expected {case.expected!r}, got {output!r}")
+
+
+project = fd.Project("casing", build, {"retries": 1}, cases, exact, workdir=str(HERE / ".fiden"))
+"""
+
+# The scripted model upper-cases its answer when told to, lower-cases it when told to, and otherwise
+# upper-cases only even-numbered answers: the base commit passes about half the cases.
+AGENT = """
+from fiden.llm import ScriptedChat
+
+INSTRUCTIONS = "{instructions}"
+MODEL = "{model}"
+TEMPERATURE = {temperature}
+
+
+def model(prompt):
+    instructions, _, question = prompt.partition("\\n\\n")
+    answer = question.split()[-1]
+    if "uppercase" in instructions:
+        return answer.upper()
+    if "lowercase" in instructions:
+        return answer.lower()
+    return answer.upper() if int(answer[6:]) % 2 == 0 else answer.lower()
+
+
+def make(config):
+    llm = ScriptedChat(model)
+
+    def agent(question):
+        return llm.complete([{{"role": "user", "content": INSTRUCTIONS + "\\n\\n" + question}}])
+
+    return agent
+"""
+
+
+def _agent(instructions="Answer briefly.", model="claude-haiku-4-5", temperature=0.0) -> str:
+    return AGENT.format(instructions=instructions, model=model, temperature=temperature)
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """A git repo: `main` is the base; `fix`, `regress` and `retest` each change it one way."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("")
+    for k, v in {"GIT_CONFIG_GLOBAL": str(home / ".gitconfig"), "GIT_CONFIG_NOSYSTEM": "1",
+                 "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                 "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}.items():  # fmt: skip
+        monkeypatch.setenv(k, v)
+    root = tmp_path / "agent-repo"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    (root / ".gitignore").write_text(".fiden/\n__pycache__/\n")
+    (root / "fiden_project.py").write_text(PROJECT.replace("N_CASES", "60"))
+    (root / "agent.py").write_text(_agent())
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "base")
+
+    def branch(name: str, files: dict[str, str]) -> str:
+        git(root, "checkout", "-q", "-b", name, "main")
+        for path, body in files.items():
+            (root / path).write_text(body)
+        git(root, "commit", "-qam", name)
+        sha = git(root, "rev-parse", "HEAD")
+        git(root, "checkout", "-q", "main")
+        return sha
+
+    branch("fix", {"agent.py": _agent("Answer in uppercase.", "claude-sonnet-4-5", 0.2)})
+    branch("regress", {"agent.py": _agent("Answer in lowercase.")})
+    branch("retest", {"fiden_project.py": PROJECT.replace("N_CASES", "61")})
+    monkeypatch.chdir(root)
+    return root
+
+
+def _worktrees(root: Path) -> list[str]:
+    return [
+        line
+        for line in git(root, "worktree", "list", "--porcelain").splitlines()
+        if line.startswith("worktree ")
+    ]
+
+
+def test_a_commit_that_fixes_the_agent_is_accepted_and_one_that_breaks_it_rejected(repo):
+    spec = "fiden_project.py:project"
+    fixed = certify("main", "fix", spec)
+    assert fixed.verdict == "ACCEPTED", fixed.summary()
+    assert fixed.result.primary.candidate == 1.0 and fixed.result.primary.baseline < 0.8
+    assert fixed.runs > 0 and fixed.diff["head"]["commit"] == git(repo, "rev-parse", "fix")
+    broken = certify("main", "regress", spec)
+    assert broken.verdict == "REJECTED", broken.summary()
+    assert broken.result.primary.candidate == 0.0
+    # the base side's runs were cached under the base commit: the second gate only ran the head
+    assert broken.cached == broken.result.primary.n and broken.runs == broken.result.primary.n
+    # each side ran its own code, and each worktree is gone afterwards
+    assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
+    assert (repo / ".fiden" / "cache").is_dir()  # the work dir is the caller's, not a worktree's
+
+
+def test_each_head_spends_one_look_at_the_test_set(repo):
+    spec = "fiden_project.py:project"
+    ledger = GateLedger(repo / ".fiden")
+    certify("main", "fix", spec)
+    certify("main", "regress", spec)
+    certify("main", "fix", spec)  # the same head again: not a new look
+    (looks,) = json.loads(ledger.path.read_text()).values()
+    assert len(looks) == 2 and all("@" in k for k in looks)
+    record = [json.loads(x) for x in (repo / ".fiden" / "history.jsonl").read_text().splitlines()][-1]
+    assert record["kind"] == "gate" and record["code_change"]["head"] == git(repo, "rev-parse", "fix")[:12]
+
+
+def test_a_head_that_edits_the_test_set_is_refused_before_any_run(repo):
+    run = certify("main", "retest", "fiden_project.py:project", run_anyway=True)
+    assert run.verdict == "REJECTED" and run.stopped == "fingerprint" and run.result is None
+    assert run.runs == 0 and run.not_run > 0
+    assert "edits its own test set" in run.headline and "Land the test change on its own first" in run.note
+    assert not (repo / ".fiden" / "cache").exists()  # nothing ran
+    assert not GateLedger(repo / ".fiden").path.exists()  # and no look was spent
+    assert [f["path"] for f in run.diff["files"]] == ["fiden_project.py"]
+    assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
+
+
+def test_the_report_says_which_files_prompts_models_and_params_changed(repo, capsys):
+    out = repo / "out"
+    code = cli.main(["gate", "fiden_project.py:project", "--base", "main", "--head", "fix", "--quiet",
+                     "--out", str(out), "--comment", str(out / "comment.md")])  # fmt: skip
+    assert code == 0
+    printed = capsys.readouterr().out
+    assert "CHANGE main" in printed and "-> fix (" in printed and "modified agent.py" in printed
+    assert "prompt   agent.py: INSTRUCTIONS: Answer briefly. -> Answer in uppercase." in printed
+    report = json.loads((out / "gate.json").read_text())
+    assert report["verdict"] == "ACCEPTED" and report["summary"].startswith("ACCEPTED")
+    diff = report["diff"]
+    assert diff["files"] == [{"path": "agent.py", "status": "modified"}]
+    assert [p["where"] for p in diff["prompts"]] == ["agent.py: INSTRUCTIONS"]
+    assert diff["models"] == [
+        {"where": "agent.py: MODEL", "base": "claude-haiku-4-5", "head": "claude-sonnet-4-5"}
+    ]
+    assert diff["params"] == [{"where": "agent.py", "base": "TEMPERATURE=0.0", "head": "TEMPERATURE=0.2"}]
+    comment = (out / "comment.md").read_text()
+    assert "fiden gate: accepted" in comment and "| prompt | `agent.py: INSTRUCTIONS` |" in comment
+    assert "- modified `agent.py`" in comment and "`main` (" in comment
+
+
+def test_a_refused_change_still_gets_a_comment_and_exit_1(repo, capsys):
+    out = repo / "out"
+    code = cli.main(["gate", "fiden_project.py:project", "--base", "main", "--head", "retest", "--quiet",
+                     "--out", str(out), "--comment", str(out / "comment.md")])  # fmt: skip
+    assert code == 1
+    assert "REJECTED: the head changes the test cases" in capsys.readouterr().out
+    comment = (out / "comment.md").read_text()
+    assert "fiden gate: rejected" in comment and "edits its own test set" in comment
+    assert "- modified `fiden_project.py`" in comment and "❌ **tests untouched**" in comment
+
+
+def test_max_runs_stops_a_change_gate_before_it_runs_anything(repo):
+    run = certify("main", "fix", "fiden_project.py:project", max_runs=5)
+    assert run.verdict == "INCONCLUSIVE" and run.stopped == "budget" and run.runs == 0
+    assert run.not_run > 5
+
+
+def test_a_path_side_and_uncommitted_changes(repo):
+    """--head may be a directory: the working tree as it is, uncommitted edits included."""
+    (repo / "agent.py").write_text(_agent("Answer in uppercase."))
+    run = certify("main", ".", "fiden_project.py:project")
+    assert run.verdict == "ACCEPTED"
+    assert run.diff["head"]["commit"] is None and "+" in run.diff["head"]["code_version"]
+    assert [f["path"] for f in run.diff["files"]] == ["agent.py"]
+
+
+def test_a_side_that_fails_to_run_is_an_error_and_its_worktree_is_still_removed(repo):
+    git(repo, "checkout", "-q", "-b", "crash", "main")
+    (repo / "agent.py").write_text("def make(config):\n    raise RuntimeError('boom at build')\n")
+    git(repo, "commit", "-qam", "crash")
+    git(repo, "checkout", "-q", "main")
+    with pytest.raises(ChangeError, match="head side's runs failed.*boom at build"):
+        certify("main", "crash", "fiden_project.py:project")
+    assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
+    with pytest.raises(ChangeError, match="--head nope: neither a git ref"):
+        certify("main", "nope", "fiden_project.py:project")
+    assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
+
+
+def test_cli_arguments(repo, capsys):
+    with pytest.raises(SystemExit, match="--candidate and --base/--head"):
+        cli.main(["gate", "fiden_project.py:project", "--base", "main", "--candidate", "c.json"])
+    with pytest.raises(SystemExit, match="--head needs --base"):
+        cli.main(["gate", "fiden_project.py:project", "--head", "fix"])
+    with pytest.raises(SystemExit, match="pass --candidate CONFIG"):
+        cli.main(["gate", "fiden_project.py:project"])
+
+
+def test_loading_a_side_hides_same_named_modules_of_other_checkouts(tmp_path):
+    for name, answer in (("one", 1), ("two", 2)):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "certify_probe_mod.py").write_text(f"ANSWER = {answer}\n")
+    seen = []
+    for name in ("one", "two"):
+        with inside(tmp_path / name, tmp_path / name, None):
+            import certify_probe_mod
+
+            seen.append(certify_probe_mod.ANSWER)
+            assert Path.cwd() == (tmp_path / name).resolve()
+        assert "certify_probe_mod" not in sys.modules
+    assert seen == [1, 2]
+
+
+def test_python_facts_find_prompts_models_and_params():
+    facts = _python_facts(
+        'SYSTEM_PROMPT = """You are\\nhelpful."""\n'
+        'client.create(model="gpt-5.1", temperature=0.3, max_tokens=512, messages=[])\n'
+        'cfg = {"model": "claude-opus-4-1", "top_p": 0.9}\n'
+    )
+    assert facts["strings"]["SYSTEM_PROMPT"] == ["You are\nhelpful."]
+    assert set(facts["models"]) == {"gpt-5.1", "claude-opus-4-1"}
+    assert set(facts["params"]) == {"temperature=0.3", "max_tokens=512", "top_p=0.9"}
+    assert _python_facts("def (:") is None
+
+
+def test_describe_change_of_two_directories(tmp_path):
+    """Directories that are not git checkouts are compared file by file (caches left out)."""
+    from fiden.certify import Side
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    for d in (a, b):
+        (d / "prompts").mkdir(parents=True)
+        (d / "__pycache__").mkdir()
+        (d / "__pycache__" / "x.pyc").write_bytes(os.urandom(8))
+    (a / "prompts" / "system.txt").write_text("Be brief.")
+    (b / "prompts" / "system.txt").write_text("Be thorough.")
+    (b / "new.py").write_text("X = 1\n")
+    sides = [Side("base", str(a), a, a), Side("head", str(b), b, b)]
+    for s in sides:
+        s.files = tree(s)
+    diff = describe_change(*sides)
+    assert diff["files"] == [{"path": "new.py", "status": "added"},
+                             {"path": "prompts/system.txt", "status": "modified"}]  # fmt: skip
+    assert diff["prompts"] == [{"where": "prompts/system.txt", "base": "Be brief.", "head": "Be thorough."}]
+
+
+def test_the_callers_source_directories_are_swapped_for_the_sides(tmp_path):
+    """An editable install's `src` (or PYTHONPATH) in the caller's checkout would import the caller's
+    code on both sides: each side gets its own copy of that directory instead."""
+    caller, side = tmp_path / "repo", tmp_path / "worktree"
+    for d in (caller / "src", side / "src", caller / "only-here"):
+        d.mkdir(parents=True)
+    entries = [str(caller / "src"), str(caller / "only-here"), "/usr/lib/python3.12", sys.prefix]
+    assert _side_paths(entries, caller.resolve(), side.resolve()) == [
+        str(side.resolve() / "src"),
+        str(caller / "only-here"),
+        "/usr/lib/python3.12",
+        sys.prefix,
+    ]

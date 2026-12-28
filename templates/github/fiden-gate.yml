@@ -1,8 +1,9 @@
-# Template: gate an agent config change in CI. Copy into the agent's repository and point PROJECT and
-# CANDIDATE at it. The job fails (exit 1) when fiden rejects the candidate. Either way the verdict
-# is posted on the pull request as one comment that later pushes update in place, and the full gate
-# output is uploaded as an artifact. A model usage limit that resets within --max-wait is waited
-# out; a longer one leaves the gate inconclusive instead of holding the job until it is killed.
+# Template: gate an agent config change in CI (fiden-certify.yml certifies any change, code
+# included). Copy into the agent's repository and point PROJECT and CANDIDATE at it. The job fails
+# (exit 1) when fiden rejects the candidate. Either way the verdict is posted on the pull request as
+# one comment that later pushes update in place, and the full gate output is uploaded as an
+# artifact. A model usage limit that resets within --max-wait is waited out; a longer one leaves the
+# gate inconclusive instead of holding the job until it is killed.
 name: fiden gate
 
 on:

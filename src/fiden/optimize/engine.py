@@ -392,19 +392,23 @@ class Optimizer:
         progress = (
             Progress(name, len(cases) * trials, wait=self.usage_wait) if self.progress and cases else None
         )
-        part = evaluate(
-            suite.build or self.project.build,
-            config,
-            cases,
-            suite.scorer,
-            trials=suite.trials or self.project.trials,
-            workers=self.project.workers,
-            cassettes=suite.cassettes,
-            name=f"{self.project.name}:{name}",
-            on_trace=self._on_trace(progress),
-            replay=suite.replay,
-            wait=self.usage_wait,
-        )
+        if self.project.runner is not None:  # elsewhere: the project's own checkout (fiden.certify)
+            part = self.project.runner(suite, config, cases, trials=trials, name=f"{self.project.name}:{name}",
+                                       on_trace=self._on_trace(progress), wait=self.usage_wait)  # fmt: skip
+        else:
+            part = evaluate(
+                suite.build or self.project.build,
+                config,
+                cases,
+                suite.scorer,
+                trials=trials,
+                workers=self.project.workers,
+                cassettes=suite.cassettes,
+                name=f"{self.project.name}:{name}",
+                on_trace=self._on_trace(progress),
+                replay=suite.replay,
+                wait=self.usage_wait,
+            )
         if progress is not None:
             progress.done()
         self.evaluations += len(part.traces)
@@ -932,13 +936,16 @@ class Optimizer:
         )  # fmt: skip
 
 
-def record_uses(ledger: GateLedger, fp: str, config: dict, guards: list[Suite]) -> int:
-    """Record that `config` is judged on this test set, and on every guard that is itself a test set
-    (`Suite.ledger`); the most uses any of them has had."""
-    uses = ledger.record(fp, config)
+def record_uses(
+    ledger: GateLedger, fp: str, config: dict, guards: list[Suite], code: str | None = None
+) -> int:
+    """Record that `config` (run on `code`, when the candidate is a code change) is judged on this
+    test set, and on every guard that is itself a test set (`Suite.ledger`); the most uses any of
+    them has had."""
+    uses = ledger.record(fp, config, code)
     for g in guards:
         if g.ledger:
-            uses = max(uses, ledger.record(g.ledger, config))
+            uses = max(uses, ledger.record(g.ledger, config, code))
     return uses
 
 
