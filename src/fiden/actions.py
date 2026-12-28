@@ -32,12 +32,11 @@ from fiden.evals.power import Power, best_case, needed_groups
 from fiden.evals.runner import Progress, RunResult
 from fiden.evals.sequential import MODES, EarlyStop, GroupSequential
 from fiden.evals.timing import Timing
+from fiden.exit_codes import VERDICT_EXIT  # the verdicts exit 0 to 3; see fiden.exit_codes
 from fiden.limits import UsageWait
 from fiden.optimize.engine import Optimizer, record_uses
 from fiden.project import Project, load_project
 from fiden.tracing.span import Trace
-
-VERDICT_EXIT = {"ACCEPTED": 0, "REJECTED": 1, "INCONCLUSIVE": 2, "INSUFFICIENT_EVIDENCE": 3}
 
 
 def configured_project(settings, spec: str | None = None, fresh: bool = False) -> Project:

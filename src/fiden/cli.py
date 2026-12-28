@@ -45,6 +45,10 @@
 eval, optimize and gate wait out a usage limit that says when it resets, then rerun what it left
 unscored (--no-wait leaves it unscored; --max-wait caps a wait, default 6h).
 
+Exit codes (fiden.exit_codes): 0 accepted or done, 1 rejected, 2 inconclusive, 3 insufficient
+evidence, 4 optimize stopped (no change could pass); never a verdict: 64 a usage or configuration
+error, 70 an internal error (traceback on stderr), 130 interrupted.
+
 PROJECT is `module:attr` or `file.py:attr` naming a fiden Project; it, and every path, defaults
 from the nearest fiden.toml (see `fiden init`). An LLM SPEC is `anthropic:<model>`,
 `claude-code:<model>` or `openai:<model>[@<base_url>]`."""
@@ -135,10 +139,18 @@ def _settings(a) -> settings_mod.Settings:
 def _project(a):
     from fiden.actions import configured_project
 
+    st = _settings(a)
+    spec = getattr(a, "project", None)
     try:
-        project = configured_project(_settings(a), getattr(a, "project", None))
+        project = configured_project(st, spec)
     except ValueError as exc:  # no project named anywhere
         raise SystemExit(str(exc)) from None
+    except (FileNotFoundError, ModuleNotFoundError) as exc:  # the name is wrong, not the project's code
+        named = (spec or st.project or "").partition(":")[0]
+        missing = getattr(exc, "name", None) or getattr(exc, "filename", None) or ""
+        if not named or (missing and missing not in (named, named.removesuffix(".py"), str(Path(named)))):
+            raise  # something the project imports is missing: its own error, with the traceback
+        raise SystemExit(f"fiden: no project at {named!r}: {exc}") from None
     if getattr(a, "concurrency", None):
         if a.concurrency < 1:
             raise SystemExit("fiden: --concurrency must be at least 1")
@@ -499,6 +511,10 @@ def cmd_gate(a) -> int:
 
     if a.base or a.head:
         return _gate_change(a)
+    if a.copy_ignored:
+        raise SystemExit(
+            "fiden gate: --copy-ignored is for --base/--head, whose sides are fresh git worktrees"
+        )
     if not a.candidate:
         raise SystemExit("fiden gate: pass --candidate CONFIG (a config change), or --base REF [--head REF] "
                          "(any change between two commits)")  # fmt: skip
@@ -550,7 +566,8 @@ def _gate_change(a) -> int:
                       workdir=st.workdir if from_settings else None, expected_fingerprint=a.expect_fingerprint,
                       run_anyway=a.run_anyway, policy=policy, trials=a.trials, max_runs=a.max_runs,
                       usage_wait=_usage_wait(a), progress=not a.quiet, early_stop=_early_stop(a),
-                      concurrency=a.concurrency)  # fmt: skip
+                      concurrency=a.concurrency or int((st.concurrency or {}).get("runs") or 0) or None,
+                      limits=st.concurrency, copy_ignored=a.copy_ignored or ())  # fmt: skip
     except (ChangeError, ValueError) as exc:
         raise SystemExit(f"fiden: {exc}") from None
     for line in change_lines(run.diff):
@@ -2090,10 +2107,18 @@ def cmd_collect(a) -> int:
     return 0
 
 
+class _Parser(argparse.ArgumentParser):
+    """argparse, with a usage error exiting 64 (EX_USAGE) instead of 2, which is INCONCLUSIVE."""
+
+    def error(self, message: str):
+        from fiden.exit_codes import USAGE
+
+        self.print_usage(sys.stderr)
+        self.exit(USAGE, f"{self.prog}: error: {message}\n")
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(
-        prog="fiden", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = _Parser(prog="fiden", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--settings", help="fiden.toml to use (default: the nearest one)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -2174,6 +2199,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="certify any change: the commit (or a checkout's directory) it is judged against")  # fmt: skip
     p.add_argument("--head", metavar="REF",
                    help="with --base: the change, as a commit or a checkout's directory (default HEAD)")  # fmt: skip
+    p.add_argument("--copy-ignored", metavar="PATH", action="append",
+                   help="with --base: a git-ignored file or directory both sides need (.env, a local database), "
+                        "copied from this checkout into each worktree; repeat for more")  # fmt: skip
     p.add_argument("--max-runs", type=int,
                    help="agent runs the gate may make (cached ones are free); more needed: INCONCLUSIVE, nothing run")  # fmt: skip
     p.add_argument("--out")
@@ -2677,5 +2705,29 @@ def main(argv: list[str] | None = None) -> int:
             print(b.summary(), file=sys.stderr)
 
 
+def run(argv: list[str] | None = None) -> int:
+    """The `fiden` command: `main`, with every way out mapped to an exit code that cannot be read as
+    a verdict (`fiden.exit_codes`): a usage or configuration error is 64, a crash 70 (with its
+    traceback), Ctrl-C 130. Only a finished verdict exits 0 to 3."""
+    from fiden import exit_codes
+
+    try:
+        return main(argv)
+    except SystemExit as exc:
+        if exc.code is None or isinstance(exc.code, int):
+            return exc.code or 0
+        print(exc.code, file=sys.stderr)  # a message: fiden refused to run or to finish
+        return exit_codes.USAGE
+    except KeyboardInterrupt:
+        print("fiden: interrupted", file=sys.stderr)
+        return exit_codes.INTERRUPTED
+    except Exception:  # noqa: BLE001 - any crash: never 1 (REJECTED) or 2 (INCONCLUSIVE)
+        import traceback
+
+        traceback.print_exc()
+        print(f"fiden: internal error (exit {exit_codes.INTERNAL}); the traceback is above", file=sys.stderr)
+        return exit_codes.INTERNAL
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

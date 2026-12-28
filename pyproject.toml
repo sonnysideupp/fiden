@@ -34,7 +34,7 @@ Repository = "https://github.com/sonnysideupp/fiden"
 Issues = "https://github.com/sonnysideupp/fiden/issues"
 
 [project.scripts]
-fiden = "fiden.cli:main"
+fiden = "fiden.cli:run"
 
 [project.entry-points.pytest11]
 fiden = "fiden.pytest_plugin"  # fixtures, marks and the gate summary; inert in suites that don't use them

@@ -21,8 +21,10 @@ from typing import Any
 
 _ZWSP = "\u200b"
 # Backslash-escapable ASCII punctuation that starts markup inline: emphasis, code, links, images,
-# strikethrough, table cells. (`<`, `>` and `&` are escaped as HTML entities instead.)
-_PUNCT = re.compile(r"([\\`*\[\]|~!#])")
+# strikethrough, table cells. (`<`, `>` and `&` are escaped as HTML entities instead.) A `#` is markup
+# only where a line starts and only as a heading (`# ` or a bare `#`), so only that is escaped: "#2
+# built on #1" stays readable.
+_PUNCT = re.compile(r"([\\`*\[\]|~!])")
 
 
 def _str(value: Any) -> str:
@@ -42,6 +44,8 @@ def md_text(value: Any, n: int | None = None) -> str:
     text = clip(value, n)
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     text = _PUNCT.sub(r"\\\1", text)
+    if re.match(r"#{1,6}(\s|$)", text):
+        text = "\\" + text
     return text.replace("@", "@" + _ZWSP)
 
 
