@@ -51,11 +51,19 @@ fiden gate app.py:project --component qa --component-traces runs.jsonl --judge c
 - **Serving.** `local:<name>` resolves to the registered base model plus adapter, served by
   `mlx_lm.server` on 127.0.0.1 (a free port), started on the first call and stopped at exit; agents and
   roles use it like any model spec (`make_llm`). `local:<name>@<digest>` pins the weights and fails if
-  the model was retrained since, so a cached run or a verdict always refers to the weights it measured.
+  the model was retrained since. Pinned or not, the result cache and a gate key a local model on the
+  digest of the weights registered now, so a retrained adapter never reuses the old one's runs.
   `fiden train register NAME --base MODEL` adds a base model with no adapter (for a base-model arm),
   `fiden train serve NAME` serves one in the foreground (`local:NAME@http://127.0.0.1:PORT/v1`), and
-  `fiden train models` lists them. Only loopback URLs are accepted, no redirect is followed (a server that answers
-  with one fails the call), and no API key is sent. Hugging Face
+  `fiden train models` lists them. fiden can't see the weights behind a URL, so runs of a
+  `local:NAME@URL` model are never cached and each counts as fresh evidence; the gate says so in a
+  `NOTE` line. Its training data can't be checked either, so the gate's **training data held out**
+  check is UNVERIFIED: such a gate is never ACCEPTED (INCONCLUSIVE when nothing else fails; REJECTED
+  and INSUFFICIENT_EVIDENCE as usual). Register the model so fiden can check it, or pass
+  `--trust-unverified-model`: the check then passes as TRUSTED, and gate.json records it as trusted,
+  not verified (the check's `status`, and the model's `verified: false, trusted: true`). Only loopback URLs
+  are accepted, no redirect is followed (a server that answers with one fails the call), and no API
+  key is sent. Hugging Face
   is offline for the server and the trainer (`HF_HUB_OFFLINE=1` unless you set it), so a model missing
   from the cache fails at once instead of downloading. Qwen3's thinking is off (`enable_thinking:
   false`; `--thinking` turns it on) and a `<think>` block is removed from replies. A server that stops

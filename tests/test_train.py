@@ -305,6 +305,93 @@ def test_a_retrained_adapter_never_reuses_cached_runs(crew, tmp_path):
     assert config_identity("local:m@http://127.0.0.1:9/v1") == "local:m@http://127.0.0.1:9/v1"
 
 
+def test_a_model_named_by_its_server_url_is_never_cached_or_certified(crew, tmp_path, capsys):
+    """fiden can't see the weights behind local:NAME@URL: its runs are neither stored nor read, the
+    gate says so in one line, each test run is fresh evidence, and the training-data check is
+    UNVERIFIED, so the gate is INCONCLUSIVE (never ACCEPTED) unless the model is trusted by flag."""
+    import sqlite3
+
+    from fiden.evals.evidence import EvidenceStore
+    from fiden.exit_codes import INCONCLUSIVE
+
+    p, server = crew
+    spec = f"local:handmade@{server.url}"
+    (tmp_path / "cand.json").write_text(json.dumps({"reviewer_model": spec}))
+    gate = ["gate", "proj.py:project", "--candidate", "cand.json", *COMPONENT, "--quiet", "--out", "gate"]
+    db = tmp_path / ".fiden" / "cache" / "runs.sqlite"
+
+    def stored() -> int:
+        with sqlite3.connect(db) as conn:
+            return conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
+    assert main(gate) == INCONCLUSIVE
+    out = capsys.readouterr().out
+    assert (
+        f"NOTE  {spec}: fiden can't see the weights behind a server URL, so its runs are never cached" in out
+    )
+    assert (
+        f"UNVERIFIED training data held out: {spec}: served at a URL, so its training data can't be checked"
+        in out
+    )
+    lines = out.splitlines()
+    assert any(line.startswith("INCONCLUSIVE: training data held out:") and "fiden train register" in line
+               and "--trust-unverified-model" in line for line in lines), lines[-5:]  # fmt: skip
+    assert lines[-1].startswith("NEXT  register the local model") and "--trust-unverified-model" in lines[-1]
+    first, after_first = len(server.requests), stored()
+    assert first > 0
+    saved = json.loads((tmp_path / "gate" / "gate.json").read_text())
+    assert saved["verdict"] == "INCONCLUSIVE"
+    held = next(c for c in saved["checks"] if c["name"] == "training data held out")
+    assert held["status"] == "unverified" and held["passed"] is False
+    md = (tmp_path / "gate" / "report.md").read_text()
+    assert "⚠️ unverified: **training data held out**" in md and "could not check what it was trained on" in md
+    fp = saved["evidence"]["fingerprint"]
+    looks = EvidenceStore(tmp_path / ".fiden").looks(fp)
+    assert looks[-1]["detail"]["made"] > 0 and looks[-1]["detail"]["read"] == 0
+
+    # trusted: the candidate's runs are made again (the base's are reused), nothing is stored, and the
+    # check passes as trusted, not verified, in the terminal, gate.json and the report
+    assert main([*gate[:-2], "--out", "gate2", "--trust-unverified-model"]) == 0
+    out = capsys.readouterr().out
+    assert (
+        "TRUSTED training data held out:" in out and "trusted, not verified (--trust-unverified-model)" in out
+    )
+    assert any(line.startswith("ACCEPTED") for line in out.splitlines())
+    assert len(server.requests) >= 2 * first and stored() == after_first
+    saved = json.loads((tmp_path / "gate2" / "gate.json").read_text())
+    held = next(c for c in saved["checks"] if c["name"] == "training data held out")
+    assert saved["verdict"] == "ACCEPTED" and held["status"] == "trusted" and held["passed"] is True
+    assert saved["models"][0]["verified"] is False and saved["models"][0]["trusted"] is True
+    assert "☑️ trusted, not verified:" in (tmp_path / "gate2" / "report.md").read_text()
+    again = EvidenceStore(tmp_path / ".fiden").looks(fp)
+    assert len(again) == len(looks) + 1 and again[-1]["detail"]["made"] == looks[-1]["detail"]["made"]
+    assert again[-1]["runs"] == looks[-1]["runs"]  # every run new to the store: none counted before
+
+
+def test_an_unverified_check_blocks_only_acceptance():
+    """UNVERIFIED turns what would be ACCEPTED into INCONCLUSIVE; a candidate that is worse is still
+    REJECTED, and one the split can't judge still INSUFFICIENT_EVIDENCE."""
+    import fiden as fd
+    from fiden.evals.gate import Check, gate
+
+    cases = [fd.Case(f"c{i}", {"q": i}) for i in range(20)]
+
+    def run(good: bool):
+        return fd.evaluate(lambda cfg: lambda q: q % 2 == 0 or cfg["good"], {"good": good}, cases,
+                           lambda c, out, t: bool(out))  # fmt: skip
+
+    unverified = Check("training data held out", False, "x: can't be checked", status="unverified")
+    better = gate(run(False), run(True), cases, extra_checks=[unverified])
+    assert better.verdict == "INCONCLUSIVE" and "training data held out: x: can't be checked" in better.reason
+    assert gate(run(False), run(True), cases).verdict == "ACCEPTED"
+    worse = gate(run(True), run(False), cases, extra_checks=[unverified])
+    assert worse.verdict == "REJECTED"
+    trusted = Check("training data held out", True, "x: trusted", status="trusted")
+    assert gate(run(False), run(True), cases, extra_checks=[trusted]).verdict == "ACCEPTED"
+    assert trusted.label == "TRUSTED" and unverified.label == "UNVERIFIED"
+    assert unverified.to_dict()["status"] == "unverified" and "status" not in Check("a", True, "d").to_dict()
+
+
 def test_serve_command_turns_thinking_off_and_binds_loopback(tmp_path):
     m = local.register_model("m", "mlx-community/Qwen3-8B-4bit", where=tmp_path)
     cmd = local.serve_command(m, 8123, python="/py")

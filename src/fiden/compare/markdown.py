@@ -30,6 +30,18 @@ WHY = {
     "INSUFFICIENT_EVIDENCE": "the test split could not have shown any change to be better (too few test "
     "cases the base config fails). Add test cases; this is not evidence against the change.",
 }
+UNVERIFIED_WHY = ("no verdict: the change's local model is served at a URL, so fiden could not check "
+                  "what it was trained on. Register it (fiden train register), or re-run the gate with "
+                  "--trust-unverified-model to accept it unverified.")  # fmt: skip
+
+
+def why(comp: Comparison) -> str:
+    """What the verdict means, in one sentence: for an INCONCLUSIVE gate that only an unverified
+    check held back, what that check needs."""
+    held = [c for c in comp.checks if not c.get("passed")]
+    if comp.verdict == "INCONCLUSIVE" and held and all(c.get("status") == "unverified" for c in held):
+        return UNVERIFIED_WHY
+    return WHY.get(comp.verdict, "")
 
 
 def length(text: str) -> int:
@@ -246,8 +258,9 @@ def _groups_not_run(comp: Comparison, t: Text, limit: int = 200) -> list[str]:
 
 
 def _checks(comp: Comparison, t: Text) -> list[str]:
-    return [f"- {'✅' if c.get('passed') else '❌'} **{t(c.get('name'), 60)}**: {t(c.get('detail'), 400)}"
-            for c in comp.checks]  # fmt: skip
+    mark = {"unverified": "⚠️ unverified:", "trusted": "☑️ trusted, not verified:"}
+    return [f"- {mark.get(c.get('status', ''), '✅' if c.get('passed') else '❌')} **{t(c.get('name'), 60)}**: "
+            f"{t(c.get('detail'), 400)}" for c in comp.checks]  # fmt: skip
 
 
 def _models(comp: Comparison, t: Text) -> list[str]:
@@ -288,7 +301,7 @@ def comment(
     more = f"in {report_name}"
     head = [MARKER, f"### {ICON.get(comp.verdict, '')} fiden gate: {comp.verdict.lower().replace('_', ' ')}", "",
             f"**{t(comp.project, 80)}**" + (f" · component {t(comp.component, 60)}" if comp.component else "")
-            + f": {WHY.get(comp.verdict, '')}", ""]  # fmt: skip
+            + f": {why(comp)}", ""]  # fmt: skip
     p = comp.primary
     if p is not None and p.n:
         head += [f"Test {comp.measure} **{fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}**: "
@@ -331,9 +344,7 @@ def comment(
     if comp.error_rows:
         sections.append((f"Errors ({comp.error_brief})", _errors(comp, t)))
     if comp.checks:
-        failed = sum(not c.get("passed") for c in comp.checks)
-        sections.append((f"Checks ({len(comp.checks)}, {'all passed' if not failed else f'{failed} failed'})",
-                         _checks(comp, t)))  # fmt: skip
+        sections.append((f"Checks ({len(comp.checks)}, {comp.checks_phrase})", _checks(comp, t)))
     if comp.models:
         sections.append((f"Models in this change ({len(comp.models)})", _models(comp, t)))
     sections.append(("What changed", _change(comp, t)))
@@ -371,7 +382,7 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
     """report.md: everything the comment has, unfolded and uncut, ids and numbers only."""
     t = Text(scrub)
     out = [f"# fiden gate: {t(comp.project, 80)}" + (f" · component {t(comp.component, 60)}" if comp.component else ""),
-           "", f"{ICON.get(comp.verdict, '')} **{comp.verdict}**: {WHY.get(comp.verdict, '')}", ""]  # fmt: skip
+           "", f"{ICON.get(comp.verdict, '')} **{comp.verdict}**: {why(comp)}", ""]  # fmt: skip
     p = comp.primary
     if p is not None and p.n:
         out += [f"Test {comp.measure} {fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}: "

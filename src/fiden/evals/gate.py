@@ -273,6 +273,27 @@ class Check:
     name: str
     passed: bool
     detail: str
+    # "" for a check that was decided; "unverified": it could not be checked (never passed: the gate
+    # can't be ACCEPTED, and with nothing else failing it is INCONCLUSIVE); "trusted": unverified, and
+    # passed because the user said to trust it (`--trust-unverified-model`)
+    status: str = ""
+
+    @property
+    def label(self) -> str:
+        """PASS, FAIL, UNVERIFIED, or TRUSTED (passed without being verified)."""
+        if self.status == "unverified":
+            return "UNVERIFIED"
+        if self.status == "trusted":
+            return "TRUSTED"
+        return "PASS" if self.passed else "FAIL"
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "passed": self.passed, "detail": self.detail,
+                **({"status": self.status} if self.status else {})}  # fmt: skip
+
+
+def unverified(checks: list[Check]) -> list[Check]:
+    return [c for c in checks if c.status == "unverified"]
 
 
 @dataclass
@@ -305,14 +326,15 @@ class GateResult:
         undecided = self.evidence.get("decision") == "continue"
         if not undecided and (self.power is None or self.power.possible is not False):
             return False
-        return all(c.passed or c.name == "test improvement" for c in self.checks)
+        return all(c.passed or c.name == "test improvement" or c.status == "unverified" for c in self.checks)
 
     @property
     def reason(self) -> str | None:
         """Why there is no verdict (the failed checks that make it INCONCLUSIVE), or None."""
         if not self.inconclusive:
             return None
-        why = [f"{c.name}: {c.detail}" for c in self.checks if not c.passed and _no_verdict(c)]
+        why = [f"{c.name}: {c.detail}" for c in self.checks
+               if not c.passed and (_no_verdict(c) or c.status == "unverified")]  # fmt: skip
         return "; ".join(why) or None
 
     @property
@@ -329,7 +351,7 @@ class GateResult:
             "verdict": self.verdict,
             "primary": self.primary.to_dict(),
             "guards": {k: v.to_dict() for k, v in self.guards.items()},
-            "checks": [c.__dict__ for c in self.checks],
+            "checks": [c.to_dict() for c in self.checks],
             **({"reason": self.reason} if self.inconclusive else {}),
             **({"power": self.power.to_dict()} if self.power is not None else {}),
             **({"costs": {k: v.to_dict() for k, v in self.costs.items()}} if self.costs else {}),
@@ -672,12 +694,15 @@ def gate(
                 c.detail += f"; {power.summary()}"
     from fiden.evals.costs import cost_compare
 
+    # an unverified check (a model whose training data can't be checked) never lets the candidate be
+    # ACCEPTED: when everything else passes there is no verdict; when something else fails, that decides
+    blocked = bool(unverified(checks)) and all(c.passed for c in checks if c.status != "unverified")
     return GateResult(
         all(c.passed for c in checks),
         primary,
         guard_results,
         checks,
-        inconclusive=not complete.passed or not replay.passed or not infra.passed or bool(empty),
+        inconclusive=not complete.passed or not replay.passed or not infra.passed or bool(empty) or blocked,
         power=power,
         cases=per_case(baseline, candidate, cases),
         costs=cost_compare(baseline, candidate, _groups(cases), policy.confidence),

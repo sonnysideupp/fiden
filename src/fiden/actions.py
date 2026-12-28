@@ -207,7 +207,7 @@ class GateRun:
         if self.power is not None and self.verdict == "INSUFFICIENT_EVIDENCE":
             out["power"] = self.power.to_dict()
         else:
-            out["checks"] = [c.__dict__ for c in self.checks]
+            out["checks"] = [c.to_dict() for c in self.checks]
         if self.stopped == "budget":
             out["reason"] = self.note
         return out
@@ -336,6 +336,7 @@ def run_gate(
     test: list | None = None,
     test_version: str | None = None,
     continuation: dict | None = None,
+    trust_unverified_model: bool = False,
 ) -> GateRun:
     """Judge `candidate` (the full config or only its changes) against the base config on the test
     cases and every guard suite, and write the history record (under `run_id`, if given). `trials`
@@ -367,7 +368,11 @@ def run_gate(
     `fiden.evals.testsets`). Every gate records its look (`fiden.evals.continuation`); a candidate
     already judged on a test set this one grew from is not judged again as if for the first time
     (INCONCLUSIVE: continue that gate instead). `continuation` is set by `continue_gate`:
-    {"gate": id, "looks": GateLooks, "target_effect": float | None}."""
+    {"gate": id, "looks": GateLooks, "target_effect": float | None}.
+
+    A local model served at a URL can't have its training data checked: the "training data held out"
+    check is UNVERIFIED and the gate can't be ACCEPTED (INCONCLUSIVE when nothing else fails).
+    `trust_unverified_model` passes it as TRUSTED, recorded as trusted rather than verified."""
     if early_stop not in MODES:
         raise ValueError(f"early_stop is one of {MODES}, not {early_stop!r}")
     runtime = runtime or optimizer
@@ -423,7 +428,7 @@ def run_gate(
         run.note = ("the head changes the test cases, the scorer (or code it imports) or a guard suite, so "
                     "a verdict would be about tests the change chose. Land the test change on its own first, "
                     "then gate this change against it")  # fmt: skip
-        run.record = history_record(verdict="REJECTED", checks=[c.__dict__ for c in run.checks])
+        run.record = history_record(verdict="REJECTED", checks=[c.to_dict() for c in run.checks])
         return run
     if head is not None and expected_fingerprint is None:
         run.expected_fingerprint = actual  # checked above: the head's tests are the base's
@@ -434,13 +439,14 @@ def run_gate(
         run.stopped, run.headline = "fingerprint", "the tests changed; no test case was run"
         run.note = ("the test cases, scorer or a guard suite differ from the ones this candidate is judged "
                     "against; no test case was run")  # fmt: skip
-        run.record = history_record(verdict="REJECTED", checks=[c.__dict__ for c in run.checks])
+        run.record = history_record(verdict="REJECTED", checks=[c.to_dict() for c in run.checks])
         return run
     from fiden.train.report import held_out_check, local_usage, models_in
 
     run.models = models_in(change)
-    trained = held_out_check(run.models, project)  # None when the change holds no local model
-    if trained is not None and not trained.passed:
+    # None when the change holds no local model; UNVERIFIED (never ACCEPTED) for a model fiden can't see
+    trained = held_out_check(run.models, project, trust_unverified=trust_unverified_model)
+    if trained is not None and not trained.passed and trained.status != "unverified":
         # decided before any run: a model trained on the cases that judge it can't be judged by them
         run.checks = [trained]
         run.not_run = gate_runs(project)
@@ -448,7 +454,7 @@ def run_gate(
         run.headline = "the change's model was trained on validation or test cases; no test case was run"
         run.note = ("a model fine-tuned on the cases that judge it would be graded on its own training data. "
                     "Export its rows from the train split only (fiden train export) and train it again")  # fmt: skip
-        run.record = history_record(verdict="REJECTED", checks=[c.__dict__ for c in run.checks])
+        run.record = history_record(verdict="REJECTED", checks=[c.to_dict() for c in run.checks])
         return run
     if continuation is None:
         earlier = earlier_gate(project.workdir, ancestors(project.workdir, actual), project.base_config,
@@ -585,7 +591,7 @@ def run_gate(
         delta=result.primary.delta,
         ci=[result.primary.ci_low, result.primary.ci_high],
         groups=result.primary.n,
-        checks=[{"name": c.name, "passed": c.passed, "detail": c.detail} for c in result.checks],
+        checks=[c.to_dict() for c in result.checks],
         ledger_looks=dict(ledger_looks),
         errors={side: history_errors(b) for side, b in result.errors.items()},
         **({"early_stop": early.to_dict()} if early is not None else {}),
@@ -641,6 +647,13 @@ def _next_step(project, policy, base_run, test, looks: GateLooks, result, contin
 
     if result is not None and result.inconclusive:
         why = result.reason or ""
+        no_verdict = [c for c in result.checks if not c.passed and c.status != "unverified"]
+        if not no_verdict and any(c.status == "unverified" for c in result.checks):
+            # only an unverifiable model stood in the way: more runs would not help
+            return {"action": "register the model, or trust it", "kind": "unverified", "amount": None, "runs": 0,
+                    "command": "", "line": "register the local model (fiden train register NAME --base MODEL "
+                    "[--adapter DIR]) so fiden can check its training data and re-run the gate, or re-run it "
+                    "with --trust-unverified-model to accept it unverified (no agent runs needed for the base)"}  # fmt: skip
         if "replay fidelity" in why:
             return {"action": "record the tool calls that ran live", "kind": "replay", "amount": None,
                     "runs": None, "command": "", "line": "record the tool calls that ran live (no more groups "
@@ -1139,6 +1152,7 @@ def continue_gate(
     max_runs: int | None = None,
     usage_wait: UsageWait | None = None,
     progress: bool = False,
+    trust_unverified_model: bool = False,
 ) -> GateRun:
     """`fiden gate --continue DIR`: judge the gate's candidate again on its test set grown by a
     test-set version (the newest one made on it, or `version`), or with more trials when the
@@ -1180,4 +1194,4 @@ def continue_gate(
     cont = {"gate": ev["gate"], "looks": looks, "target_effect": target_effect}
     return run_gate(project, ev["candidate"], test=test, test_version=vid, continuation=cont, trials=trials,
                     policy=policy, max_runs=max_runs, usage_wait=usage_wait, progress=progress,
-                    early_stop="off")  # fmt: skip
+                    early_stop="off", trust_unverified_model=trust_unverified_model)  # fmt: skip

@@ -96,7 +96,7 @@ def gate_record(run: Any, project: str) -> dict:
     rec = run.record or {}
     r = run.result
     primary = r.primary.to_dict() if r is not None else None
-    checks = [{"name": c.name, "passed": c.passed, "detail": c.detail} for c in run.checks]
+    checks = [c.to_dict() for c in run.checks]
     from fiden import history
 
     return {

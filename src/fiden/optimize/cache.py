@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import sqlite3
 import threading
 import time
@@ -35,7 +36,13 @@ from typing import TYPE_CHECKING
 from fiden.evals.cases import Case
 from fiden.evals.gate import fingerprint
 from fiden.evals.runner import RunResult
-from fiden.provenance import config_identity, error_rules_version, fiden_version, recording_digest
+from fiden.provenance import (
+    config_identity,
+    error_rules_version,
+    fiden_version,
+    recording_digest,
+    unseen_models,
+)
 from fiden.tracing.span import Trace
 
 if TYPE_CHECKING:
@@ -88,7 +95,15 @@ class ResultCache:
         )
         if rules := error_rules_version(project):  # failing ungrounded passes changes scores
             h.update(f"|{rules}".encode())
+        if unseen_models(config):  # weights fiden can't see: every run is its own, never one before
+            h.update(f"|unseen weights {secrets.token_hex(8)}".encode())
         return h.hexdigest()
+
+    @staticmethod
+    def cacheable(config: dict) -> bool:
+        """False for a config whose runs may not be reused: a local model named by its server's URL,
+        whose weights fiden can't see (`fiden.provenance.unseen_models`)."""
+        return not unseen_models(config)
 
     @staticmethod
     def run_key(prefix: str, case: Case, trial: int, recording: str | None = None) -> str:
@@ -197,6 +212,8 @@ class ResultCache:
         exactly this case list when some runs are missing, and keeps its runs in the new store."""
         trials = trials or suite.trials or project.trials
         keys = self.keys(project, suite, config, cases, trials)
+        if not self.cacheable(config):  # nothing was stored for it, and nothing may be read
+            return {}, keys
         found = self.get_many(list(keys.values()))
         hits = {job: found[k] for job, k in keys.items() if k in found}
         if len(hits) < len(keys):

@@ -510,22 +510,27 @@ def _models_section(c: Comparison) -> str:
                  f'<ul class="checks models">{items}</ul>', True)  # fmt: skip
 
 
+def _check_mark(x: dict) -> tuple[str, str, str]:
+    """(tone, glyph, words) for a check: passed, failed, unverified, or trusted without being verified."""
+    status = x.get("status", "")
+    if status == "unverified":
+        return "warn", "?", "unverified"
+    if status == "trusted":
+        return "warn", "✓", "trusted, not verified"
+    return ("good", "✓", "passed") if x.get("passed") else ("bad", "✗", "failed")
+
+
 def _checks_section(c: Comparison) -> str:
     if not c.checks:
         return ""
     items = "".join(
-        f'<li><span class="{"good" if x.get("passed") else "bad"}" aria-hidden="true">{"✓" if x.get("passed") else "✗"}</span>'
-        f'<span class="nm">{e(x.get("name"))}<span class="sr"> {"passed" if x.get("passed") else "failed"}</span></span>'
+        f'<li><span class="{_check_mark(x)[0]}" aria-hidden="true">{_check_mark(x)[1]}</span>'
+        f'<span class="nm">{e(x.get("name"))}<span class="sr"> {_check_mark(x)[2]}</span></span>'
         f'<span class="dt">{e(x.get("detail"))}</span></li>'
         for x in c.checks
     )
-    failed = sum(not x.get("passed") for x in c.checks)
-    return _fold(
-        "Checks",
-        "all passed" if not failed else f"{failed} failed",
-        f'<ul class="checks">{items}</ul>',
-        bool(failed),
-    )
+    open_ = sum(not x.get("passed") for x in c.checks)
+    return _fold("Checks", c.checks_phrase, f'<ul class="checks">{items}</ul>', bool(open_))
 
 
 def _change_section(c: Comparison) -> str:
