@@ -74,7 +74,11 @@ def test_the_workflow_runs_on_pull_requests_power_first_then_the_gate(workflow):
     assert set(workflow[True]) == {"pull_request"}  # YAML reads the key `on` as True
     certify = workflow["jobs"]["certify"]
     names = [s.get("name") or s.get("uses") or s.get("run") for s in certify["steps"]]
-    assert names.index("Install fiden from the base commit") < names.index("Can the gate decide?")
+    assert (
+        names.index("Pin fiden to the base commit's")
+        < names.index("Install the head's dependencies, then that fiden over them")
+        < names.index("Can the gate decide?")
+    )
     assert names.index("Can the gate decide?") < names.index("Certify the change")
     assert _step(workflow, "Can the gate decide?")["run"].startswith('"$FIDEN" power')
     gate = _step(workflow, "Certify the change")
@@ -101,7 +105,22 @@ def test_the_head_runs_without_write_access_and_the_verdict_runs_no_head_code(wo
     assert checkout["with"]["persist-credentials"] is False
     scripts = " ".join(s.get("run", "") for s in verdict["steps"])
     assert "uv sync" not in scripts and "uv run" not in scripts  # nothing from the head is installed
+    # the fiden that can comment is pinned again from the base commit, never taken from the certify
+    # job (whose outputs the head's code could have written)
+    assert "needs.certify.outputs.fiden" not in TEMPLATE.read_text()
+    assert (
+        _step(workflow, "Pin fiden to the base commit's", "verdict")["run"]
+        == _step(workflow, "Pin fiden to the base commit's", "certify")["run"]
+    )
     assert "Trust model" in TEMPLATE.read_text()
+
+
+PIN = "Pin fiden to the base commit's"
+
+
+def _pinned(tmp_path) -> str:
+    out = (tmp_path / "out.txt").read_text()
+    return out.split("requirement=", 1)[1].strip()
 
 
 def test_fiden_comes_from_the_base_commits_lock_not_the_heads(workflow, tmp_path):
@@ -110,9 +129,13 @@ def test_fiden_comes_from_the_base_commits_lock_not_the_heads(workflow, tmp_path
     )
     base = _repo(tmp_path, lock)
     (tmp_path / "uv.lock").write_text(lock.replace("0.3.1", "9.9.9"))  # the head bumps its own judge
-    out, log = _run(
-        workflow, "Install fiden from the base commit", tmp_path, {"BASE_SHA": base}, job="certify"
-    )
+    for job in ("certify", "verdict"):
+        (tmp_path / "out.txt").unlink(missing_ok=True)
+        out, log = _run(workflow, PIN, tmp_path, {"BASE_SHA": base}, job=job)
+        assert out.returncode == 0, out.stderr
+        assert _pinned(tmp_path) == "fiden==0.3.1" and log == []  # nothing installed before it is pinned
+    out, log = _run(workflow, "Install the head's dependencies, then that fiden over them", tmp_path,
+                    {"REQUIREMENT": "fiden==0.3.1"}, job="certify")  # fmt: skip
     assert out.returncode == 0, out.stderr
     assert log == [
         "uv",
@@ -125,26 +148,22 @@ def test_fiden_comes_from_the_base_commits_lock_not_the_heads(workflow, tmp_path
         "fiden",
         "fiden==0.3.1",
     ]
-    assert "requirement=fiden==0.3.1" in (tmp_path / "out.txt").read_text()
 
 
 def test_fiden_from_a_git_lock_or_an_explicit_version(workflow, tmp_path):
     lock = ('[[package]]\nname = "fiden"\nversion = "0.3.1"\n'
             'source = { git = "https://github.com/o/fiden?rev=main#abc123" }\n')  # fmt: skip
     base = _repo(tmp_path, lock)
-    _, log = _run(workflow, "Install fiden from the base commit", tmp_path, {"BASE_SHA": base}, job="certify")
-    assert log[-1] == "fiden @ git+https://github.com/o/fiden@abc123"
-    (tmp_path / "uv.log").unlink()
-    _, log = _run(workflow, "Install fiden from the base commit", tmp_path,
-                  {"BASE_SHA": base, "FIDEN_VERSION": "fiden==0.2.0"}, job="certify")  # fmt: skip
-    assert log[-1] == "fiden==0.2.0"
+    _run(workflow, PIN, tmp_path, {"BASE_SHA": base}, job="certify")
+    assert _pinned(tmp_path) == "fiden @ git+https://github.com/o/fiden@abc123"
+    (tmp_path / "out.txt").unlink()
+    _run(workflow, PIN, tmp_path, {"BASE_SHA": base, "FIDEN_VERSION": "fiden==0.2.0"}, job="certify")
+    assert _pinned(tmp_path) == "fiden==0.2.0"
 
 
 def test_a_base_without_fiden_in_its_lock_stops_before_any_head_code_runs(workflow, tmp_path):
     base = _repo(tmp_path, '[[package]]\nname = "other"\nversion = "1"\n')
-    out, log = _run(
-        workflow, "Install fiden from the base commit", tmp_path, {"BASE_SHA": base}, job="certify"
-    )
+    out, log = _run(workflow, PIN, tmp_path, {"BASE_SHA": base}, job="certify")
     assert out.returncode != 0 and "FIDEN_VERSION" in out.stderr and log == []
 
 
