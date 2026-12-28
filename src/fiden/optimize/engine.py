@@ -8,9 +8,13 @@
    ones that improve train are scored on validation, and the one that improves validation most
    becomes the new best. A candidate that improves train but not validation is fitting the training
    cases, not the task; it is logged and dropped.
-4. Simplify: try reverting each changed parameter of the final best to its base value. A revert that
-   scores no lower on train and on validation is kept, so the change that ships carries only the
-   parts that earn their place (a smaller diff to review, fewer prompt tokens, less to overfit).
+4. Simplify: ablate the final best on validation, one step at a time. When it carries few-shot demos,
+   first drop every demo, then keep only the demos (instructions back to base): two runs that say
+   whether demos or instructions did the work. Then revert each changed parameter to its base value.
+   A step that scores no lower on validation is kept, so the change that ships carries only the parts
+   that earn their place (a smaller diff to review, fewer prompt tokens, less to overfit). Each step
+   costs at most one validation run of the config (stopped early once clearly worse); the steps the
+   budget leaves no room for are skipped and logged with what they would cost.
 5. Gate the final best against the base config, once, on the test cases and on every guard suite.
    The test set never influences a choice; it only accepts or rejects the final one.
 
@@ -50,6 +54,7 @@ from fiden.evals.stats import paired_compare, sequential_decision
 from fiden.limits import UsageWait
 from fiden.optimize.proposers import Candidate, Proposer
 from fiden.optimize.space import SearchSpace, config_key
+from fiden.optimize.text import EXAMPLES, block, with_block
 from fiden.project import Project, Suite
 from fiden.tracing.span import Trace
 
@@ -520,42 +525,115 @@ class Optimizer:
         if self.cache is not None:
             self._put(self.cache.key(self.project, self.project.primary, cand.config, val), cand.val)
 
-    def _simplify(self, state: OptState, train, val, tgroups, vgroups) -> None:
-        """Revert changed params one at a time (text first, then discrete, in declaration order) and
-        keep each revert that scores no lower than the current best on train and on validation."""
+    def _new_demos(self, config: dict, name: str) -> bool:
+        """`name` holds few-shot demos the base config doesn't: a `<param>__examples` holder, or an
+        `[fiden:examples]` block in the text."""
         base = self.project.base_config
-        changed = [k for k in self.project.space.names if state.best.config.get(k) != base.get(k)]
-        order = sorted(changed, key=lambda k: not self.project.space[k].text)
-        for name in order:
-            best = state.best
-            if best.config.get(name) == base.get(name):
-                continue
-            cfg = {**best.config, name: base.get(name)}
-            if cfg == base:  # that would undo the whole change, which the search already measured
-                continue
-            cand = Candidate(cfg, "simplify", f"revert {name} to the base value", best.key)
-            res, pruned = self.race(cand, train, best.result)
-            self._observe(res)
-            cmp = paired_compare(best.result.scores(), res.scores(), tgroups)
-            ev = Evaluated(cand, res, pruned, cmp.to_dict())
-            state.history.append(ev)
-            head = f"simplify: revert {name} -> "
-            if pruned or cmp.delta < 0:
-                state.log(
-                    head
-                    + ("clearly worse on train" if pruned else f"train Δ {cmp.delta:+.3f}")
-                    + ": kept the change"
+        value = config.get(name)
+        if value == base.get(name) or not isinstance(value, str):
+            return False
+        if name.endswith("__examples"):
+            return bool(value.strip())
+        return block(value, EXAMPLES) not in (None, block(str(base.get(name) or ""), EXAMPLES))
+
+    def _without_demos(self, config: dict) -> dict:
+        base = self.project.base_config
+        out = dict(config)
+        for k in self.project.space.names:
+            if self._new_demos(config, k):
+                out[k] = base.get(k) if k.endswith("__examples") else with_block(
+                    config[k], EXAMPLES, block(str(base.get(k) or ""), EXAMPLES) or ""
+                )  # fmt: skip
+        return out
+
+    def _only_demos(self, config: dict) -> dict:
+        """The base config plus `config`'s demos (each in the same place), every other change undone."""
+        base = self.project.base_config
+        out = dict(base)
+        for k in self.project.space.names:
+            if self._new_demos(config, k):
+                out[k] = config[k] if k.endswith("__examples") else with_block(
+                    str(base.get(k) or ""), EXAMPLES, block(config[k], EXAMPLES) or ""
+                )  # fmt: skip
+        return {**config, **{k: out.get(k) for k in self.project.space.names}}
+
+    def _simplify_steps(self, best: dict) -> list[tuple[str, Callable[[dict], dict]]]:
+        """What simplification tries, in order (each applied to the best so far)."""
+        base = self.project.base_config
+        space = self.project.space
+        steps: list[tuple[str, Callable[[dict], dict]]] = []
+        demos = [k for k in space.names if self._new_demos(best, k)]
+        if demos:
+            steps.append((f"drop every few-shot demo ({', '.join(demos)})", self._without_demos))
+            if self._only_demos(best) != best:
+                steps.append(
+                    ("keep only the demos (instructions and other changes back to base)", self._only_demos)
                 )
+        changed = [k for k in space.names if best.get(k) != base.get(k)]
+        for name in sorted(changed, key=lambda k: not space[k].text):
+            steps.append((f"revert {name} to the base value", lambda cfg, n=name: {**cfg, n: base.get(n)}))
+        return steps
+
+    def _simplify(self, state: OptState, val, vgroups, reserve: int) -> None:
+        """Ablate the best on validation one step at a time (see the module doc) and keep each step that
+        scores no lower than the best so far. A step whose config is the best already or the base config
+        (that would undo the whole change, which the search already measured) is skipped."""
+        base = self.project.base_config
+        trials = self.project.primary.trials or self.project.trials
+        cost = trials * len(val)  # at most: validation stops early once a step is clearly worse
+        steps = self._simplify_steps(state.best.config)
+        for n, (what, apply) in enumerate(steps):
+            best = state.best
+            cfg = apply(best.config)
+            if cfg == best.config or cfg == base:
                 continue
+            try:
+                self.project.space.validate(cfg, base)
+            except ValueError as exc:
+                state.log(f"simplify: {what} -> not a legal config ({exc}); skipped")
+                continue
+            if not self._affordable(cost, reserve):
+                rest = [w for w, _ in steps[n:]]
+                state.log(
+                    f"budget: simplification stopped after {n} of {len(steps)} steps; the {len(rest)} left "
+                    f"({'; '.join(rest)}) need up to {cost} validation runs each; `fiden simplify "
+                    "--candidate CONFIG --max-runs N` runs them on their own"
+                )
+                return
+            cand = Candidate(cfg, "simplify", what, best.key)
+            ev = Evaluated(cand, RunResult(cfg))  # validation only: no training runs
+            state.history.append(ev)
             ev.val, decision = self.validate(cand, val, best.val)
             vcmp = paired_compare(best.val.scores(), ev.val.scores(), vgroups)
             ev.vs_parent_val = {**vcmp.to_dict(), "decision": decision}
+            head = f"simplify: {what} -> val Δ {vcmp.delta:+.3f}"
             if decision == "loss" or (decision is None and vcmp.delta < 0):
-                state.log(head + f"train Δ {cmp.delta:+.3f}, val Δ {vcmp.delta:+.3f}: kept the change")
+                cand.meta["simplify"] = "needed"
+                state.log(head + (", clearly worse" if decision == "loss" else "") + ": kept the change")
                 continue
+            cand.meta["simplify"] = "not needed"
             self.complete(ev, val)
             state.best = ev
-            state.log(head + f"train Δ {cmp.delta:+.3f}, val Δ {vcmp.delta:+.3f}: not needed, reverted")
+            state.log(head + ": not needed, reverted")
+
+    def simplify_config(self, config: dict) -> OptState:
+        """Simplification alone, for a config found earlier (a run whose budget had no room for it):
+        the config on the validation cases (cached if that run made them), then the steps of `_simplify`
+        while `max_runs` lasts. Never runs a training or test case; gate the result separately."""
+        p = self.project
+        config = {**p.base_config, **config}
+        p.space.validate(config, p.base_config)
+        val = p.splits().val
+        state = OptState(p.space, dict(p.base_config), None, verbose=self.verbose, behavior=p.behavior)  # type: ignore[arg-type]
+        self._charge = ("simplify", "val")
+        start = Candidate(config, "candidate", "the config to simplify")
+        state.best = Evaluated(start, RunResult(config), val=self.run_suite(p.primary, config, val))
+        state.history.append(state.best)
+        state.log(f"candidate: val {_pct(state.best.val)}")
+        self._charge = ("simplify", "simplify")
+        if config != p.base_config:
+            self._simplify(state, val, {c.id: c.group for c in val}, reserve=0)
+        return state
 
     # -- budget ---------------------------------------------------------------------------------
     def estimate(self) -> dict:
@@ -567,7 +645,8 @@ class Optimizer:
         per = t * (len(train) + len(val))
         gate_runs = 2 * t * len(test) + 2 * sum((g.trials or t) * len(g.cases) for g in p.guards)
         cands = self.rounds * self.max_candidates
-        simplify = per * len(p.space.params) if self.simplify else 0
+        # validation runs per step: every param reverted, plus the two demo ablations
+        simplify = t * len(val) * (len(p.space.params) + 2) if self.simplify else 0
         return {
             "base": per,
             "per_candidate": per,
@@ -725,10 +804,7 @@ class Optimizer:
 
         self._charge = ("simplify", "simplify")
         if self.simplify and state.best.config != p.base_config:
-            if self._affordable(est["simplify"], reserve):
-                self._simplify(state, train, val, tgroups, vgroups)
-            else:
-                state.log("budget: skipping simplification (reverting unneeded changes); the gate still runs")
+            self._simplify(state, val, vgroups, reserve)
 
         best_cfg = state.best.config
         base_test = best_test = gate_result = None

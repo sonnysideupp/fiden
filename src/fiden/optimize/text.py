@@ -37,7 +37,8 @@ def with_block(text: str, kind: str, body: str) -> str:
     if not body.strip():
         return base
     start, end = _markers(kind)
-    return f"{base.rstrip()}\n\n{start}\n{body.strip()}\n{end}"
+    head = f"{base.rstrip()}\n\n" if base.strip() else ""
+    return f"{head}{start}\n{body.strip()}\n{end}"
 
 
 def feedback(t: Trace) -> str:

@@ -407,6 +407,7 @@ def test_blocks_are_replaced_not_stacked_and_strip_exactly():
     assert with_block(t2, RULES, "") == "Do the task."
     both = with_block(t2, EXAMPLES, "Examples")
     assert strip_block(both, EXAMPLES) == t2
+    assert with_block("", EXAMPLES, "x") == "[fiden:examples]\nx\n[/fiden:examples]"  # no leading blank lines
 
 
 def test_induce_rules_reads_failure_clusters():

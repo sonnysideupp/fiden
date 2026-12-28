@@ -391,7 +391,8 @@ train and their validation), so every finalist it returns gets validated.
 The report's "Few-shot search" section lists every combination scored, with the instruction
 variants and demos it used and its score on each rung, and a summary by kind of change (neither,
 instructions only, demos only, both) on the first rung, where every combination ran on the same
-cases: the search's own evidence on whether demos or instructions did the work.
+cases: the search's own evidence on whether demos or instructions did the work. The simplify step's
+demo ablations (below) measure it on validation.
 
 Which parameters get demos: instruction-like ones. A name with `role`, `name`, `title`, `persona` or
 `label` in it gets none (agents render a role as "You are {role}" or use it as a coworker's name); a
@@ -449,9 +450,17 @@ incumbent is entirely below zero. Every evaluation is cached by config, cases, s
 version, so the baseline is never paid for twice. A cached run is free in time and money but not in
 budget: `--max-runs` charges it, so how far a search gets never depends on what the cache held.
 
-Before the gate, the winner is simplified: each changed parameter is reverted to its base value in
-turn, and a revert that scores no lower on train and validation is kept. A proposal that changed four
-settings when two did the work ships as a two-setting change. Pass `simplify=False` to skip this.
+Before the gate, the winner is simplified on validation, one step at a time, and a step that scores
+no lower than the best so far is kept. When the winner carries few-shot demos, the first two steps
+drop every demo, then keep only the demos (instructions back to base): they say whether demos or
+instructions did the work. Then each changed parameter is reverted to its base value in turn. A
+proposal that changed four settings when two did the work ships as a two-setting change. Each step
+costs at most one run of the config on the validation cases (stopped early once clearly worse; no
+training runs), and the steps run only while the budget has room: the ones it has none for are named
+in the log with what they would cost. `fiden simplify app.py:project --candidate
+.fiden/latest/config.json --max-runs N` runs the steps on their own later (validation runs only) and
+writes the simplified `config.json`, which then goes through `fiden gate` like any candidate. Pass
+`simplify=False` to skip this.
 
 ### Power before spending
 

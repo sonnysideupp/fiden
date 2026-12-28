@@ -71,6 +71,11 @@ def lineage(r: OptimizationReport) -> list:
     return steps[::-1]
 
 
+def _mean_or_dash(run) -> str:
+    """A run's mean, or "–" when it was not run (a simplify step is scored on validation only)."""
+    return f"{run.mean:.1%}" if run is not None and (run.traces or run.imputed) else "–"
+
+
 def _split_table(r: OptimizationReport) -> list[str]:
     """Base vs best on all three splits: a train gain that val and test don't show is overfitting."""
     base = r.history[0]
@@ -82,7 +87,7 @@ def _split_table(r: OptimizationReport) -> list[str]:
         run = {"train": e.result, "val": e.val}.get(which)
         if which == "test":
             run = r.baseline_test if e is base else r.best_test
-        return f"{run.mean:.1%}" if run is not None else "–"
+        return _mean_or_dash(run)
 
     runs = [x for x in (base.result, base.val, best.result, best.val, r.baseline_test, r.best_test) if x]
     title = "Pass rate" if all(is_binary(x.traces) for x in runs) else "Mean score (partial credit)"
@@ -266,12 +271,16 @@ def render_report(r: OptimizationReport) -> str:
         ]
     for i, e in enumerate(r.history):
         change = ", ".join(f"{k}" for k in diff(r.base_config, e.config)) or "(base)"
+        if e.candidate.origin == "simplify":  # what the step tried, not what is left
+            change = e.candidate.rationale
         status = "pruned" if e.pruned else ("**best**" if e.config == r.best_config else "")
-        if not status and e.vs_parent_val and e.vs_parent_val["delta"] <= 0:
+        if not status and e.candidate.meta.get("simplify"):
+            status = e.candidate.meta["simplify"]  # "needed" (kept the change) or "not needed"
+        elif not status and e.vs_parent_val and e.vs_parent_val["delta"] <= 0:
             status = "train only"
-        v = f"{e.val.mean:.1%}" if e.val is not None else "–"
         out.append(
-            f"| {i} | {e.candidate.origin} | {_fmt(change, 50)} | {e.result.mean:.1%} | {v} | {status} |"
+            f"| {i} | {e.candidate.origin} | {_fmt(change, 50)} | {_mean_or_dash(e.result)} | "
+            f"{_mean_or_dash(e.val)} | {status} |"
         )
     out += _fewshot_search(r)
     out += [

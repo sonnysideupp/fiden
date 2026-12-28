@@ -4,6 +4,8 @@
                              [--repeat-failures K]   (re-run failures: which repeat, which were chance)
   fiden splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
   fiden optimize  PROJECT [--rounds N] [--proposers sweep,reflect,gepa,fewshot] [--llm SPEC] [--out DIR]
+  fiden simplify  PROJECT --candidate c.json [--max-runs N] [--out DIR]
+                                    (revert what a candidate doesn't need, on validation only)
   fiden gate      PROJECT --candidate c.json [--out DIR]     (exit 1 rejected, 2 inconclusive,
                                                              3 insufficient evidence: no change could pass)
   fiden checks synth PROJECT --traces T.jsonl --llm SPEC [--checks F] [--brief TEXT]
@@ -329,6 +331,49 @@ def cmd_optimize(a) -> int:
     )
     print(f"report: {paths['report']}\nconfig: {paths['config']}")
     return 4 if report.stopped else 0
+
+
+def cmd_simplify(a) -> int:
+    """The optimizer's simplification on its own, for a candidate whose run had no budget left for it:
+    validation runs only. The simplified config still needs `fiden gate`."""
+    project = _project(a)
+    candidate = json.loads(Path(a.candidate).read_text())
+    opt = Optimizer(project, [], max_runs=_budget(a).agent_runs, verbose=not a.quiet, progress=not a.quiet,
+                    usage_wait=_usage_wait(a))  # fmt: skip
+    try:
+        state = opt.simplify_config(candidate)
+    except ValueError as exc:
+        raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    best = state.best.config
+    (out / "config.json").write_text(json.dumps(best, indent=2) + "\n")
+    steps = [
+        {"step": e.candidate.rationale, "result": e.candidate.meta.get("simplify"),
+         "val_delta": (e.vs_parent_val or {}).get("delta"), "config": e.config}
+        for e in state.history if e.candidate.origin == "simplify"
+    ]  # fmt: skip
+    cost = {"runs": opt.evaluations, "cached": opt.reused, "charged": opt.charged, "max_runs": opt.max_runs}
+    (out / "simplify.json").write_text(
+        json.dumps(
+            {
+                "candidate": {**project.base_config, **candidate},
+                "config": best,
+                "steps": steps,
+                "cost": cost,
+                "log": state.messages,
+            },
+            indent=2,
+            default=str,
+        )  # fmt: skip
+    )
+    dropped = sorted(
+        k for k in project.space.names if best.get(k) != {**project.base_config, **candidate}.get(k)
+    )
+    print(f"simplified: {', '.join(dropped) or 'nothing'} changed back; {opt.charged} runs charged "
+          f"({opt.evaluations} made)")  # fmt: skip
+    print(f"config: {out / 'config.json'} (gate it: fiden gate --candidate {out / 'config.json'})")
+    return 0
 
 
 def _write_gate(a, payload: dict, comment: str | None = None) -> None:
@@ -1443,6 +1488,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--quiet", action="store_true", help="no progress lines")
     _wait_flags(p)
     p.set_defaults(fn=cmd_optimize)
+
+    p = sub.add_parser(
+        "simplify", help="revert the parts of a candidate config it doesn't need (validation runs only)"
+    )
+    p.add_argument("project", nargs="?")
+    p.add_argument("--candidate", required=True, help="a config.json, e.g. from fiden optimize --out")
+    p.add_argument("--max-runs", type=int, help="agent runs for the simplification (cached ones count)")
+    p.add_argument("--out", default=".fiden/simplified")
+    p.add_argument("--quiet", action="store_true", help="no progress lines")
+    _wait_flags(p)
+    p.set_defaults(fn=cmd_simplify)
 
     p = sub.add_parser(
         "gate",
