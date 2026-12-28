@@ -16,6 +16,7 @@ from fiden.evals.sanity import is_binary, scorer_warnings
 from fiden.evals.stats import wilson
 from fiden.optimize.engine import Evaluated, OptimizationReport, not_run
 from fiden.optimize.space import diff
+from fiden.ship.claims import new_claims
 
 
 def _fmt(v, n: int = 70) -> str:
@@ -166,6 +167,32 @@ def _fewshot_search(r: OptimizationReport) -> list[str]:
     return out
 
 
+def _claims(r: OptimizationReport, limit: int = 40) -> list[str]:
+    """The sentences the change adds that name something checkable (see `fiden.ship.claims`)."""
+    texts = [k for k, (a, b) in diff(r.base_config, r.best_config).items() if isinstance(b, str)]
+    if not texts:
+        return []
+    claims = new_claims(r.base_config, r.best_config, texts)
+    out = ["", "### New factual claims introduced by this change", ""]
+    if not claims:
+        return out + [
+            "No sentence this change adds names a specific command, flag, identifier, path or number."
+        ]
+    out += [
+        "Sentences the change adds that name a specific command, flag, identifier, path or number. Nothing "
+        "in the optimization checked them against the agent's tools or docs, and a wrong one ships in "
+        "every run: check each before merging. (Few-shot demo blocks are left out: they are copied from "
+        "passing training runs.)",
+        "",
+    ]
+    for c in claims[:limit]:
+        what = ", ".join(m if m.startswith("`") else f"`{m}`" for m in c.markers)
+        out.append(f"- `{c.param}`: “{_fmt(c.sentence, 300)}” ({what})")
+    if len(claims) > limit:
+        out.append(f"- … {len(claims) - limit} more in run.json (`claims`)")
+    return out
+
+
 def render_report(r: OptimizationReport) -> str:
     out = [f"# fiden: {r.project}", ""]
     if r.stopped:
@@ -212,6 +239,7 @@ def render_report(r: OptimizationReport) -> str:
             out.append(f"| `{k}` | {_fmt(a)} | {_fmt(b)} |")
             diffs += _text_diff(a, b, k)
         out += diffs
+        out += _claims(r)
         steps = lineage(r)
         if steps:
             out += ["", "How it was found:", ""]
@@ -345,6 +373,10 @@ def write_outputs(r: OptimizationReport, outdir: str | Path) -> dict[str, Path]:
                 "stopped": r.stopped,
                 "cost": r.cost,  # cost["by_proposer"]: agent runs per proposer and phase
                 "proposers": r.proposers,
+                # sentences the change adds that name something checkable (fiden.ship.claims)
+                "claims": [c.to_dict() for c in new_claims(r.base_config, r.best_config)]
+                if r.improved
+                else [],
                 "history": [
                     {
                         "origin": e.candidate.origin,  # the proposer that produced it

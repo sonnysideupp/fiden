@@ -323,6 +323,13 @@ after it, whatever the scorer said. Each type lists that evidence ("in 14/14 fai
 passing") and one unmasked example; near-identical labels merge without a model, and `--llm` gets
 the same counts.
 
+Optimized prompts can absorb wrong facts from training runs (a flag attributed to the wrong
+command, a setting that does not exist), and nothing in the search checks them against the agent's
+tools or docs. So `report.md` has a "New factual claims introduced by this change" section: every
+sentence the change adds to a text parameter that names a code span, flag, identifier, URL, path or
+number, with those named, for the reviewer to check (`claims` in `run.json`). It makes no model call;
+few-shot demo blocks are left out, since they are copied from passing runs.
+
 `gate --out DIR` writes `gate.json` with every check, each test case's score on both sides with its
 trace ids (changed cases first), and paired intervals for latency, model calls and tokens per run.
 
