@@ -32,7 +32,7 @@ import urllib.error
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
-from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso
+from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso, paginate
 
 DEFAULT_HOST = "https://cloud.langfuse.com"
 ENV_PUBLIC, ENV_SECRET, ENV_HOST = "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST"
@@ -98,19 +98,13 @@ class LangfuseAPI(JSONAPI):
     def pages(self, path: str, params: Mapping[str, Any], max_rows: int | None = None) -> Iterator[dict]:
         """Every row of a cursor-paginated endpoint. Paging ends only when `meta.cursor` is absent:
         a short or empty page with a cursor is not the end."""
-        params, n, seen = dict(params), 0, set()
-        while True:
-            page = self.get(path, params)
-            for row in page.get("data") or []:
-                yield row
-                n += 1
-                if max_rows is not None and n >= max_rows:
-                    return
-            cursor = (page.get("meta") or {}).get("cursor")
-            if not cursor or cursor in seen:  # a repeated cursor would loop forever
-                return
-            seen.add(cursor)
-            params["cursor"] = cursor
+        params = dict(params)
+        return paginate(
+            lambda cursor: self.get(path, {**params, **({"cursor": cursor} if cursor else {})}),
+            lambda page: page.get("data") or [],
+            lambda page, rows: (page.get("meta") or {}).get("cursor"),
+            max_rows=max_rows, error=self.error, what=f"Langfuse {path}",
+        )  # fmt: skip
 
     # -- endpoints ------------------------------------------------------------------------------------
     def observations(self, max_rows: int | None = None, **filters: Any) -> Iterator[dict]:

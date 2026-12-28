@@ -34,7 +34,6 @@ import threading
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -42,6 +41,7 @@ from typing import Any
 
 from fiden.errors import Unavailable
 from fiden.llm import OpenAICompatChat, _Usage, cut_at_stop
+from fiden.tracing.http_api import safe_urlopen
 
 _ROOT: Path | None = None
 
@@ -222,7 +222,7 @@ def free_port() -> int:
 
 def _alive(url: str, timeout: float = 2.0) -> bool:
     try:
-        with urllib.request.urlopen(f"{url}/models", timeout=timeout) as resp:
+        with safe_urlopen(f"{url}/models", timeout=timeout) as resp:
             return resp.status == 200
     except (urllib.error.URLError, OSError, ValueError):
         return False

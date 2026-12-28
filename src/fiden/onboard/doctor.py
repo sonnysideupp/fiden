@@ -304,7 +304,7 @@ class Doctor:
                 try:
                     ok = con.execute("PRAGMA quick_check").fetchone()[0]
                     table = "runs" if name.startswith("cache") else None
-                    rows = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] if table else None
+                    rows = con.execute("SELECT COUNT(*) FROM runs").fetchone()[0] if table else None
                 finally:
                     con.close()
             except sqlite3.Error as exc:

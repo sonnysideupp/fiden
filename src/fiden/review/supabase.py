@@ -20,6 +20,8 @@ import urllib.request
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
+from fiden.tracing.http_api import safe_urlopen
+
 
 class SignInError(Exception):
     """Sign-in did not work; the message is meant for the person signing in."""
@@ -77,14 +79,14 @@ class SupabaseAuth:
         """Trade the code from the callback for the person; raises SignInError when they may not in."""
         if not code or not verifier:
             raise SignInError("Sign-in took too long or started in another browser. Try again.")
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
             f"{self.url}/auth/v1/token?grant_type=pkce",
             data=json.dumps({"auth_code": code, "code_verifier": verifier}).encode(),
             headers={"apikey": self.anon_key, "Content-Type": "application/json"},
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:  # noqa: S310 - our own URL
+            with safe_urlopen(req, timeout=self.timeout) as r:
                 data = json.loads(r.read())
         except urllib.error.HTTPError as exc:
             raise SignInError(f"Sign-in was refused: {_reason(exc)}. Try again.") from exc

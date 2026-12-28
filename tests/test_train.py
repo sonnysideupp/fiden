@@ -12,6 +12,7 @@ import train_support as ts
 from fiden.cli import main
 from fiden.evals import Case
 from fiden.evals.cases import Splits
+from fiden.exit_codes import USAGE
 from fiden.tracing.store import TraceStore
 from fiden.train import backends, data, local
 
@@ -120,7 +121,7 @@ def test_collect_refuses_runs_of_held_out_cases(crew):
 def test_export_cannot_be_asked_for_another_split(crew, capsys):
     with pytest.raises(SystemExit) as exc:
         main(["train", "export", "proj.py:project", "--split", "test", "--out", "d", *COMPONENT])
-    assert exc.value.code == 2 and "invalid choice: 'test'" in capsys.readouterr().err
+    assert exc.value.code == USAGE and "invalid choice: 'test'" in capsys.readouterr().err
 
 
 # -- export ------------------------------------------------------------------------------------------
@@ -354,7 +355,9 @@ def test_a_fine_tuned_model_is_gated_like_any_change(crew, tmp_path, capsys):
         and "tok/s generated" in flat
     )
     md = (tmp_path / "gate" / "report.md").read_text()
-    md_spec = spec.replace("@", "&#64;")  # markdown escapes @ (no GitHub mention)
+    from fiden.compare.markdown import Text
+
+    md_spec = Text()(spec)  # markdown defuses the @ (no GitHub mention)
     assert "## Models in this change" in md and f"- **reviewer_model** = {md_spec}: mlx-community/" in md
     assert f"  - test: {md_spec}: {ran} calls" in md and f"  - guard: end-to-end: {md_spec}: 20 calls" in md
     html = (tmp_path / "gate" / "report.html").read_text()

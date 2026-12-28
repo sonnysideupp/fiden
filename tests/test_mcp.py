@@ -45,8 +45,8 @@ def view(trace):
     return "the judge sees only this"
 """
 
-READ_ONLY = {"list_runs", "show_report", "failure_clusters", "show_trace", "judge_audit", "judge_agreement",
-             "show_project", "power_check", "optimize_dry_run"}  # fmt: skip
+READ_ONLY = {"list_runs", "show_report", "failure_clusters", "show_trace"}
+LOADS_CODE = {"judge_audit", "judge_agreement", "show_project", "power_check", "optimize_dry_run"}
 SPENDING = {"evaluate", "gate"}
 
 
@@ -131,7 +131,7 @@ async def finished(client, run_id: str) -> dict:
 @pytest.mark.anyio
 async def test_every_tool_has_an_input_and_output_schema_and_says_whether_it_spends(client):
     tools = {t.name: t for t in (await client.list_tools()).tools}
-    assert set(tools) == READ_ONLY | SPENDING
+    assert set(tools) == READ_ONLY | LOADS_CODE | SPENDING
     for name, t in tools.items():
         assert t.description and len(t.description) > 80, name
         assert t.input_schema["type"] == "object" and t.output_schema["type"] == "object", name
@@ -158,7 +158,7 @@ async def test_bad_arguments_are_rejected_by_the_schema(client):
 # -- reading --------------------------------------------------------------------------------------
 @pytest.mark.anyio
 async def test_show_project_lists_what_a_candidate_may_change(client, sizes):
-    p = await call(client, "show_project")
+    p = await call(client, "show_project", confirm=True)
     assert p["name"] == "tiny-sql" and p["gate_runs"] == sizes["gate"] == 2 * sizes["test"]
     assert [x["name"] for x in p["params"]] == ["instructions", "few_shot_k", "max_attempts"]
     assert next(x for x in p["params"] if x["name"] == "few_shot_k")["choices"] == [0, 1, 2, 4]
@@ -204,16 +204,18 @@ async def test_privacy_settings_apply_to_what_tools_return(client, ws):
 
 @pytest.mark.anyio
 async def test_judge_audit_reads_the_view_without_calling_a_model(client, ws):
-    out = await call(client, "judge_audit", view="view.py:view")
+    out = await call(client, "judge_audit", confirm=True, view="view.py:view")
     assert out["judged"] == len(TraceStore(ws / "traces.jsonl").load())
     assert out["stats"]["failed_blind"] >= 1  # the leak's verdict cites a fact the view never had
     assert out["blind"][0]["trace_id"] == "leak-0001" and "ana@example.com" not in json.dumps(out)
-    default = await call(client, "judge_audit", project="app.py:judged", failed_only=True)
+    default = await call(client, "judge_audit", confirm=True, project="app.py:judged", failed_only=True)
     assert default["judged"] == default["stats"]["failed"] >= 1
     import app
 
     assert app.JUDGE_MODEL.calls == []  # the judge's prompt was rendered, never sent
-    assert "no judge view" in await refused(client, "judge_audit")  # the project's scorer is not a judge
+    assert "no judge view" in await refused(
+        client, "judge_audit", confirm=True
+    )  # the project's scorer is not a judge
 
 
 @pytest.mark.anyio
@@ -228,16 +230,16 @@ async def test_judge_agreement_from_existing_labels(client):
 @pytest.mark.anyio
 async def test_power_check_before_and_after_runs_and_optimize_dry_run_spend_nothing(client, ws, sizes):
     ran = history.load(ws / ".fiden")  # the fixture's eval of today's traffic
-    before = await call(client, "power_check")
+    before = await call(client, "power_check", confirm=True)
     assert before["can_decide"] == "unknown" and before["source"] == "split sizes"
     assert before["test_groups"] == sizes["test_groups"] and before["power"]["needed"] == sizes["needed"]
     assert before["advice"]
-    dry = await call(client, "optimize_dry_run", rounds=2, proposers=["sweep", "gepa"])
+    dry = await call(client, "optimize_dry_run", confirm=True, rounds=2, proposers=["sweep", "gepa"])
     assert (
         dry["agent_runs"]["gate"] == sizes["gate"] and dry["runs_at_most"] is None
     )  # gepa searches until max_runs
     assert dry["model_calls"]["proposers_needing_llm"] == ["gepa"]
-    capped = await call(client, "optimize_dry_run", max_runs=100)
+    capped = await call(client, "optimize_dry_run", confirm=True, max_runs=100)
     assert capped["runs_at_most"] == 100 and capped["per_run"] is None  # nothing cached to price from
     assert history.load(ws / ".fiden") == ran  # neither ran anything
     assert not (ws / ".fiden" / "cache").exists()
@@ -246,9 +248,9 @@ async def test_power_check_before_and_after_runs_and_optimize_dry_run_spend_noth
         await finished(
             client, (await call(client, "evaluate", split=split, confirm=True, max_runs=50))["run_id"]
         )
-    after = await call(client, "power_check")
+    after = await call(client, "power_check", confirm=True)
     assert after["source"] == "cached base runs" and after["can_decide"] == "possible"
-    priced = await call(client, "optimize_dry_run")
+    priced = await call(client, "optimize_dry_run", confirm=True)
     base = sizes["train"] + sizes["val"]
     assert priced["per_run"]["from_runs"] == base and priced["agent_runs"]["base"] == base
 
@@ -258,8 +260,9 @@ async def test_power_check_before_and_after_runs_and_optimize_dry_run_spend_noth
 async def test_runs_need_confirm_and_a_budget_that_covers_them(client, ws, sizes):
     ran, n, val = history.load(ws / ".fiden"), sizes["gate"], sizes["val"]
     fix = {"few_shot_k": 4}
-    assert f"confirm=true and max_runs={n}" in await refused(client, "gate", candidate=fix)
+    assert "confirm=true" in await refused(client, "gate", candidate=fix)  # before the project is loaded
     assert "confirm=true" in await refused(client, "gate", candidate=fix, max_runs=n)
+    assert f"max_runs={n}" in await refused(client, "gate", candidate=fix, confirm=True)
     assert f"more than max_runs={n - 1}" in await refused(client, "gate", candidate=fix, confirm=True,
                                                           max_runs=n - 1)  # fmt: skip
     gate = {"confirm": True, "max_runs": n}
@@ -268,7 +271,9 @@ async def test_runs_need_confirm_and_a_budget_that_covers_them(client, ws, sizes
     assert "not an optimizable parameter" in await refused(
         client, "gate", candidate={"temperature": 1}, **gate
     )
-    assert f"{val} times" in await refused(client, "evaluate")  # the validation split, once each
+    assert f"{val} times" in await refused(
+        client, "evaluate", confirm=True
+    )  # the validation split, once each
     assert f"{2 * val} agent runs" in await refused(client, "evaluate", repeat_failures=1, confirm=True,
                                                      max_runs=val)  # fmt: skip
     assert history.load(ws / ".fiden") == ran and not (ws / ".fiden" / "mcp").exists()
@@ -390,8 +395,8 @@ async def test_fiden_mcp_serves_over_stdio(ws, sizes):
     params = StdioServerParameters(command=sys.executable, args=["-m", "fiden.cli", "mcp"], cwd=str(ws))
     async with Client(params) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert names == READ_ONLY | SPENDING
-        r = await c.call_tool("power_check", {})
+        assert names == READ_ONLY | LOADS_CODE | SPENDING
+        r = await c.call_tool("power_check", {"confirm": True})
         assert not r.is_error and r.structured_content["test_groups"] == sizes["test_groups"]
 
 

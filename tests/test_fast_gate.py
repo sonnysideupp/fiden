@@ -301,7 +301,7 @@ def test_a_local_server_takes_the_local_limit_and_a_429_shrinks_it(monkeypatch):
 
         return R()
 
-    monkeypatch.setattr(llm.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(llm, "safe_urlopen", urlopen)
     monkeypatch.setattr(llm.time, "sleep", lambda s: None)
     assert chat.complete([{"role": "user", "content": "x"}]) == "hi"
     lim = concurrency.provider_limit("local")

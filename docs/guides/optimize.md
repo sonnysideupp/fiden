@@ -7,6 +7,9 @@ fiden optimize  app.py:project --proposers sweep,reflect --llm anthropic:claude-
 fiden gate      app.py:project --candidate .fiden/latest/config.json   # exit 1 rejected, 3 no power
 ```
 
+Exit codes are in the [exit-code reference](../reference/exit-codes.md): 64 (usage) and 70 (a crash)
+are never a verdict.
+
 Each outcome records the version of the scorer that gave it (`outcome["scorer"]`, a hash of its code
 and data). After a scorer fix, `fiden rescore traces.jsonl` scores the recorded outputs again,
 without running the agent, writes `traces.rescored.jsonl` (or `--in-place`), and lists the verdicts

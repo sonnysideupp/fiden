@@ -46,7 +46,7 @@ import urllib.parse
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
-from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso
+from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso, paginate
 from fiden.tracing.importers import otel_session
 from fiden.tracing.own import FIDEN_RUN_KEY
 
@@ -113,19 +113,13 @@ class PhoenixAPI(JSONAPI):
     # -- paging ---------------------------------------------------------------------------------------
     def pages(self, path: str, params: Mapping[str, Any], max_rows: int | None = None) -> Iterator[dict]:
         """Every row of a cursor-paginated endpoint, until `next_cursor` is null."""
-        params, n, seen = dict(params), 0, set()
-        while True:
-            page = self.get(path, params)
-            for row in page.get("data") or []:
-                yield row
-                n += 1
-                if max_rows is not None and n >= max_rows:
-                    return
-            cursor = page.get("next_cursor")
-            if not cursor or cursor in seen:  # a repeated cursor would loop forever
-                return
-            seen.add(cursor)
-            params["cursor"] = cursor
+        params = dict(params)
+        return paginate(
+            lambda cursor: self.get(path, {**params, **({"cursor": cursor} if cursor else {})}),
+            lambda page: page.get("data") or [],
+            lambda page, rows: page.get("next_cursor"),
+            max_rows=max_rows, error=self.error, what=f"Phoenix {path}",
+        )  # fmt: skip
 
     def by_ids(
         self,

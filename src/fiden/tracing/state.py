@@ -208,7 +208,7 @@ def _rows(conn: sqlite3.Connection) -> dict[str, dict[str, dict]]:
         cols = [c[1] for c in info]
         pk = [c[1] for c in sorted(info, key=lambda c: c[5]) if c[5]]
         rows: dict[str, dict] = {}
-        for r in conn.execute(f'SELECT * FROM "{t}"'):
+        for r in conn.execute(f'SELECT * FROM "{t.replace(chr(34), chr(34) * 2)}"'):  # noqa: S608 - a table name from sqlite_master, quoted as an identifier
             row = dict(zip(cols, r, strict=True))
             row = {k: (base64.b64encode(v).decode() if isinstance(v, bytes) else v) for k, v in row.items()}
             key = ",".join(str(row[c]) for c in pk) if pk else json.dumps(row, sort_keys=True, default=str)

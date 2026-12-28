@@ -372,7 +372,11 @@ def evaluate(
     stats = {"agent_s": 0.0, "score_s": 0.0, "peak_runs": 0, "peak_scoring": 0}
     active = {"runs": 0, "scoring": 0}
 
+    cancelled = threading.Event()  # set on Ctrl-C (or any error): nothing more starts or is stored
+
     def emit(t: Trace) -> None:
+        if cancelled.is_set():  # a run that finished after the interrupt: not stored, not reported
+            return
         if store is not None:
             store.save(t)
         if on_trace is not None:
@@ -442,23 +446,36 @@ def evaluate(
     def run(indices: list[int]) -> list[Trace]:
         if (workers == 1 and score_workers == 1) or len(indices) <= 1:
             return [finish(i, *run_one(i)) for i in indices]
-        with (
-            ThreadPoolExecutor(score_workers, thread_name_prefix="fiden-score") as scoring,
-            ThreadPoolExecutor(workers, thread_name_prefix="fiden-run") as running,
-        ):
+        scoring = ThreadPoolExecutor(score_workers, thread_name_prefix="fiden-score")
+        running = ThreadPoolExecutor(workers, thread_name_prefix="fiden-run")
 
-            def stage(i: int) -> Trace | Future:
-                t, output, needs_score = run_one(i)
-                if needs_score:  # hand it to the scorers; this worker starts its next run now
-                    return scoring.submit(finish, i, t, output, True)
-                return finish(i, t, output, False)
+        def stage(i: int) -> Trace | Future | None:
+            if cancelled.is_set():
+                return None
+            t, output, needs_score = run_one(i)
+            if cancelled.is_set():
+                return None
+            if needs_score:  # hand it to the scorers; this worker starts its next run now
+                return scoring.submit(finish, i, t, output, True)
+            return finish(i, t, output, False)
 
+        try:
             staged = [running.submit(stage, i) for i in indices]
             out = []
             for f in staged:
                 r = f.result()
                 out.append(r.result() if isinstance(r, Future) else r)
-            return out
+        except BaseException:
+            # Ctrl-C, or a run or scorer that raised: queued runs are cancelled, not run; the few in
+            # flight finish in the background, and nothing they return is stored (`emit`), so the
+            # result cache holds only runs made and scored before the interrupt.
+            cancelled.set()
+            running.shutdown(wait=False, cancel_futures=True)
+            scoring.shutdown(wait=False, cancel_futures=True)
+            raise
+        running.shutdown()
+        scoring.shutdown()
+        return out
 
     start = time.time()
     t_start = time.monotonic()
