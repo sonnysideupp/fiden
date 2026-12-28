@@ -79,7 +79,8 @@ def api_base(endpoint: str) -> str:
 
 
 class LangSmithAPI(JSONAPI):
-    """A read-only client for the endpoints above (pacing and retries: `fiden.tracing.http_api`)."""
+    """A client for the endpoints above, and through `send` for the ones `fiden.sinks.langsmith` writes
+    to (pacing, retries and write safety: `fiden.tracing.http_api`)."""
 
     error = LangSmithError
     name = "LangSmith"
@@ -89,7 +90,7 @@ class LangSmithAPI(JSONAPI):
             raise LangSmithError(f"set {ENV_KEY}")
         headers = {"X-API-Key": api_key, **({"X-Tenant-Id": workspace_id} if workspace_id else {})}
         kw.setdefault("per_minute", 60)
-        super().__init__(api_base(endpoint), headers, **kw)
+        super().__init__(api_base(endpoint), headers, secrets=(api_key,), **kw)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None, **kw: Any) -> LangSmithAPI:

@@ -168,6 +168,7 @@ exporter at fiden.
 fiden import langsmith --since 7d --feedback thumbs       # LangSmith's API (v2), see below
 fiden import langfuse --since 7d --feedback thumbs        # Langfuse's API (v4), see below
 fiden import phoenix --since 7d --feedback thumbs         # Arize Phoenix's REST API, see below
+fiden import braintrust --since 7d --feedback thumbs      # Braintrust's REST API, see below
 fiden import otel_export.json                             # OTLP/JSON: OpenInference, OTel GenAI, OpenLLMetry
 fiden collect --port 4318                                 # live OTLP/HTTP endpoint, any language
 ```
@@ -351,6 +352,46 @@ fiden import phoenix.json                               # the saved rows again, 
   evaluations as feedback. A run with no trace, such as one that failed, becomes a trace of its own.
 - **License.** Phoenix is under the Elastic License 2.0. fiden only talks to a Phoenix you run, or
   to Phoenix Cloud, over its public API, and includes none of Phoenix's code.
+
+#### Braintrust
+
+`fiden import braintrust` reads a Braintrust project over its REST API: the project's logs, and
+optionally experiments and a dataset. Logs come from Braintrust's SQL endpoint (`POST /btql`), one
+page per batch of whole traces (`project_logs('<id>', shape => 'traces')`, newest first, the next
+page from the `x-bt-cursor` header). Experiments and datasets come from `POST /v1/experiment/{id}/fetch`
+and `POST /v1/dataset/{id}/fetch`, page by page. Those pages can repeat an older version of a row,
+so only each row's newest version (`_xact_id`) is kept.
+
+```bash
+export BRAINTRUST_API_KEY=...                                             # never printed, logged or saved
+export BRAINTRUST_API_URL=https://api-eu.braintrust.dev                   # only off the default, https://api.braintrust.dev
+export BRAINTRUST_PROJECT=support-bot                                     # or pass --project
+fiden import braintrust --since 7d --feedback thumbs --save-raw bt.json   # the project's logs
+fiden import braintrust --trace ROOT_SPAN_ID                              # one trace
+fiden import braintrust --experiment prompt-v2 --dataset refunds          # also an experiment and a dataset
+fiden import braintrust --experiments --no-logs                           # every experiment since --since, no logs
+fiden import bt.json                                                      # the saved rows again, offline
+```
+
+- **Configuration.** The key and the URL are read only from the environment, as Braintrust's own
+  SDK reads them (`BRAINTRUST_API_KEY`, `BRAINTRUST_API_URL`, `BRAINTRUST_ORG_NAME`). The key goes
+  out as a bearer token. The project is `--project` (a name or an id), else `BRAINTRUST_PROJECT`.
+- **Pacing.** Braintrust allows 20 SQL queries a minute per organization, and `/fetch` calls count
+  against it too, so `--rate` defaults to 20 a minute. A 429 waits as long as its `Retry-After`
+  says. A large result that Braintrust hands over from object storage (a redirect to another host)
+  is followed without the API key.
+- **Spans.** Each row is a span: `llm` rows are model calls (tokens, cached tokens, cost and time to
+  first token from `metrics`, the model from `metadata.model`), `tool` rows are tool calls, and the
+  rest are components. A `task` or `eval` root is the run itself, so its children become the
+  trace's top-level spans. Parents come from `span_parents`. A conversation (`metadata.thread_id`,
+  `session_id` or `conversation_id`) is one unit for splits and the bootstrap, as elsewhere.
+- **Scores.** A row's scores are feedback: the trace's own, then its spans' (a scorer's span). Rows
+  an online scoring automation wrote (`span_attributes.purpose: scorer`) are not part of the trace.
+- **Experiments and datasets.** An experiment's rows become traces with `meta.experiment` and their
+  `expected` output. A row that ran a dataset record (its `origin`) gets that record's expected
+  output, and a log trace that a record was curated from gets it too, with `meta.dataset`.
+- **fiden's own output** is skipped: `fiden_*` scores, experiments named `fiden-gate-*` or with
+  `fiden_run` in their metadata.
 
 `fiden collect` is how agents in other languages send traces: set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses
@@ -1400,38 +1441,61 @@ decide (exit 3 when it can't) and runs nothing.
 
 ## Writing results back
 
-fiden's results can land in the tool a team already watches. `fiden push langfuse` writes them to
-Langfuse; the design keeps one small interface (`fiden.sinks`: `post_scores`, `post_experiment`,
-`post_prompt_version`) so LangSmith, Phoenix and Braintrust can follow. It is opt-in and uses the same
-keys as `fiden import langfuse`: `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_HOST`,
-read from the environment and never printed.
+fiden's results can land in the tool a team already watches: `fiden push langfuse`, `langsmith`,
+`phoenix` or `braintrust`. Each is one small sink (`fiden.sinks`: `post_scores`, `post_experiment`,
+`post_prompt_version`) over the same records. It is opt-in and uses the same environment as
+`fiden import` from that tool, never printed:
+
+| Sink | Credentials | Default `--rate` |
+| --- | --- | --- |
+| `langfuse` | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` | 30 a minute (the Hobby limit) |
+| `langsmith` | `LANGSMITH_API_KEY` (or `LANGCHAIN_API_KEY`), `LANGSMITH_ENDPOINT`, `LANGSMITH_WORKSPACE_ID` | 300 |
+| `phoenix` | `PHOENIX_ENDPOINT` (or `PHOENIX_COLLECTOR_ENDPOINT`, `PHOENIX_BASE_URL`), `PHOENIX_API_KEY` | 300 |
+| `braintrust` | `BRAINTRUST_API_KEY`, `BRAINTRUST_API_URL`, and `BRAINTRUST_PROJECT` for a gate run | 60 |
 
 ```bash
 fiden gate --candidate c.json --out g --push langfuse --push-prompt support/system=system_prompt
-fiden push langfuse --run g --prompt support/system=system_prompt --report-url "$PR_URL"   # later, or again
-fiden push langfuse --scores traces.jsonl --audit --blame .fiden/blame.json               # production traces
-fiden push langfuse --run g --dry-run     # each request with its ids; sends nothing, reads no key
+fiden push langsmith --run g --prompt support-system=system_prompt --report-url "$PR_URL"   # later, or again
+fiden push braintrust --scores traces.jsonl --audit --blame .fiden/blame.json               # production traces
+fiden push phoenix --run g --dry-run      # each request with its ids; sends nothing, reads no key
 ```
 
-What lands where:
+The same three things land in each tool, in its own terms:
 
-- **A gate run becomes two experiments.** These are `fiden-gate-<run>-baseline` and
-  `fiden-gate-<run>-candidate`. Each test run is one item, on the same dataset id, so Langfuse's
-  compare view lines the two up case by case. Each item carries `fiden.score` and `fiden.verdict` on
-  its root observation. The verdict, the confidence interval and the sign-test p are in each
-  experiment's metadata. They are also a `fiden.gate` score (`accepted`, `rejected`, ...) on the
-  candidate's experiment. Langfuse v4 has no endpoint that creates an experiment, so fiden sends the
-  item traces over OpenTelemetry with Langfuse's experiment attributes. They go to the `fiden`
-  environment, away from production traffic. `fiden gate --out DIR` keeps the run in
-  `DIR/gate_run.json`, which `fiden push --run DIR` reads.
+- **A gate run becomes two experiments**, `fiden-gate-<run>-baseline` and
+  `fiden-gate-<run>-candidate`, one item per test run, on one test set so the tool's compare view
+  lines the two up case by case. Each item carries `fiden.score` and `fiden.verdict`; the verdict,
+  the confidence interval and the sign-test p are in each experiment's metadata.
+  - Langfuse v4 has no endpoint that creates an experiment, so fiden sends the item traces over
+    OpenTelemetry with Langfuse's experiment attributes, in the `fiden` environment, away from
+    production traffic. The verdict is also a `fiden.gate` score on the candidate's experiment.
+  - LangSmith: each side is uploaded with `POST /api/v1/datasets/upload-experiment`, both on one
+    external dataset `fiden-test-<fingerprint>`; the verdict is the candidate's `fiden.gate`
+    summary score.
+  - Phoenix: the test set becomes a dataset (`POST /v1/datasets/upload`), each side an experiment
+    on it, each test run an experiment run with `fiden.score` and `fiden.verdict` as its
+    evaluations.
+  - Braintrust: each side is an experiment (`POST /v1/experiment`), the candidate's `base_exp_id`
+    set to the baseline so Braintrust compares the pair; each test run is a row with `fiden_score`
+    and `fiden_verdict` scores (a Braintrust score name has no dots).
+
+  `fiden gate --out DIR` keeps the run in `DIR/gate_run.json`, which `fiden push --run DIR` reads.
 - **An accepted prompt becomes a certified version.** On ACCEPTED, `--prompt NAME=KEY` adds a version
-  of the Langfuse prompt `NAME` with the candidate's `KEY` as its text, labeled `fiden-certified`.
-  Its commit message names the gate run and the verdict. `config.fiden` holds the evidence: the run,
-  the CI, p, the experiment ids and `--report-url`. The rest of `config` is copied from the current
-  version, so model settings stay. fiden never sets `production`: promoting the version is your
-  step, in Langfuse. The prompt must already exist there. A prompt with anything the `[privacy]`
-  filter catches is not written: a certified version is the exact text that was gated.
-- **Production traces get fiden's verdicts.** `--scores` takes traces imported from Langfuse and
+  of the tool's prompt `NAME` with the candidate's `KEY` as its text. Its message names the gate run
+  and the verdict, and the evidence (the run, the CI, p, the experiment ids, `--report-url`) goes
+  with it. Model settings are copied from the current version. The prompt must already exist in the
+  tool, and a prompt with anything the `[privacy]` filter catches is not written: a certified
+  version is the exact text that was gated. fiden never promotes it: promoting is your step, in the
+  tool.
+  - Langfuse: a version labeled `fiden-certified`, the evidence in `config.fiden`.
+  - LangSmith: a Prompt Hub commit on the latest one (`NAME` is `repo` or `owner/repo`) with only
+    the template replaced, so a `prompt | model` manifest keeps its model; tagged `fiden-certified`.
+  - Phoenix: a prompt version tagged `fiden-certified`, the evidence in `metadata.fiden`.
+  - Braintrust: a new version of the prompt with slug `NAME`, its description starting
+    `[fiden-certified]`. Braintrust prompts have no labels, and fiden never assigns an environment.
+  In LangSmith, Phoenix and Braintrust, code that loads a prompt's latest version, rather than a
+  tag or an environment, gets the certified version as soon as it is written.
+- **Production traces get fiden's verdicts.** `--scores` takes traces imported from that tool and
   writes:
   - `fiden.verdict`: the corrected pass/fail. A person's label wins, then the reference judge's
     majority, then fiden's own scorer.
@@ -1441,21 +1505,65 @@ What lands where:
   - `fiden.failure_type`: the failure type.
   - `fiden.blame`: the component whose swap fixed the run (`--blame`).
 
-  With `--component NAME`, the verdicts are about that component's call and land on its
-  observation.
+  They are Langfuse scores, LangSmith feedback (on the trace's root run, with the tracing project
+  as its session), Phoenix trace annotations (`annotator_kind: CODE`), and in Braintrust a merge into
+  the trace's root row: booleans and numbers in `scores` (`fiden_verdict`, ...), and every result
+  with its reason in `metadata.fiden`, which is where the categorical ones live. With
+  `--component NAME`, the verdicts are about that component's call and land on its observation, run
+  or span.
 
-Running a push twice changes nothing. Each score's id is derived from what it is about and its name,
-with a fixed timestamp, and Langfuse updates a score sent again with the same id and timestamp. An
-experiment that is already there is not sent again, and a version certified by the same run is not
-added twice. Requests are paced (`--rate`, default 30 a minute) and a 429 waits for its
-`Retry-After`. A partly rejected batch (HTTP 207) is reported and not retried. A failed push never
-changes `fiden gate`'s exit code: the verdict stands. Missing keys stop the gate before it runs
-anything.
+Running a push twice changes nothing. Every id is derived from what it is about: a score's or
+feedback's id from its subject and name (with a fixed timestamp), a Phoenix annotation's
+`identifier`, a Braintrust row's id, a LangSmith row id. Sending one again updates it in place. An
+experiment that is already there is not created again, and a version certified by the same run is
+not added twice. A write the server numbers itself (a prompt version, a commit, an upload) is never
+retried after a server error, so it cannot land twice. Requests are paced (`--rate`) and a 429
+waits for its `Retry-After`. A failed push never changes `fiden gate`'s exit code: the verdict
+stands. Missing credentials stop the gate before it runs anything.
 
 fiden writes ids, numbers and short reasons by default, never a run's inputs or outputs
 (`--include-content` sends them, capped). Every text it sends goes through the `[privacy]` filter
-first. `fiden import langfuse` skips fiden's own `fiden.*` scores and its `fiden` environment, so
-fiden never reads its own output back as feedback.
+first. Each importer skips what fiden wrote: `fiden.*` scores, feedback and annotations, Braintrust's
+`fiden_*` scores, Langfuse's `fiden` environment, and experiments named `fiden-gate-*` or carrying
+`fiden_run`, so fiden never reads its own output back as feedback or traffic.
+
+### What is confirmed, and what needs a real account
+
+The LangSmith, Phoenix and Braintrust sinks and the Braintrust importer were built without an
+account on any of them. Their tests run against local fakes that check every request body against
+the platform's published OpenAPI spec, strictly (a field the spec does not name fails the test):
+`tests/fixtures/{langsmith,phoenix,braintrust}/`, cut from the specs on 2026-12-28.
+
+Confirmed from the specs, the docs and the official SDKs:
+
+- **Braintrust** (github.com/braintrustdata/braintrust-openapi, the Python SDK, docs.braintrust.dev):
+  every endpoint and field fiden sends; bearer auth; list pagination (`limit`, `starting_after`);
+  `/fetch` cursors and that pages may repeat a row's older versions; that `POST /v1/experiment`
+  with an existing name returns that experiment unchanged; that `POST /v1/prompt` with an existing
+  slug appends a version; that `_is_merge` merges a row (the SDK's `log_feedback` sends scores
+  this way); the SQL endpoint's body, `shape => 'traces'`, `_trace_pagination_key`, the
+  `x-bt-cursor` header and `OFFSET '<cursor>'` paging; the 20-a-minute SQL limit.
+- **LangSmith** (api.smith.langchain.com/openapi.json, docs.langchain.com): the feedback, upload,
+  sessions, repo, commit and tag endpoints and every field fiden sends; that an uploaded
+  experiment's rows must fall within its start and end times and that experiments on one external
+  dataset are grouped for comparison.
+- **Phoenix** (schemas/openapi.json in github.com/Arize-ai/phoenix): every endpoint and field; that
+  an annotation's `identifier` updates an existing one; that experiment evaluations are upserted;
+  that an upload's `create` of an existing name is a 409.
+
+Not confirmed until someone runs it against a real account:
+
+- **LangSmith**: what a POST of a feedback id that exists returns. fiden treats 409 as "replace it"
+  (`PATCH /api/v1/feedback/{id}`) and also works with a server that upserts, but the spec says
+  neither. How LangSmith uses an upload's `row_id` (fiden sends the same one for an item on both
+  sides) and whether `GET .../commits/{owner}/{repo}/latest` resolves when the repo response has no
+  manifest.
+- **Braintrust**: the SQL filter `created >= '<ISO time>'` on the `traces` shape against real data,
+  the cursor across an object-storage redirect, and that a merge deep-merges `metadata.fiden` as the
+  SDK's docs describe. The rate limit for inserts.
+- **Phoenix**: that `example_ids` in an upload are kept as the examples' ids (fiden maps examples by
+  `metadata.fiden_item` instead, so it does not depend on it), that a second run of an example is a
+  409, and how an older self-hosted Phoenix answers endpoints it lacks.
 
 ## Privacy
 
