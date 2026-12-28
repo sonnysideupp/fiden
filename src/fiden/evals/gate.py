@@ -190,6 +190,10 @@ class GateLedger:
             return data
         return data.get(f"{test_fingerprint}:{config_hash(base_config)}") or {}
 
+    def uses(self, test_fingerprint: str) -> int:
+        """How many distinct candidate configs this test set has judged (its looks so far)."""
+        return len(self._load().get(test_fingerprint, []))
+
     def record(self, test_fingerprint: str, config: dict) -> int:
         """Record that `config` was judged on this test set; returns how many distinct configs have been."""
         data = self._load()

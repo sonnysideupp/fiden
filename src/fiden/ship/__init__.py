@@ -358,6 +358,8 @@ def render_report(r: OptimizationReport) -> str:
 
 
 def write_outputs(r: OptimizationReport, outdir: str | Path) -> dict[str, Path]:
+    from fiden.graph import fingerprint_of
+
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     paths = {"report": outdir / "report.md", "config": outdir / "config.json", "run": outdir / "run.json"}
@@ -376,6 +378,8 @@ def write_outputs(r: OptimizationReport, outdir: str | Path) -> dict[str, Path]:
                 "test_ids": r.test_ids,
                 "splits": r.split_summary,
                 "fingerprint": r.fingerprint,
+                # the system graph's topology in the base config's runs (fiden.graph)
+                "graph": fingerprint_of([t for e in r.history[:1] for t in e.result.traces]),
                 "power": r.power.to_dict() if r.power is not None else None,
                 "stopped": r.stopped,
                 "cost": r.cost,  # cost["by_proposer"]: agent runs per proposer and phase
