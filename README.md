@@ -208,15 +208,18 @@ Each is a thin optional module (install the framework yourself) that runs the ag
 
 ```python
 from fiden.integrations.openai_agents import FidenModelProvider, use_fiden_tracing
-use_fiden_tracing()   # the SDK's spans go to fiden instead of OpenAI's exporter
+
+use_fiden_tracing()  # the SDK's spans go to fiden instead of OpenAI's exporter
 Runner.run_sync(agent, q, run_config=RunConfig(model_provider=FidenModelProvider(chat)))  # optional
 
 from fiden.integrations.pydantic_ai import instrument, prompted_model
-processor = instrument()                     # pydantic-ai's OTel spans -> fiden
+
+processor = instrument()  # pydantic-ai's OTel spans -> fiden
 agent = Agent(prompted_model(chat, processor=processor), output_type=Flight)
 
 from fiden.integrations.smolagents import FidenModel, instrument
-instrument()                                 # OpenInference spans and code executions -> fiden
+
+instrument()  # OpenInference spans and code executions -> fiden
 CodeAgent(tools=[...], model=FidenModel(chat))
 ```
 
@@ -793,7 +796,7 @@ When there is no checkable answer, `fd.llm_judge` is a ready scorer:
 judge = fd.llm_judge(
     "anthropic:claude-sonnet-5-5",
     rubric="Resolves the customer's request with exactly the right changes, within policy.",
-    policy=open("docs/agent_policy.md").read(),   # optional: the rules the agent works under
+    policy=open("docs/agent_policy.md").read(),  # optional: the rules the agent works under
 )
 project = fd.Project(..., scorer=judge)
 ```
