@@ -31,7 +31,6 @@ from typing import Any
 from fiden.behavior import section
 from fiden.evals.cases import Case, cases_from_spans
 from fiden.evals.gate import project_fingerprint
-from fiden.evals.runner import RunResult
 from fiden.evals.scoring import Score
 from fiden.judge.scorer import LLMJudge, _text, fit
 from fiden.optimize.space import Param, SearchSpace
@@ -333,8 +332,7 @@ def seed_base(opt, project: Project, traces: list[Trace]) -> int:
         part = splits[name]
         if not part:
             continue
-        key = opt.cache.key(project, project.primary, project.base_config, part)
-        if opt.cache.get(key) is not None:
+        if opt.cached(project.primary, project.base_config, part) is not None:
             continue
         sources = [by_id.get(c.meta.get("source_trace")) for c in part]
         if any(s is None or plain(s.meta.get("config")) != project.base_config for s in sources):
@@ -346,6 +344,6 @@ def seed_base(opt, project: Project, traces: list[Trace]) -> int:
             t.meta = {**t.meta, "trial": 0, "seeded_from": src.trace_id}
             copies.append(t)
         rescore(copies, part, project.scorer, workers=project.workers or 1, progress=_progress(name))
-        opt.cache.put(key, RunResult(dict(project.base_config), copies))
+        opt.cache.store(opt.cache.keys(project, project.primary, project.base_config, part, 1), copies)
         seeded += len(copies)
     return seeded
