@@ -48,6 +48,7 @@ from typing import Any
 
 from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso, paginate
 from fiden.tracing.importers import otel_session
+from fiden.tracing.own import FIDEN_RUN_KEY
 
 DEFAULT_URL = "http://localhost:6006"
 ENV_KEY = "PHOENIX_API_KEY"
@@ -67,7 +68,8 @@ class PhoenixError(APIError):
 
 
 class PhoenixAPI(JSONAPI):
-    """A read-only client for the endpoints above (pacing and retries: `fiden.tracing.http_api`)."""
+    """A client for the endpoints above, and through `send` for the ones `fiden.sinks.phoenix` writes
+    to (pacing, retries and write safety: `fiden.tracing.http_api`)."""
 
     error = PhoenixError
     name = "Phoenix"
@@ -279,6 +281,8 @@ def _dataset(api: PhoenixAPI, name: str, experiments: bool, say: Callable[[str],
         return entry
     entry["experiments"], run_spans, n_runs = [], [], 0
     for exp in api.experiments(str(ds["id"])):
+        if FIDEN_RUN_KEY in (exp.get("metadata") or {}):
+            continue  # a gate run `fiden push phoenix` wrote, not an experiment of the agent's
         runs = api.experiment_runs(str(exp["id"]))
         n_runs += len(runs)
         entry["experiments"].append({"experiment": exp, "runs": runs})

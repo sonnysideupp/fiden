@@ -396,7 +396,7 @@ def trace_scores(
               key: str = "") -> None:  # fmt: skip
         out.append(Score(name, value, kind, trace_id=t.trace_id, observation_id=obs,
                          comment=scrub.text(comment) if comment else None, at=t.start or None, key=key,
-                         environment=t.meta.get("environment")))  # fmt: skip
+                         environment=t.meta.get("environment"), container=t.meta.get("container")))  # fmt: skip
 
     for t, v, obs in views:
         original = v.outcome.get("passed")

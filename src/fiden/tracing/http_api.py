@@ -1,18 +1,20 @@
 """fiden's one HTTP client: the JSON-over-HTTP client under the trace importers (`langfuse_api`,
-`langsmith_api`, `phoenix_api`), the Langfuse sink and the GitHub comment, and the transport under
-fiden's model adapters (`fiden.llm`) and worker.
+`langsmith_api`, `phoenix_api`, `braintrust_api`), the sinks and the GitHub comment, and the
+transport under fiden's model adapters (`fiden.llm`), worker, loop webhook and sign-in.
 
 Standard library only. Requests are spaced to a per-minute budget, a 429 is retried after its
 Retry-After (or Retry-After-Ms) header, and server errors and dropped connections are retried with
 exponential backoff; for a write, only when it is idempotent (`JSONAPI.send`). Every failure,
 including a body cut short or one that is not JSON, comes out as the client's `APIError`.
 
-What every request here gets (`urlopen`):
+What every request here gets (`safe_urlopen`):
 
 - **http and https only.** A `file:` or other scheme is refused before anything is opened.
 - **Credentials never follow a redirect to another origin.** A redirect that changes the scheme,
   host or port is followed without any header but a short allow-list (Accept, User-Agent, ...), so
-  an `Authorization`, `X-API-Key` or cookie sent to the configured host never reaches another one.
+  an `Authorization`, `X-API-Key` or cookie sent to the configured host never reaches another one
+  (Braintrust hands large query results over from object storage this way: a pre-signed URL needs
+  no credential).
 - **A bounded Retry-After.** `retry_after_seconds` reads seconds or an HTTP date, ignores values
   that are not finite, and `JSONAPI` refuses to wait more than `max_retry_after` (300 s by default)
   rather than sleeping for whatever a server says.
@@ -36,6 +38,7 @@ import urllib.request
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
+from types import MappingProxyType
 from typing import Any, NamedTuple
 
 SCHEMES = ("http", "https")
@@ -64,7 +67,7 @@ def check_url(url: str) -> str:
     return url
 
 
-class _Redirects(urllib.request.HTTPRedirectHandler):
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
     """Follows redirects to http(s) only, and drops every header but `_PORTABLE_HEADERS` when the
     origin (scheme, host, port) changes: credentials are for the host they were configured for."""
 
@@ -82,10 +85,10 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
         return new
 
 
-_OPENER = urllib.request.build_opener(_Redirects)
+_OPENER = urllib.request.build_opener(_SafeRedirect)
 
 
-def urlopen(req: urllib.request.Request | str, timeout: float | None = None) -> Any:
+def safe_urlopen(req: urllib.request.Request | str, timeout: float | None = None) -> Any:
     """`urllib.request.urlopen` with fiden's rules: http(s) only, no credentials across origins."""
     url = req.full_url if isinstance(req, urllib.request.Request) else req
     check_url(url)
@@ -141,6 +144,7 @@ class APIError(RuntimeError):
 class Response(NamedTuple):
     status: int
     body: Any
+    headers: Mapping[str, str] = MappingProxyType({})  # names in lower case
 
 
 @dataclass
@@ -180,7 +184,7 @@ class JSONAPI:
         per_minute: float = 30,
         retries: int = 6,
         timeout: float = 60,
-        urlopen: Callable[..., Any] = urlopen,
+        urlopen: Callable[..., Any] = safe_urlopen,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         secrets: tuple[str, ...] = (),
@@ -241,6 +245,7 @@ class JSONAPI:
                 with self._urlopen(req, timeout=self.timeout) as resp:
                     raw = resp.read()
                     status = getattr(resp, "status", None) or resp.getcode()
+                    got = {k.lower(): v for k, v in (getattr(resp, "headers", None) or {}).items()}
             except urllib.error.HTTPError as exc:
                 retry = exc.code == 429 or (idempotent and exc.code in RETRY_STATUSES)
                 if retry and attempt < self.retries:
@@ -263,7 +268,7 @@ class JSONAPI:
                 raise self.error(
                     self._mask(f"{self.name} {path}: could not connect or read the response ({reason})")
                 ) from None
-            return Response(status, self._parse(path, status, raw))
+            return Response(status, self._parse(path, status, raw), got)
         raise AssertionError("unreachable")
 
     def _parse(self, path: str, status: int, raw: bytes) -> Any:

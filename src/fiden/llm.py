@@ -35,7 +35,7 @@ from typing import Any, Protocol
 
 from fiden.concurrency import AdaptiveLimit, is_rate_limit, provider_limit
 from fiden.errors import Unavailable
-from fiden.tracing.http_api import retry_after_seconds, urlopen
+from fiden.tracing.http_api import retry_after_seconds, safe_urlopen
 
 
 class ChatModel(Protocol):
@@ -92,9 +92,9 @@ def _post(
         req = urllib.request.Request(url, data=data, headers={"content-type": "application/json", **headers})
         try:
             if slots is None:
-                with urlopen(req, timeout=timeout) as resp:
+                with safe_urlopen(req, timeout=timeout) as resp:
                     return json.loads(resp.read())
-            with slots, urlopen(req, timeout=timeout) as resp:
+            with slots, safe_urlopen(req, timeout=timeout) as resp:
                 out = json.loads(resp.read())
             slots.succeeded()
             return out
@@ -521,7 +521,7 @@ class FidenChat(_Usage):
         slots = provider_limit("fiden")
         for attempt in range(4):
             try:
-                with slots, urlopen(req, timeout=self.timeout) as r:
+                with slots, safe_urlopen(req, timeout=self.timeout) as r:
                     out = json.loads(r.read() or b"{}")
                 slots.succeeded()
                 return out

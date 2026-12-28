@@ -79,7 +79,8 @@ def api_base(endpoint: str) -> str:
 
 
 class LangSmithAPI(JSONAPI):
-    """A read-only client for the endpoints above (pacing and retries: `fiden.tracing.http_api`)."""
+    """A client for the endpoints above, and through `send` for the ones `fiden.sinks.langsmith` writes
+    to (pacing, retries and write safety: `fiden.tracing.http_api`)."""
 
     error = LangSmithError
     name = "LangSmith"

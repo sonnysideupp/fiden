@@ -41,7 +41,7 @@ from fiden.evals.cases import Case
 from fiden.evals.scoring import as_score
 from fiden.llm import ChatModel, extract_json
 from fiden.tracing.codec import plain
-from fiden.tracing.http_api import urlopen
+from fiden.tracing.http_api import safe_urlopen
 from fiden.tracing.span import Trace
 
 ALERT_KINDS = {"new_failure_type", "growing_failure_type", "change_shipped", "change_rejected", "error"}
@@ -149,7 +149,7 @@ class Loop:
             with contextlib.suppress(Exception):
                 req = urllib.request.Request(self.webhook, json.dumps({"text": f"fiden: {message}"}).encode(),
                                              {"Content-Type": "application/json"})  # fmt: skip
-                urlopen(req, timeout=10).close()
+                safe_urlopen(req, timeout=10).close()
         return ev
 
     def events(self, n: int = 50) -> list[dict]:
