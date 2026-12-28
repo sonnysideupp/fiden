@@ -8,6 +8,7 @@ import difflib
 import json
 import subprocess
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 from fiden.cluster import cluster_failures
@@ -262,14 +263,24 @@ def render_report(r: OptimizationReport) -> str:
             "",
             "## Test results",
             "",
-            f"- before: {_rate(r.baseline_test)}",
-            f"- after: {_rate(r.best_test)}",
         ]
-        if r.gate.early is not None and r.gate.early.stopped:
-            out.append(
-                f"- {r.gate.early.summary()} ({r.gate.early.mode} early stopping): the candidate's numbers "
-                "are over the groups it ran"
-            )
+        early = r.gate.early if r.gate.early is not None and r.gate.early.stopped else None
+        if early is None:
+            out += [f"- before: {_rate(r.baseline_test)}", f"- after: {_rate(r.best_test)}"]
+        else:  # both sides over the groups the candidate ran, so the two rates compare
+            ran = {t.case_id for t in r.best_test.traces}
+            same = replace(r.baseline_test, traces=[t for t in r.baseline_test.traces if t.case_id in ran])
+            out += [
+                f"- {early.summary()} ({early.mode} early stopping); "
+                + (
+                    "the verdict is the full gate's"
+                    if early.mode == "exact"
+                    else "the verdict is the sequential test's"
+                ),
+                f"- before, on those groups: {_rate(same)} (all {early.total_groups} groups: "
+                f"{_rate(r.baseline_test)})",
+                f"- after, on those groups: {_rate(r.best_test)}",
+            ]
         if r.gate.costs:
             out += [f"- {describe(m, c)}" for m, c in r.gate.costs.items()]
         else:
