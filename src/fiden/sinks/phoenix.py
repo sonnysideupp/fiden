@@ -18,7 +18,9 @@ and a dry run reads none of them. fiden only talks to a Phoenix you run over its
   sign-test p in its metadata; each test run is an experiment run
   (`POST /v1/experiments/{id}/runs`; 409 means it is already there) with `fiden.score` and
   `fiden.verdict` as its evaluations (`POST /v1/experiment_evaluations`, "create or update"). An
-  experiment of that name on the dataset (`GET /v1/datasets/{id}/experiments`) is not created again.
+  experiment of that name on the dataset (`GET /v1/datasets/{id}/experiments`) is not created again:
+  it is completed. The runs it lacks (`GET /v1/experiments/{id}/runs`) are written and every run's
+  evaluations sent again, so a push that failed part-way is repaired by pushing again.
   `fiden import phoenix` skips experiments with `fiden_run` in their metadata.
 - **Prompts**: `POST /v1/prompts/{name}/versions` adds a version with the latest version's model,
   provider, invocation parameters, tools and format (`GET /v1/prompts/{name}/latest`) and the new
@@ -33,7 +35,17 @@ import urllib.parse
 from collections.abc import Mapping
 from typing import Any
 
-from fiden.sinks.base import CERTIFIED_LABEL, PromptVersion, PushResult, Score, Scrub, batches, stable_uuid
+from fiden.sinks.base import (
+    CERTIFIED_LABEL,
+    Certified,
+    CertifiesPrompts,
+    PromptVersion,
+    PushResult,
+    Score,
+    Scrub,
+    batches,
+    stable_uuid,
+)
 from fiden.sinks.records import Experiment, ExperimentItem, experiment_scores, experiments
 from fiden.tracing.http_api import iso
 from fiden.tracing.phoenix_api import PhoenixAPI, PhoenixError
@@ -98,7 +110,7 @@ def template_of(v: PromptVersion) -> dict:
     return {"type": "string", "template": v.prompt}
 
 
-class PhoenixSink:
+class PhoenixSink(CertifiesPrompts):
     name = "phoenix"
     default_rate = 300  # requests a minute; Phoenix documents no limit, and runs go one per request
 
@@ -226,49 +238,65 @@ class PhoenixSink:
             return res
         try:
             ds_id, examples = self._dataset(exps, include_content)
-            have = {e.get("name") for e in self.api.experiments(ds_id)}
+            have = {e.get("name"): e for e in self.api.experiments(ds_id)}
         except PhoenixError as exc:
             res.errors.append(str(exc))
             return res
         for exp in exps:
-            if exp.id in have:
-                res.skipped += 1
-                res.notes.append(f"experiment {exp.id} is already in Phoenix: not created again")
-                continue
+            # An experiment that is already there is completed, not skipped: its missing runs are
+            # written and every run's evaluations sent again (create or update), so a push that failed
+            # part-way is repaired by pushing again, as for every sink.
+            found = have.get(exp.id)
             try:
-                body = {
-                    "name": exp.id,
-                    "description": exp.description,
-                    "metadata": dict(exp.metadata),
-                    "repetitions": 1,
-                }
-                made = self.api.send(
-                    "POST", f"/v1/datasets/{_q(ds_id)}/experiments", body=body, idempotent=False
-                )
-                eid = str(made.body["data"]["id"])
-                for it in exp.items:
-                    self._run(eid, examples[it.item], it, scores, include_content, res)
+                if found is not None:
+                    eid = str(found["id"])
+                    ran = {(str(r.get("dataset_example_id")), int(r.get("repetition_number") or 1)): str(r["id"])
+                           for r in self.api.runs(eid) if r.get("id")}  # fmt: skip
+                else:
+                    body = {"name": exp.id, "description": exp.description, "metadata": dict(exp.metadata),
+                            "repetitions": 1}  # fmt: skip
+                    made = self.api.send(
+                        "POST", f"/v1/datasets/{_q(ds_id)}/experiments", body=body, idempotent=False
+                    )
+                    eid, ran = str(made.body["data"]["id"]), {}
+                added = sum(self._run(eid, examples[it.item], it, scores, include_content, res, ran)
+                            for it in exp.items)  # fmt: skip
             except (PhoenixError, KeyError, TypeError) as exc:
                 res.errors.append(f"experiment {exp.id}: {exc}")
                 continue
-            res.written += 1
+            if found is None:
+                res.written += 1
+            elif added:
+                res.written += 1
+                res.notes.append(f"experiment {exp.id} was already in Phoenix with {len(exp.items) - added} of "
+                                 f"{len(exp.items)} runs: the {added} missing were written")  # fmt: skip
+            else:
+                res.skipped += 1
+                res.notes.append(
+                    f"experiment {exp.id} is already in Phoenix with every run: not created again"
+                )
         return res
 
     def _run(self, eid: str, example: str, it: ExperimentItem, scores: dict, include_content: bool,
-             res: PushResult) -> None:  # fmt: skip
-        body: dict[str, Any] = {"dataset_example_id": example, "output": run_output(it, include_content),
-                                "repetition_number": 1, "start_time": iso(it.start), "end_time": iso(it.end)}  # fmt: skip
-        if it.error:
-            body["error"] = it.error
-        try:  # one run per (experiment, example, repetition): Phoenix refuses a second with 409
-            run_id = str(
-                self.api.send("POST", f"/v1/experiments/{_q(eid)}/runs", body=body).body["data"]["id"]
-            )
-        except PhoenixError as exc:
-            if exc.status == 409:
-                res.notes.append(f"experiment {eid}: the run of {it.item} is already there")
-                return
-            raise
+             res: PushResult, ran: dict | None = None) -> bool:  # fmt: skip
+        """One test run and its evaluations; `ran` maps (example, repetition) to the experiment's runs
+        already there. Whether a run was added."""
+        run_id = (ran or {}).get((example, 1))
+        added = run_id is None
+        if run_id is None:
+            body: dict[str, Any] = {"dataset_example_id": example, "output": run_output(it, include_content),
+                                    "repetition_number": 1, "start_time": iso(it.start), "end_time": iso(it.end)}  # fmt: skip
+            if it.error:
+                body["error"] = it.error
+            try:  # one run per (experiment, example, repetition): Phoenix refuses a second with 409
+                run_id = str(
+                    self.api.send("POST", f"/v1/experiments/{_q(eid)}/runs", body=body).body["data"]["id"]
+                )
+            except PhoenixError as exc:
+                if exc.status == 409:
+                    res.notes.append(f"experiment {eid}: the run of {it.item} is already there")
+                    return False
+                raise
         for name in ("fiden.score", "fiden.verdict"):
             s = scores.get((it.span_id, name))
             if s is None:
@@ -276,6 +304,7 @@ class PhoenixSink:
             ev = {"experiment_run_id": run_id, "name": name, "annotator_kind": ANNOTATOR, "start_time": iso(it.start),
                   "end_time": iso(it.end), "result": result_of(s), "metadata": {"writer": "fiden", **s.metadata}}  # fmt: skip
             self.api.send("POST", EVALUATIONS, body=ev)  # create or update: safe to send again
+        return added
 
     # -- prompts ------------------------------------------------------------------------------------------
     def _version(self, path: str) -> dict | None:
@@ -286,50 +315,42 @@ class PhoenixSink:
                 return None
             raise
 
-    def post_prompt_version(self, version: PromptVersion) -> PushResult:
-        res = PushResult()
+    def version_request(self, version: PromptVersion) -> tuple[str, str, str]:
+        return ("POST", f"/v1/prompts/{_q(version.name)}/versions", f"prompt {version.name}: a new {version.kind} "
+                f"version from {version.config_key or 'the candidate'} (sha256 {version.digest}), tagged "
+                f"{CERTIFIED_LABEL}, model settings carried over from the latest version plus metadata.fiden "
+                f"(run {version.run_id})")  # fmt: skip
+
+    def certified(self, version: PromptVersion) -> Certified | None:
+        held = self._version(f"/v1/prompts/{_q(version.name)}/tags/{CERTIFIED_LABEL}")
+        if not held:
+            return None
+        return Certified.of(f"version {held.get('id')}", (held.get("metadata") or {}).get("fiden"),
+                            held.get("created_at"), held)  # fmt: skip
+
+    def put_version(self, version: PromptVersion, held: Certified | None, res: PushResult) -> None:
         kind, name = version.kind, _q(version.name)
-        path = f"/v1/prompts/{name}/versions"
-        res.requests.append(("POST", path, f"prompt {version.name}: a new {kind} version from "
-                             f"{version.config_key or 'the candidate'} (sha256 {version.digest}), tagged "
-                             f"{CERTIFIED_LABEL}, model settings carried over from the latest version plus "
-                             f"metadata.fiden (run {version.run_id})"))  # fmt: skip
-        if self.dry_run:
-            return res
-        try:
-            certified = self._version(f"/v1/prompts/{name}/tags/{CERTIFIED_LABEL}")
-            if (
-                certified
-                and ((certified.get("metadata") or {}).get("fiden") or {}).get("run") == version.run_id
-            ):
-                res.skipped += 1
-                res.notes.append(f"prompt {version.name}: version {certified.get('id')} is already certified by "
-                                 f"run {version.run_id}")  # fmt: skip
-                return res
-            current = self._version(f"/v1/prompts/{name}/latest")
-            if current is None:
-                res.errors.append(f"prompt {version.name} is not in Phoenix: create it there first "
-                                  "(fiden only adds versions to a prompt you manage)")  # fmt: skip
-                return res
-            have = str((current.get("template") or {}).get("type") or "")
-            want = "chat" if kind == "chat" else "string"
-            if have and have != want:
-                res.errors.append(f"prompt {version.name} is a {have} prompt; {version.config_key} holds a {kind} "
-                                  "prompt")  # fmt: skip
-                return res
-            body = {k: current[k] for k in VERSION_FIELDS if current.get(k) is not None}
-            body.update(template=template_of(version), description=version.commit_message,
-                        metadata={**(current.get("metadata") or {}), "fiden": version.evidence})  # fmt: skip
-            tags = [{"name": t, "description": f"fiden gate {version.run_id}"} for t in version.labels]
-            made = (
-                self.api.send("POST", path, body={"version": body, "tags": tags}, idempotent=False).body or {}
-            )
-        except PhoenixError as exc:
-            res.errors.append(str(exc))
-            return res
+        current = self._version(f"/v1/prompts/{name}/latest")
+        if current is None:
+            res.errors.append(f"prompt {version.name} is not in Phoenix: create it there first "
+                              "(fiden only adds versions to a prompt you manage)")  # fmt: skip
+            return
+        have = str((current.get("template") or {}).get("type") or "")
+        want = "chat" if kind == "chat" else "string"
+        if have and have != want:
+            res.errors.append(f"prompt {version.name} is a {have} prompt; {version.config_key} holds a {kind} "
+                              "prompt")  # fmt: skip
+            return
+        body = {k: current[k] for k in VERSION_FIELDS if current.get(k) is not None}
+        body.update(template=template_of(version), description=version.commit_message,
+                    metadata={**(current.get("metadata") or {}), "fiden": version.evidence})  # fmt: skip
+        tags = [{"name": t, "description": f"fiden gate {version.run_id}"} for t in version.labels]
+        made = (
+            self.api.send("POST", f"/v1/prompts/{name}/versions", body={"version": body, "tags": tags},
+                          idempotent=False).body or {}
+        )  # fmt: skip
         vid = (made.get("data") or {}).get("id")
         res.written += 1
         res.ids.append(f"{version.name}@{vid}")
         res.notes.append(f"prompt {version.name}: version {vid} tagged {', '.join(version.labels)}; tag it "
                          "production in Phoenix when you choose (code that loads the latest version gets it now)")  # fmt: skip
-        return res

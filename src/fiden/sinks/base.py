@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -178,6 +179,106 @@ class Scrub:
         probe = Redactor(self._kinds, self._patterns)
         probe.redact(text)
         return sorted(probe.found)
+
+
+# -- certifying a prompt: one rule for every sink ----------------------------------------------------------
+@dataclass(frozen=True)
+class Certified:
+    """The prompt version that holds the certified label in a tool now, as read back from it.
+
+    `run` and `at` are fiden's evidence on it (the gate run that certified it, and when that gate ran);
+    a version fiden did not make has neither. `made` is when the tool made it, or moved the label to
+    it: never earlier than the run behind it, so it stands in for `at` when there is no evidence.
+    `raw` is the tool's own object, for the sink that read it."""
+
+    ref: str  # how the tool names it in a note: a version number, a commit hash
+    run: str | None = None
+    at: float | None = None
+    made: float | None = None
+    raw: Any = field(default=None, compare=False, repr=False)
+
+    @classmethod
+    def of(cls, ref: Any, evidence: Any = None, made: Any = None, raw: Any = None) -> Certified:
+        """From the evidence fiden stored on a version (`PromptVersion.evidence`, as the tool gives it
+        back) and the tool's own creation time (epoch seconds or ISO 8601)."""
+        ev = evidence if isinstance(evidence, Mapping) else {}
+        return cls(str(ref), str(ev["run"]) if ev.get("run") else None, _seconds(ev.get("at")),
+                   _seconds(made), raw)  # fmt: skip
+
+
+def _seconds(value: Any) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if value > 0 else None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        from fiden.tracing.importers import parse_time
+
+        return parse_time(value) or None
+
+
+def certify_refusal(held: Certified | None, version: PromptVersion) -> str | None:
+    """Why `version` must not take the certified label from `held`, or None to go ahead.
+
+    The rule, the same for every tool: the label never moves backwards. Pushing a gate run again
+    changes nothing (`held` is already its version), and an older accepted run pushed after a newer
+    one leaves the newer run's prompt certified: a version certified by a gate run that is not older
+    than this one (a tie included) keeps the label. A version without fiden's evidence is judged by
+    when the tool made it. Unknown either way: go ahead."""
+    if held is None:
+        return None
+    if held.run is not None and held.run == version.run_id:
+        return f"prompt {version.name}: {held.ref} is already certified by run {version.run_id}"
+    ours = _seconds(version.evidence.get("at"))
+    theirs = held.at if held.at is not None else held.made
+    if ours is None or theirs is None or theirs < ours:
+        return None
+    why = (f"{held.ref} is certified by gate run {held.run}, which is not older than run {version.run_id}"
+           if held.run else f"{held.ref} was made after run {version.run_id}, and not by fiden")  # fmt: skip
+    return f"prompt {version.name}: not certified, {why}; the certified prompt never moves back to an older run's"
+
+
+class CertifiesPrompts:
+    """`post_prompt_version` for every sink, so the rule above is applied in one place. A sink
+    implements three methods:
+
+    - `version_request(version) -> (method, path, summary)`: the request a dry run lists;
+    - `certified(version) -> Certified | None`: the version holding the certified label now;
+    - `put_version(version, held, res)`: write the new version and move the label to it, recording
+      what it did in `res` (errors it can name itself, `written`, ids, notes). An `APIError` it raises
+      is recorded here."""
+
+    dry_run: bool
+
+    def version_request(self, version: PromptVersion) -> tuple[str, str, str]:
+        raise NotImplementedError
+
+    def certified(self, version: PromptVersion) -> Certified | None:
+        raise NotImplementedError
+
+    def put_version(self, version: PromptVersion, held: Certified | None, res: PushResult) -> None:
+        raise NotImplementedError
+
+    def post_prompt_version(self, version: PromptVersion) -> PushResult:
+        from fiden.tracing.http_api import APIError
+
+        res = PushResult()
+        res.requests.append(self.version_request(version))
+        if self.dry_run:
+            return res
+        try:
+            held = self.certified(version)
+            refusal = certify_refusal(held, version)
+            if refusal:
+                res.skipped += 1
+                res.notes.append(refusal)
+                return res
+            self.put_version(version, held, res)
+        except APIError as exc:
+            res.errors.append(str(exc))
+        return res
 
 
 def stable_uuid(*parts: str) -> str:

@@ -38,7 +38,16 @@ import urllib.parse
 from collections.abc import Mapping
 
 from fiden import __version__
-from fiden.sinks.base import CERTIFIED_LABEL, PromptVersion, PushResult, Score, Scrub, batches
+from fiden.sinks.base import (
+    CERTIFIED_LABEL,
+    Certified,
+    CertifiesPrompts,
+    PromptVersion,
+    PushResult,
+    Score,
+    Scrub,
+    batches,
+)
 from fiden.sinks.records import Experiment, experiment_scores, experiments
 from fiden.tracing.http_api import BatchResult
 from fiden.tracing.langfuse_api import FIDEN_ENVIRONMENT, LangfuseAPI, LangfuseError, iso
@@ -172,34 +181,15 @@ def describe_score(body: dict) -> str:
     return f"  {body['id']}  {body['name']} {body['dataType']} = {body['value']}  {where}{extra}"
 
 
-def _run_of(prompt: Mapping) -> str | None:
-    """The gate run that certified a prompt version (its `config.fiden.run`), if fiden made it."""
+def _evidence(prompt: Mapping) -> Mapping:
+    """What fiden stored on a prompt version it made (`config.fiden`), else nothing."""
     cfg = prompt.get("config") if isinstance(prompt.get("config"), Mapping) else {}
-    ev = cfg.get("fiden") if isinstance(cfg.get("fiden"), Mapping) else {}
-    return str(ev["run"]) if ev.get("run") else None
-
-
-def _newer(certified: Mapping, version: PromptVersion) -> bool:
-    """Whether the version holding `fiden-certified` comes from a gate run after `version`'s: its
-    `config.fiden.at`, else (a version from before fiden recorded it) when Langfuse created it, which
-    is never earlier than the run behind it. The same time counts as newer (the label stays put);
-    unknown either way: not newer."""
-    from fiden.tracing.importers import parse_time
-
-    ours = version.evidence.get("at")
-    if not ours:
-        return False
-    cfg = certified.get("config") if isinstance(certified.get("config"), Mapping) else {}
-    ev = cfg.get("fiden") if isinstance(cfg.get("fiden"), Mapping) else {}
-    theirs = ev.get("at")
-    if theirs:
-        return float(theirs) >= float(ours)  # a tie is not a reason to move it
-    made = parse_time(certified.get("createdAt") or certified.get("updatedAt"))
-    return bool(made) and made >= float(ours)
+    ev = cfg.get("fiden")
+    return ev if isinstance(ev, Mapping) else {}
 
 
 # -- the sink -------------------------------------------------------------------------------------------
-class LangfuseSink:
+class LangfuseSink(CertifiesPrompts):
     name = "langfuse"
     default_rate = 30  # requests a minute: the Hobby plan's limit
 
@@ -287,52 +277,38 @@ class LangfuseSink:
                 return None
             raise
 
-    def post_prompt_version(self, version: PromptVersion) -> PushResult:
-        res = PushResult()
+    def version_request(self, version: PromptVersion) -> tuple[str, str, str]:
+        return ("POST", PROMPTS, f"prompt {version.name}: a new {version.kind} version from "
+                f"{version.config_key or 'the candidate'} (sha256 {version.digest}), labels {version.labels}, "
+                f"config carried over from the current version plus config.fiden (run {version.run_id})")  # fmt: skip
+
+    def certified(self, version: PromptVersion) -> Certified | None:
+        held = self._prompt(version.name, CERTIFIED_LABEL)
+        if not held:
+            return None
+        made = held.get("createdAt") or held.get("updatedAt")
+        return Certified.of(f"version {held.get('version')}", _evidence(held), made, held)
+
+    def put_version(self, version: PromptVersion, held: Certified | None, res: PushResult) -> None:
         kind = version.kind
-        summary = (
-            f"prompt {version.name}: a new {kind} version from {version.config_key or 'the candidate'} "
-            f"(sha256 {version.digest}), labels {version.labels}, config carried over from the current "
-            f"version plus config.fiden (run {version.run_id})"
-        )
-        res.requests.append(("POST", PROMPTS, summary))
-        if self.dry_run:
-            return res
-        try:
-            certified = self._prompt(version.name, CERTIFIED_LABEL)
-            if certified and _run_of(certified) == version.run_id:
-                res.skipped += 1
-                res.notes.append(f"prompt {version.name}: version {certified.get('version')} is already "
-                                 f"certified by run {version.run_id}")  # fmt: skip
-                return res
-            if certified and _newer(certified, version):
-                res.skipped += 1
-                res.notes.append(f"prompt {version.name}: not certified, version {certified.get('version')} is "
-                                 f"certified by gate run {_run_of(certified) or '(unknown)'}, which is not older than this one; "
-                                 "the label never moves back to an older run's prompt")  # fmt: skip
-                return res
-            latest = self._prompt(version.name, "latest")
-            if latest and _run_of(latest) == version.run_id:  # made by an earlier push of this run
-                res.skipped += 1
-                res.notes.append(f"prompt {version.name}: version {latest.get('version')} already holds run "
-                                 f"{version.run_id}'s prompt; not added again")  # fmt: skip
-                return res
-            current = self._prompt(version.name, "production") or latest
-            if current is None:
-                res.errors.append(f"prompt {version.name} is not in Langfuse: create it there first "
-                                  "(fiden only adds versions to a prompt you manage)")  # fmt: skip
-                return res
-            if current.get("type") and current["type"] != kind:
-                res.errors.append(f"prompt {version.name} is a {current['type']} prompt; "
-                                  f"{version.config_key} holds a {kind} prompt")  # fmt: skip
-                return res
-            config = current.get("config") if isinstance(current.get("config"), dict) else {}
-            made = self.api.send("POST", PROMPTS, body=prompt_payload(version, config), idempotent=False).body
-        except LangfuseError as exc:
-            res.errors.append(str(exc))
-            return res
+        latest = self._prompt(version.name, "latest")
+        if latest and _evidence(latest).get("run") == version.run_id:  # made by an earlier push of this run
+            res.skipped += 1
+            res.notes.append(f"prompt {version.name}: version {latest.get('version')} already holds run "
+                             f"{version.run_id}'s prompt; not added again")  # fmt: skip
+            return
+        current = self._prompt(version.name, "production") or latest
+        if current is None:
+            res.errors.append(f"prompt {version.name} is not in Langfuse: create it there first "
+                              "(fiden only adds versions to a prompt you manage)")  # fmt: skip
+            return
+        if current.get("type") and current["type"] != kind:
+            res.errors.append(f"prompt {version.name} is a {current['type']} prompt; "
+                              f"{version.config_key} holds a {kind} prompt")  # fmt: skip
+            return
+        config = current.get("config") if isinstance(current.get("config"), dict) else {}
+        made = self.api.send("POST", PROMPTS, body=prompt_payload(version, config), idempotent=False).body
         res.written += 1
         res.ids.append(f"{version.name}@{made.get('version')}")
         res.notes.append(f"prompt {version.name}: version {made.get('version')} labeled "
                          f"{', '.join(version.labels)}; promote it to production in Langfuse when you choose")  # fmt: skip
-        return res

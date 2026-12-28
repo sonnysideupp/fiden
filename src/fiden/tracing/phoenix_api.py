@@ -180,6 +180,12 @@ class PhoenixAPI(JSONAPI):
         path = f"/v1/datasets/{urllib.parse.quote(dataset_id, safe='')}/experiments"
         return self.pages(path, {"limit": EXPERIMENT_PAGE})
 
+    def runs(self, experiment_id: str) -> Iterator[dict]:
+        """An experiment's runs (`GET /v1/experiments/{id}/runs`: id, dataset_example_id,
+        repetition_number, ...)."""
+        path = f"/v1/experiments/{urllib.parse.quote(experiment_id, safe='')}/runs"
+        return self.pages(path, {"limit": EXPERIMENT_PAGE})
+
     def experiment_runs(self, experiment_id: str) -> list[dict]:
         runs = self.get(f"/v1/experiments/{urllib.parse.quote(experiment_id, safe='')}/json")
         return [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else []
