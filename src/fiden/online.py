@@ -176,7 +176,6 @@ def _slug(text: str) -> str:
 # quarantined: reported and set aside, never scored, so it cannot move the drift epoch.
 EARLIEST = 946684800.0  # 2000-01-01T00:00:00Z
 CLOCK_SKEW = 6 * 3600.0  # how far ahead of this machine's clock a trace's time may be
-MAX_EPOCH_EPOCHS = 4  # an epoch kept going while a metric is watched lasts at most this many epoch_days
 
 
 def traffic_time(value: Any) -> float | None:
@@ -785,22 +784,6 @@ class Monitor:
         ep = state.epoch
         labels = {k: v.get("label") or k for k, v in state.types.items()}
         due = ep is not None and now - float(ep["start"]) >= pol.epoch_days * DAY
-        if due and not rebaseline and not ep.get("alarms"):
-            # A metric that moved the bad way by min_effect but is not yet clear (watch) keeps the epoch
-            # going: its recent window keeps growing (the confidence sequence holds at every n, so this
-            # costs no false alarms), instead of the drifted traffic becoming the next reference
-            # unnoticed. Up to MAX_EPOCH_EPOCHS epochs long.
-            watched = [
-                c.key
-                for c in evaluate(ep, obs, pol, labels)
-                if c.status == "watch" and c.kind != "failure_type"
-            ]
-            if watched and now - float(ep["start"]) < MAX_EPOCH_EPOCHS * pol.epoch_days * DAY:
-                due = False
-                if ep.get("extended") != watched:
-                    ep["extended"] = watched
-                    self.emit("epoch_extended", f"Drift epoch {ep['number']} goes on past {pol.epoch_days:g} days: "
-                              f"{', '.join(watched)} moved the bad way and is still being watched", keys=watched)  # fmt: skip
         if ep is not None and (rebaseline or due):
             # An open alarm stays open into the next epoch, against the same reference, until the metric
             # tests ok again (resolved) or someone accepts the new level (`--rebaseline`): regressed

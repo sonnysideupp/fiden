@@ -133,7 +133,6 @@ made again, from the same traffic, by the next job.
 | `budget_stopped` | a budget ran out; the rest waits for the next job |
 | `error` | a step failed; the others still ran |
 | `epoch_started` | (`monitor`) a drift epoch started: its reference window is frozen |
-| `epoch_extended` | (`monitor`) an epoch goes on past `epoch_days` while a metric is on watch (at most 4 epochs long) |
 | `epoch_reset` | (`monitor`) the saved epoch started in the future (a trace with a wrong time, before times were checked): drift monitoring starts again |
 | `drift_alarm` | (`monitor`) a metric drifted past chance: `data` is the [comparison](#monitor-report) |
 | `drift_resolved` | (`monitor`) an open alarm's metric is shown back: its confidence sequence rules out half the change that raised it |

@@ -40,9 +40,7 @@ Each run does the following:
   carries the change with an interval, plus the level at which that interval holds at every look.
   An alarm stays open across epochs, against the same reference, until the metric is shown back
   (its confidence sequence rules out half the change that raised it) or you accept the new level
-  with `fiden monitor --rebaseline`: regressed traffic never becomes the reference on its own. An
-  epoch whose pass rate is on "watch" goes on past `epoch_days` (up to four epochs) instead of
-  freezing the drifted traffic as the next reference.
+  with `fiden monitor --rebaseline`: regressed traffic never becomes the reference on its own.
 - **Finds gaps in the test set.** A failure type that appears in production but resembles no test
   case is flagged "new in production", with a suggestion to add tests for it.
 - **Keeps an annotation queue filled.** The queue is a stratified triage plan in this order: new
