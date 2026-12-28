@@ -246,6 +246,10 @@ class LLMJudge:
             text = "[earlier part of the run cut]\n" + text[-self.max_chars :]
         return text + "\n\nGrade this run. Answer with the JSON object only."
 
+    def view(self, case: Case, output: Any, trace: Trace | None) -> str:
+        """What the judge grades (its prompt): read by `fiden judge audit`."""
+        return self.prompt(case, output, trace)
+
     def __call__(self, case: Case, output: Any, trace: Trace | None = None) -> Score:
         prompt = self.prompt(case, output, trace)
         key = hashlib.sha256(
@@ -284,11 +288,13 @@ class LLMJudge:
         return score
 
 
-def judge_of(scorer) -> LLMJudge | None:
-    """The fd.llm_judge a project scores with: the scorer itself, or the fallback of a ground-truth
-    scorer (`expectation_scorer(fallback=fd.llm_judge(...))`); None when it has none."""
-    scorer = scorer if isinstance(scorer, LLMJudge) else getattr(scorer, "fallback", None)
-    return scorer if isinstance(scorer, LLMJudge) else None
+def judge_of(scorer):
+    """The judge a project scores with (an fd.llm_judge, a DeepEval metric: any scorer with a `view`),
+    looked through wrappers such as a ground-truth scorer's fallback; None when it has none. See
+    `fiden.judge.audit.find_judge`."""
+    from fiden.judge.audit import find_judge
+
+    return find_judge(scorer)
 
 
 def llm_judge(

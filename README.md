@@ -432,6 +432,7 @@ few-shot demo blocks are left out, since they are copied from passing runs.
 
 `gate --out DIR` writes `gate.json` with every check, each test case's score on both sides with its
 trace ids (changed cases first), and paired intervals for latency, model calls and tokens per run.
+The same gate runs as a test with `fd.assert_gate` (see [pytest](#pytest)).
 
 Proposers:
 
@@ -1078,6 +1079,70 @@ and those belong in a free check that runs on every pull request.
   `templates/github/fiden-checks.yml`.
 
 
+## pytest
+
+fiden installs a pytest plugin (it loads itself, and does nothing in tests that don't use it).
+`fd.assert_gate(project, config)` runs the held-out gate, the same as `fiden gate`: the base config
+and the candidate on the test split and every guard suite, the paired confidence interval, the sign
+test, the tamper and replay checks. The test fails, with the gate's reasons, unless the verdict is
+ACCEPTED:
+
+```python
+import fiden as fd
+import pytest
+
+
+def test_prompt_fix_is_proven():
+    fd.assert_gate("fiden_project.py:project", ".fiden/latest/config.json")
+
+
+@pytest.mark.fiden_gate(project="fiden_project.py:project", allow_insufficient=True)
+def test_retry_budget(fiden_gate):
+    fiden_gate({"max_attempts": 3})  # a dict of changes, or a config.json path
+```
+
+```
+E       fiden.testing.GateFailed: fiden gate on support: REJECTED: test 61.5% -> 69.2%, Δ +0.077, 95% CI [-0.038, +0.192] over 13 case groups; 2 better, 1 worse
+E         change: system_prompt
+E         - test improvement: Δ +0.077, 95% CI [-0.038, +0.192], n=13; 2 better / 1 worse, one-sided sign-test p=0.5 (must be <= 0.05)
+```
+
+- INCONCLUSIVE (unscored test cases, replays that ran live, a run cap too small for the gate) and
+  INSUFFICIENT_EVIDENCE (no change could be accepted on this test split) fail the test by default.
+  `allow_inconclusive=True` and `allow_insufficient=True` let them pass.
+- `expected_fingerprint=` (from `fiden fingerprint` on the base branch) fails a change that also edits
+  the tests or the scorer. A `config.json` from `fiden optimize --out` brings its own fingerprint.
+- `--fiden-max-runs N` caps the agent runs each gate may make. Cached results are free, and a gate
+  that needs more runs runs nothing and is INCONCLUSIVE. `--fiden-no-wait` leaves runs that a usage
+  limit stopped unscored, instead of waiting for the limit to reset.
+- The fixtures are `fiden_project` and `fiden_gate`. The project comes from the mark's `project=`,
+  else `--fiden-project`, else `fiden_project` in the pytest ini, else `project` in `fiden.toml`. Tests
+  that use `fiden_gate` are marked `fiden_gate`, so `-m "not fiden_gate"` skips them.
+- At the end of the run, the terminal summary prints each gate's verdict with its confidence interval:
+
+```
+================================== fiden gate ==================================
+test_agent.py::test_retry_budget
+  ACCEPTED: test 38.5% -> 76.9%, Δ +0.385, 95% CI [+0.154, +0.615] over 13 case groups; 5 better, 0 worse
+```
+
+**Per-case checks are not a gate.** `@pytest.mark.fiden_case` runs a test once per case, the way
+DeepEval's `assert_test` does, and hands it the case already run and scored. Each pass means one
+output passed one scorer. A per-case check has no baseline, no interval and no held-out split, so a
+row of green cases does not show that a change is better. Use these checks to see failures while you
+work; `assert_gate` is the check that means something statistically. They run on the training split
+by default (`split="val"`, `"test"` or `"all"` to change it): looking at test cases one at a time leaks
+the test set the gate depends on.
+
+```python
+from fiden.testing import assert_case
+
+
+@pytest.mark.fiden_case(project="fiden_project.py:project", scorer=correctness, config={"max_attempts": 3})
+def test_case(fiden_case):  # test_case[refund-07], test_case[refund-12], ...
+    assert_case(fiden_case)  # fails with the scorer's reason
+```
+
 ## An LLM judge
 
 When there is no checkable answer, `fd.llm_judge` is a ready scorer:
@@ -1146,7 +1211,8 @@ people. `fiden.judge` keeps it honest with a small number of human labels:
 - `fiden judge audit` needs no labels. It checks whether the judge sees what the agent saw: for
   each judged trace it compares the facts in the tool results and the output (numbers, ids) with
   the text the judge was given, and counts the failed verdicts that say support was missing where
-  the judge's view lacked the evidence. The view defaults to `fd.llm_judge`'s own prompt; for an
+  the judge's view lacked the evidence. The view defaults to `fd.llm_judge`'s own prompt (for a
+  [DeepEval metric](#use-deepeval-metrics), the test case fields it reads); for another
   outside judge, pass `--view file.py:fn`, a function that renders a trace the way that judge's code
   does. On a production chat agent whose judge cut tool results to 900 characters, the audit found
   that the judge saw on average 55% of the facts in the tool results, and that 172 of its 262
@@ -1162,6 +1228,62 @@ people. `fiden.judge` keeps it honest with a small number of human labels:
   agreement` then estimates each grader's agreement with people over all outputs from the weighted
   labels, so oversampling the hard cases does not bias it. A reference judge that agrees with people
   well (kappa >= 0.8) can grade from then on, with a small random spot-check.
+
+## Use DeepEval metrics
+
+Any single-turn [DeepEval](https://github.com/confident-ai/deepeval) metric can be a fiden scorer:
+GEval, DAG, tool correctness, task completion, the RAG metrics, or your own `BaseMetric`. Install the
+extra with `pip install 'fiden[deepeval]'`.
+
+```python
+from deepeval.metrics import GEval, ToolCorrectnessMetric
+from deepeval.test_case import SingleTurnParams
+from fiden.integrations.deepeval import metric_scorer
+
+correctness = metric_scorer(
+    GEval(
+        name="Correctness",
+        criteria="The answer agrees with the expected output and every figure in it comes from a tool result.",
+        evaluation_params=[
+            SingleTurnParams.INPUT,
+            SingleTurnParams.ACTUAL_OUTPUT,
+            SingleTurnParams.EXPECTED_OUTPUT,
+            SingleTurnParams.TOOLS_CALLED,
+        ],
+        evaluation_steps=[
+            "Compare the figures in the answer with the expected output.",
+            "Check each figure against the tool outputs.",
+        ],
+        threshold=0.7,
+    )
+)
+project = fd.Project(..., scorer=correctness)
+guards = [fd.Suite("tools", tool_cases, metric_scorer(ToolCorrectnessMetric()))]
+```
+
+- **The test case** is built from the case and the run: `input` from the case's inputs, `actual_output`
+  from the output, `expected_output` from `case.expected`, `retrieval_context` from the run's
+  `@fd.retriever` spans, and `tools_called` from its tool spans (name, arguments, output or error).
+  `expected_tools` comes from `case.expected["expected_tools"]`, given as names or as dicts with
+  `name`, `input_parameters` and `output`. `fields=(case, output, trace) -> dict` sets or replaces any
+  `LLMTestCase` field.
+- **The verdict is the metric's.** The score comes from `measure()`, pass or fail from
+  `is_successful()` against the metric's `threshold`, and the reason from `reason`. Each run measures a
+  fresh copy of the metric (DeepEval's `evaluate()` copies metrics the same way), so parallel runs don't
+  share state. A metric that errs or skips leaves the run unscored, not failed.
+- **It is part of the tamper check.** The metric's class, its configuration (criteria, evaluation
+  steps, rubric, DAG, threshold, strict mode, evaluation params), its judge model and the DeepEval
+  version all go into the gate's fingerprint. A pull request that loosens the metric fails the gate. When
+  GEval has no `evaluation_steps`, it drafts new steps from `criteria` at every measurement, so pass
+  them explicitly to keep the judge fixed between runs. GEval without `evaluation_params` grades a
+  DeepEval trace, which fiden does not produce, so it is refused when the scorer is built.
+- **It is checked like any judge.** Verdicts are cached in `.fiden/verdicts.sqlite`. `fiden judge
+  calibrate`, `audit`, `reference` and `agreement` work with `--project` as they do for `fd.llm_judge`
+  (see [Checking the judge](#checking-the-judge)). For the audit, the metric's view is the test case
+  fields it reads (GEval's `evaluation_params`, otherwise the fields the metric requires), so it shows
+  whether a metric that ignores the tool calls is grading claims it cannot check.
+
+Conversational and arena metrics are not supported yet: they grade a whole conversation, not one run.
 
 ## License
 

@@ -298,7 +298,8 @@ def judge_health(settings, traces: list[Trace], project=None) -> dict:
 
 def judge_view(settings, project) -> tuple[Callable[[Trace], str] | None, str | None]:
     """What the production judge is shown for a trace, and where that came from: `[judge] view` in
-    fiden.toml, else the project's fd.llm_judge's own prompt; (None, None) when neither exists."""
+    fiden.toml, else the project's judge's own view (an fd.llm_judge's prompt, a DeepEval metric's
+    fields); (None, None) when neither exists."""
     spec = (getattr(settings, "judge", None) or {}).get("view")
     if spec:
         from fiden.project import load_attr
@@ -307,13 +308,12 @@ def judge_view(settings, project) -> tuple[Callable[[Trace], str] | None, str | 
     scorer = getattr(project, "scorer", None) if project is not None else None
     if scorer is None:
         return None, None
-    from fiden.judge.audit import llm_judge_view
-    from fiden.judge.scorer import judge_of
+    from fiden.judge import audit
 
-    judge = judge_of(scorer)
+    judge = audit.find_judge(scorer)
     if judge is None:
         return None, None
-    return llm_judge_view(judge), "the project's llm_judge"
+    return audit.judge_view(judge), f"the project's {getattr(judge, 'kind', 'llm_judge')}"
 
 
 # -- labeling -----------------------------------------------------------------------------------------

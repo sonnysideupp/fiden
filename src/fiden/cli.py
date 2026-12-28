@@ -637,8 +637,7 @@ def cmd_judge_calibrate(a) -> int:
 
 
 def cmd_judge_audit(a) -> int:
-    from fiden.judge.audit import audit, llm_judge_view
-    from fiden.judge.scorer import judge_of
+    from fiden.judge.audit import audit, find_judge, judge_view
     from fiden.project import load_attr
 
     st = _settings(a)
@@ -651,12 +650,12 @@ def cmd_judge_audit(a) -> int:
         view = load_attr(a.view, "view")
     else:
         spec = a.project or (st.project and str(st.project))
-        judge = judge_of(load_project(spec).scorer) if spec else None
+        judge = find_judge(load_project(spec).scorer if spec else None)
         if judge is None:
             print("no judge view: pass --view file.py:fn (a function trace -> the text your judge is given), "
-                  "or a --project whose scorer is an fd.llm_judge")  # fmt: skip
+                  "or a --project whose scorer is an fd.llm_judge or a DeepEval metric")  # fmt: skip
             return 2
-        view = llm_judge_view(judge)
+        view = judge_view(judge)
     report = audit(traces, view, a.threshold)
     if not report.traces:
         print("no judged traces (traces with a pass/fail outcome) to audit")
@@ -666,25 +665,25 @@ def cmd_judge_audit(a) -> int:
 
 
 def _grader(a, st):
-    """--grader file.py:fn (trace -> (passed, reason)), else the project's fd.llm_judge."""
-    from fiden.judge.scorer import judge_of
+    """--grader file.py:fn (trace -> (passed, reason)), else the project's judge (an fd.llm_judge or a
+    DeepEval metric)."""
+    from fiden.judge.audit import find_judge, trace_case
     from fiden.project import load_attr
 
     if a.grader:
         return load_attr(a.grader, "grade")
     spec = a.project or (st.project and str(st.project))
-    scorer = judge_of(load_project(spec).scorer) if spec else None
-    if scorer is None:
+    judge = find_judge(load_project(spec).scorer if spec else None)
+    if judge is None:
         raise SystemExit(
-            "fiden: pass --grader file.py:fn (trace -> (passed, reason)), or a --project with an fd.llm_judge"
+            "fiden: pass --grader file.py:fn (trace -> (passed, reason)), or a --project whose scorer is an "
+            "fd.llm_judge or a DeepEval metric"
         )
-    from fiden.evals.cases import Case
+    from fiden.evals.scoring import as_score
     from fiden.tracing.codec import plain
 
     def grade(t):
-        inputs = plain(t.inputs)
-        case = Case(t.case_id or t.trace_id, inputs if isinstance(inputs, dict) else {"input": inputs})
-        sc = scorer(case, plain(t.output), t)
+        sc = as_score(judge(trace_case(t), plain(t.output), t))
         return sc.passed, sc.detail or ""
 
     return grade
@@ -1760,7 +1759,10 @@ def main(argv: list[str] | None = None) -> int:
     p = jsub.add_parser("audit", help="does the judge see what the agent saw? (no labels needed)")
     p.add_argument("--traces")
     p.add_argument("--view", help="file.py:fn, a function trace -> the text your judge is given")
-    p.add_argument("--project", help="a Project whose scorer is an fd.llm_judge (the default view)")
+    p.add_argument(
+        "--project",
+        help="a Project whose scorer is a judge: an fd.llm_judge or a DeepEval metric (the default view)",
+    )
     p.add_argument("--failed", action="store_true", help="only failed verdicts")
     p.add_argument("--limit", type=int, help="the last N traces")
     p.add_argument("--threshold", type=float, default=0.9, help="share of facts a view must carry")
@@ -1769,7 +1771,10 @@ def main(argv: list[str] | None = None) -> int:
     p = jsub.add_parser("reference", help="grade every output with a reference judge, several times")
     p.add_argument("--traces")
     p.add_argument("--grader", help="file.py:fn, a function trace -> (passed, reason)")
-    p.add_argument("--project", help="a Project whose scorer is an fd.llm_judge (the default grader)")
+    p.add_argument(
+        "--project",
+        help="a Project whose scorer is a judge: an fd.llm_judge or a DeepEval metric (the default grader)",
+    )
     p.add_argument("--samples", type=int, default=2)
     p.add_argument("--tiebreak", type=int, default=1, help="extra votes on a split")
     p.add_argument("--workers", type=int, default=4)

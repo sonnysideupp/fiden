@@ -4,6 +4,7 @@ from fiden.evals import Case, GatePolicy, Score, evaluate, gate, split
 from fiden.judge.scorer import JudgeError, llm_judge
 from fiden.optimize import Optimizer, Param, ReflectiveProposer, SearchSpace, SweepProposer, optimize
 from fiden.project import Project, Suite
+from fiden.testing import assert_gate
 from fiden.tracing import (
     Cassette,
     DictState,
@@ -45,6 +46,7 @@ __all__ = [
     "SweepProposer",
     "TraceStore",
     "agent",
+    "assert_gate",
     "component",
     "configure",
     "evaluate",

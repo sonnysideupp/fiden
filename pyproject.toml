@@ -26,6 +26,7 @@ yaml = ["pyyaml>=6"]
 langchain = ["langchain-core>=0.3"]
 otlp = ["opentelemetry-proto>=1.20"]  # `fiden collect` with OTLP/protobuf exporters (JSON needs nothing)
 mcp = ["mcp>=2.4,<3"]  # `fiden mcp`: fiden's tools for coding agents (Claude Code, Cursor, ...)
+deepeval = ["deepeval>=4.0"]  # DeepEval metrics as scorers (fiden.integrations.deepeval)
 
 [project.urls]
 Homepage = "https://fiden.ai"
@@ -34,6 +35,9 @@ Issues = "https://github.com/sonnysideupp/fiden/issues"
 
 [project.scripts]
 fiden = "fiden.cli:main"
+
+[project.entry-points.pytest11]
+fiden = "fiden.pytest_plugin"  # fixtures, marks and the gate summary; inert in suites that don't use them
 
 [build-system]
 requires = ["hatchling"]
