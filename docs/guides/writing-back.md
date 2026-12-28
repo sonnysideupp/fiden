@@ -76,8 +76,9 @@ The same three things land in each tool, in its own terms:
 Running a push twice changes nothing. Every id is derived from what it is about: a score's or
 feedback's id from its subject and name (with a fixed timestamp), a Phoenix annotation's
 `identifier`, a Braintrust row's id, a LangSmith row id. Sending one again updates it in place. An
-experiment that is already there is not created again, and a version certified by the same run is
-not added twice. A write the server numbers itself (a prompt version, a commit, an upload) is never
+experiment that is already there is completed, not created again, and a version certified by the
+same run is not added twice. In every tool the certified prompt only moves forward: pushing an older accepted run after a
+newer one leaves the newer run's prompt certified. A write the server numbers itself (a prompt version, a commit, an upload) is never
 retried after a server error, so it cannot land twice. Requests are paced (`--rate`) and a 429
 waits for its `Retry-After`. A failed push never changes `fiden gate`'s exit code: the verdict
 stands. Missing credentials stop the gate before it runs anything.
