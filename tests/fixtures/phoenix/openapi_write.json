@@ -1,0 +1,3616 @@
+{
+ "source": "https://github.com/Arize-ai/phoenix/blob/main/schemas/openapi.json",
+ "info.version": "1.0",
+ "openapi": "3.1.0",
+ "fetched": "2026-12-28",
+ "operations": {
+  "POST /v1/span_annotations": {
+   "request": {
+    "$ref": "#/components/schemas/AnnotateSpansRequestBody"
+   },
+   "responses": {
+    "200": {
+     "$ref": "#/components/schemas/AnnotateSpansResponseBody"
+    }
+   },
+   "parameters": [
+    {
+     "name": "sync",
+     "in": "query"
+    }
+   ]
+  },
+  "POST /v1/trace_annotations": {
+   "request": {
+    "$ref": "#/components/schemas/AnnotateTracesRequestBody"
+   },
+   "responses": {
+    "200": {
+     "$ref": "#/components/schemas/AnnotateTracesResponseBody"
+    }
+   },
+   "parameters": [
+    {
+     "name": "sync",
+     "in": "query"
+    }
+   ]
+  },
+  "GET /v1/datasets": {
+   "responses": {
+    "200": {
+     "$ref": "#/components/schemas/ListDatasetsResponseBody"
+    }
+   },
+   "parameters": [
+    {
+     "name": "cursor",
+     "in": "query"
+    },
+    {
+     "name": "name",
+     "in": "query"
+    },
+    {
+     "name": "limit",
+     "in": "query"
+    }
+   ]
+  },
+  "POST /v1/datasets/upload": {
+   "request": {
+    "type": "object",
+    "required": [
+     "name",
+     "inputs"
+    ],
+    "properties": {
+     "action": {
+      "type": "string",
+      "enum": [
+       "create",
+       "append",
+       "update"
+      ]
+     },
+     "name": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "inputs": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     },
+     "outputs": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     },
+     "metadata": {
+      "type": "array",
+      "items": {
+       "type": "object"
+      }
+     },
+     "splits": {
+      "type": "array",
+      "items": {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "description": "Split per example: string, string array, or null"
+     },
+     "span_ids": {
+      "type": "array",
+      "items": {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "description": "Span IDs to link examples back to spans"
+     },
+     "example_ids": {
+      "type": "array",
+      "items": {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "description": "Optional example ID per example. If provided, it is used as the example's stable public ID."
+     }
+    }
+   },
+   "responses": {
+    "200": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/UploadDatasetResponseBody"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Response Uploaddataset"
+    }
+   },
+   "parameters": [
+    {
+     "name": "sync",
+     "in": "query"
+    }
+   ]
+  },
+  "GET /v1/datasets/{id}/examples": {
+   "responses": {
+    "200": {
+     "$ref": "#/components/schemas/ListDatasetExamplesResponseBody"
+    }
+   },
+   "parameters": [
+    {
+     "name": "id",
+     "in": "path",
+     "required": true
+    },
+    {
+     "name": "version_id",
+     "in": "query"
+    },
+    {
+     "name": "split",
+     "in": "query"
+    }
+   ]
+  },
+  "GET /v1/datasets/{dataset_id}/experiments": {
+   "responses": {
+    "200": {
+     "$ref": "#/components/schemas/ListExperimentsResponseBody"
+    }
+   },
+   "parameters": [
+    {
+     "name": "dataset_id",
+     "in": "path",
+     "required": true
+    },
+    {
+     "name": "cursor",
+     "in": "query"
+    },
+    {
+     "name": "limit",
+     "in": "query"
+    }
+   ]
+  },
+  "POST /v1/datasets/{dataset_id}/experiments": {
+   "request": {
+    "$ref": "#/components/schemas/CreateExperimentRequestBody"
+   },
+   "responses": {
+    "200": {
+     "$ref": "#/components/schemas/CreateExperimentResponseBody"
+    }
+   },
+   "parameters": [
+    {
+     "name": "dataset_id",
+     "in": "path",
+     "required": true
+    }
+   ]
+  },
+  "POST /v1/experiments/{experiment_id}/runs": {
+   "request": {
+    "$ref": "#/components/schemas/CreateExperimentRunRequestBody"
+   },
+   "responses": {
+    "200": {
+     "$ref": "#/components/schemas/CreateExperimentRunResponseBody"
+    }
+   },
+   "parameters": [
+    {
+     "name": "experiment_id",
+     "in": "path",
+     "required": true
+    }
+   ]
+  },
+  "POST /v1/experiment_evaluations": {
+   "request": {
+    "$ref": "#/components/schemas/UpsertExperimentEvaluationRequestBody"
+   },
+   "responses": {
+    "200": {
+     "$ref": "#/components/schemas/UpsertExperimentEvaluationResponseBody"
+    }
+   },
+   "parameters": []
+  },
+  "GET /v1/prompts/{prompt_identifier}/latest": {
+   "responses": {
+    "200": {
+     "$ref": "#/components/schemas/GetPromptResponseBody"
+    }
+   },
+   "parameters": [
+    {
+     "name": "prompt_identifier",
+     "in": "path",
+     "required": true
+    }
+   ]
+  },
+  "GET /v1/prompts/{prompt_identifier}/tags/{tag_name}": {
+   "responses": {
+    "200": {
+     "$ref": "#/components/schemas/GetPromptResponseBody"
+    }
+   },
+   "parameters": [
+    {
+     "name": "prompt_identifier",
+     "in": "path",
+     "required": true
+    },
+    {
+     "name": "tag_name",
+     "in": "path",
+     "required": true
+    }
+   ]
+  },
+  "POST /v1/prompts/{prompt_identifier}/versions": {
+   "request": {
+    "$ref": "#/components/schemas/CreatePromptVersionRequestBody"
+   },
+   "responses": {
+    "201": {
+     "$ref": "#/components/schemas/CreatePromptVersionResponseBody"
+    }
+   },
+   "parameters": [
+    {
+     "name": "prompt_identifier",
+     "in": "path",
+     "required": true
+    }
+   ]
+  }
+ },
+ "schemas": {
+  "AnnotateSpansRequestBody": {
+   "properties": {
+    "data": {
+     "items": {
+      "$ref": "#/components/schemas/SpanAnnotationData"
+     },
+     "type": "array",
+     "title": "Data"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data"
+   ],
+   "title": "AnnotateSpansRequestBody"
+  },
+  "AnnotateSpansResponseBody": {
+   "properties": {
+    "data": {
+     "items": {
+      "$ref": "#/components/schemas/InsertedSpanAnnotation"
+     },
+     "type": "array",
+     "title": "Data"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data"
+   ],
+   "title": "AnnotateSpansResponseBody"
+  },
+  "AnnotateTracesRequestBody": {
+   "properties": {
+    "data": {
+     "items": {
+      "$ref": "#/components/schemas/TraceAnnotationData"
+     },
+     "type": "array",
+     "title": "Data",
+     "description": "The trace annotations to be upserted"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data"
+   ],
+   "title": "AnnotateTracesRequestBody"
+  },
+  "AnnotateTracesResponseBody": {
+   "properties": {
+    "data": {
+     "items": {
+      "$ref": "#/components/schemas/InsertedTraceAnnotation"
+     },
+     "type": "array",
+     "title": "Data"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data"
+   ],
+   "title": "AnnotateTracesResponseBody"
+  },
+  "AnnotationResult": {
+   "properties": {
+    "label": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Label",
+     "description": "The label assigned by the annotation"
+    },
+    "score": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Score",
+     "description": "The score assigned by the annotation"
+    },
+    "explanation": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Explanation",
+     "description": "Explanation of the annotation result"
+    }
+   },
+   "type": "object",
+   "title": "AnnotationResult"
+  },
+  "CreateExperimentRequestBody": {
+   "properties": {
+    "name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Name",
+     "description": "Name of the experiment (if omitted, a random name will be generated)"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description",
+     "description": "An optional description of the experiment"
+    },
+    "metadata": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Metadata",
+     "description": "Metadata for the experiment"
+    },
+    "version_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Version Id",
+     "description": "ID of the dataset version over which the experiment will be run (if omitted, the latest version will be used)"
+    },
+    "splits": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Splits",
+     "description": "List of dataset split identifiers (GlobalIDs or names) to filter by"
+    },
+    "repetitions": {
+     "type": "integer",
+     "title": "Repetitions",
+     "description": "Number of times the experiment should be repeated for each example",
+     "default": 1
+    }
+   },
+   "type": "object",
+   "title": "CreateExperimentRequestBody",
+   "description": "Details of the experiment to be created"
+  },
+  "CreateExperimentResponseBody": {
+   "properties": {
+    "data": {
+     "$ref": "#/components/schemas/Experiment"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data"
+   ],
+   "title": "CreateExperimentResponseBody"
+  },
+  "CreateExperimentRunRequestBody": {
+   "properties": {
+    "dataset_example_id": {
+     "type": "string",
+     "title": "Dataset Example Id",
+     "description": "The ID of the dataset example used in the experiment run"
+    },
+    "output": {
+     "title": "Output",
+     "description": "The output of the experiment task"
+    },
+    "repetition_number": {
+     "type": "integer",
+     "exclusiveMinimum": 0.0,
+     "title": "Repetition Number",
+     "description": "The repetition number of the experiment run"
+    },
+    "start_time": {
+     "type": "string",
+     "format": "date-time",
+     "title": "Start Time",
+     "description": "The start time of the experiment run"
+    },
+    "end_time": {
+     "type": "string",
+     "format": "date-time",
+     "title": "End Time",
+     "description": "The end time of the experiment run"
+    },
+    "trace_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Trace Id",
+     "description": "The ID of the corresponding trace (if one exists)"
+    },
+    "error": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Error",
+     "description": "Optional error message if the experiment run encountered an error"
+    }
+   },
+   "type": "object",
+   "required": [
+    "dataset_example_id",
+    "output",
+    "repetition_number",
+    "start_time",
+    "end_time"
+   ],
+   "title": "CreateExperimentRunRequestBody"
+  },
+  "CreateExperimentRunResponseBody": {
+   "properties": {
+    "data": {
+     "$ref": "#/components/schemas/CreateExperimentRunResponseBodyData"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data"
+   ],
+   "title": "CreateExperimentRunResponseBody"
+  },
+  "CreateExperimentRunResponseBodyData": {
+   "properties": {
+    "id": {
+     "type": "string",
+     "title": "Id",
+     "description": "The ID of the newly created experiment run"
+    }
+   },
+   "type": "object",
+   "required": [
+    "id"
+   ],
+   "title": "CreateExperimentRunResponseBodyData"
+  },
+  "CreatePromptVersionRequestBody": {
+   "properties": {
+    "version": {
+     "$ref": "#/components/schemas/PromptVersionData"
+    },
+    "tags": {
+     "anyOf": [
+      {
+       "items": {
+        "$ref": "#/components/schemas/PromptVersionTagData"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Tags"
+    }
+   },
+   "type": "object",
+   "required": [
+    "version"
+   ],
+   "title": "CreatePromptVersionRequestBody"
+  },
+  "CreatePromptVersionResponseBody": {
+   "properties": {
+    "data": {
+     "$ref": "#/components/schemas/PromptVersion"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data"
+   ],
+   "title": "CreatePromptVersionResponseBody"
+  },
+  "Dataset": {
+   "properties": {
+    "id": {
+     "type": "string",
+     "title": "Id"
+    },
+    "name": {
+     "type": "string",
+     "title": "Name"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "metadata": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Metadata"
+    },
+    "created_at": {
+     "type": "string",
+     "format": "date-time",
+     "title": "Created At"
+    },
+    "updated_at": {
+     "type": "string",
+     "format": "date-time",
+     "title": "Updated At"
+    },
+    "example_count": {
+     "type": "integer",
+     "title": "Example Count"
+    }
+   },
+   "type": "object",
+   "required": [
+    "id",
+    "name",
+    "description",
+    "metadata",
+    "created_at",
+    "updated_at",
+    "example_count"
+   ],
+   "title": "Dataset"
+  },
+  "DatasetExample": {
+   "properties": {
+    "id": {
+     "type": "string",
+     "title": "Id"
+    },
+    "node_id": {
+     "type": "string",
+     "title": "Node Id"
+    },
+    "input": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Input"
+    },
+    "output": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Output"
+    },
+    "metadata": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Metadata"
+    },
+    "updated_at": {
+     "type": "string",
+     "format": "date-time",
+     "title": "Updated At"
+    },
+    "source": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/DatasetExampleSource"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "type": "object",
+   "required": [
+    "id",
+    "node_id",
+    "input",
+    "output",
+    "metadata",
+    "updated_at"
+   ],
+   "title": "DatasetExample"
+  },
+  "DatasetExampleSource": {
+   "properties": {
+    "span_id": {
+     "type": "string",
+     "title": "Span Id"
+    },
+    "span_node_id": {
+     "type": "string",
+     "title": "Span Node Id"
+    }
+   },
+   "type": "object",
+   "required": [
+    "span_id",
+    "span_node_id"
+   ],
+   "title": "DatasetExampleSource"
+  },
+  "Experiment": {
+   "properties": {
+    "id": {
+     "type": "string",
+     "title": "Id",
+     "description": "The ID of the experiment"
+    },
+    "dataset_id": {
+     "type": "string",
+     "title": "Dataset Id",
+     "description": "The ID of the dataset associated with the experiment"
+    },
+    "dataset_version_id": {
+     "type": "string",
+     "title": "Dataset Version Id",
+     "description": "The ID of the dataset version associated with the experiment"
+    },
+    "name": {
+     "type": "string",
+     "title": "Name",
+     "description": "The name of the experiment"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description",
+     "description": "The description of the experiment"
+    },
+    "repetitions": {
+     "type": "integer",
+     "exclusiveMinimum": 0.0,
+     "title": "Repetitions",
+     "description": "Number of times the experiment is repeated"
+    },
+    "metadata": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Metadata",
+     "description": "Metadata of the experiment"
+    },
+    "project_name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Project Name",
+     "description": "The name of the project associated with the experiment"
+    },
+    "created_at": {
+     "type": "string",
+     "format": "date-time",
+     "title": "Created At",
+     "description": "The creation timestamp of the experiment"
+    },
+    "updated_at": {
+     "type": "string",
+     "format": "date-time",
+     "title": "Updated At",
+     "description": "The last update timestamp of the experiment"
+    },
+    "example_count": {
+     "type": "integer",
+     "title": "Example Count",
+     "description": "Number of examples in the experiment"
+    },
+    "successful_run_count": {
+     "type": "integer",
+     "title": "Successful Run Count",
+     "description": "Number of successful runs in the experiment"
+    },
+    "failed_run_count": {
+     "type": "integer",
+     "title": "Failed Run Count",
+     "description": "Number of failed runs in the experiment"
+    },
+    "missing_run_count": {
+     "type": "integer",
+     "title": "Missing Run Count",
+     "description": "Number of missing (not yet executed) runs in the experiment"
+    }
+   },
+   "type": "object",
+   "required": [
+    "id",
+    "dataset_id",
+    "dataset_version_id",
+    "name",
+    "description",
+    "repetitions",
+    "metadata",
+    "project_name",
+    "created_at",
+    "updated_at",
+    "example_count",
+    "successful_run_count",
+    "failed_run_count",
+    "missing_run_count"
+   ],
+   "title": "Experiment"
+  },
+  "ExperimentEvaluationResult": {
+   "properties": {
+    "label": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Label",
+     "description": "The label assigned by the evaluation"
+    },
+    "score": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Score",
+     "description": "The score assigned by the evaluation"
+    },
+    "explanation": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Explanation",
+     "description": "Explanation of the evaluation result"
+    }
+   },
+   "type": "object",
+   "title": "ExperimentEvaluationResult"
+  },
+  "GetPromptResponseBody": {
+   "properties": {
+    "data": {
+     "$ref": "#/components/schemas/PromptVersion"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data"
+   ],
+   "title": "GetPromptResponseBody"
+  },
+  "Identifier": {
+   "type": "string",
+   "pattern": "^[a-z0-9]([_a-z0-9-]*[a-z0-9])?$",
+   "title": "Identifier"
+  },
+  "InsertedSpanAnnotation": {
+   "properties": {
+    "id": {
+     "type": "string",
+     "title": "Id",
+     "description": "The ID of the inserted span annotation"
+    }
+   },
+   "type": "object",
+   "required": [
+    "id"
+   ],
+   "title": "InsertedSpanAnnotation"
+  },
+  "InsertedTraceAnnotation": {
+   "properties": {
+    "id": {
+     "type": "string",
+     "title": "Id",
+     "description": "The ID of the inserted trace annotation"
+    }
+   },
+   "type": "object",
+   "required": [
+    "id"
+   ],
+   "title": "InsertedTraceAnnotation"
+  },
+  "ListDatasetExamplesData": {
+   "properties": {
+    "dataset_id": {
+     "type": "string",
+     "title": "Dataset Id"
+    },
+    "version_id": {
+     "type": "string",
+     "title": "Version Id"
+    },
+    "filtered_splits": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Filtered Splits"
+    },
+    "examples": {
+     "items": {
+      "$ref": "#/components/schemas/DatasetExample"
+     },
+     "type": "array",
+     "title": "Examples"
+    }
+   },
+   "type": "object",
+   "required": [
+    "dataset_id",
+    "version_id",
+    "examples"
+   ],
+   "title": "ListDatasetExamplesData"
+  },
+  "ListDatasetExamplesResponseBody": {
+   "properties": {
+    "data": {
+     "$ref": "#/components/schemas/ListDatasetExamplesData"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data"
+   ],
+   "title": "ListDatasetExamplesResponseBody"
+  },
+  "ListDatasetsResponseBody": {
+   "properties": {
+    "data": {
+     "items": {
+      "$ref": "#/components/schemas/Dataset"
+     },
+     "type": "array",
+     "title": "Data"
+    },
+    "next_cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Next Cursor"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data",
+    "next_cursor"
+   ],
+   "title": "ListDatasetsResponseBody"
+  },
+  "ListExperimentsResponseBody": {
+   "properties": {
+    "data": {
+     "items": {
+      "$ref": "#/components/schemas/Experiment"
+     },
+     "type": "array",
+     "title": "Data"
+    },
+    "next_cursor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Next Cursor"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data",
+    "next_cursor"
+   ],
+   "title": "ListExperimentsResponseBody"
+  },
+  "ModelProvider": {
+   "type": "string",
+   "enum": [
+    "OPENAI",
+    "AZURE_OPENAI",
+    "ANTHROPIC",
+    "GOOGLE",
+    "DEEPSEEK",
+    "XAI",
+    "OLLAMA",
+    "AWS",
+    "CEREBRAS",
+    "FIREWORKS",
+    "GROQ",
+    "MOONSHOT",
+    "MINIMAX",
+    "PERPLEXITY",
+    "TOGETHER",
+    "ZAI",
+    "META",
+    "TYPESAFE"
+   ],
+   "title": "ModelProvider"
+  },
+  "PromptAnthropicInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "anthropic",
+     "title": "Type"
+    },
+    "anthropic": {
+     "$ref": "#/components/schemas/PromptAnthropicInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "anthropic"
+   ],
+   "title": "PromptAnthropicInvocationParameters"
+  },
+  "PromptAnthropicInvocationParametersContent": {
+   "properties": {
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "stop_sequences": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop Sequences"
+    },
+    "output_config": {
+     "$ref": "#/components/schemas/PromptAnthropicOutputConfig"
+    },
+    "thinking": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/PromptAnthropicThinkingConfigDisabled"
+      },
+      {
+       "$ref": "#/components/schemas/PromptAnthropicThinkingConfigEnabled"
+      },
+      {
+       "$ref": "#/components/schemas/PromptAnthropicThinkingConfigAdaptive"
+      }
+     ],
+     "title": "Thinking",
+     "discriminator": {
+      "propertyName": "type",
+      "mapping": {
+       "adaptive": "#/components/schemas/PromptAnthropicThinkingConfigAdaptive",
+       "disabled": "#/components/schemas/PromptAnthropicThinkingConfigDisabled",
+       "enabled": "#/components/schemas/PromptAnthropicThinkingConfigEnabled"
+      }
+     }
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "max_tokens"
+   ],
+   "title": "PromptAnthropicInvocationParametersContent"
+  },
+  "PromptAnthropicOutputConfig": {
+   "properties": {
+    "effort": {
+     "type": "string",
+     "enum": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+     ],
+     "title": "Effort"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptAnthropicOutputConfig"
+  },
+  "PromptAnthropicThinkingConfigAdaptive": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "adaptive",
+     "title": "Type"
+    },
+    "display": {
+     "type": "string",
+     "enum": [
+      "summarized",
+      "omitted"
+     ],
+     "title": "Display"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type"
+   ],
+   "title": "PromptAnthropicThinkingConfigAdaptive"
+  },
+  "PromptAnthropicThinkingConfigDisabled": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "disabled",
+     "title": "Type"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type"
+   ],
+   "title": "PromptAnthropicThinkingConfigDisabled"
+  },
+  "PromptAnthropicThinkingConfigEnabled": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "enabled",
+     "title": "Type"
+    },
+    "budget_tokens": {
+     "type": "integer",
+     "minimum": 1024.0,
+     "title": "Budget Tokens"
+    },
+    "display": {
+     "type": "string",
+     "enum": [
+      "summarized",
+      "omitted"
+     ],
+     "title": "Display"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "budget_tokens"
+   ],
+   "title": "PromptAnthropicThinkingConfigEnabled"
+  },
+  "PromptAwsInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "aws",
+     "title": "Type"
+    },
+    "aws": {
+     "$ref": "#/components/schemas/PromptAwsInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "aws"
+   ],
+   "title": "PromptAwsInvocationParameters"
+  },
+  "PromptAwsInvocationParametersContent": {
+   "properties": {
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "stop_sequences": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop Sequences"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptAwsInvocationParametersContent"
+  },
+  "PromptAzureOpenAIInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "azure_openai",
+     "title": "Type"
+    },
+    "azure_openai": {
+     "$ref": "#/components/schemas/PromptAzureOpenAIInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "azure_openai"
+   ],
+   "title": "PromptAzureOpenAIInvocationParameters"
+  },
+  "PromptAzureOpenAIInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptAzureOpenAIInvocationParametersContent"
+  },
+  "PromptCerebrasInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "cerebras",
+     "title": "Type"
+    },
+    "cerebras": {
+     "$ref": "#/components/schemas/PromptCerebrasInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "cerebras"
+   ],
+   "title": "PromptCerebrasInvocationParameters"
+  },
+  "PromptCerebrasInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptCerebrasInvocationParametersContent"
+  },
+  "PromptChatTemplate": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "chat",
+     "title": "Type"
+    },
+    "messages": {
+     "items": {
+      "$ref": "#/components/schemas/PromptMessage"
+     },
+     "type": "array",
+     "title": "Messages"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "messages"
+   ],
+   "title": "PromptChatTemplate"
+  },
+  "PromptDeepSeekInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "deepseek",
+     "title": "Type"
+    },
+    "deepseek": {
+     "$ref": "#/components/schemas/PromptDeepSeekInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "deepseek"
+   ],
+   "title": "PromptDeepSeekInvocationParameters"
+  },
+  "PromptDeepSeekInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptDeepSeekInvocationParametersContent"
+  },
+  "PromptFireworksInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "fireworks",
+     "title": "Type"
+    },
+    "fireworks": {
+     "$ref": "#/components/schemas/PromptFireworksInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "fireworks"
+   ],
+   "title": "PromptFireworksInvocationParameters"
+  },
+  "PromptFireworksInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptFireworksInvocationParametersContent"
+  },
+  "PromptGoogleInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "google",
+     "title": "Type"
+    },
+    "google": {
+     "$ref": "#/components/schemas/PromptGoogleInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "google"
+   ],
+   "title": "PromptGoogleInvocationParameters"
+  },
+  "PromptGoogleInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_output_tokens": {
+     "type": "integer",
+     "title": "Max Output Tokens"
+    },
+    "stop_sequences": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop Sequences"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "top_k": {
+     "type": "integer",
+     "title": "Top K"
+    },
+    "thinking_config": {
+     "$ref": "#/components/schemas/PromptGoogleThinkingConfig"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptGoogleInvocationParametersContent"
+  },
+  "PromptGoogleThinkingConfig": {
+   "properties": {
+    "thinking_budget": {
+     "type": "integer",
+     "title": "Thinking Budget"
+    },
+    "thinking_level": {
+     "type": "string",
+     "enum": [
+      "minimal",
+      "low",
+      "medium",
+      "high"
+     ],
+     "title": "Thinking Level"
+    },
+    "include_thoughts": {
+     "type": "boolean",
+     "title": "Include Thoughts"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptGoogleThinkingConfig"
+  },
+  "PromptGroqInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "groq",
+     "title": "Type"
+    },
+    "groq": {
+     "$ref": "#/components/schemas/PromptGroqInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "groq"
+   ],
+   "title": "PromptGroqInvocationParameters"
+  },
+  "PromptGroqInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptGroqInvocationParametersContent"
+  },
+  "PromptMessage": {
+   "properties": {
+    "role": {
+     "type": "string",
+     "enum": [
+      "user",
+      "assistant",
+      "model",
+      "ai",
+      "tool",
+      "system",
+      "developer"
+     ],
+     "title": "Role"
+    },
+    "content": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "items": {
+        "oneOf": [
+         {
+          "$ref": "#/components/schemas/TextContentPart"
+         },
+         {
+          "$ref": "#/components/schemas/ToolCallContentPart"
+         },
+         {
+          "$ref": "#/components/schemas/ToolResultContentPart"
+         }
+        ],
+        "discriminator": {
+         "propertyName": "type",
+         "mapping": {
+          "text": "#/components/schemas/TextContentPart",
+          "tool_call": "#/components/schemas/ToolCallContentPart",
+          "tool_result": "#/components/schemas/ToolResultContentPart"
+         }
+        }
+       },
+       "type": "array",
+       "minItems": 1
+      }
+     ],
+     "title": "Content"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "role",
+    "content"
+   ],
+   "title": "PromptMessage"
+  },
+  "PromptMetaInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "meta",
+     "title": "Type"
+    },
+    "meta": {
+     "$ref": "#/components/schemas/PromptMetaInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "meta"
+   ],
+   "title": "PromptMetaInvocationParameters"
+  },
+  "PromptMetaInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptMetaInvocationParametersContent"
+  },
+  "PromptMoonshotInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "moonshot",
+     "title": "Type"
+    },
+    "moonshot": {
+     "$ref": "#/components/schemas/PromptMoonshotInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "moonshot"
+   ],
+   "title": "PromptMoonshotInvocationParameters"
+  },
+  "PromptMoonshotInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptMoonshotInvocationParametersContent"
+  },
+  "PromptOllamaInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "ollama",
+     "title": "Type"
+    },
+    "ollama": {
+     "$ref": "#/components/schemas/PromptOllamaInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "ollama"
+   ],
+   "title": "PromptOllamaInvocationParameters"
+  },
+  "PromptOllamaInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptOllamaInvocationParametersContent"
+  },
+  "PromptOpenAIInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "openai",
+     "title": "Type"
+    },
+    "openai": {
+     "$ref": "#/components/schemas/PromptOpenAIInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "openai"
+   ],
+   "title": "PromptOpenAIInvocationParameters"
+  },
+  "PromptOpenAIInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptOpenAIInvocationParametersContent"
+  },
+  "PromptPerplexityInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "perplexity",
+     "title": "Type"
+    },
+    "perplexity": {
+     "$ref": "#/components/schemas/PromptPerplexityInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "perplexity"
+   ],
+   "title": "PromptPerplexityInvocationParameters"
+  },
+  "PromptPerplexityInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptPerplexityInvocationParametersContent"
+  },
+  "PromptResponseFormatJSONSchema": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "json_schema",
+     "title": "Type"
+    },
+    "json_schema": {
+     "$ref": "#/components/schemas/PromptResponseFormatJSONSchemaDefinition"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "json_schema"
+   ],
+   "title": "PromptResponseFormatJSONSchema"
+  },
+  "PromptResponseFormatJSONSchemaDefinition": {
+   "properties": {
+    "name": {
+     "type": "string",
+     "title": "Name"
+    },
+    "description": {
+     "type": "string",
+     "title": "Description"
+    },
+    "schema": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Schema"
+    },
+    "strict": {
+     "type": "boolean",
+     "title": "Strict"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "title": "PromptResponseFormatJSONSchemaDefinition"
+  },
+  "PromptStringTemplate": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "string",
+     "title": "Type"
+    },
+    "template": {
+     "type": "string",
+     "title": "Template"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "template"
+   ],
+   "title": "PromptStringTemplate"
+  },
+  "PromptTemplateFormat": {
+   "type": "string",
+   "enum": [
+    "MUSTACHE",
+    "F_STRING",
+    "NONE"
+   ],
+   "title": "PromptTemplateFormat"
+  },
+  "PromptTemplateType": {
+   "type": "string",
+   "enum": [
+    "STR",
+    "CHAT"
+   ],
+   "title": "PromptTemplateType"
+  },
+  "PromptTogetherInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "together",
+     "title": "Type"
+    },
+    "together": {
+     "$ref": "#/components/schemas/PromptTogetherInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "together"
+   ],
+   "title": "PromptTogetherInvocationParameters"
+  },
+  "PromptTogetherInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptTogetherInvocationParametersContent"
+  },
+  "PromptToolChoiceNone": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "none",
+     "title": "Type"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type"
+   ],
+   "title": "PromptToolChoiceNone"
+  },
+  "PromptToolChoiceOneOrMore": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "one_or_more",
+     "title": "Type"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type"
+   ],
+   "title": "PromptToolChoiceOneOrMore"
+  },
+  "PromptToolChoiceSpecificFunctionTool": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "specific_function",
+     "title": "Type"
+    },
+    "function_name": {
+     "type": "string",
+     "title": "Function Name"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "function_name"
+   ],
+   "title": "PromptToolChoiceSpecificFunctionTool"
+  },
+  "PromptToolChoiceZeroOrMore": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "zero_or_more",
+     "title": "Type"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type"
+   ],
+   "title": "PromptToolChoiceZeroOrMore"
+  },
+  "PromptToolFunction": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "function",
+     "title": "Type"
+    },
+    "function": {
+     "$ref": "#/components/schemas/PromptToolFunctionDefinition"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "function"
+   ],
+   "title": "PromptToolFunction"
+  },
+  "PromptToolFunctionDefinition": {
+   "properties": {
+    "name": {
+     "type": "string",
+     "title": "Name"
+    },
+    "description": {
+     "type": "string",
+     "title": "Description"
+    },
+    "parameters": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Parameters"
+    },
+    "strict": {
+     "type": "boolean",
+     "title": "Strict"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "title": "PromptToolFunctionDefinition"
+  },
+  "PromptToolRaw": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "raw",
+     "title": "Type"
+    },
+    "raw": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Raw"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "raw"
+   ],
+   "title": "PromptToolRaw"
+  },
+  "PromptTools": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "tools",
+     "title": "Type"
+    },
+    "tools": {
+     "items": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/PromptToolFunction"
+       },
+       {
+        "$ref": "#/components/schemas/PromptToolRaw"
+       }
+      ],
+      "discriminator": {
+       "propertyName": "type",
+       "mapping": {
+        "function": "#/components/schemas/PromptToolFunction",
+        "raw": "#/components/schemas/PromptToolRaw"
+       }
+      }
+     },
+     "type": "array",
+     "minItems": 1,
+     "title": "Tools"
+    },
+    "tool_choice": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/PromptToolChoiceNone"
+      },
+      {
+       "$ref": "#/components/schemas/PromptToolChoiceZeroOrMore"
+      },
+      {
+       "$ref": "#/components/schemas/PromptToolChoiceOneOrMore"
+      },
+      {
+       "$ref": "#/components/schemas/PromptToolChoiceSpecificFunctionTool"
+      }
+     ],
+     "title": "Tool Choice",
+     "discriminator": {
+      "propertyName": "type",
+      "mapping": {
+       "none": "#/components/schemas/PromptToolChoiceNone",
+       "one_or_more": "#/components/schemas/PromptToolChoiceOneOrMore",
+       "specific_function": "#/components/schemas/PromptToolChoiceSpecificFunctionTool",
+       "zero_or_more": "#/components/schemas/PromptToolChoiceZeroOrMore"
+      }
+     }
+    },
+    "disable_parallel_tool_calls": {
+     "type": "boolean",
+     "title": "Disable Parallel Tool Calls"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "tools"
+   ],
+   "title": "PromptTools"
+  },
+  "PromptVersion": {
+   "properties": {
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "metadata": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Metadata",
+     "description": "Arbitrary JSON metadata for the prompt version."
+    },
+    "model_provider": {
+     "$ref": "#/components/schemas/ModelProvider"
+    },
+    "model_name": {
+     "type": "string",
+     "title": "Model Name"
+    },
+    "template": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/PromptChatTemplate"
+      },
+      {
+       "$ref": "#/components/schemas/PromptStringTemplate"
+      }
+     ],
+     "title": "Template",
+     "discriminator": {
+      "propertyName": "type",
+      "mapping": {
+       "chat": "#/components/schemas/PromptChatTemplate",
+       "string": "#/components/schemas/PromptStringTemplate"
+      }
+     }
+    },
+    "template_type": {
+     "$ref": "#/components/schemas/PromptTemplateType"
+    },
+    "template_format": {
+     "$ref": "#/components/schemas/PromptTemplateFormat"
+    },
+    "invocation_parameters": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/PromptOpenAIInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptAzureOpenAIInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptAnthropicInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptGoogleInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptDeepSeekInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptXAIInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptOllamaInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptAwsInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptCerebrasInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptFireworksInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptGroqInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptMoonshotInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptPerplexityInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptTogetherInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptZAIInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptMetaInvocationParameters"
+      }
+     ],
+     "title": "Invocation Parameters",
+     "discriminator": {
+      "propertyName": "type",
+      "mapping": {
+       "anthropic": "#/components/schemas/PromptAnthropicInvocationParameters",
+       "aws": "#/components/schemas/PromptAwsInvocationParameters",
+       "azure_openai": "#/components/schemas/PromptAzureOpenAIInvocationParameters",
+       "cerebras": "#/components/schemas/PromptCerebrasInvocationParameters",
+       "deepseek": "#/components/schemas/PromptDeepSeekInvocationParameters",
+       "fireworks": "#/components/schemas/PromptFireworksInvocationParameters",
+       "google": "#/components/schemas/PromptGoogleInvocationParameters",
+       "groq": "#/components/schemas/PromptGroqInvocationParameters",
+       "meta": "#/components/schemas/PromptMetaInvocationParameters",
+       "moonshot": "#/components/schemas/PromptMoonshotInvocationParameters",
+       "ollama": "#/components/schemas/PromptOllamaInvocationParameters",
+       "openai": "#/components/schemas/PromptOpenAIInvocationParameters",
+       "perplexity": "#/components/schemas/PromptPerplexityInvocationParameters",
+       "together": "#/components/schemas/PromptTogetherInvocationParameters",
+       "xai": "#/components/schemas/PromptXAIInvocationParameters",
+       "zai": "#/components/schemas/PromptZAIInvocationParameters"
+      }
+     }
+    },
+    "tools": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/PromptTools"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "response_format": {
+     "anyOf": [
+      {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/PromptResponseFormatJSONSchema"
+        }
+       ],
+       "discriminator": {
+        "propertyName": "type",
+        "mapping": {
+         "json_schema": "#/components/schemas/PromptResponseFormatJSONSchema"
+        }
+       }
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Response Format"
+    },
+    "custom_provider_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Custom Provider Id",
+     "description": "GlobalID of a custom model provider for this version, or null for the built-in provider. The provider's SDK must be compatible with model_provider."
+    },
+    "id": {
+     "type": "string",
+     "title": "Id"
+    },
+    "prompt_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Prompt Id",
+     "description": "The GlobalID of the prompt this version belongs to."
+    },
+    "prompt_name": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/Identifier"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The name of the prompt."
+    },
+    "version_number": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Version Number",
+     "description": "The version's position in its prompt's history, from 1. A version numbered 1 is the prompt's first, so a create-or-append that returns 1 created the prompt."
+    },
+    "tag_names": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Tag Names",
+     "description": "The names of the tags pointing at this version."
+    },
+    "created_at": {
+     "type": "string",
+     "format": "date-time",
+     "title": "Created At",
+     "description": "The creation timestamp of the prompt version."
+    }
+   },
+   "type": "object",
+   "required": [
+    "model_provider",
+    "model_name",
+    "template",
+    "template_type",
+    "template_format",
+    "invocation_parameters",
+    "id",
+    "created_at"
+   ],
+   "title": "PromptVersion"
+  },
+  "PromptVersionData": {
+   "properties": {
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    },
+    "metadata": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Metadata",
+     "description": "Arbitrary JSON metadata for the prompt version."
+    },
+    "model_provider": {
+     "$ref": "#/components/schemas/ModelProvider"
+    },
+    "model_name": {
+     "type": "string",
+     "title": "Model Name"
+    },
+    "template": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/PromptChatTemplate"
+      },
+      {
+       "$ref": "#/components/schemas/PromptStringTemplate"
+      }
+     ],
+     "title": "Template",
+     "discriminator": {
+      "propertyName": "type",
+      "mapping": {
+       "chat": "#/components/schemas/PromptChatTemplate",
+       "string": "#/components/schemas/PromptStringTemplate"
+      }
+     }
+    },
+    "template_type": {
+     "$ref": "#/components/schemas/PromptTemplateType"
+    },
+    "template_format": {
+     "$ref": "#/components/schemas/PromptTemplateFormat"
+    },
+    "invocation_parameters": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/PromptOpenAIInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptAzureOpenAIInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptAnthropicInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptGoogleInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptDeepSeekInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptXAIInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptOllamaInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptAwsInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptCerebrasInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptFireworksInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptGroqInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptMoonshotInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptPerplexityInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptTogetherInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptZAIInvocationParameters"
+      },
+      {
+       "$ref": "#/components/schemas/PromptMetaInvocationParameters"
+      }
+     ],
+     "title": "Invocation Parameters",
+     "discriminator": {
+      "propertyName": "type",
+      "mapping": {
+       "anthropic": "#/components/schemas/PromptAnthropicInvocationParameters",
+       "aws": "#/components/schemas/PromptAwsInvocationParameters",
+       "azure_openai": "#/components/schemas/PromptAzureOpenAIInvocationParameters",
+       "cerebras": "#/components/schemas/PromptCerebrasInvocationParameters",
+       "deepseek": "#/components/schemas/PromptDeepSeekInvocationParameters",
+       "fireworks": "#/components/schemas/PromptFireworksInvocationParameters",
+       "google": "#/components/schemas/PromptGoogleInvocationParameters",
+       "groq": "#/components/schemas/PromptGroqInvocationParameters",
+       "meta": "#/components/schemas/PromptMetaInvocationParameters",
+       "moonshot": "#/components/schemas/PromptMoonshotInvocationParameters",
+       "ollama": "#/components/schemas/PromptOllamaInvocationParameters",
+       "openai": "#/components/schemas/PromptOpenAIInvocationParameters",
+       "perplexity": "#/components/schemas/PromptPerplexityInvocationParameters",
+       "together": "#/components/schemas/PromptTogetherInvocationParameters",
+       "xai": "#/components/schemas/PromptXAIInvocationParameters",
+       "zai": "#/components/schemas/PromptZAIInvocationParameters"
+      }
+     }
+    },
+    "tools": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/PromptTools"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "response_format": {
+     "anyOf": [
+      {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/PromptResponseFormatJSONSchema"
+        }
+       ],
+       "discriminator": {
+        "propertyName": "type",
+        "mapping": {
+         "json_schema": "#/components/schemas/PromptResponseFormatJSONSchema"
+        }
+       }
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Response Format"
+    },
+    "custom_provider_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Custom Provider Id",
+     "description": "GlobalID of a custom model provider for this version, or null for the built-in provider. The provider's SDK must be compatible with model_provider."
+    }
+   },
+   "type": "object",
+   "required": [
+    "model_provider",
+    "model_name",
+    "template",
+    "template_type",
+    "template_format",
+    "invocation_parameters"
+   ],
+   "title": "PromptVersionData",
+   "description": "Prompt content shared by prompt and evaluator APIs."
+  },
+  "PromptVersionTagData": {
+   "properties": {
+    "name": {
+     "$ref": "#/components/schemas/Identifier"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Description"
+    }
+   },
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "title": "PromptVersionTagData"
+  },
+  "PromptXAIInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "xai",
+     "title": "Type"
+    },
+    "xai": {
+     "$ref": "#/components/schemas/PromptXAIInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "xai"
+   ],
+   "title": "PromptXAIInvocationParameters"
+  },
+  "PromptXAIInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptXAIInvocationParametersContent"
+  },
+  "PromptZAIInvocationParameters": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "zai",
+     "title": "Type"
+    },
+    "zai": {
+     "$ref": "#/components/schemas/PromptZAIInvocationParametersContent"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "zai"
+   ],
+   "title": "PromptZAIInvocationParameters"
+  },
+  "PromptZAIInvocationParametersContent": {
+   "properties": {
+    "temperature": {
+     "type": "number",
+     "title": "Temperature"
+    },
+    "max_tokens": {
+     "type": "integer",
+     "title": "Max Tokens"
+    },
+    "max_completion_tokens": {
+     "type": "integer",
+     "title": "Max Completion Tokens"
+    },
+    "frequency_penalty": {
+     "type": "number",
+     "title": "Frequency Penalty"
+    },
+    "presence_penalty": {
+     "type": "number",
+     "title": "Presence Penalty"
+    },
+    "top_p": {
+     "type": "number",
+     "title": "Top P"
+    },
+    "seed": {
+     "type": "integer",
+     "title": "Seed"
+    },
+    "stop": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array",
+     "title": "Stop"
+    },
+    "reasoning_effort": {
+     "type": "string",
+     "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh"
+     ],
+     "title": "Reasoning Effort"
+    },
+    "extra_body": {
+     "additionalProperties": true,
+     "type": "object",
+     "title": "Extra Body"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "title": "PromptZAIInvocationParametersContent"
+  },
+  "SpanAnnotationData": {
+   "properties": {
+    "name": {
+     "type": "string",
+     "title": "Name",
+     "description": "The name of the annotation"
+    },
+    "annotator_kind": {
+     "type": "string",
+     "enum": [
+      "LLM",
+      "CODE",
+      "HUMAN",
+      "DECISION",
+      "AGENT"
+     ],
+     "title": "Annotator Kind",
+     "description": "The kind of annotator used for the annotation"
+    },
+    "result": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/AnnotationResult"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The result of the annotation"
+    },
+    "metadata": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Metadata",
+     "description": "Metadata for the annotation"
+    },
+    "identifier": {
+     "type": "string",
+     "title": "Identifier",
+     "description": "The identifier of the annotation. If provided, the annotation will be updated if it already exists.",
+     "default": ""
+    },
+    "span_id": {
+     "type": "string",
+     "title": "Span Id",
+     "description": "OpenTelemetry Span ID (hex format w/o 0x prefix)"
+    }
+   },
+   "type": "object",
+   "required": [
+    "name",
+    "annotator_kind",
+    "span_id"
+   ],
+   "title": "SpanAnnotationData"
+  },
+  "TextContentPart": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "text",
+     "title": "Type"
+    },
+    "text": {
+     "type": "string",
+     "title": "Text"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "text"
+   ],
+   "title": "TextContentPart"
+  },
+  "ToolCallContentPart": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "tool_call",
+     "title": "Type"
+    },
+    "tool_call_id": {
+     "type": "string",
+     "title": "Tool Call Id"
+    },
+    "tool_call": {
+     "oneOf": [
+      {
+       "$ref": "#/components/schemas/ToolCallFunction"
+      }
+     ],
+     "title": "Tool Call",
+     "discriminator": {
+      "propertyName": "type",
+      "mapping": {
+       "function": "#/components/schemas/ToolCallFunction"
+      }
+     }
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "tool_call_id",
+    "tool_call"
+   ],
+   "title": "ToolCallContentPart"
+  },
+  "ToolCallFunction": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "function",
+     "title": "Type"
+    },
+    "name": {
+     "type": "string",
+     "title": "Name"
+    },
+    "arguments": {
+     "type": "string",
+     "title": "Arguments"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "name",
+    "arguments"
+   ],
+   "title": "ToolCallFunction"
+  },
+  "ToolResultContentPart": {
+   "properties": {
+    "type": {
+     "type": "string",
+     "const": "tool_result",
+     "title": "Type"
+    },
+    "tool_call_id": {
+     "type": "string",
+     "title": "Tool Call Id"
+    },
+    "tool_result": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "integer"
+      },
+      {
+       "type": "number"
+      },
+      {
+       "type": "string"
+      },
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "items": {},
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Tool Result"
+    }
+   },
+   "additionalProperties": false,
+   "type": "object",
+   "required": [
+    "type",
+    "tool_call_id",
+    "tool_result"
+   ],
+   "title": "ToolResultContentPart"
+  },
+  "TraceAnnotationData": {
+   "properties": {
+    "name": {
+     "type": "string",
+     "title": "Name",
+     "description": "The name of the annotation"
+    },
+    "annotator_kind": {
+     "type": "string",
+     "enum": [
+      "LLM",
+      "CODE",
+      "HUMAN",
+      "DECISION",
+      "AGENT"
+     ],
+     "title": "Annotator Kind",
+     "description": "The kind of annotator used for the annotation"
+    },
+    "result": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/AnnotationResult"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The result of the annotation"
+    },
+    "metadata": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Metadata",
+     "description": "Metadata for the annotation"
+    },
+    "identifier": {
+     "type": "string",
+     "title": "Identifier",
+     "description": "The identifier of the annotation. If provided, the annotation will be updated if it already exists.",
+     "default": ""
+    },
+    "trace_id": {
+     "type": "string",
+     "title": "Trace Id",
+     "description": "OpenTelemetry Trace ID (hex format w/o 0x prefix)"
+    }
+   },
+   "type": "object",
+   "required": [
+    "name",
+    "annotator_kind",
+    "trace_id"
+   ],
+   "title": "TraceAnnotationData"
+  },
+  "UploadDatasetData": {
+   "properties": {
+    "dataset_id": {
+     "type": "string",
+     "title": "Dataset Id"
+    },
+    "version_id": {
+     "type": "string",
+     "title": "Version Id"
+    },
+    "num_created_examples": {
+     "type": "integer",
+     "title": "Num Created Examples"
+    },
+    "num_updated_examples": {
+     "type": "integer",
+     "title": "Num Updated Examples"
+    },
+    "num_deleted_examples": {
+     "type": "integer",
+     "title": "Num Deleted Examples"
+    }
+   },
+   "type": "object",
+   "required": [
+    "dataset_id",
+    "version_id",
+    "num_created_examples",
+    "num_updated_examples",
+    "num_deleted_examples"
+   ],
+   "title": "UploadDatasetData"
+  },
+  "UploadDatasetResponseBody": {
+   "properties": {
+    "data": {
+     "$ref": "#/components/schemas/UploadDatasetData"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data"
+   ],
+   "title": "UploadDatasetResponseBody"
+  },
+  "UpsertExperimentEvaluationRequestBody": {
+   "properties": {
+    "experiment_run_id": {
+     "type": "string",
+     "title": "Experiment Run Id",
+     "description": "The ID of the experiment run being evaluated"
+    },
+    "name": {
+     "type": "string",
+     "title": "Name",
+     "description": "The name of the evaluation"
+    },
+    "annotator_kind": {
+     "type": "string",
+     "enum": [
+      "LLM",
+      "CODE",
+      "HUMAN",
+      "DECISION",
+      "AGENT"
+     ],
+     "title": "Annotator Kind",
+     "description": "The kind of annotator used for the evaluation"
+    },
+    "start_time": {
+     "type": "string",
+     "format": "date-time",
+     "title": "Start Time",
+     "description": "The start time of the evaluation in ISO format"
+    },
+    "end_time": {
+     "type": "string",
+     "format": "date-time",
+     "title": "End Time",
+     "description": "The end time of the evaluation in ISO format"
+    },
+    "result": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/ExperimentEvaluationResult"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "description": "The result of the evaluation. Either result or error must be provided."
+    },
+    "error": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Error",
+     "description": "Error message if the evaluation encountered an error. Either result or error must be provided."
+    },
+    "metadata": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Metadata",
+     "description": "Metadata for the evaluation"
+    },
+    "trace_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Trace Id",
+     "description": "Optional trace ID for tracking"
+    }
+   },
+   "type": "object",
+   "required": [
+    "experiment_run_id",
+    "name",
+    "annotator_kind",
+    "start_time",
+    "end_time"
+   ],
+   "title": "UpsertExperimentEvaluationRequestBody"
+  },
+  "UpsertExperimentEvaluationResponseBody": {
+   "properties": {
+    "data": {
+     "$ref": "#/components/schemas/UpsertExperimentEvaluationResponseBodyData"
+    }
+   },
+   "type": "object",
+   "required": [
+    "data"
+   ],
+   "title": "UpsertExperimentEvaluationResponseBody"
+  },
+  "UpsertExperimentEvaluationResponseBodyData": {
+   "properties": {
+    "id": {
+     "type": "string",
+     "title": "Id",
+     "description": "The ID of the upserted experiment evaluation"
+    }
+   },
+   "type": "object",
+   "required": [
+    "id"
+   ],
+   "title": "UpsertExperimentEvaluationResponseBodyData"
+  }
+ }
+}

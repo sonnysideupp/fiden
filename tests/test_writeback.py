@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from writeback_support import GATE, GOOD, run_gate
 
 from fiden import cli
 from fiden.blame import Blame, SwapRun
@@ -230,43 +231,8 @@ def keys(fake, monkeypatch):
     monkeypatch.setenv("LANGFUSE_HOST", fake.url)
 
 
-# -- a project whose candidate prompt fixes half the test cases ----------------------------------------
-PROJECT_PY = """
-import fiden as fd
-from fiden.evals.scoring import exact_match
-
-BAD = "You are terse."
-GOOD = "Answer from the order record and quote the order number."
-
-def build(cfg):
-    return lambda q, i: "ok" if (cfg["system_prompt"] == GOOD or i % 2) else "wrong, mail ana@example.com"
-
-def project():
-    cases = [fd.Case(f"c{i}", {"q": f"question {i} from bob@example.com", "i": i}, expected="ok")
-             for i in range(20)]
-    space = fd.SearchSpace([fd.Param("system_prompt", [BAD, GOOD]), fd.Param("temperature", [0, 1])])
-    return fd.Project("wb", build, {"system_prompt": BAD, "temperature": 0}, cases, exact_match, space,
-                      fractions=(0.0, 0.0, 1.0))
-"""
-GOOD = "Answer from the order record and quote the order number."
-
-
-@pytest.fixture
-def proj(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.syspath_prepend(str(tmp_path))
-    (tmp_path / "wb_proj.py").write_text(PROJECT_PY)
-    (tmp_path / "cand.json").write_text(json.dumps({"system_prompt": GOOD}))
-    return tmp_path
-
-
-GATE = ["gate", "wb_proj.py:project", "--candidate", "cand.json", "--out", "g", "--quiet"]
-
-
 def _gate(tmp_path, capsys):
-    assert cli.main(GATE) == 0
-    capsys.readouterr()
-    return load_gate_record(tmp_path / "g")
+    return run_gate(tmp_path, capsys)
 
 
 # -- scores ---------------------------------------------------------------------------------------------

@@ -45,6 +45,10 @@ class Score:
     at: float | None = None  # a fixed time, so a re-write updates rather than adds
     key: str = ""  # tells apart several scores of one name on one subject (two audit flags)
     environment: str | None = None
+    # where the subject lives in the tool, for a tool that needs it to address a score (LangSmith: the
+    # tracing project's id; Braintrust: `project_logs:<project id>` or `experiment:<experiment id>`).
+    # Not part of the id: the subject is the same wherever it is filed.
+    container: str | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -55,7 +59,12 @@ class Score:
     @property
     def id(self) -> str:
         subject = [self.trace_id or "", self.observation_id or "", self.experiment_id or ""]
-        return str(uuid.uuid5(_NS, "\x1f".join([self.name, *subject, self.key])))
+        return stable_uuid(self.name, *subject, self.key)
+
+    @property
+    def short_name(self) -> str:
+        """The name without fiden's prefix: `verdict` for `fiden.verdict`."""
+        return self.name.removeprefix("fiden.")
 
 
 @dataclass
@@ -169,6 +178,25 @@ class Scrub:
         probe = Redactor(self._kinds, self._patterns)
         probe.redact(text)
         return sorted(probe.found)
+
+
+def stable_uuid(*parts: str) -> str:
+    """A UUID from `parts` alone: the same on every machine and every run, so writing a record again
+    addresses the same one instead of adding another."""
+    return str(uuid.uuid5(_NS, "\x1f".join(parts)))
+
+
+def batches(rows: list, size: int, max_bytes: int = 4_000_000) -> list[list]:
+    """`rows` in requests of at most `size` rows and about `max_bytes` of JSON."""
+    out, cur, nbytes = [], [], 0
+    for r in rows:
+        n = len(json.dumps(r, default=str))
+        if cur and (len(cur) >= size or nbytes + n > max_bytes):
+            out.append(cur)
+            cur, nbytes = [], 0
+        cur.append(r)
+        nbytes += n
+    return out + ([cur] if cur else [])
 
 
 def item_ids(run_id: str, side: str, item: str) -> tuple[str, str]:

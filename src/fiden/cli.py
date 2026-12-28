@@ -21,8 +21,8 @@
   fiden init                       (write a fiden.toml)
   fiden comment  GATE.md           (post / update the gate's pull-request comment in CI)
   fiden import    EXPORT.json [--feedback NAME]   (OTLP/JSON, LangSmith runs, Langfuse traces)
-  fiden import    langfuse | langsmith [--since 7d]   (read the service's API)
-  fiden push langfuse --run DIR | --scores T.jsonl [--dry-run]   (scores, experiments, certified prompts)
+  fiden import    langfuse | langsmith | phoenix | braintrust [--since 7d]   (read the service's API)
+  fiden push langfuse | langsmith | phoenix | braintrust --run DIR | --scores T.jsonl [--dry-run]
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
   fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
   fiden power     [PROJECT]     (could a gate decide at all? from earlier runs; runs nothing; exit 3: no)
@@ -1742,6 +1742,44 @@ def _fetch_phoenix(a) -> tuple[str, list]:
     return "phoenix API", from_phoenix([bundle], feedback=a.feedback, threshold=a.threshold)
 
 
+def _fetch_braintrust(a) -> tuple[str, list]:
+    from fiden.tracing.braintrust_api import (
+        ENV_PROJECT,
+        BraintrustAPI,
+        BraintrustError,
+        fetch,
+        project_from_env,
+    )
+    from fiden.tracing.importers import from_braintrust
+
+    project = a.project or project_from_env()
+    if not project:
+        raise SystemExit(f"fiden import braintrust: pass --project NAME (or set {ENV_PROJECT})")
+    now = time.time()
+    try:
+        api = BraintrustAPI.from_env(per_minute=20 if a.rate is None else a.rate)
+        print(f"reading {api.host}, project {project}", flush=True)
+        bundle = fetch(
+            api,
+            project,
+            _when(a.since, now),
+            _when(a.until, now) if a.until else None,
+            trace=a.trace,
+            max_spans=a.max_spans,
+            logs=not a.no_logs,
+            experiments=a.experiment,
+            all_experiments=a.experiments,
+            dataset=a.dataset,
+            progress=lambda m: print("  " + m, flush=True),
+        )
+    except BraintrustError as exc:
+        raise SystemExit(f"fiden import braintrust: {exc}") from None
+    if a.save_raw:
+        Path(a.save_raw).write_text(json.dumps(bundle))
+        print(f"  saved the raw rows to {a.save_raw} (fiden import {a.save_raw} reads them again)")
+    return "braintrust API", from_braintrust([bundle], feedback=a.feedback, threshold=a.threshold)
+
+
 def cmd_import(a) -> int:
     from fiden.tracing.importers import import_file
 
@@ -1752,6 +1790,8 @@ def cmd_import(a) -> int:
         fmt, traces = _fetch_langsmith(a)
     elif a.file == "phoenix":  # likewise
         fmt, traces = _fetch_phoenix(a)
+    elif a.file == "braintrust":  # likewise
+        fmt, traces = _fetch_braintrust(a)
     else:
         fmt, traces = import_file(a.file, a.format, a.feedback, a.threshold, a.observations)
     store = TraceStore(out)
@@ -1772,7 +1812,7 @@ def cmd_import(a) -> int:
 
 
 def cmd_push(a) -> int:
-    """Write fiden's results back to the tool the traces came from (Langfuse)."""
+    """Write fiden's results back to the tool the traces came from."""
     from fiden.sinks.cli import cmd_push as push
 
     return push(a, _settings(a))
@@ -2202,13 +2242,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--limit", type=int, default=20)
     p.set_defaults(fn=cmd_show)
 
-    p = sub.add_parser("import", help="import traces from OTLP/JSON, Phoenix, LangSmith or Langfuse")
-    p.add_argument(
-        "file",
-        help="an export (JSON or JSON Lines), or `langfuse` / `langsmith` / `phoenix` to read that service's API",
+    p = sub.add_parser(
+        "import", help="import traces from OTLP/JSON, Phoenix, LangSmith, Langfuse or Braintrust"
     )
     p.add_argument(
-        "--format", choices=["otlp", "phoenix", "langsmith", "langfuse", "fiden"], help="default: detected"
+        "file",
+        help="an export (JSON or JSON Lines), or `langfuse` / `langsmith` / `phoenix` / `braintrust` to read "
+        "that service's API",
+    )
+    p.add_argument(
+        "--format",
+        choices=["otlp", "phoenix", "langsmith", "langfuse", "braintrust", "fiden"],
+        help="default: detected",
     )
     p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
     p.add_argument(
@@ -2216,25 +2261,30 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--threshold", type=float, default=0.5)
     p.add_argument("--observations", help="Langfuse observations exported separately from the traces")
-    g = p.add_argument_group("fiden import langfuse | langsmith | phoenix", "read the service's API")
+    g = p.add_argument_group(
+        "fiden import langfuse | langsmith | phoenix | braintrust", "read the service's API"
+    )
     g.add_argument("--since", default="7d", help="runs started since: 7d, 36h or a date (default 7d)")
     g.add_argument("--until", help="and before: a duration ago or a date (default now)")
     g.add_argument("--trace", help="one trace id")
     g.add_argument(
         "--project",
         help="LangSmith: project name or id (default LANGSMITH_PROJECT); "
-        "Phoenix: the project (default PHOENIX_PROJECT); else `default`",
+        "Phoenix: the project (default PHOENIX_PROJECT); else `default`; "
+        "Braintrust: project name or id (default BRAINTRUST_PROJECT; required)",
     )
     g.add_argument("--session", help="Langfuse or Phoenix: one session id")
     g.add_argument(
         "--experiments",
         action="store_true",
-        help="also read experiments: Langfuse's experiment items, or the Phoenix --dataset's experiment runs",
+        help="also read experiments: Langfuse's experiment items, the Phoenix --dataset's experiment runs, "
+        "or every Braintrust experiment created since --since",
     )
     g.add_argument(
         "--rate",
         type=float,
-        help="requests per minute (default 30 for Langfuse, its Hobby limit; 60 for LangSmith and Phoenix)",
+        help="requests per minute (default 30 for Langfuse, its Hobby limit; 60 for LangSmith and Phoenix; "
+        "20 for Braintrust, its query limit)",
     )
     g.add_argument("--save-raw", metavar="PATH", help="also write the rows as read, to import again later")
     g = p.add_argument_group(
@@ -2254,9 +2304,21 @@ def main(argv: list[str] | None = None) -> int:
         "Phoenix's REST API; key from PHOENIX_API_KEY, server from PHOENIX_ENDPOINT, "
         "PHOENIX_COLLECTOR_ENDPOINT or PHOENIX_BASE_URL (default http://localhost:6006)",
     )
-    g.add_argument("--max-spans", type=int, help="stop after this many spans")
-    g.add_argument("--dataset", help="also read this dataset's examples (their expected outputs)")
+    g.add_argument("--max-spans", type=int, help="stop after this many spans (Phoenix and Braintrust)")
+    g.add_argument(
+        "--dataset",
+        help="also read this dataset's examples (Phoenix) or records (Braintrust): expected outputs",
+    )
     g.add_argument("--no-annotations", action="store_true", help="skip span, trace and session annotations")
+    g = p.add_argument_group(
+        "fiden import braintrust",
+        "Braintrust's REST API; key from BRAINTRUST_API_KEY, data plane from BRAINTRUST_API_URL "
+        "(default https://api.braintrust.dev)",
+    )
+    g.add_argument(
+        "--experiment", action="append", metavar="NAME", help="also read this experiment's rows (repeatable)"
+    )
+    g.add_argument("--no-logs", action="store_true", help="read only --experiment/--dataset, not the logs")
     p.set_defaults(fn=cmd_import)
 
     add_push_parser(sub)
