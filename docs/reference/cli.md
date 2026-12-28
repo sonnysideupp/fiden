@@ -45,7 +45,7 @@ Read a recent window of traces (from a platform the environment configures, a lo
 
 | Argument | |
 | --- | --- |
-| `platform` (optional) | where the traces are (langfuse, langsmith, phoenix; default: the first configured) |
+| `platform` (optional) | where the traces are (langfuse, langsmith, phoenix, braintrust; default: the first configured) |
 | `--traces FILE` | a local traces file: any format `fiden import` reads |
 | `--demo` | the bundled demo traces (no keys, no network) |
 | `--since SINCE` | traces started since: 7d, 36h or a date (default 7d) |
@@ -77,7 +77,7 @@ One PASS/WARN/FAIL line per check, each with a fix. Sends nothing and calls no m
 
 ## fiden verify
 
-Pair two experiments case by case and recompute the delta with fiden's gate statistics: a paired bootstrap CI, the exact sign test, better/worse counts, power and a verdict. Each side is langfuse:<experiment name or id>; langsmith:<experiment name or id>; phoenix:<dataset>/<experiment> or phoenix:<experiment id>, or a file of per-case scores (CSV, JSON, JSON Lines) or traces. Exit 0: shown to help; 1: shown to hurt; 2: not shown either way; 4: could not read.
+Pair two experiments case by case and recompute the delta with fiden's gate statistics: a paired bootstrap CI, the exact sign test, better/worse counts, power and a verdict. Each side is langfuse:<experiment name or id>; langsmith:<experiment name or id>; phoenix:<dataset>/<experiment> or phoenix:<experiment id>; braintrust:<experiment> or braintrust:<project>/<experiment>, or a file of per-case scores (CSV, JSON, JSON Lines) or traces. Exit 0: shown to help; 1: shown to hurt; 2: not shown either way; 4: could not read.
 
 | Argument | |
 | --- | --- |
