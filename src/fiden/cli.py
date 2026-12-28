@@ -845,6 +845,8 @@ def cmd_init(a) -> int:
         for name, what in TEMPLATES.items():
             print(f"  {name:<18} {what}")
         return 0
+    if a.from_langgraph:
+        return _init_from_langgraph(a, path)
     if not a.template and not a.auto:
         if path.exists() and not a.force:
             print(f"{path} already exists (use --force to overwrite)")
@@ -894,6 +896,55 @@ def cmd_init(a) -> int:
         _write_toml(path, getpass.getuser())
         wrote.append(str(path))
     print("wrote " + ", ".join(wrote) + NEXT_STEPS)
+    return 0
+
+
+def _init_from_langgraph(a, path: Path) -> int:
+    import getpass
+    import json
+
+    from fiden.integrations import langgraph
+
+    project_file = Path("fiden_project.py")
+    if project_file.exists() and not a.force:
+        print(f"{project_file} already exists (use --force to overwrite)")
+        return 1
+    try:
+        made = langgraph.init_files(a.from_langgraph, a.name or Path.cwd().name)
+    except (ImportError, AttributeError, TypeError, ValueError) as exc:
+        raise SystemExit(f"fiden: --from-langgraph {a.from_langgraph}: {exc}") from exc
+    wrote, kept = [], []
+    for name, text in made.items():
+        target = Path(name)
+        if name == "agent_config.json" and target.exists() and not a.force:  # add the keys it lacks
+            old = json.loads(target.read_text())
+            new = {**json.loads(text), **old}
+            if new != old:
+                target.write_text(json.dumps(new, indent=2) + "\n")
+                wrote.append(f"{name} (added {', '.join(k for k in new if k not in old)})")
+            continue
+        if name == "BEHAVIOR.md" and target.exists() and not a.force:
+            kept.append(name)
+            continue
+        target.write_text(text)
+        wrote.append(name)
+    if not path.exists():
+        _write_toml(path, getpass.getuser())
+        wrote.append(str(path))
+    params = [k for k in json.loads(made["agent_config.json"]) if k != "unused"]
+    print("wrote " + ", ".join(wrote) + (f"; kept your {', '.join(kept)}" if kept else ""))
+    print(f"params found in the graph's nodes: {', '.join(params) or 'none (add your own in SPACE)'}")
+    try:
+        import langgraph.checkpoint.sqlite  # noqa: F401
+    except ImportError:
+        print("  note: pip install langgraph-checkpoint-sqlite, so per-node tests can fork from checkpoints "
+              "recorded by an earlier process (without it they are kept in memory)")  # fmt: skip
+    print("""Next:
+  1. Fill in the TODOs in fiden_project.py (the rubric, a few seed cases) and BEHAVIOR.md.
+  2. fiden eval --traces runs.jsonl     score today's config; every run's tool I/O is recorded
+  3. fiden blame --traces runs.jsonl    which node caused each failure
+     fiden optimize --component NODE --component-traces runs.jsonl
+                                        one node at a time, forked from the checkpoint before it""")
     return 0
 
 
@@ -1703,6 +1754,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--template", choices=["function", "http", "openai-agents", "langgraph", "claude-agent-sdk"],
                    help="write fiden_project.py from this template (fiden init --list)")  # fmt: skip
     p.add_argument("--auto", action="store_true", help="read this repository and write a working project")
+    p.add_argument("--from-langgraph", metavar="MODULE:GRAPH",
+                   help="wrap this compiled LangGraph graph: nodes as components, tool I/O recorded, "
+                        "its prompts and models as params")  # fmt: skip
     p.add_argument("--list", action="store_true", help="the templates")
     p.add_argument("--name", help="the project's name (default: this directory's)")
     p.add_argument("--llm", help="the model --auto uses (e.g. claude-code:sonnet)")
