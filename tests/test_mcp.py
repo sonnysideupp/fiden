@@ -386,6 +386,34 @@ def test_a_run_whose_server_is_gone_reads_as_interrupted(tmp_path):
     assert Jobs().get(tmp_path, "mine")["status"] == INTERRUPTED  # this process, but no such thread
 
 
+@pytest.mark.anyio
+async def test_a_run_id_names_a_run_of_this_project_and_never_a_path(client, ws, tmp_path_factory):
+    """Read-only tools take a run id: one that is a path (absolute, `..`, a link out of the runs dir)
+    reads nothing, even when another project's report and traces are there."""
+    other = tmp_path_factory.mktemp("other") / "wd" / "mcp" / "runs"
+    other.mkdir(parents=True)
+    (other / "abc.json").write_text(json.dumps({"id": "abc", "kind": "eval", "status": "done", "started": 1,
+                                                "result": {"summary": "OTHER PROJECT'S RESULT"}}))  # fmt: skip
+    TraceStore(other / "abc.traces.jsonl").save(
+        Trace("deadbeefcafe", "other", inputs="OUTSIDE INPUT", output="x")
+    )
+    runs = Jobs.root(settings_mod.load(start=ws).workdir)
+    runs.mkdir(parents=True, exist_ok=True)
+    (runs / "linked.json").symlink_to(other / "abc.json")
+    rel = os.path.relpath(other / "abc", runs)
+    for rid in (str(other / "abc"), rel, "../abc", "abc/../../x", "a.b", "", "x" * 65):
+        for tool, args in (
+            ("show_report", {"run_id": rid}),
+            ("show_trace", {"trace_id": "deadbeef", "run_id": rid}),
+        ):
+            r = await client.call_tool(tool, args)
+            assert r.is_error, (tool, rid)
+            assert "OTHER" not in r.content[0].text and "OUTSIDE" not in r.content[0].text
+    r = await client.call_tool("show_report", {"run_id": "linked"})
+    assert r.is_error and "OTHER" not in r.content[0].text  # a link out of the runs dir is not a run
+    assert Jobs().get(settings_mod.load(start=ws).workdir, "linked") is None
+
+
 # -- the command ----------------------------------------------------------------------------------
 @pytest.mark.anyio
 async def test_fiden_mcp_serves_over_stdio(ws, sizes):

@@ -73,8 +73,11 @@ leaves). Then it acknowledges them, so they are not sent again:
 {"worker_id": "wkr_...", "project": "support-agent", "ack": ["lab_..."], "dropped": ["lab_..."]}
 ```
 
-`dropped` are labels whose output is no longer queued on the worker. A server without this endpoint
-answers 404, and the worker stops asking.
+`ack` are the labels stored. `dropped` are labels that can never be stored: one without a pass/fail
+verdict, or one whose output the worker no longer has. A label whose key matches nothing the worker
+knows (its current queue, or the queues it replaced: a queue rebuilt while people labeled it still
+takes their labels) is in neither list: it stays on the server and comes again with the next job. A
+server without this endpoint answers 404, and the worker stops asking.
 
 ### `POST /api/v1/worker/jobs/{id}/heartbeat`
 
@@ -99,9 +102,11 @@ Events as they happen, batched: `{"events": [Event, ...]}` → `{"ok": true}`.
 
 or `{"ok": false, "report": Report | null, "error": "RuntimeError: ..."}`. → `{"ok": true}`.
 
-A finish answered `5xx` (or lost to the network) is sent again, the same body, with backoff (1 s,
-doubling, at most 30 s), heartbeats continuing meanwhile, until it is accepted, a `409`/`404` says the
-job is gone, or the lease would end first. The server counts the same body once. The traces a job
+A finish answered `5xx` (or lost to the network, or answered with a body that is cut short or is not
+a JSON object) is sent again, the same body, with backoff (1 s, doubling, at most 30 s), heartbeats
+continuing meanwhile, until it is accepted, a `409`/`404` says the job is gone, 8 attempts fail, or
+the lease would end first; then the job is not counted as done. Every reply on every call must be
+empty or a JSON object: anything else is treated like a network error (retried later), never a crash. The server counts the same body once. The traces a job
 read count as read on the worker only once its finish is accepted: a report the server never got is
 made again, from the same traffic, by the next job.
 
@@ -128,9 +133,13 @@ made again, from the same traffic, by the next job.
 | `budget_stopped` | a budget ran out; the rest waits for the next job |
 | `error` | a step failed; the others still ran |
 | `epoch_started` | (`monitor`) a drift epoch started: its reference window is frozen |
+| `epoch_reset` | (`monitor`) the saved epoch started in the future (a trace with a wrong time, before times were checked): drift monitoring starts again |
 | `drift_alarm` | (`monitor`) a metric drifted past chance: `data` is the [comparison](#monitor-report) |
+| `drift_resolved` | (`monitor`) an open alarm's metric is shown back: its confidence sequence rules out half the change that raised it |
+| `drift_accepted` | (`monitor`) `--rebaseline` accepted the open alarms' new level as the reference |
 | `new_failure_cluster` | (`monitor`) a failure type in production has no similar test case (or is new since the reference) |
-| `budget_exhausted` | (`monitor`) the daily judge budget ran out; later traffic today is not sampled |
+| `budget_exhausted` | (`monitor`) today's sample is more than the daily judge budget: each run now scores a uniform part of its new traffic |
+| `timestamps_quarantined` | (`monitor`) new traces whose time cannot be right (before 2000, or later than the worker's clock allows) were set aside, unscored |
 | `improvement_started` | (`improve`) the suggested improvement started for a drift |
 
 ## Report
@@ -215,8 +224,9 @@ The fields after `duration_s` describe this run's new traces (the same traffic a
 {
   "kind": "monitor", "project": "support-agent", "traces_new": 812,
   "scoring": {"rate": 0.1, "rate_note": null, "seen": 812, "sampled_today": 80, "scored": 80, "reused": 3,
-              "duplicates": 0, "cancelled": 2, "not_sampled": 730, "unscorable": 0,
-              "budget": {"daily": 500, "used_today": 212, "skipped_today": 0, "exhausted_at": null}},
+              "duplicates": 0, "cancelled": 2, "not_sampled": 730, "unscorable": 0, "over_budget": 0,
+              "unstamped": 0, "quarantined": 0,
+              "budget": {"daily": 500, "used_today": 212, "skipped_today": 0, "exhausted_at": null, "allowance": 260.4}},
   "sessions": {"judged": 4, "pending": 11, "waiting_for_budget": 0},
   "epoch": {"number": 3, "start": 1798000000.0, "reason": "rolled", "alpha": 0.05,
             "reference": {"from": 1797395200.0, "to": 1798000000.0, "runs": 640},
@@ -224,8 +234,9 @@ The fields after `duration_s` describe this run's new traces (the same traffic a
   "drift": [{"key": "pass_rate", "kind": "pass_rate", "label": "Pass rate", "bad": "down", "alpha": 0.02,
              "status": "alarm", "reference": {"x": 560, "n": 640, "rate": 0.875, "ci": [0.846, 0.9]},
              "recent": {"x": 210, "n": 300, "rate": 0.7, "cs": [0.61, 0.78]},
-             "delta": -0.175, "delta_ci": [-0.29, -0.066], "ci_level": 0.97}],
-  "alarms": [Comparison], "open_alarms": [Comparison], "drift_note": null,
+             "delta": -0.175, "delta_ci": [-0.29, -0.066], "ci_level": 0.97,
+             "traffic_rate": {"reference": 0.871, "recent": 0.694}}],
+  "alarms": [Comparison], "open_alarms": [Comparison], "resolved": [Comparison], "drift_note": null,
   "clusters": [{"key": "type:wrong-card", "label": "refund to the wrong card", "count": 14, "rate": 0.05,
                 "in_reference": 0, "covered": {"test": false, "similarity": 0.21, "drafted": 0},
                 "flags": ["new in production", "not in the test set"], "suggestion": "..."}],
@@ -237,16 +248,28 @@ The fields after `duration_s` describe this run's new traces (the same traffic a
 }
 ```
 
-`scoring`: traces are sampled by a hash of the trace id at `rate` (lowered from yesterday's volume to
-fit `daily_budget`; `rate_note` says why); a trace already scored is a `duplicate`; an identical run
-(same input, output and error) `reused` the earlier verdict without a call. `drift` holds every
+`scoring`: traces are sampled by a hash of the trace id at `rate` (lowered from the last full traffic
+day's volume to fit `daily_budget`; `rate_note` says why); a trace already scored is a `duplicate`; an
+identical run (same input, output and error) `reused` the earlier verdict without a call. Each run
+may spend its share of what is left of the day's budget (`allowance`, cumulative for the day: the share
+of the day the run stands for, from how long ago the last run was), so a burst early in the day does
+not spend the hours after it. When a run's sample is more than that, it scores the part of it with the
+smallest hashes, again a uniform sample, and the rest is `over_budget`; a trace counts its full judge
+calls there even if it turns out free (a crash, a repeated output), so which traces are scored never
+depends on how they turn out. Times are read in seconds, milliseconds, microseconds or nanoseconds,
+or ISO 8601; a trace with no time counts from when it was read (`unstamped`), one whose time cannot be
+right is `quarantined` (`.fiden/monitor/quarantine.jsonl`). `drift` holds every
 metric (`pass_rate`, `session_pass_rate`, `component:<name>`, `failure:<type key>`) with its status
 (`insufficient`, `ok`, `watch`, `improved`, `alarm`). `reference.ci` is the frozen reference window's
 exact interval, `recent.cs` the recent window's confidence sequence (valid at every look), and
 `delta_ci` an interval for the change that holds at every look with probability `ci_level`. The
 chance of any false alarm in an epoch, over every metric and look, is at most `epoch.alpha`.
-`alarms` are the ones new in this run (each also sent as a `drift_alarm` event); `open_alarms` all of
-this epoch's. A cluster's `suggestion` says how to turn its runs into test cases on the worker.
+`traffic_rate` (pass rate only) weights each scored run by 1 / its chance of being scored: the
+traffic's own pass rate when days were sampled at different rates; the alarm test counts runs
+unweighted, which is valid whatever the weights. `alarms` are the ones new in this run (each also sent
+as a `drift_alarm` event); `open_alarms` all that are open. An alarm stays open, across epochs and
+against the same reference, until it is `resolved` (its metric shown back) or accepted with
+`fiden monitor --rebaseline`: traffic is never taken as the reference while an alarm is open. A cluster's `suggestion` says how to turn its runs into test cases on the worker.
 
 `queue` is the annotation queue: outputs worth a person's label, in strata (`new_cluster`,
 `disagreement`: where people overturned the judge before, `uncertain`: the judge's confidence was low,
@@ -288,6 +311,18 @@ descriptions (written by your model from your traces, after redaction), the judg
 audit and agreement figures, the label queue's size and the local review UI's address, the system
 graph (component names, counts, rates, edges), gate statistics, the changed config values, the pull-request link, and cost. Never raw traces, inputs,
 outputs, test cases or keys.
+
+Every report is cut to the fields listed here at every level: a nested value the protocol does not
+name never leaves, whatever the loop or monitor adds to it. Every string passes the privacy redaction
+(`[privacy]`; by default emails, phone, card and social security numbers, IP addresses and secrets),
+has its absolute paths cut to their last part (`…/agent.py`) and is cut short. A failed job's `error`
+is one line: the exception's type and message, filtered the same way (the traceback stays in the
+worker's log).
+
+**Limits.** A job's params may only tighten the worker's own settings (`[budget]`, `[loop]`,
+`[monitor]`); a cap of `0` or `null` asks for nothing, and the worker's own cap holds. The worker runs
+at most `[worker] jobs_per_day` jobs per UTC day (default 200, or `--max-jobs-per-day`), counted in
+`.fiden/worker/jobs.json`; past it, it claims nothing until midnight UTC.
 
 **Examples (opt-in, off by default).** With `[worker] examples = true` in fiden.toml, each failure
 type also carries up to 2 short examples (a trace summary: question, answer, verdict), passed through
