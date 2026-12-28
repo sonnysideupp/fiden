@@ -33,3 +33,6 @@ evidence-backed change, and the evidence is built to be hard to fool:
   fidelity must be at least 90%), the runs measured live tools rather than the recorded cases, and
   the verdict is INCONCLUSIVE (exit 2), with the measured miss rate: "candidate 30% (90 of 300) of
   replayable calls ran live". That is no verdict either way; record the missing calls and re-run.
+- **Infra noise.** Runs a rate limit, an outage or a replay miss stopped are left out of the scores on
+  both sides, and past `GatePolicy.max_infra_rate = 0.1` of runs the verdict is INCONCLUSIVE
+  ([Gate statistics](gate-statistics.md#infra-noise)).

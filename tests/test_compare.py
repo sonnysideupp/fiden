@@ -459,3 +459,31 @@ def test_an_early_stopped_gate_end_to_end(tmp_path, monkeypatch, capsys):
     first = rec["runs"]["candidate"][0]
     assert {"latency_s", "tokens", "llm_calls", "replay", "spans", "tags"} <= set(first)
     assert rec["cases"]["c1"] == {"group": "c1", "tags": ["odd"], "expected": '"right"'}
+
+
+# -- the error classes (fiden.attribution) ------------------------------------------------------------
+def _breakdown(**classes):
+    kinds = {"tool": {"raised": classes.get("tool", 0)}, "infra": {"rate_limit": classes.get("infra", 0)}}
+    return {"runs": 12, "classes": {"ok": 12 - sum(classes.values()), **classes},
+            "kinds": {k: v for k, v in kinds.items() if classes.get(k)}, "tool_outage_failures": classes.get("tool", 0)}  # fmt: skip
+
+
+def test_the_error_breakdown_is_a_small_section_in_every_renderer():
+    gate, record = scenario()
+    gate["errors"] = {"base": _breakdown(tool=3, infra=1), "candidate": _breakdown(tool=1)}
+    comp = build(gate, record)
+    assert (
+        comp.error_rows[0] == ("tool", 3, 1, "raised 3/1") and comp.error_brief == "tool 3 → 1 · infra 1 → 0"
+    )
+    out = text_render(comp, width=110)
+    assert "  errors            tool          3 → 1    raised 3/1\n" in out
+    assert "                    infra         1 → 0    rate_limit 1/0; not run\n" in out
+    md = report(comp)
+    assert "## Errors" in md and "| tool | 3 | 1 | raised 3/1 |" in md
+    assert "<summary>Errors (tool 3 → 1 · infra 1 → 0)</summary>" in comment(comp)
+    html = render(comp)
+    assert '<summary>Errors <span class="count">tool 3 → 1 · infra 1 → 0</span>' in html
+    assert '<td class="mono">infra</td><td class="r num">1</td><td class="r num">0</td>' in html
+    # a gate without the breakdown (older gate.json) shows none of it
+    plain = build(*scenario())
+    assert not plain.error_rows and "errors " not in text_render(plain) and "Errors" not in report(plain)

@@ -68,6 +68,9 @@ fiden improve --traces runs.jsonl --llm SPEC --plan        # a multi-agent syste
   [The ledger](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/test-set-ledger.md)
 - **Replayed tool calls**: a gate with too many live calls gives no verdict.
   [Replay fidelity](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/replay-fidelity.md)
+- **Tool failures apart from the agent's**: every run's error is classed (tool, model, harness,
+  infra, ...), and rate limits and outages never count as evidence.
+  [Where errors come from](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/errors.md)
 - **A tamper check** on the test cases, the scorer and every guard suite.
 - **A judge that is checked**: against human labels, and, without labels, for whether it saw what
   the agent saw. [Judge audit](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/judge-audit.md)

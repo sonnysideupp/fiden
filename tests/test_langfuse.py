@@ -61,8 +61,8 @@ def test_flat_rows_rebuild_each_trace_tree():
         spans["gr1"].attrs["langfuse_type"] == "guardrail" and spans["e1"].attrs["langfuse_type"] == "event"
     )
     g = spans["g1"]
-    assert g.attrs["model"] == "claude-x" and g.attrs["cost_usd"] == 0.0021 and g.attrs["ttft_s"] == 0.25
-    assert plain(g.attrs["usage"]) == {"input_tokens": 120, "output_tokens": 30, "total_tokens": 150}
+    assert g.model == "claude-x" and g.attrs["cost_usd"] == 0.0021 and g.attrs["ttft_s"] == 0.25
+    assert plain(g.usage) == {"input_tokens": 120, "output_tokens": 30, "total_tokens": 150}
     assert g.attrs["prompt"] == {"name": "support/system", "version": 4}
     assert plain(g.inputs) == [{"role": "user", "content": "refund order 7"}]  # raw strings parsed
     assert round(g.duration_s, 3) == 0.9 and spans["e1"].duration_s == 0  # an event has no end
@@ -74,7 +74,7 @@ def test_bare_model_call_root_and_trace_without_observations():
     traces = _by_id(from_langfuse(ROWS))
     t2 = traces["T2"]
     assert [s.span_id for s in t2.spans] == ["g2"] and t2.spans[0].kind == "llm" and t2.name == "support"
-    assert plain(t2.spans[0].attrs["usage"]) == {"input_tokens": 200, "output_tokens": 12}
+    assert plain(t2.spans[0].usage) == {"input_tokens": 200, "output_tokens": 12}
     t4 = traces["T4"]  # the API's t-<traceId> row: a trace with no observations of its own
     assert (t4.name, t4.spans, t4.error) == ("nightly-sync", [], None) and "session" not in t4.meta
 
@@ -182,13 +182,13 @@ LEGACY_OBS = [  # observations exported separately (GET /api/public/observations
 def test_old_v3_exports_still_import(tmp_path):
     (t,) = from_langfuse([LEGACY_TRACE], LEGACY_OBS, feedback="correct")
     gen, tool = t.spans
-    assert (gen.kind, gen.attrs["model"], tool.parent_id, tool.error) == (
+    assert (gen.kind, gen.model, tool.parent_id, tool.error) == (
         "llm",
         "claude-x",
         "g",
         "already refunded",
     )
-    assert plain(gen.attrs["usage"]) == {"input_tokens": 9, "output_tokens": 3, "total_tokens": 12}
+    assert plain(gen.usage) == {"input_tokens": 9, "output_tokens": 3, "total_tokens": 12}
     assert gen.attrs["cost_usd"] == 0.001 and t.meta["langfuse_api"] == "v3"
     assert t.passed is True and t.meta["group"] == "langfuse-session:s9" and t.meta["user"] == "u1"
     (tmp_path / "traces.json").write_text(json.dumps({"data": [LEGACY_TRACE], "meta": {"page": 1}}))

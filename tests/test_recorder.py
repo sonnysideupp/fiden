@@ -38,7 +38,7 @@ def test_span_tree_and_inputs():
     root = t.spans[0]
     assert all(s.parent_id == root.span_id for s in t.spans[1:])
     assert t.spans[2].inputs == {"__dict__": {"key": "hi"}}  # `self` is not recorded
-    assert t.spans[1].attrs["model"] == "m1"
+    assert t.spans[1].model == "m1"
     assert t.spans[2].attrs["replayable"] is True and t.spans[1].attrs["replayable"] is False
 
 

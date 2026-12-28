@@ -62,6 +62,8 @@ The same three things land in each tool, in its own terms:
   - `fiden.audit_flag`: what the judge was not shown (`--audit`, or `--view file.py:fn`), such as
     `judge_missing_input` or `judge_calls_dropped`.
   - `fiden.failure_type`: the failure type.
+  - `fiden.error_class`: where the run's error came from (`tool/raised`, `infra/rate_limit`, ...;
+    [Where errors come from](../concepts/errors.md)).
   - `fiden.blame`: the component whose swap fixed the run (`--blame`).
 
   They are Langfuse scores, LangSmith feedback (on the trace's root run, with the tracing project

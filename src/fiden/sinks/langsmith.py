@@ -101,7 +101,7 @@ def upload_payload(exp: Experiment, scores: list[Score], include_content: bool) 
             "inputs": {"input": it.input} if include_content and it.input is not None
             else {"case": it.case, "trial": it.trial},
             "actual_outputs": {"output": it.output} if include_content and it.output is not None
-            else {"score": it.score, "passed": it.passed, **({"detail": it.detail} if it.detail else {})},
+            else {"score": it.score, "passed": it.passed, **({"detail": it.detail} if it.detail else {}), **({"error_class": it.error_class} if it.error_class else {})},
             "evaluation_scores": [core_feedback(s) for s in by_obs.get(it.span_id, [])],
             "start_time": iso(it.start),
             "end_time": iso(it.end),

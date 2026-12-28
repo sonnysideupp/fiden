@@ -517,6 +517,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--match {order,key}` | swapped calls get outputs by order per caller (default) or by exact inputs |
 | `--max-runs MAX_RUNS` | swap runs to make at most (cached ones are free) |
 | `--trials TRIALS` | runs per swap |
+| `--error-class CLASS` | only failing runs of this error class (repeat): quality, tool, tool_args, model, harness |
 | `--control` | also re-run each component as is, upstream held: the chance a failure goes away |
 | `--plan` | say what it would run, then stop |
 | `--out OUT` | where to write blame.json (default: .fiden/blame.json) |
@@ -665,6 +666,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `traces` |  |
 | `--failed` |  |
 | `--limit LIMIT` |  |
+| `--error-class CLASS` | only runs of this error class (repeat): ok, quality, tool, tool_args, model, harness, infra |
 
 ## fiden import
 
