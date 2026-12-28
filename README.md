@@ -163,7 +163,7 @@ exporter at fiden.
 ```bash
 fiden import langsmith --since 7d --feedback thumbs       # LangSmith's API (v2), see below
 fiden import langfuse --since 7d --feedback thumbs        # Langfuse's API (v4), see below
-fiden import otel_export.json                             # OTLP/JSON: OTel GenAI, OpenInference, OpenLLMetry
+fiden import otel_export.json                             # OTLP/JSON: OpenInference, OTel GenAI, OpenLLMetry
 fiden collect --port 4318                                 # live OTLP/HTTP endpoint, any language
 ```
 
@@ -263,6 +263,50 @@ fiden import langsmith.json                                     # the saved rows
 
 Dumps of `Client.list_runs` keep importing (lower-case types, `parent_run_id`, `extra.metadata`), as
 do saved v2 pages and rows one per line. The format is detected row by row, so one file may mix them.
+
+#### OpenInference and the OpenTelemetry GenAI conventions
+
+OpenTelemetry traces say what each span is in one of two vocabularies, and fiden reads both: an
+OTLP/JSON file, `fiden collect` and the live `fd.instrument()` processor all map spans the same
+way. Each span's convention is detected and kept in `attrs.semconv` (`openinference`, `genai`, or
+both). A span carrying both, as Phoenix stores converted GenAI spans,
+is read OpenInference first, as Phoenix does on a conflict.
+
+- **Span kinds.** fiden reads every kind of the current
+  [OpenInference spec](https://github.com/Arize-ai/openinference/blob/main/spec/general/span-kinds.md):
+  - Model calls are `LLM` and `DECISION` (a decision model answers typed questions).
+  - `TOOL` and `AGENT` keep their kind.
+  - Retrievers are `RETRIEVER`, `RERANKER` and `EMBEDDING`.
+  - Components are `CHAIN`, `PROMPT`, `GUARDRAIL` and `EVALUATOR`.
+
+  `UNKNOWN` is left to the other attributes. GenAI's `gen_ai.operation.name` maps the same way:
+  `chat`, `execute_tool`, `invoke_agent`, `retrieval`, `embeddings`, and so on. The original kind
+  stays in `attrs["openinference.span.kind"]` or `attrs["gen_ai.operation.name"]`. When the run's
+  root is the run itself, its kind moves to the trace's `meta`.
+- **Sessions.** `session.id` (GenAI: `gen_ai.conversation.id`) becomes `meta.session`, and
+  `meta.group` is `session:<id>`. A conversation's turns land in the same split and are resampled
+  together by the gate's bootstrap. `user.id` and `tag.tags` are kept too.
+- **The execution graph.** `graph.node.id`, `graph.node.parent_id` and `graph.node.name` are kept
+  in the span's attributes under the same names, for the system graph.
+- **Span details.** fiden carries over:
+  - the model, the provider and token counts (`usage`, with cache reads and reasoning tokens);
+  - cost (`llm.cost.*` as `cost_usd`, summed into the trace's `meta.cost_usd`);
+  - the messages, rebuilt from OpenInference's flattened `llm.input_messages.0.message.*`, and
+    GenAI's system instructions, put in front of the messages;
+  - the tool calls a model asked for (`tool_calls`), and each tool's name, arguments, result and
+    call id;
+  - retrieved and reranked documents (`documents`), and the prompt template, its version and
+    variables (`prompt`);
+  - embedded texts, but never their vectors.
+- **Errors.** A failed span's error is its status message, or else the recorded exception
+  (`RefundError: order 7 already refunded`), or else `error.type`.
+- **Feedback on spans.** OpenInference annotations and evaluations are scores. That covers span,
+  trace and session scope (`annotations.0.annotation.*`, `trace.evaluations.*`, and so on) and GenAI
+  `gen_ai.evaluation.result` events. A post-hoc carrier, an `EVALUATOR` span linked to a span of
+  another trace, scores the linked trace and is not imported as a trace of its own. The most
+  specific result of a name wins: the trace's own, then its spans', then its session's. Within a
+  level, the newest wins. Numeric scores are `outcome.feedback`, labels are
+  `outcome.feedback_labels`, and who judged (`HUMAN`, `LLM`, `CODE`) is `meta.annotators`.
 
 `fiden collect` is how agents in other languages send traces: set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses

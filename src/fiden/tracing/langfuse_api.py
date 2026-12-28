@@ -31,7 +31,7 @@ import urllib.error
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
-from fiden.tracing.http_api import JSONAPI, APIError, error_detail, iso
+from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso
 
 DEFAULT_HOST = "https://cloud.langfuse.com"
 ENV_PUBLIC, ENV_SECRET, ENV_HOST = "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST"
@@ -145,12 +145,12 @@ def fetch(
     )
     if progress:
         n_obs, n_traces = len({o.get("id") for o in obs}), len({o.get("traceId") for o in obs})
-        progress(f"{n_obs} observations from {n_traces} traces")  # pages may repeat a row
+        progress(f"{count(n_obs, 'observation')} from {count(n_traces, 'trace')}")  # pages may repeat a row
     subject = {"traceId": trace} if trace else {"sessionId": session} if session else {}
     envs = ",".join(environment) if environment else None  # a comma-separated list on this endpoint
     scores = list(api.scores(fromTimestamp=iso(since), environment=envs, **subject))
     if progress:
-        progress(f"{len(scores)} scores")
+        progress(count(len(scores), "score"))
     bundle: dict[str, Any] = {
         "source": "langfuse",
         "api": "v4",
@@ -164,5 +164,5 @@ def fetch(
         items = list(api.experiment_items(**window))
         bundle["experimentItems"] = items
         if progress:
-            progress(f"{len(items)} experiment items")
+            progress(count(len(items), "experiment item"))
     return bundle

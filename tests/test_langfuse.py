@@ -367,7 +367,7 @@ def test_cli_import_langfuse_end_to_end(fake, tmp_path, monkeypatch, capsys):
         f"reading {fake.url} (v4 API)" in text
         and f"{len({r['id'] for r in ROWS})} observations from 4 traces" in text
     )
-    assert "imported 4 traces from langfuse API" in text and "1 experiment items" in text
+    assert "imported 4 traces from langfuse API" in text and "1 experiment item\n" in text
     assert "2 failed of 3 scored" in text  # T1 (thumbs 0) and T3 (crashed) fail; T2 passes; T4 unscored
     assert SECRET not in text and PUBLIC not in text
     stored = _by_id(TraceStore(out).load())

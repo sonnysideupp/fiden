@@ -148,3 +148,8 @@ def _param(v: Any) -> str | list[str]:
 def iso(t: float) -> str:
     """A Unix time as the ISO 8601 / RFC 3339 UTC timestamp the APIs take."""
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int(t % 1 * 1000):03d}Z"
+
+
+def count(n: int, noun: str) -> str:
+    """'1 span', '3 spans': a number of things, for progress lines."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
