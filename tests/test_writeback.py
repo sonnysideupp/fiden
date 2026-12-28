@@ -314,7 +314,7 @@ def test_gate_push_writes_experiments_scores_and_a_certified_prompt(proj, fake, 
     assert meta["langfuse.experiment.metadata.fiden_verdict"] == "ACCEPTED"
     assert float(meta["langfuse.experiment.metadata.fiden_ci_low"]) > 0
     assert float(meta["langfuse.experiment.metadata.fiden_p_better"]) < 0.05
-    # ids and short reasons only: no input or output of a run, and nothing [privacy] catches
+    # ids, numbers and fiden's reasons only: no input, output or detail of a run, nothing [privacy] catches
     assert json.loads(meta["langfuse.observation.input"]).keys() == {"case", "trial"}
     blob = json.dumps(fake.requests)
     assert "question" not in blob and "bob@example.com" not in blob and "ana@example.com" not in blob
@@ -325,7 +325,8 @@ def test_gate_push_writes_experiments_scores_and_a_certified_prompt(proj, fake, 
     assert len(item) == 90 and all((s["traceId"], s["observationId"]) in fake.spans for s in item)
     assert sorted({s["value"] for s in item if s["name"] == "fiden.error_class"}) == ["quality/failed"]
     failed = [s for s in item if s["name"] == "fiden.verdict" and s["value"] == 0]
-    assert len(failed) == 10 and all("<email_1>" in s["comment"] for s in failed)
+    # a scorer's detail quotes the output: it stays local without --include-content
+    assert len(failed) == 10 and all("comment" not in s for s in failed)
     gate = [s for s in fake.scores.values() if s["name"] == "fiden.gate"]
     assert len(gate) == 1 and gate[0]["datasetRunId"] == f"fiden-gate-{run}-candidate"
     assert (

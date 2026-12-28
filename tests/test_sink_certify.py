@@ -5,6 +5,8 @@
   prompt certified and adds no version, and pushing a run again adds nothing;
 - a push that failed part-way is repaired by pushing again."""
 
+import hashlib
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,8 +18,9 @@ from braintrust_fake import FakeBraintrust
 from test_writeback_braintrust import sink as bt_sink
 from writeback_support import GOOD, run_gate
 
+from fiden.redact import DEFAULT_KINDS
 from fiden.sinks import push_gate
-from fiden.sinks.base import Certified, PromptVersion, certify_refusal
+from fiden.sinks.base import Certified, PromptVersion, Scrub, certify_refusal
 from fiden.sinks.records import experiment_id
 
 
@@ -172,3 +175,28 @@ def test_a_phoenix_experiment_cut_off_part_way_is_completed_by_pushing_again(pro
         assert fake.invalid == []
     finally:
         fake.close()
+
+
+def _leaky(rec: dict) -> dict:
+    """The gate record with a scorer detail and an error that quote the run, and a case id that is an
+    email address."""
+    rows = rec["runs"]["candidate"]
+    rows[0] = {**rows[0], "case": "jane.doe@customer-corp.example", "error_class": "tool/raised",
+               "detail": "expected 'ok' got: SECRET-OUTPUT-QUOTE", "error": "RuntimeError: SECRET-ERROR-QUOTE"}  # fmt: skip
+    return rec
+
+
+@pytest.mark.parametrize("include_content", [False, True])
+def test_run_text_leaves_only_with_include_content(proj, capsys, tool, include_content):
+    rec = _leaky(run_gate(proj, capsys))
+    tool.sink.scrub = Scrub(DEFAULT_KINDS)  # the default [privacy] filter, as `fiden push` builds it
+    res = push_gate(tool.sink, rec, include_content=include_content)
+    assert not res.errors
+    sent = json.dumps([r.get("body") for r in tool.fake.requests])
+    assert ("SECRET-OUTPUT-QUOTE" in sent) is include_content
+    assert ("SECRET-ERROR-QUOTE" in sent) is include_content
+    assert "jane.doe@customer-corp.example" not in sent  # never: the [privacy] filter catches it
+    assert "case-" + hashlib.sha256(b"jane.doe@customer-corp.example").hexdigest()[:12] in sent
+    assert "bob@example.com" not in sent and "ana@example.com" not in sent
+    if hasattr(tool.fake, "invalid"):
+        assert tool.fake.invalid == []

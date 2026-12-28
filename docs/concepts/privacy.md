@@ -16,4 +16,6 @@ patterns = { account = "ACC-\\d{8}" }                     # your own formats
 Pattern matching is a floor, not a guarantee: names and street addresses are not caught. For data
 that must not leave your infrastructure, use a model you host (`openai:<model>@http://...` works
 with vLLM, Ollama and other OpenAI-compatible servers). Traces themselves stay in your own files;
-`fiden push` sends ids, numbers and short reasons, through this same filter (see Writing results back).
+`fiden push` sends ids, numbers and fiden's own reasons, through this same filter; a gate run's
+inputs, outputs, scorer details and error texts only with `--include-content` (see Writing results
+back).

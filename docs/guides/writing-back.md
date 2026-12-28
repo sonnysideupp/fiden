@@ -82,9 +82,10 @@ retried after a server error, so it cannot land twice. Requests are paced (`--ra
 waits for its `Retry-After`. A failed push never changes `fiden gate`'s exit code: the verdict
 stands. Missing credentials stop the gate before it runs anything.
 
-fiden writes ids, numbers and short reasons by default, never a run's inputs or outputs
-(`--include-content` sends them, capped). Every text it sends goes through the `[privacy]` filter
-first. Each importer skips what fiden wrote: `fiden.*` scores, feedback and annotations, Braintrust's
+By default fiden writes ids, numbers and its own reasons (the verdict line, error classes, audit
+flags), never a test run's input, output, scorer detail or error text, each of which can quote the
+run (`--include-content` sends them, capped). A case id the `[privacy]` filter catches something in
+is sent as `case-<hash>`. Every text it sends goes through the `[privacy]` filter first. Each importer skips what fiden wrote: `fiden.*` scores, feedback and annotations, Braintrust's
 `fiden_*` scores, Langfuse's `fiden` environment, and experiments named `fiden-gate-*` or carrying
 `fiden_run`, so fiden never reads its own output back as feedback or traffic.
 

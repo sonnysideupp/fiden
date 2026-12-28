@@ -163,6 +163,9 @@ def test_sorting_and_filtering():
 def test_natural_case_order():
     gate = gate_of([{"case": f"c{i}", "group": f"c{i}", "base": 0.0, "candidate": 1.0} for i in (10, 2, 1)])
     assert [c.case for c in build(gate).select("case")] == ["c1", "c2", "c10"]
+    # a digit that is not a decimal one (a superscript) sorts as text instead of crashing every renderer
+    odd = gate_of([{"case": c, "group": c, "base": 1.0, "candidate": 0.0} for c in ("5²", "²", "c1")])
+    assert [c.case for c in build(odd).select("case")] == ["5²", "c1", "²"] and report(build(odd))
 
 
 # -- early stopping and missing verdicts ------------------------------------------------------------
@@ -321,6 +324,32 @@ def test_everything_outside_is_escaped_and_emails_are_scrubbed():
     assert "example.com" not in md and "&lt;email_1&gt;" in md and "@octocat" not in md
     assert "example.com" not in report(comp)
     assert script_json({"x": "</script>&\u2028"}) == '{"x":"\\u003c/script\\u003e\\u0026\\u2028"}'
+
+
+def test_the_code_change_table_is_scrubbed_before_it_is_escaped():
+    """Escaping puts a zero-width space after `@`, so an email no longer matches the [privacy] filter
+    after it: the code-change table (fiden gate --base/--head) is scrubbed first, like every field."""
+    email, key = "jane.doe.private@customer-corp.example", "sk-live-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    gate, record = scenario()
+    gate["diff"] = {"base": {"ref": "main", "commit": "a" * 40}, "head": {"ref": "ops@example.com", "commit": "b" * 40},
+                    "files": [{"status": "M", "path": "prompts/ana@example.com.txt"}], "models": [], "params": [],
+                    "prompts": [{"where": "prompts.py:SYSTEM", "base": f"Escalate to {email} when asked.",
+                                 "head": f"use key {key}"}]}  # fmt: skip
+    for md in (comment(build(gate, record)), report(build(gate, record))):
+        assert "customer-corp" not in md and "example.com" not in md and "sk-live" not in md
+        assert re.search(r"Escalate to &lt;email_\d&gt; when asked\.", md)
+
+
+def test_every_field_from_gate_json_is_escaped():
+    """Fields a hand-edited gate.json can hold that are not case data: the early-stop mode, a cost
+    metric's name, the verdict."""
+    gate, record = early_gate()
+    gate["early_stop"]["mode"] = "<img src=x onerror=alert(1)> @team"
+    gate["costs"] = {"<b>usd</b> @team": paired()}
+    gate["verdict"] = "<script>x</script>"
+    comp = build(gate, record)
+    for md in (comment(comp), report(comp)):
+        assert "<img" not in md and "<b>" not in md and "<script" not in md and "@team" not in md
 
 
 def test_html_is_self_contained_and_never_relies_on_color_alone():

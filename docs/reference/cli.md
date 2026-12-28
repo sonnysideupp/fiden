@@ -741,7 +741,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--run DIR` | a gate run: `fiden gate --out DIR` (or DIR/gate_run.json) |
 | `--prompt NAME=KEY` | on ACCEPTED, add a version of prompt NAME from the candidate's config KEY, labeled fiden-certified (never production); repeatable |
 | `--report-url REPORT_URL` | where the gate's evidence lives (a PR, a report): linked from the version |
-| `--include-content` | send each test run's input and output (scrubbed, capped) instead of ids only |
+| `--include-content` | send each test run's input, output, scorer detail and error text (scrubbed, capped) instead of ids and numbers only |
 | `--scores TRACES` | a traces file imported from the sink: fiden's verdicts on them |
 | `--labels LABELS` | people's labels (default: `labels` in fiden.toml, when it exists) |
 | `--votes VOTES` | the reference judge's votes (default: the work dir's reference.jsonl, from fiden judge reference, when it exists) |

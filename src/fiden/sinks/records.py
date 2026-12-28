@@ -7,6 +7,7 @@ the records every sink takes."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -158,14 +159,14 @@ def load_gate_record(path: str | Path) -> dict:
 @dataclass
 class ExperimentItem:
     item: str  # the case id, with #trial when a case ran more than once
-    case: str
+    case: str  # `case_label`: the id, or a hash of it when the [privacy] filter catches something in it
     trial: int
     trace_id: str  # 32 hex characters, from the run id, side and item
     span_id: str  # 16 hex characters: the item's root observation
     score: float | None
     passed: bool | None
-    detail: str  # scrubbed, short
-    error: str | None  # scrubbed, short
+    detail: str  # scrubbed, short; only with include_content
+    error: str | None  # scrubbed, short with include_content; else "error (<class>)"
     start: float
     end: float
     input: Any = None  # the scrubbed content, only with include_content
@@ -204,13 +205,36 @@ def gate_line(record: dict) -> str:
     return line + (f"; failed: {', '.join(failed)}" if failed else "")
 
 
+def case_label(case: str, scrub: Scrub) -> str:
+    """A case id as it may leave the machine: as it is, unless the `[privacy]` filter catches something
+    in it (an email used as an id), then `case-<hash>`: the same on every push and both sides, so items
+    still line up, and nothing of the id itself."""
+    if not scrub.sensitive(case):
+        return case
+    return "case-" + hashlib.sha256(case.encode()).hexdigest()[:12]
+
+
+def _run_error(row: dict, scrub: Scrub, include_content: bool) -> str | None:
+    """A run's error as sent: its text (scrubbed, short) with `include_content`, else only that it
+    failed and fiden's class for it. An error message often quotes the input or the output."""
+    if not row.get("error"):
+        return None
+    if include_content:
+        return scrub.text(row["error"])
+    return f"error ({row['error_class']})" if row.get("error_class") else "error"
+
+
 def experiment_id(record: dict, side: str) -> str:
     return f"fiden-gate-{record['run_id']}-{side}"
 
 
 def experiments(record: dict, scrub: Scrub, include_content: bool = False) -> list[Experiment]:
     """One experiment per side that ran: the base config's runs and the candidate's, on the same test
-    set (one dataset id), each run one item. The verdict and its statistics are in each one's metadata."""
+    set (one dataset id), each run one item. The verdict and its statistics are in each one's metadata.
+
+    Without `include_content` an item holds ids, numbers and fiden's own words only: no input, output,
+    scorer detail or error text (each can quote the run), and a case id the `[privacy]` filter catches
+    is sent as a hash (`case_label`)."""
     p = record.get("primary") or {}
     meta = {
         "fiden_run": record["run_id"],
@@ -243,15 +267,18 @@ def experiments(record: dict, scrub: Scrub, include_content: bool = False) -> li
             counts[str(r["case"])] = counts.get(str(r["case"]), 0) + 1
         items = []
         for r in rows:
-            case = str(r["case"])
-            item = case if counts[case] == 1 else f"{case}#{r['trial']}"
+            n_runs = counts[str(r["case"])]
+            case = case_label(str(r["case"]), scrub)
+            item = case if n_runs == 1 else f"{case}#{r['trial']}"
             trace_id, span_id = item_ids(record["run_id"], side, item)
             start = float(r.get("start") or record.get("at") or 0)
             items.append(ExperimentItem(
                 item=item, case=case, trial=int(r.get("trial") or 0), trace_id=trace_id, span_id=span_id,
                 score=None if r.get("unscored") else r.get("score"),
                 passed=None if r.get("unscored") else r.get("passed"),
-                detail=scrub.text(r.get("detail") or ""), error=scrub.text(r["error"]) if r.get("error") else None,
+                # a scorer's detail quotes the output as often as not: run content, like the output
+                detail=scrub.text(r.get("detail") or "") if include_content else "",
+                error=_run_error(r, scrub, include_content),
                 start=start, end=max(start, float(r.get("end") or start)),
                 input=scrub.value(r.get("input")) if include_content else None,
                 output=scrub.value(r.get("output")) if include_content else None,

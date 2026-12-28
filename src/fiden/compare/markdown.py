@@ -65,6 +65,12 @@ class Text:
         text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
         return md_text(self.scrub.text(text, limit))
 
+    def raw(self, value: Any) -> str:
+        """Through the `[privacy]` filter only, not escaped or cut: for a renderer that escapes."""
+        if value is None:
+            return ""
+        return self.scrub.text(value if isinstance(value, str) else json.dumps(value, default=str), 10**6)
+
     def code(self, value: Any, limit: int = 60) -> str:
         """As a code span: markup inside one is shown as typed."""
         return md_code(
@@ -185,7 +191,7 @@ def stats_table(comp: Comparison, t: Text) -> list[str]:
     p = comp.primary
     if p is not None and p.n:
         note = " (early stop)" if comp.coverage.stopped else ""
-        out.append(_paired_row(f"test {comp.measure}", p, comp, note))
+        out.append(_paired_row(f"test {t(comp.measure, 40)}", p, comp, note))
     for g in comp.guards:
         state = " ✅" if g.passed else " ❌" if g.passed is False else ""
         if g.paired is not None:
@@ -194,7 +200,7 @@ def stats_table(comp: Comparison, t: Text) -> list[str]:
         r = m.paired
         mark = {-1: "▲ lower", 1: "▼ higher"}.get(r.excludes_zero, "CI includes 0")
         out.append(
-            f"| {m.label.replace(' (s)', '')} per run | {fmt.metric(r.baseline, m.unit)} | "
+            f"| {t(m.label.replace(' (s)', ''), 60)} per run | {fmt.metric(r.baseline, m.unit)} | "
             f"{fmt.metric(r.candidate, m.unit)} | {fmt.metric(r.delta, m.unit, sign=True)} "
             f"{fmt.metric_interval(r.ci_low, r.ci_high, m.unit)} | {mark} | |"
         )
@@ -208,7 +214,7 @@ def callouts(comp: Comparison, t: Text) -> list[str]:
     if not cov.started:
         out += [f"> **Not run.** {_sentence(t(comp.headline or cov.sentence(), 400))}", ""]
     elif cov.stopped:
-        out += [f"> **Stopped early** ({cov.mode}): {_sentence(t(cov.sentence(), 300))} "
+        out += [f"> **Stopped early** ({t(cov.mode, 40)}): {_sentence(t(cov.sentence(), 300))} "
                 f"{_sentence(t(cov.why(), 500))}", ""]  # fmt: skip
     elif cov.partial:
         out += [f"> **Partial.** {_sentence(t(cov.sentence(), 300))}", ""]
@@ -239,7 +245,7 @@ def _change(comp: Comparison, t: Text) -> list[str]:
     if comp.diff is not None:
         from fiden.ship.github import change_section
 
-        return [t.scrub.text(line, 10**6) for line in change_section(comp.diff)]  # prompts in it: [privacy]
+        return change_section(comp.diff, clean=t.raw)  # [privacy] on each value, then escaped
     if not comp.change:
         return ["No setting differs from the base config."]
     rows = ["| setting | base | this change |", "|---|---|---|"]
@@ -273,7 +279,7 @@ def _models(comp: Comparison, t: Text) -> list[str]:
 
 def _errors(comp: Comparison, t: Text) -> list[str]:
     out = ["| error class | base runs | this change | kinds (base/this change) |", "|---|---:|---:|---|"]
-    out += [f"| {cls} | {b} | {c} | {t(note, 200)} |" for cls, b, c, note in comp.error_rows]
+    out += [f"| {t(cls, 60)} | {b} | {c} | {t(note, 200)} |" for cls, b, c, note in comp.error_rows]
     return out
 
 
@@ -299,12 +305,12 @@ def comment(
     """The pull-request comment: verdict, statistics, the regressions table, the rest folded."""
     t = Text(scrub)
     more = f"in {report_name}"
-    head = [MARKER, f"### {ICON.get(comp.verdict, '')} fiden gate: {comp.verdict.lower().replace('_', ' ')}", "",
+    head = [MARKER, f"### {ICON.get(comp.verdict, '')} fiden gate: {t(comp.verdict.lower().replace('_', ' '), 40)}", "",
             f"**{t(comp.project, 80)}**" + (f" · component {t(comp.component, 60)}" if comp.component else "")
             + f": {why(comp)}", ""]  # fmt: skip
     p = comp.primary
     if p is not None and p.n:
-        head += [f"Test {comp.measure} **{fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}**: "
+        head += [f"Test {t(comp.measure, 40)} **{fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}**: "
                  f"{comp.score_line()}.", ""]  # fmt: skip
     head += stats_table(comp, t) + [""]
     head += callouts(comp, t)
@@ -382,10 +388,10 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
     """report.md: everything the comment has, unfolded and uncut, ids and numbers only."""
     t = Text(scrub)
     out = [f"# fiden gate: {t(comp.project, 80)}" + (f" · component {t(comp.component, 60)}" if comp.component else ""),
-           "", f"{ICON.get(comp.verdict, '')} **{comp.verdict}**: {why(comp)}", ""]  # fmt: skip
+           "", f"{ICON.get(comp.verdict, '')} **{t(comp.verdict, 40)}**: {why(comp)}", ""]  # fmt: skip
     p = comp.primary
     if p is not None and p.n:
-        out += [f"Test {comp.measure} {fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}: "
+        out += [f"Test {t(comp.measure, 40)} {fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}: "
                 f"{comp.score_line()}.", ""]  # fmt: skip
     out += stats_table(comp, t) + [""]
     out += callouts(comp, t)

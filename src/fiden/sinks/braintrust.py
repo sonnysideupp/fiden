@@ -173,6 +173,10 @@ def item_row(exp: Experiment, it: ExperimentItem, include_content: bool) -> dict
     }
     if scores:
         row["scores"] = scores
+    if (
+        it.detail
+    ):  # only with include_content (`experiments`); the other sinks carry it as the verdict's comment
+        row["metadata"]["fiden_detail"] = it.detail
     if it.error:
         row["error"] = it.error
     return row

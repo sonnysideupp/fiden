@@ -404,7 +404,7 @@ class Comparison:
 # -- sorting and filtering --------------------------------------------------------------------------
 def natural(text: str) -> list:
     """c2 before c10."""
-    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", text)]
+    return [int(t) if t.isdecimal() else t.lower() for t in re.split(r"(\d+)", str(text))]
 
 
 _RANK = {k: i for i, k in enumerate(CLASSES)}

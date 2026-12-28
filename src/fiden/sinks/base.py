@@ -10,7 +10,8 @@ A sink takes three kinds of record:
 - `PromptVersion`: the prompt text of an accepted candidate, with the evidence behind it.
 
 Every text that leaves the machine goes through `Scrub` first: the `[privacy]` filter, then a length
-cap. By default a sink writes ids, numbers and short reasons, never a trace's inputs or outputs."""
+cap. By default a sink writes ids, numbers and fiden's own reasons, never a test run's input, output,
+scorer detail or error text (`--include-content` sends them)."""
 
 from __future__ import annotations
 
