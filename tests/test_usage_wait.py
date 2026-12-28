@@ -111,7 +111,7 @@ def test_http_429_with_retry_after_is_unavailable_with_its_reset(monkeypatch):
     def refuse(req, timeout):
         raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", headers, io.BytesIO(b"slow"))
 
-    monkeypatch.setattr(llm.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(llm, "urlopen", refuse)
     monkeypatch.setattr(llm.time, "sleep", lambda s: None)
     with pytest.raises(Unavailable) as info:
         llm._post("https://api.example/v1", {}, {}, timeout=1, retries=1)

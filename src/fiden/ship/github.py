@@ -14,15 +14,10 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from fiden.text import md_code, md_text
+
 MARKER = "<!-- fiden-gate -->"
 COMMENT_LIMIT = 65_536  # characters GitHub accepts in one comment
-
-
-def _val(v: Any, n: int = 60) -> str:
-    """A value for a code span in a table: one line, pipes escaped, backticks defused, cut to n."""
-    text = v if isinstance(v, str) else json.dumps(v, default=str)
-    text = " ".join(text.split()).replace("|", "\\|").replace("`", "'")
-    return text if len(text) <= n else text[:n] + "…"
 
 
 def gate_comment(
@@ -58,7 +53,9 @@ def stopped_comment(
 
 
 def _side(s: dict) -> str:
-    return f"`{_val(s['ref'], 40)}` ({s['commit'][:12]})" if s.get("commit") else f"`{_val(s['ref'], 60)}`"
+    return (
+        f"{md_code(s['ref'], 40)} ({md_text(s['commit'][:12])})" if s.get("commit") else md_code(s["ref"], 60)
+    )
 
 
 def change_section(diff: dict, limit: int = 30) -> list[str]:
@@ -72,10 +69,10 @@ def change_section(diff: dict, limit: int = 30) -> list[str]:
     found = [(kind, e) for kind in ("prompts", "models", "params") for e in diff.get(kind, [])]
     if found:
         lines += ["| what | where | base | this change |", "|---|---|---|---|"]
-        lines += [f"| {kind[:-1]} | `{_val(e['where'], 60)}` | {_val(e['base'] or '(none)')} | {_val(e['head'] or '(none)')} |"
-                  for kind, e in found[:limit]]  # fmt: skip
+        lines += [f"| {kind[:-1]} | {md_code(e['where'], 60)} | {md_text(e['base'] or '(none)', 60)} | "
+                  f"{md_text(e['head'] or '(none)', 60)} |" for kind, e in found[:limit]]  # fmt: skip
         lines.append("")
-    lines += [f"- {f['status']} `{_val(f['path'], 100)}`" for f in files[:limit]]
+    lines += [f"- {md_text(f['status'], 20)} {md_code(f['path'], 100, table=False)}" for f in files[:limit]]
     if len(files) > limit:
         lines.append(f"- … {len(files) - limit} more (gate.json)")
     return lines

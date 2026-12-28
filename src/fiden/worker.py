@@ -24,6 +24,7 @@ from collections.abc import Callable
 from typing import Any
 
 from fiden import __version__
+from fiden.tracing.http_api import urlopen
 
 PROTOCOL = 1
 
@@ -50,7 +51,7 @@ class Client:
             },  # fmt: skip
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:  # noqa: S310
+            with urlopen(req, timeout=timeout or self.timeout) as r:
                 data = r.read()
                 return r.status, (json.loads(data) if data else None)
         except urllib.error.HTTPError as exc:

@@ -1,25 +1,133 @@
-"""The JSON-over-HTTP client under fiden's trace importers (`langfuse_api`, `langsmith_api`, `phoenix_api`).
+"""fiden's one HTTP client: the JSON-over-HTTP client under the trace importers (`langfuse_api`,
+`langsmith_api`, `phoenix_api`), the Langfuse sink and the GitHub comment, and the transport under
+fiden's model adapters (`fiden.llm`) and worker.
 
 Standard library only. Requests are spaced to a per-minute budget, a 429 is retried after its
 Retry-After (or Retry-After-Ms) header, and server errors and dropped connections are retried with
-exponential backoff; for a write, only when it is idempotent (`JSONAPI.send`). Credentials live
-only in the headers a subclass builds: they appear in no message, log line, exception or repr, and
-one a server echoes back in an error is masked.
+exponential backoff; for a write, only when it is idempotent (`JSONAPI.send`). Every failure,
+including a body cut short or one that is not JSON, comes out as the client's `APIError`.
+
+What every request here gets (`urlopen`):
+
+- **http and https only.** A `file:` or other scheme is refused before anything is opened.
+- **Credentials never follow a redirect to another origin.** A redirect that changes the scheme,
+  host or port is followed without any header but a short allow-list (Accept, User-Agent, ...), so
+  an `Authorization`, `X-API-Key` or cookie sent to the configured host never reaches another one.
+- **A bounded Retry-After.** `retry_after_seconds` reads seconds or an HTTP date, ignores values
+  that are not finite, and `JSONAPI` refuses to wait more than `max_retry_after` (300 s by default)
+  rather than sleeping for whatever a server says.
+- **Paging that ends.** `paginate` follows cursors (or offsets) and raises when a server repeats a
+  cursor or a page, instead of looping forever or stopping silently with part of the rows.
+
+Credentials live only in the headers a subclass builds: they appear in no message, log line,
+exception or repr, and one a server echoes back in an error is masked.
 """
 
 from __future__ import annotations
 
+import hashlib
+import http.client
 import json
+import math
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from typing import Any, NamedTuple
 
-from fiden import __version__
-from fiden.limits import retry_after
+SCHEMES = ("http", "https")
+MAX_RETRY_AFTER = 300.0  # seconds: the longest Retry-After a client here waits out by itself
+# Headers a redirect to another origin keeps; everything else (credentials included) is dropped.
+_PORTABLE_HEADERS = {"accept", "accept-encoding", "accept-language", "user-agent", "content-type"}
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    u = urllib.parse.urlsplit(url)
+    scheme = u.scheme.lower()
+    try:
+        port = u.port
+    except ValueError:
+        port = None
+    return scheme, (u.hostname or "").lower(), port or {"http": 80, "https": 443}.get(scheme)
+
+
+def check_url(url: str) -> str:
+    """`url`, or ValueError when its scheme is not http or https."""
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme not in SCHEMES:
+        raise ValueError(
+            f"only http and https URLs are opened, not {scheme or 'a relative URL'}: {url[:200]}"
+        )
+    return url
+
+
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """Follows redirects to http(s) only, and drops every header but `_PORTABLE_HEADERS` when the
+    origin (scheme, host, port) changes: credentials are for the host they were configured for."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() not in SCHEMES:
+            raise urllib.error.HTTPError(
+                newurl, code, f"redirect to a non-http(s) URL refused: {msg}", headers, fp
+            )
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and _origin(req.full_url) != _origin(new.full_url):
+            for name in list(new.headers):
+                if name.lower() not in _PORTABLE_HEADERS:
+                    del new.headers[name]
+            new.unredirected_hdrs.clear()
+        return new
+
+
+_OPENER = urllib.request.build_opener(_Redirects)
+
+
+def urlopen(req: urllib.request.Request | str, timeout: float | None = None) -> Any:
+    """`urllib.request.urlopen` with fiden's rules: http(s) only, no credentials across origins."""
+    url = req.full_url if isinstance(req, urllib.request.Request) else req
+    check_url(url)
+    if timeout is None:
+        return _OPENER.open(req)
+    return _OPENER.open(req, timeout=timeout)
+
+
+def retry_after_seconds(headers: Any, now: float | None = None) -> float | None:
+    """How long a response asks to wait before retrying: `Retry-After-Ms`, else `Retry-After` in
+    seconds or as an HTTP date. None when it does not say, or says something that is not a finite,
+    non-negative time (`inf`, `NaN`, garbage): such a value is ignored, never obeyed."""
+    if not headers:
+        return None
+    get = headers.get if hasattr(headers, "get") else dict(headers).get
+    ms = get("retry-after-ms") or get("Retry-After-Ms")
+    if ms is not None:
+        try:
+            x = float(str(ms).strip()) / 1000
+        except ValueError:
+            x = math.nan
+        if math.isfinite(x) and x >= 0:
+            return x
+    value = get("retry-after") or get("Retry-After")
+    if value is None:
+        return None
+    text = str(value).strip()
+    try:
+        x = float(text)
+    except ValueError:
+        try:
+            when = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when.tzinfo is None:  # an HTTP date is always GMT (RFC 9110)
+            from datetime import UTC
+
+            when = when.replace(tzinfo=UTC)
+        x = when.timestamp() - (time.time() if now is None else now)
+        return max(0.0, x)
+    return x if math.isfinite(x) and x >= 0 else None
+
 
 RETRY_STATUSES = (429, 500, 502, 503, 504)
 
@@ -72,15 +180,18 @@ class JSONAPI:
         per_minute: float = 30,
         retries: int = 6,
         timeout: float = 60,
-        urlopen: Callable[..., Any] = urllib.request.urlopen,
+        urlopen: Callable[..., Any] = urlopen,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         secrets: tuple[str, ...] = (),
+        max_retry_after: float = MAX_RETRY_AFTER,
     ):
-        self.host = host.rstrip("/")
+        self.host = check_url(host.rstrip("/")) if "://" in host else host.rstrip("/")
+        from fiden import __version__  # here: fiden/__init__ imports modules that import this one
+
         self._headers = {"Accept": "application/json", "User-Agent": f"fiden/{__version__}", **headers}
         self.interval = 60.0 / per_minute if per_minute and per_minute > 0 else 0.0
-        self.retries, self.timeout = retries, timeout
+        self.retries, self.timeout, self.max_retry_after = retries, timeout, max_retry_after
         self._urlopen, self._sleep, self._clock = urlopen, sleep, clock
         self._last: float | None = None
         self.requests = 0
@@ -121,6 +232,7 @@ class JSONAPI:
         if body is not None:
             data = json.dumps(body, default=str).encode()
             sent["Content-Type"] = "application/json"
+        check_url(url)
         for attempt in range(self.retries + 1):
             self._pace()
             self.requests += 1
@@ -129,20 +241,39 @@ class JSONAPI:
                 with self._urlopen(req, timeout=self.timeout) as resp:
                     raw = resp.read()
                     status = getattr(resp, "status", None) or resp.getcode()
-                    return Response(status, json.loads(raw) if raw and raw.strip() else {})
             except urllib.error.HTTPError as exc:
                 retry = exc.code == 429 or (idempotent and exc.code in RETRY_STATUSES)
                 if retry and attempt < self.retries:
-                    self._sleep(self._backoff(attempt, exc))
+                    self._sleep(self._backoff(attempt, exc, path))
                     continue
                 raise self.error(self._mask(self._http_message(path, exc)), exc.code) from None
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                ConnectionError,
+                http.client.HTTPException,
+                OSError,
+            ) as exc:
+                # refused, reset, timed out, or a body cut short (IncompleteRead): the request may or
+                # may not have been applied, so only an idempotent one is sent again
                 if idempotent and attempt < self.retries:
                     self._sleep(min(60.0, 2.0**attempt))
                     continue
-                reason = getattr(exc, "reason", exc)
-                raise self.error(f"{self.host}{path}: could not connect ({reason})") from None
+                reason = getattr(exc, "reason", None) or f"{type(exc).__name__}: {exc}"
+                raise self.error(
+                    self._mask(f"{self.name} {path}: could not connect or read the response ({reason})")
+                ) from None
+            return Response(status, self._parse(path, status, raw))
         raise AssertionError("unreachable")
+
+    def _parse(self, path: str, status: int, raw: bytes) -> Any:
+        if not raw or not raw.strip():
+            return {}
+        try:
+            return json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            looks = "an HTML page (a login page or proxy?)" if raw.lstrip()[:1] == b"<" else "not JSON"
+            raise self.error(f"{self.name} {path}: HTTP {status} but the body is {looks}", status) from None
 
     def request(
         self, method: str, path: str, params: Mapping[str, Any] | None = None, body: Any = None
@@ -156,17 +287,21 @@ class JSONAPI:
     def post(self, path: str, body: Any, params: Mapping[str, Any] | None = None) -> Any:
         return self.request("POST", path, params, body)
 
-    def _backoff(self, attempt: int, exc: urllib.error.HTTPError) -> float:
+    def _backoff(self, attempt: int, exc: urllib.error.HTTPError, path: str = "") -> float:
+        """Seconds before retrying `exc`: what a 429's Retry-After asks (the server knows when its
+        window reopens), else exponential. A Retry-After over `max_retry_after` is not waited out
+        here: the error is raised at once, saying how long the server asked for."""
         wait = min(60.0, 2.0**attempt)
-        if exc.code == 429 and exc.headers:
-            ms = exc.headers.get("retry-after-ms")
-            try:
-                return max(0.0, float(ms) / 1000)
-            except (TypeError, ValueError):
-                pass
-            resets = retry_after(exc.headers.get("retry-after"))
-            if resets is not None:  # the server knows when its window reopens: wait exactly that
-                return max(0.0, resets - time.time())
+        if exc.code == 429:
+            asked = retry_after_seconds(exc.headers)
+            if asked is not None:
+                if asked > self.max_retry_after:
+                    raise self.error(
+                        f"{self.name} {path}: HTTP 429, rate limited for {asked:,.0f} s (Retry-After), more "
+                        f"than the {self.max_retry_after:,.0f} s this client waits; try again later",
+                        429,
+                    )
+                return asked
         return wait
 
     def _mask(self, text: str) -> str:
@@ -178,6 +313,66 @@ class JSONAPI:
     def _http_message(self, path: str, exc: urllib.error.HTTPError) -> str:
         detail = error_detail(exc)
         return f"{self.name} {path}: HTTP {exc.code}" + (f": {detail[:300]}" if detail else "")
+
+
+def paginate(
+    fetch: Callable[[Any], Any],
+    rows: Callable[[Any], Any],
+    next_cursor: Callable[[Any, list], Any],
+    *,
+    max_rows: int | None = None,
+    error: type[APIError] = APIError,
+    what: str = "paging",
+    max_pages: int = 100_000,
+) -> Iterator[Any]:
+    """Every row of a paged endpoint. `fetch(cursor)` gets one page (cursor None first), `rows(page)`
+    its rows (a list), `next_cursor(page, rows)` the next cursor, or None/"" on the last page. An
+    offset endpoint is the same with `next_cursor` returning the next offset.
+
+    Paging never loops and never ends quietly with part of the rows: a page that is not the shape
+    expected, a cursor seen before after a page with rows, the same rows twice in a row (a server
+    that ignores `offset`), or more than `max_pages` pages raise `error`. A repeated cursor after an
+    empty page is the end: there is nothing more at that position."""
+    cursor, seen, last, n = None, set(), None, 0
+    for _ in range(max_pages):
+        page = fetch(cursor)
+        try:
+            items = rows(page)
+        except (AttributeError, KeyError, TypeError):  # a list where an object was expected, ...
+            items = False
+        if items is None:
+            items = []
+        if not isinstance(items, list):
+            raise error(f"{what}: unexpected response (no list of rows in it); {n} rows read before it")
+        digest = (
+            hashlib.sha256(json.dumps(items, sort_keys=True, default=str).encode()).hexdigest()
+            if items
+            else None
+        )
+        if digest is not None and digest == last:
+            raise error(f"{what}: the server sent the same page twice (does it ignore the paging parameter?); "
+                        f"stopped after {n} rows, so the result would be partial")  # fmt: skip
+        last = digest
+        for row in items:
+            yield row
+            n += 1
+            if max_rows is not None and n >= max_rows:
+                return
+        try:
+            nxt = next_cursor(page, items)
+        except (AttributeError, KeyError, TypeError):
+            nxt = None
+        if nxt is None or nxt == "":
+            return
+        key = json.dumps(nxt, sort_keys=True, default=str)
+        if key in seen:
+            if not items:
+                return
+            raise error(f"{what}: the server repeated a cursor; stopped after {n} rows, so the result "
+                        "would be partial")  # fmt: skip
+        seen.add(key)
+        cursor = nxt
+    raise error(f"{what}: more than {max_pages:,} pages; stopped after {n} rows")
 
 
 def error_detail(exc: urllib.error.HTTPError) -> str | None:

@@ -12,6 +12,7 @@ never wait: they are limits you set, not a quota that comes back."""
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 import time
@@ -137,9 +138,11 @@ def retry_after(value: str | None, now: float | None = None) -> float | None:
     now = time.time() if now is None else now
     value = value.strip()
     try:
-        return now + max(0.0, float(value))
+        seconds = float(value)
     except ValueError:
         pass
+    else:  # "inf" and "nan" parse as floats: not a time to wait for
+        return now + seconds if math.isfinite(seconds) and seconds >= 0 else None
     from email.utils import parsedate_to_datetime
 
     try:

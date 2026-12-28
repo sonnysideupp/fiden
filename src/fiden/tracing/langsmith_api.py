@@ -39,7 +39,7 @@ import urllib.error
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
-from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso
+from fiden.tracing.http_api import JSONAPI, APIError, count, error_detail, iso, paginate
 
 DEFAULT_ENDPOINT = "https://api.smith.langchain.com"
 ENV_KEY, ENV_KEY_FALLBACK = "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"
@@ -89,7 +89,7 @@ class LangSmithAPI(JSONAPI):
             raise LangSmithError(f"set {ENV_KEY}")
         headers = {"X-API-Key": api_key, **({"X-Tenant-Id": workspace_id} if workspace_id else {})}
         kw.setdefault("per_minute", 60)
-        super().__init__(api_base(endpoint), headers, **kw)
+        super().__init__(api_base(endpoint), headers, secrets=(api_key,), **kw)
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None, **kw: Any) -> LangSmithAPI:
@@ -136,35 +136,30 @@ class LangSmithAPI(JSONAPI):
     def runs(self, body: Mapping[str, Any], max_rows: int | None = None) -> Iterator[dict]:
         """Every run of a `/api/v2/runs/query` body, following `next_cursor` to the end."""
         body = {"selects": RUN_SELECTS, "page_size": RUN_PAGE, **body}
-        n, seen = 0, set()
-        while True:
-            page = self.post("/api/v2/runs/query", {k: v for k, v in body.items() if v is not None})
-            for row in page.get("items") or []:
-                yield row
-                n += 1
-                if max_rows is not None and n >= max_rows:
-                    return
-            cursor = page.get("next_cursor")
-            if not cursor or cursor in seen:  # a repeated cursor would loop forever
-                return
-            seen.add(cursor)
-            body["cursor"] = cursor
+        sent = {k: v for k, v in body.items() if v is not None}
+        return paginate(
+            lambda cursor: self.post("/api/v2/runs/query", {**sent, **({"cursor": cursor} if cursor else {})}),
+            lambda page: page.get("items") or [],
+            lambda page, rows: page.get("next_cursor"),
+            max_rows=max_rows, error=self.error, what="LangSmith /api/v2/runs/query",
+        )  # fmt: skip
 
     def feedback(self, max_rows: int | None = None, **filters: Any) -> Iterator[dict]:
         """`filters`: session (project ids), run, key, min_created_at, max_created_at, ... Offset
         pages: a page shorter than the limit is the last."""
-        params, n = {"limit": FEEDBACK_PAGE, "offset": 0, **filters}, 0
-        while True:
-            page = self.get("/api/v1/feedback", params)
-            rows = page if isinstance(page, list) else []
-            for row in rows:
-                yield row
-                n += 1
-                if max_rows is not None and n >= max_rows:
-                    return
-            if len(rows) < params["limit"]:
-                return
-            params["offset"] += len(rows)
+        params = {"limit": FEEDBACK_PAGE, "offset": 0, **filters}
+        start, limit = int(params["offset"] or 0), int(params["limit"])
+        offset = {"at": start}
+
+        def fetch(cursor):
+            offset["at"] = start if cursor is None else cursor
+            return self.get("/api/v1/feedback", {**params, "offset": offset["at"]})
+
+        def next_offset(page, rows):  # a page shorter than the limit is the last
+            return offset["at"] + len(rows) if len(rows) >= limit else None
+
+        return paginate(fetch, lambda page: page, next_offset,
+                        max_rows=max_rows, error=self.error, what="LangSmith /api/v1/feedback")  # fmt: skip
 
 
 def _quote(value: str) -> str:

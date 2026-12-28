@@ -18,12 +18,12 @@ from fiden.evals.stats import wilson
 from fiden.optimize.engine import Evaluated, OptimizationReport, not_run
 from fiden.optimize.space import diff
 from fiden.ship.claims import new_claims
+from fiden.text import html_text, md_code, md_fence, md_text
 
 
 def _fmt(v, n: int = 70) -> str:
-    text = json.dumps(v) if not isinstance(v, str) else v
-    text = " ".join(text.split())
-    return text if len(text) <= n else text[:n] + "…"
+    """A value as escaped markdown text, one line, cut to `n` (`fiden.text.md_text`)."""
+    return md_text(v, n)
 
 
 def _rate(run) -> str:
@@ -54,7 +54,7 @@ def _tag_rows(base_run, best_run) -> list[str]:
                     tot[tag] += 1
                 ok[tag] += bool(t.passed)
     return [
-        f"| {tag} | {tot[tag]} | {b_ok[tag] / tot[tag]:.0%} | {c_ok[tag] / tot[tag]:.0%} |"
+        f"| {md_text(tag, 60)} | {tot[tag]} | {b_ok[tag] / tot[tag]:.0%} | {c_ok[tag] / tot[tag]:.0%} |"
         for tag in sorted(tot)
         if b_ok[tag] != c_ok[tag]
     ]
@@ -111,11 +111,9 @@ def _text_diff(a, b, name: str) -> list[str]:
     )
     return [
         "",
-        f"<details><summary><code>{name}</code> diff</summary>",
+        f"<details><summary><code>{html_text(name)}</code> diff</summary>",
         "",
-        "```diff",
-        *lines,
-        "```",
+        *md_fence("\n".join(lines), "diff"),  # a fence longer than any ``` in the prompts
         "",
         "</details>",
     ]
@@ -191,8 +189,8 @@ def _claims(r: OptimizationReport, limit: int = 40) -> list[str]:
         "",
     ]
     for c in claims[:limit]:
-        what = ", ".join(m if m.startswith("`") else f"`{m}`" for m in c.markers)
-        out.append(f"- `{c.param}`: “{_fmt(c.sentence, 300)}” ({what})")
+        what = ", ".join(md_code(m.strip("`"), 80, table=False) for m in c.markers)
+        out.append(f"- {md_code(c.param, 80, table=False)}: “{_fmt(c.sentence, 300)}” ({what})")
     if len(claims) > limit:
         out.append(f"- … {len(claims) - limit} more in run.json (`claims`)")
     return out
@@ -244,7 +242,7 @@ def render_report(r: OptimizationReport) -> str:
         ]
         diffs = []
         for k, (a, b) in diff(r.base_config, r.best_config).items():
-            out.append(f"| `{k}` | {_fmt(a)} | {_fmt(b)} |")
+            out.append(f"| {md_code(k, 80)} | {_fmt(a)} | {_fmt(b)} |")
             diffs += _text_diff(a, b, k)
         out += diffs
         out += _claims(r)
@@ -252,13 +250,17 @@ def render_report(r: OptimizationReport) -> str:
         if steps:
             out += ["", "How it was found:", ""]
             for i, e in enumerate(steps, 1):
-                out.append(f"{i}. [{e.candidate.origin}] {e.candidate.rationale}")
+                out.append(
+                    f"{i}. \\[{md_text(e.candidate.origin, 40)}\\] {md_text(e.candidate.rationale, 600)}"
+                )
                 inner = e.candidate.meta.get("lineage") or []  # a searching proposer's own steps (GEPA)
                 if len(inner) > 1:
                     out += [f"   - {_fmt(step, 300)}" for step in inner]
         out += ["", "## Checks", "", "| check | result | detail |", "|---|---|---|"]
         for c in r.gate.checks:
-            out.append(f"| {c.name} | {'pass' if c.passed else '**FAIL**'} | {c.detail} |")
+            out.append(
+                f"| {md_text(c.name, 60)} | {'pass' if c.passed else '**FAIL**'} | {md_text(c.detail, 400)} |"
+            )
         out += [
             "",
             "## Test results",
@@ -315,7 +317,13 @@ def render_report(r: OptimizationReport) -> str:
                 *rows,
             ]
         for name, (gb, gc) in r.guards.items():
-            out += ["", f"### Guard: {name}", "", f"- before: {_rate(gb)}", f"- after: {_rate(gc)}"]
+            out += [
+                "",
+                f"### Guard: {md_text(name, 80)}",
+                "",
+                f"- before: {_rate(gb)}",
+                f"- after: {_rate(gc)}",
+            ]
     if r.history:
         out += [
             "",
@@ -334,7 +342,7 @@ def render_report(r: OptimizationReport) -> str:
         elif not status and e.vs_parent_val and e.vs_parent_val["delta"] <= 0:
             status = "train only"
         out.append(
-            f"| {i} | {e.candidate.origin} | {_fmt(change, 50)} | {_mean_or_dash(e.result)} | "
+            f"| {i} | {md_text(e.candidate.origin, 40)} | {_fmt(change, 50)} | {_mean_or_dash(e.result)} | "
             f"{_mean_or_dash(e.val)} | {status} |"
         )
     out += _fewshot_search(r)

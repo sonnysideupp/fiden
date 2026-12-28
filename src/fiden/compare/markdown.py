@@ -18,6 +18,7 @@ from fiden.compare import fmt
 from fiden.compare.model import LABELS, CaseRow, Comparison, Paired
 from fiden.ship.github import COMMENT_LIMIT, MARKER
 from fiden.sinks.base import Scrub
+from fiden.text import md_code, md_text
 
 GITHUB_LIMIT = COMMENT_LIMIT
 ICON = {"ACCEPTED": "✅", "REJECTED": "❌", "INCONCLUSIVE": "⚠️", "INSUFFICIENT_EVIDENCE": "⚠️"}
@@ -37,8 +38,9 @@ def length(text: str) -> int:
 
 
 class Text:
-    """Escapes outside text for markdown: scrubbed, one line, HTML-escaped (so `<script>` is text and
-    a `<email_1>` placeholder survives), table pipes escaped, backticks and @-mentions defused."""
+    """Outside text for markdown: through the `[privacy]` filter, then escaped by `fiden.text` (the
+    one markdown escaper): one line, HTML escaped (so `<script>` is text and a `<email_1>`
+    placeholder survives), markup characters escaped, @-mentions defused."""
 
     def __init__(self, scrub: Scrub | None = None):
         from fiden.redact import DEFAULT_KINDS
@@ -49,16 +51,13 @@ class Text:
         if value is None:
             return ""
         text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
-        text = self.scrub.text(text, limit)
-        text = text.replace("\\", "\\\\")  # a literal backslash, not an escape
-        for a, b in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("|", "\\|"), ("`", "'"), ("@", "&#64;")):
-            text = text.replace(a, b)
-        return text
+        return md_text(self.scrub.text(text, limit))
 
     def code(self, value: Any, limit: int = 60) -> str:
-        """As a code span: inside one, markup is shown as typed, so only backticks and pipes need care."""
-        text = self.scrub.text(value if isinstance(value, str) else json.dumps(value, default=str), limit)
-        return "`" + text.replace("`", "'").replace("|", "\\|") + "`"
+        """As a code span: markup inside one is shown as typed."""
+        return md_code(
+            self.scrub.text(value if isinstance(value, str) else json.dumps(value, default=str), limit)
+        )
 
 
 def _side(c: CaseRow, side: str, comp: Comparison) -> str:

@@ -20,6 +20,8 @@ import urllib.request
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
+from fiden.tracing.http_api import urlopen
+
 
 class SignInError(Exception):
     """Sign-in did not work; the message is meant for the person signing in."""
@@ -84,7 +86,7 @@ class SupabaseAuth:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:  # noqa: S310 - our own URL
+            with urlopen(req, timeout=self.timeout) as r:
                 data = json.loads(r.read())
         except urllib.error.HTTPError as exc:
             raise SignInError(f"Sign-in was refused: {_reason(exc)}. Try again.") from exc

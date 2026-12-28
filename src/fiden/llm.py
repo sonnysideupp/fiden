@@ -35,7 +35,7 @@ from typing import Any, Protocol
 
 from fiden.concurrency import AdaptiveLimit, is_rate_limit, provider_limit
 from fiden.errors import Unavailable
-from fiden.limits import retry_after
+from fiden.tracing.http_api import retry_after_seconds, urlopen
 
 
 class ChatModel(Protocol):
@@ -92,14 +92,14 @@ def _post(
         req = urllib.request.Request(url, data=data, headers={"content-type": "application/json", **headers})
         try:
             if slots is None:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with urlopen(req, timeout=timeout) as resp:
                     return json.loads(resp.read())
-            with slots, urllib.request.urlopen(req, timeout=timeout) as resp:
+            with slots, urlopen(req, timeout=timeout) as resp:
                 out = json.loads(resp.read())
             slots.succeeded()
             return out
         except urllib.error.HTTPError as exc:
-            resets = retry_after(exc.headers.get("retry-after")) if exc.headers else None
+            resets = _resets(exc)
             if exc.code in (429, 529) and slots is not None:
                 slots.throttled()
             if exc.code in (429, 500, 502, 503, 529) and attempt < retries:
@@ -110,6 +110,13 @@ def _post(
                 raise Unavailable(f"{url}: HTTP 429 rate limited: {body}", resets_at=resets) from exc
             raise RuntimeError(f"{url}: HTTP {exc.code}: {body}") from exc
     raise RuntimeError("unreachable")
+
+
+def _resets(exc: urllib.error.HTTPError) -> float | None:
+    """When an error response says to retry (Retry-After, read by `fiden.tracing.http_api`), as a
+    Unix time; None when it does not say or says something that is not a finite time."""
+    asked = retry_after_seconds(exc.headers)
+    return None if asked is None else time.time() + asked
 
 
 def _backoff(attempt: int, resets: float | None) -> float:
@@ -514,7 +521,7 @@ class FidenChat(_Usage):
         slots = provider_limit("fiden")
         for attempt in range(4):
             try:
-                with slots, urllib.request.urlopen(req, timeout=self.timeout) as r:  # noqa: S310
+                with slots, urlopen(req, timeout=self.timeout) as r:
                     out = json.loads(r.read() or b"{}")
                 slots.succeeded()
                 return out
@@ -527,7 +534,7 @@ class FidenChat(_Usage):
                     raise RuntimeError(f"fiden:{self.model}: FIDEN_API_KEY was refused ({msg})") from exc
                 if exc.code == 402:  # out of credit: stop cleanly, like a budget
                     raise Unavailable(f"fiden:{self.model}: {msg}") from exc
-                resets = retry_after(exc.headers.get("retry-after")) if exc.headers else None
+                resets = _resets(exc)
                 if exc.code == 429:
                     slots.throttled()
                 if exc.code in (429, 500, 502, 503) and attempt < 3:
