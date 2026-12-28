@@ -1845,7 +1845,13 @@ def cmd_mcp(a) -> int:
         raise SystemExit(
             "fiden mcp needs the MCP SDK: pip install 'fiden[mcp] @ git+https://github.com/sonnysideupp/fiden'"
         ) from None
-    serve(a.settings, a.transport, a.host, a.port)
+    token = os.environ.get(a.token_env) if a.token_env else None
+    if a.token_env and not token:
+        raise SystemExit(f"fiden mcp: ${a.token_env} is not set")
+    try:
+        serve(a.settings, a.transport, a.host, a.port, token=token)
+    except ValueError as exc:
+        raise SystemExit(f"fiden mcp: {exc}") from None
     return 0
 
 
@@ -2215,7 +2221,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("mcp", help="serve fiden's tools to coding agents over MCP (needs fiden[mcp])")
     p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
-    p.add_argument("--host", default="127.0.0.1", help="streamable-http only")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="streamable-http only; an address other than loopback needs --token-env")  # fmt: skip
+    p.add_argument("--token-env", metavar="NAME",
+                   help="streamable-http: the environment variable holding a bearer token every request must send")  # fmt: skip
     p.add_argument("--port", type=int, default=8000, help="streamable-http only")
     p.set_defaults(fn=cmd_mcp)
 
