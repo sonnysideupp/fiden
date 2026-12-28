@@ -67,8 +67,8 @@ def test_v2_rows_rebuild_each_trace_tree():
     }  # fmt: skip
     assert spans[P1].attrs["langsmith_type"] == "parser" and spans[G1].attrs["langsmith_type"] == "retriever"
     g = spans[L1]
-    assert g.attrs["model"] == "claude-x" and g.attrs["cost_usd"] == 0.0021 and g.attrs["ttft_s"] == 0.25
-    assert plain(g.attrs["usage"]) == {
+    assert g.model == "claude-x" and g.attrs["cost_usd"] == 0.0021 and g.attrs["ttft_s"] == 0.25
+    assert plain(g.usage) == {
         "input_tokens": 120, "output_tokens": 30, "total_tokens": 150, "input_details": {"cache_read": 100},
     }  # fmt: skip
     assert plain(g.inputs) == {"messages": [{"role": "user", "content": "refund order 7"}]}
@@ -80,7 +80,7 @@ def test_v2_rows_rebuild_each_trace_tree():
 def test_bare_model_call_is_its_own_trace():
     t2 = _by_id(from_langsmith(RUNS))[T2]
     assert [s.span_id for s in t2.spans] == [T2] and t2.spans[0].kind == "llm"
-    assert plain(t2.spans[0].attrs["usage"]) == {
+    assert plain(t2.spans[0].usage) == {
         "input_tokens": 200,
         "output_tokens": 12,
         "total_tokens": 212,
@@ -134,7 +134,7 @@ def test_error_rows():
 def test_cancelled_and_interrupted_runs_are_unscored_not_errors():
     traces = _by_id(from_langsmith(RUNS + FEEDBACK, feedback="thumbs"))
     cancelled = next(s for s in traces[T1].spans if s.span_id == C1)  # a cancelled branch of a good run
-    assert cancelled.error is None and cancelled.attrs["status"] == "cancelled"
+    assert cancelled.error is None and cancelled.status == "cancelled"
     assert cancelled.attrs["status_detail"] == "Cancelled" and cancelled not in traces[T1].errored_spans()
     t5 = traces[T5]
     assert (t5.error, t5.passed, t5.outcome["unavailable"]) == (None, None, True)
@@ -209,8 +209,8 @@ LIST_RUNS = [  # Client.list_runs(...) dumped with run.dict(): lower case, paren
 def test_list_runs_dumps_still_import(tmp_path):
     (t,) = from_langsmith(LIST_RUNS, feedback="helpful")
     (llm,) = t.spans
-    assert (llm.kind, llm.attrs["model"], llm.attrs["cost_usd"]) == ("llm", "gpt-x", 0.0004)
-    assert plain(llm.attrs["usage"]) == {"input_tokens": 9, "output_tokens": 3, "total_tokens": 12}
+    assert (llm.kind, llm.model, llm.attrs["cost_usd"]) == ("llm", "gpt-x", 0.0004)
+    assert plain(llm.usage) == {"input_tokens": 9, "output_tokens": 3, "total_tokens": 12}
     assert t.meta["langsmith_api"] == "v1" and t.meta["project"] == "proj-uuid"
     # the top-level session_id is the project; the thread is in the metadata
     assert t.meta["group"] == "langsmith-thread:conv-1" and t.meta["cost_usd"] == 0.0004

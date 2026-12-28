@@ -277,6 +277,7 @@
     add("Cost", t.usd_text);
     add("Replay", t.replay_text);
     add("Trace", t.trace);
+    add("Error class", t.error_class);
     card.appendChild(kv);
     if (t.detail) card.appendChild(el("p", "why", t.detail));
     if (t.error) card.appendChild(el("p", "err", "Error: " + t.error));

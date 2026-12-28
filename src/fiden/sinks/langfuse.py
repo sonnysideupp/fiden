@@ -100,7 +100,12 @@ def otel_payload(exp: Experiment, items: list | None = None) -> dict:
             it.output
             if it.output is not None
             else json.dumps(
-                {"score": it.score, "passed": it.passed, **({"detail": it.detail} if it.detail else {})}
+                {
+                    "score": it.score,
+                    "passed": it.passed,
+                    **({"detail": it.detail} if it.detail else {}),
+                    **({"error_class": it.error_class} if it.error_class else {}),
+                }
             )
         )
         attrs = [

@@ -57,10 +57,11 @@ def _clip(text: str, n: int) -> str:
 def run_row(t: Trace) -> dict:
     """One run as plain data: its score, timing, cost, replay counts, span outline, and its input and
     output capped (kept locally)."""
-    from fiden import monitor
+    from fiden import attribution, monitor
     from fiden.evals.costs import run_metrics
 
     o = t.outcome
+    found = attribution.of(t)
     metrics = run_metrics(t)
     replay = t.meta.get("replay") or {}
     return {
@@ -69,7 +70,8 @@ def run_row(t: Trace) -> dict:
         "trial": int(t.meta.get("trial") or 0),
         "score": o.get("score"),
         "passed": o.get("passed"),
-        "unscored": bool(o.get("scorer_error") or o.get("unavailable")),
+        "unscored": attribution.not_scored(t),  # an infra error included: not run, never a failure
+        "error_class": found.label if found.cls else None,
         "detail": _clip(str(o.get("detail") or ""), 1000),
         "error": _clip(t.error or "", 500) or None,
         "start": t.start,
@@ -168,6 +170,7 @@ class ExperimentItem:
     end: float
     input: Any = None  # the scrubbed content, only with include_content
     output: Any = None
+    error_class: str | None = None  # fiden.attribution: tool/raised, infra/rate_limit, ...
 
 
 @dataclass
@@ -252,6 +255,7 @@ def experiments(record: dict, scrub: Scrub, include_content: bool = False) -> li
                 start=start, end=max(start, float(r.get("end") or start)),
                 input=scrub.value(r.get("input")) if include_content else None,
                 output=scrub.value(r.get("output")) if include_content else None,
+                error_class=r.get("error_class") or None,
             ))  # fmt: skip
         out.append(
             Experiment(
@@ -286,6 +290,8 @@ def experiment_scores(record: dict, exps: list[Experiment], scrub: Scrub) -> lis
                 out.append(
                     Score("fiden.verdict", bool(it.passed), "boolean", comment=it.detail or None, **common)
                 )
+            if it.error_class:
+                out.append(Score("fiden.error_class", it.error_class, "categorical", **common))
     if exps:
         target = next((e for e in exps if e.side == "candidate"), exps[0])
         p = record.get("primary") or {}
@@ -368,6 +374,8 @@ def trace_scores(
       tool's evaluator), written when the correction is a label or the reference judge.
     - `fiden.audit_flag`: what the judge was not shown (`fiden judge audit`), one score per flag.
     - `fiden.failure_type`: the failing trace's failure type (`fiden clusters`).
+    - `fiden.error_class`: where the run's error came from (`fiden.attribution`): `tool/raised`,
+      `infra/rate_limit`, `quality/ungrounded_pass`, ...; runs without an error get none.
     - `fiden.blame`: the component whose swap alone fixed the run, or `several`, or `shared`.
 
     With `component`, the verdict, the disagreement and the audit flags are about that component's
@@ -432,8 +440,12 @@ def trace_scores(
             for flag, reason in audit_flags(audit_trace(v, view(v)), audit_threshold).items():
                 score(t, obs, "fiden.audit_flag", flag, "categorical", reason, key=flag)
     if clusters:
+        from fiden import attribution
         from fiden.cluster import cluster_failures
 
+        for t, v, _ in views:
+            if (a := attribution.of(v)).cls is not None:
+                score(t, None, "fiden.error_class", a.label, "categorical", a.line())
         by_id = {v.trace_id: (t, obs) for t, v, obs in views}
         for c in cluster_failures([v for _, v, _ in views]):
             for ft in c.traces:

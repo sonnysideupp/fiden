@@ -380,6 +380,7 @@ def _child(request_file: str) -> int:
             wait=wait,
             jobs=[(by_id[i], k) for i, k in req["jobs"]] if req.get("jobs") is not None else None,
             score_workers=req.get("score_workers"),
+            errors=project.errors,
         )
         events.close()
         body = "".join(json.dumps(t.to_dict(), default=str) + "\n" for t in result.traces)

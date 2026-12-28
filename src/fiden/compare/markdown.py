@@ -250,6 +250,12 @@ def _checks(comp: Comparison, t: Text) -> list[str]:
             for c in comp.checks]  # fmt: skip
 
 
+def _errors(comp: Comparison, t: Text) -> list[str]:
+    out = ["| error class | base runs | this change | kinds (base/this change) |", "|---|---:|---:|---|"]
+    out += [f"| {cls} | {b} | {c} | {t(note, 200)} |" for cls, b, c, note in comp.error_rows]
+    return out
+
+
 def _slices(comp: Comparison, t: Text) -> list[str]:
     out = ["| tag | groups | base | this change | Δ (CI) | sign test | better / worse |",
            "|---|---:|---:|---:|---|---|---|"]  # fmt: skip
@@ -314,6 +320,8 @@ def comment(
         sections.append((f"· Groups not run ({len(comp.coverage.not_run)})", _groups_not_run(comp, t)))
     if comp.slices:
         sections.append((f"By tag ({len(comp.slices)})", _slices(comp, t)))
+    if comp.error_rows:
+        sections.append((f"Errors ({comp.error_brief})", _errors(comp, t)))
     if comp.checks:
         failed = sum(not c.get("passed") for c in comp.checks)
         sections.append((f"Checks ({len(comp.checks)}, {'all passed' if not failed else f'{failed} failed'})",
@@ -386,6 +394,9 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
         out += [f"## Groups not run ({len(comp.coverage.not_run)})", "", *_groups_not_run(comp, t, 10**6), ""]
     if comp.slices:
         out += ["## By tag", "", *_slices(comp, t), ""]
+    if comp.error_rows:
+        out += ["## Errors", "", f"Where failures came from, in runs per side: {comp.error_brief}. Infra runs were "
+                "not run and are left out of the scores.", "", *_errors(comp, t), ""]  # fmt: skip
     if comp.checks:
         out += ["## Checks", "", *_checks(comp, t), ""]
     out += ["## What changed", "", *_change(comp, t), ""]

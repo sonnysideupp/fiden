@@ -103,12 +103,12 @@ def test_model_tokens_cost_tools_documents_and_errors():
     t1, t2 = _traces()["T1"], _traces()["T2"]
     s = _spans(t1)
     llm = s["l1"]
-    assert (llm.attrs["model"], llm.attrs["provider"], llm.attrs["cost_usd"]) == (
+    assert (llm.model, llm.attrs["provider"], llm.attrs["cost_usd"]) == (
         "claude-x",
         "anthropic",
         0.0021,
     )
-    assert plain(llm.attrs["usage"]) == {
+    assert plain(llm.usage) == {
         "input_tokens": 120, "output_tokens": 30, "total_tokens": 150, "cache_read_input_tokens": 100,
     }  # fmt: skip
     assert plain(llm.inputs) == [  # flattened messages, rebuilt
@@ -133,9 +133,9 @@ def test_model_tokens_cost_tools_documents_and_errors():
         plain(s["k1"].output) == [{"id": "kb-1", "score": 0.97}] and plain(s["k1"].inputs) == "refund policy"
     )
     emb = s["e1"]  # the texts embedded, never the vectors
-    assert plain(emb.inputs) == ["refund policy"] and plain(emb.attrs["usage"])["input_tokens"] == 3
+    assert plain(emb.inputs) == ["refund policy"] and plain(emb.usage)["input_tokens"] == 3
     decision = s["d1"]
-    assert (decision.attrs["model"], plain(decision.attrs["usage"])) == (
+    assert (decision.model, plain(decision.usage)) == (
         "jev-1.13.0",
         {"input_tokens": 412, "output_tokens": 2},
     )
@@ -178,9 +178,9 @@ def test_genai_conventions_are_read_the_same_way():
         ("llm", "chat"),
     ]  # fmt: skip
     chat = s["c4"]
-    assert chat.attrs["semconv"] == "genai" and chat.attrs["model"] == "gpt-x"  # what was requested
+    assert chat.attrs["semconv"] == "genai" and chat.model == "gpt-x"  # what was requested
     assert chat.attrs["provider"] == "openai"
-    assert plain(chat.attrs["usage"]) == {
+    assert plain(chat.usage) == {
         "input_tokens": 50, "output_tokens": 10, "cache_read_input_tokens": 20, "reasoning_tokens": 4,
     }  # fmt: skip
     assert plain(chat.inputs)[0] == {
@@ -202,8 +202,8 @@ def test_genai_conventions_are_read_the_same_way():
 def test_a_span_in_both_vocabularies_reads_openinference_first():
     (b5,) = _traces()["T5"].spans  # a bare model call is its own run
     assert b5.attrs["semconv"] == "openinference+genai"
-    assert (b5.attrs["model"], plain(b5.inputs), plain(b5.output)) == ("oi-model", "oi input", "oi output")
-    assert plain(b5.attrs["usage"]) == {"input_tokens": 9, "output_tokens": 1}
+    assert (b5.model, plain(b5.inputs), plain(b5.output)) == ("oi-model", "oi input", "oi output")
+    assert plain(b5.usage) == {"input_tokens": 9, "output_tokens": 1}
     assert semconv({"gen_ai.request.model": "m"}) == "genai" and semconv({"service.name": "x"}) is None
     assert semconv({"llm.usage.prompt_tokens": 1}) is None  # OpenLLMetry's own names are not OpenInference
 
@@ -248,7 +248,7 @@ def test_live_openinference_spans_keep_the_same_details():
     by = {s.name: s for s in t.spans}
     assert by["input guard"].kind == "component" and by["input guard"].attrs["graph.node.id"] == "guard"
     assert by["input guard"].attrs["openinference.span.kind"] == "GUARDRAIL"
-    assert by["route"].kind == "llm" and plain(by["route"].attrs["usage"]) == {
+    assert by["route"].kind == "llm" and plain(by["route"].usage) == {
         "input_tokens": 40,
         "output_tokens": 1,
     }

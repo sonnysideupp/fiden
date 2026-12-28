@@ -141,6 +141,9 @@ class ClusterOut(BaseModel):
     trace_ids: list[str] = Field(description="Example traces: read one with show_trace.")
     evidence: list[str] = Field(description="Span patterns these failures share, against passing runs.")
     example: str = Field(description="One failure's error or scorer detail, shortened and redacted.")
+    error_class: str | None = Field(
+        None, description="Where these failures came from: tool, tool_args, model, harness or quality."
+    )
 
 
 class ClustersOut(BaseModel):
@@ -300,6 +303,7 @@ def _clusters(clusters, scrub: _Scrub, examples: int, cases: int = 20) -> list[C
             trace_ids=[t.trace_id for t in c.traces[:examples]],
             evidence=[scrub(_short(e, 200)) for e in c.evidence],
             example=scrub(_short(c.example, 200)),
+            error_class=c.error_class,
         )
         for c in clusters
     ]
@@ -911,6 +915,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                 "runs": run.runs,
                 "cached": run.cached,
                 "failure_types": clusters,
+                "errors": run.errors,
                 "flaky": run.flaky,
                 "repeating": run.repeating,
                 "traces": str(store.path),

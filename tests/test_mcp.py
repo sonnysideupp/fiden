@@ -291,6 +291,10 @@ async def test_evaluate_runs_in_the_background_and_its_traces_can_be_read(client
     passed = sum(bool(t.passed) for t in kept)
     assert len(kept) == val and d["passed"] == passed and 0 < passed < val
     assert report["summary"].startswith(f"val: {passed}/{val} passed = {passed / val:.1%}")
+    errors = d["errors"]  # the error-class breakdown `fiden eval` prints
+    assert (
+        errors["runs"] == val and sum(errors["classes"].values()) == val and errors["classes"]["ok"] == passed
+    )
     clusters = await call(client, "failure_clusters", run_id=started["run_id"])
     assert clusters["traces"] == val and clusters["failed"] == val - passed
     assert (await call(client, "show_trace", trace_id=kept[0].trace_id, run_id=started["run_id"]))["spans"]
@@ -309,6 +313,9 @@ async def test_gate_gives_the_verdict_the_cli_gives(client, ws, sizes):
     assert d["changed_cases"] and all(row["change"] for row in d["changed_cases"])
     assert "test improvement" in {c["name"] for c in d["checks"]} and d["primary"]["ci_low"] > 0
     assert d["fingerprint_checked"] is False  # nothing to hold it to: no expected fingerprint
+    assert d["errors"]["base"]["runs"] + d["errors"]["candidate"]["runs"] == n and "infra noise" in {
+        c["name"] for c in d["checks"]
+    }
     (ws / "cand.json").write_text(json.dumps({"max_attempts": 3}))
     rejected = await call(client, "gate", candidate_file="cand.json", confirm=True, max_runs=n)
     assert (await finished(client, rejected["run_id"]))["verdict"] == "REJECTED"

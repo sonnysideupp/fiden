@@ -14,6 +14,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+from fiden import attribution
+from fiden.attribution import ErrorRules
 from fiden.errors import last_raised_since, unavailable_cause
 from fiden.evals.cases import Case
 from fiden.evals.scoring import Score, Scorer, as_score
@@ -50,12 +52,19 @@ class RunResult:
 
     @property
     def scored(self) -> list[Trace]:
-        return [t for t in self.traces if not (t.outcome.get("scorer_error") or t.outcome.get("unavailable"))]
+        """Runs with a score to count: not those that could not run or be scored, nor those an infra
+        error spoiled (`fiden.attribution`: a provider's rate limit, a replay miss)."""
+        return [t for t in self.traces if not attribution.not_scored(t)]
 
     @property
     def unavailable(self) -> int:
         """Runs that could not happen (model budget or quota exhausted, provider down)."""
         return sum(bool(t.outcome.get("unavailable")) for t in self.traces)
+
+    @property
+    def infra(self) -> int:
+        """Runs left out because of an infra error, not the agent (`fiden.attribution`)."""
+        return sum(attribution.is_infra(t) for t in self.traces)
 
     @property
     def unscored(self) -> int:
@@ -117,7 +126,7 @@ class Progress:
     def tick(self, t: Trace) -> None:
         with self._lock:
             self.n += 1
-            if t.outcome.get("unavailable") or t.outcome.get("scorer_error"):
+            if attribution.not_scored(t):
                 self.unscored += 1
             elif t.error or t.passed is False:
                 self.failed += 1
@@ -196,10 +205,27 @@ def run_agent(
         t.outcome = _not_run(case, f"not run: unavailable during the run ({swallowed[0]})", swallowed[1])
         return t, None, False
     t.error = crashed
+    found = attribution.attribute(t)
+    if found.infra:
+        # an infra error the run did not get past (a provider's rate limit, a replay miss): the run
+        # measured the infrastructure, not the agent, so it is not scored and not counted
+        t.outcome = _infra_not_run(case, found)
+        return t, None, False
     if crashed:
         t.outcome = _outcome(case, Score(0.0, False, f"crashed: {crashed}"))
         return t, None, False
     return t, output, True
+
+
+def _infra_not_run(case: Case, found: attribution.Attribution) -> dict:
+    """A run an infra error spoiled. Transient causes are also marked unavailable, so the result
+    cache never keeps them and a later command makes them again; a replay miss is kept (the same
+    recording misses again)."""
+    out = _not_run(case, f"not run: {found.evidence.line() if found.evidence else found.label}")
+    out["infra"] = found.kind
+    if not found.transient:
+        del out["unavailable"]
+    return out
 
 
 def _outcome(case: Case, score: Score) -> dict:
@@ -267,6 +293,18 @@ def scorer_version(scorer: Scorer) -> str | None:
         return None
 
 
+def _attribute(t: Trace, rules: ErrorRules) -> None:
+    """Keep the run's error class in its outcome; with `rules.fail_ungrounded`, fail a judged pass
+    whose answer reports a tool failure (the judge's own verdict stays in `outcome["judged"]`)."""
+    found = attribution.attribute(t, rules)
+    if rules.fail_ungrounded and found.cls == "quality" and found.kind == "ungrounded_pass" and t.passed:
+        t.outcome["judged"] = {"score": t.outcome.get("score"), "passed": True}
+        t.outcome.update(score=0.0, passed=False,
+                         detail=f"ungrounded pass: the answer reports a tool failure ({found.evidence.line() if found.evidence else ''})"[:500])  # fmt: skip
+    if found.cls is not None or found.findings:
+        t.outcome["attribution"] = found.to_dict()
+
+
 def _deferred(case: Case, trial: int, config: dict | None, name: str, reason: tuple[float, str]) -> Trace:
     """A run not started because a usage limit is known to be reached: it would only hit it."""
     now = time.time()
@@ -292,6 +330,7 @@ def evaluate(
     jobs: list[tuple[Case, int]] | None = None,
     score_workers: int | None = None,
     on_ran: Callable[[], None] | None = None,
+    errors: ErrorRules | None = None,
 ) -> RunResult:
     """Run `config` on every case `trials` times (or on exactly `jobs`, (case, trial) pairs) and score
     each run. `cassettes` maps case id -> recording (or builds one per case) so runs replay recorded
@@ -312,7 +351,15 @@ def evaluate(
 
     The result's `stats` say how it went: `wall_s`, `agent_s` and `score_s` (seconds spent running and
     scoring, summed over workers: busy / wall is the concurrency achieved), `peak_runs` and
-    `peak_scoring` (the most at once), and `runs`."""
+    `peak_scoring` (the most at once), and `runs`.
+
+    `errors` (`fiden.attribution.ErrorRules`): a run an infra error spoiled is left unscored, and
+    when the cause is transient (a rate limit, an overload, the network) it is run again, up to
+    `errors.retries` times, waiting `errors.backoff` seconds (doubling) first; the reruns are listed
+    in the final run's `meta["infra_retries"]`. Each scored run's error class is kept in
+    `outcome["attribution"]`, and with `errors.fail_ungrounded` a judged pass that masks a tool error
+    is scored as a failure."""
+    rules = errors or attribution.DEFAULT
     target = build(config)
     jobs = list(jobs) if jobs is not None else [(c, k) for c in cases for k in range(trials)]
     workers = max(1, workers or 1)
@@ -346,14 +393,28 @@ def evaluate(
         if limit:  # a known usage limit is reached: starting more runs would only hit it
             return _deferred(case, k, config, name, limit[0]), None, False
         cas = cassettes(case) if callable(cassettes) else (cassettes or {}).get(case.id)
-        if isinstance(cas, Cassette):
-            cas = cas.copy()  # each run consumes its own recordings
-        busy("runs", 1)
-        t0 = time.monotonic()
-        try:
-            out = run_agent(target, case, config, k, cas, name, replay)
-        finally:
-            busy("runs", -1, time.monotonic() - t0)
+        retried: list[dict] = []
+        while True:
+            run_cas = cas.copy() if isinstance(cas, Cassette) else cas  # each run consumes its own recordings
+            busy("runs", 1)
+            t0 = time.monotonic()
+            try:
+                out = run_agent(target, case, config, k, run_cas, name, replay)
+            finally:
+                busy("runs", -1, time.monotonic() - t0)
+            t = out[0]
+            kind = t.outcome.get("infra")
+            if (
+                kind not in attribution.TRANSIENT
+                or t.outcome.get("resets_at") is not None
+                or len(retried) >= rules.retries
+                or limit
+            ):
+                break
+            retried.append({"kind": kind, "detail": str(t.outcome.get("detail", ""))[:200]})
+            time.sleep(rules.backoff * 2 ** (len(retried) - 1))
+        if retried:
+            out[0].meta["infra_retries"] = retried
         if on_ran is not None:
             on_ran()
         return out
@@ -369,6 +430,7 @@ def evaluate(
                 busy("scoring", -1, time.monotonic() - t0)
             if version and t.outcome.get("passed") is not None and not t.error:
                 t.outcome["scorer"] = version  # which scorer gave this score: stale scores show
+        _attribute(t, rules)
         if wait is not None and t.outcome.get("resets_at") is not None:
             with lock:
                 if wait.until(t.outcome) is None:  # resets past max_wait: unscored, as without waiting

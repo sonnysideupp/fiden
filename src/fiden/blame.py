@@ -208,7 +208,9 @@ class Blame:
 
 # -- planning -------------------------------------------------------------------------------------------
 def _failed(t: Trace) -> bool:
-    return not t.outcome.get("unavailable") and (bool(t.error) or t.passed is False)
+    from fiden.attribution import not_scored
+
+    return not not_scored(t) and (bool(t.error) or t.passed is False)
 
 
 def _norm(value: Any) -> str:
@@ -285,15 +287,21 @@ def plan(
     fixtures: dict[tuple[str, str], list] | None = None,
     match: str = "order",
     control: bool = False,
+    classes: set[str] | None = None,
 ) -> tuple[list[_Job], list[str], list[str], dict[str, int]]:
     """(swap jobs, failing run ids, components, skipped reason -> count), before anything runs.
     Jobs come per failing run, all its components together, failing runs ordered so consecutive ones
-    are from different case groups."""
+    are from different case groups. `classes`: only failing runs of these error classes
+    (`fiden.attribution`: tool, tool_args, model, harness, quality)."""
     bad = [s for s in sources if s not in SOURCES]
     if bad:
         raise ValueError(f"unknown known-good source(s) {bad}; choose from {', '.join(SOURCES)}")
     stronger, fixtures = stronger or {}, fixtures or {}
     failing = [t for t in traces if _failed(t)]
+    if classes is not None:
+        from fiden.attribution import of
+
+        failing = [t for t in failing if (of(t, project.errors).cls or "quality") in classes]
     components = components or components_of(failing)
     passing: dict[str, list[Trace]] = defaultdict(list)
     for t in traces:
@@ -391,15 +399,17 @@ def blame(
     progress: bool = False,
     cache: bool = True,
     dry_run: bool = False,
+    classes: set[str] | None = None,
 ) -> Blame:
     """Blame the failing runs in `traces` on their components (see the module doc). `stronger` maps
     a component to the config changes that make it stronger (`{"qa": {"qa_model": "sonnet"}}`);
     `fixtures` maps (case id, component) to known-good outputs. `dry_run` makes no run: the result
-    has no swap runs, and its `cost` says what a real one would make and reuse."""
+    has no swap runs, and its `cost` says what a real one would make and reuse. `classes` blames only
+    the failing runs of those error classes (`fiden.attribution`)."""
     from fiden.optimize.engine import ResultCache
 
     jobs, failing, components, skipped = plan(
-        project, traces, components, sources, stronger, fixtures, match, control
+        project, traces, components, sources, stronger, fixtures, match, control, classes
     )
     store = ResultCache(project.workdir) if cache else None
     cases = {id(j): _job_case(j) for j in jobs}

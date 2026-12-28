@@ -29,6 +29,11 @@
     runs = 8                           # agent runs; the agent must be thread-safe above 1
     claude-code = 2                    # model calls per provider
 
+    [errors]                           # what counts as a tool error (fiden.attribution.ErrorRules)
+    error_patterns = ["no data recorded"]   # tool outputs matching these are error results
+    expect_data = ["search_*"]         # tools whose empty result is an error
+    fail_ungrounded = false            # fail judged passes that mask a tool error (default: report)
+
 Paths are relative to the file. Commands look for it in the current directory and its parents;
 explicit command-line arguments always win."""
 
@@ -37,6 +42,8 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from fiden.attribution import ErrorRules
 
 FILENAME = "fiden.toml"
 
@@ -101,6 +108,16 @@ by = "{by}"
 # anthropic = 16               # hosted APIs: anthropic, openai, fiden (default 16)
 # local = 8                    # an OpenAI-compatible server on localhost (default 8)
 
+[errors]
+# Every run is given an error class (tool, tool_args, model, harness, infra, quality; see
+# fiden.attribution). Infra runs (a provider's rate limit, a replay miss) are left out of pass rates.
+# error_patterns = []          # regexes: tool outputs matching one are error results
+# expect_data = []             # tools (fnmatch, "*" for all) whose empty result is an error
+# failure_claims = []          # regexes: answers that say the data could not be loaded
+# fail_ungrounded = false      # also fail judged passes whose answer reports a tool failure
+# retries = 2                  # reruns of a run a transient infra error stopped (rate limit, overload)
+# backoff = 2.0                # seconds before the first rerun; doubles each time
+
 [budget]
 # Limits per command; reaching one stops cleanly and leaves unrun cases unscored.
 # llm_calls = 2000
@@ -148,6 +165,7 @@ class Settings:
     budget_price: dict[str, float] = field(default_factory=dict)  # input / output, USD per million tokens
     budget_agent_runs: int | None = None
     concurrency: dict[str, int] = field(default_factory=dict)  # [concurrency]: runs, and calls per provider
+    errors: ErrorRules | None = None  # [errors]: what counts as a tool error, infra retries
     behavior: Path | None = None  # the intended-behavior file (default: BEHAVIOR.md beside this file)
     path: Path | None = None  # the file these came from, if any
 
@@ -192,6 +210,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         "worker",
         "behavior",
         "concurrency",
+        "errors",
     }
     unknown = set(data) - known
     if unknown:
@@ -262,6 +281,12 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         raise ValueError(
             f"{file}: [concurrency] maps runs or a provider (claude-code, anthropic, ...) to a count >= 1"
         )
+    errors = None
+    if "errors" in data:
+        try:
+            errors = ErrorRules.from_dict(data["errors"])
+        except ValueError as exc:
+            raise ValueError(f"{file}: {exc}") from None
     name = data.get("name")
     if name is not None and (not isinstance(name, str) or not name.strip()):
         raise ValueError(f"{file}: name must be a non-empty string")
@@ -304,5 +329,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         judge=judge,
         worker=dict(worker),
         concurrency=dict(conc),
+        errors=errors,
         path=file,
     )

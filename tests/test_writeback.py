@@ -319,10 +319,11 @@ def test_gate_push_writes_experiments_scores_and_a_certified_prompt(proj, fake, 
     blob = json.dumps(fake.requests)
     assert "question" not in blob and "bob@example.com" not in blob and "ana@example.com" not in blob
 
-    # scores: each item's score and verdict on its root observation, and the verdict on the experiment
+    # scores: each item's score, verdict and error class on its root observation, the verdict on the experiment
     assert_spec(list(fake.scores.values()), "CreateScoresRequest")
     item = [s for s in fake.scores.values() if s.get("observationId")]
-    assert len(item) == 80 and all((s["traceId"], s["observationId"]) in fake.spans for s in item)
+    assert len(item) == 90 and all((s["traceId"], s["observationId"]) in fake.spans for s in item)
+    assert sorted({s["value"] for s in item if s["name"] == "fiden.error_class"}) == ["quality/failed"]
     failed = [s for s in item if s["name"] == "fiden.verdict" and s["value"] == 0]
     assert len(failed) == 10 and all("<email_1>" in s["comment"] for s in failed)
     gate = [s for s in fake.scores.values() if s["name"] == "fiden.gate"]
@@ -377,7 +378,7 @@ def test_dry_run_prints_the_requests_and_ids_and_sends_nothing(proj, fake, monke
     assert fake.requests == []
     assert "dry run: nothing was sent and no key was read" in out
     assert "POST /api/public/otel/v1/traces  experiment fiden-gate-" in out and "no content" in out
-    assert "POST /api/public/scores  81 scores" in out
+    assert "POST /api/public/scores  91 scores" in out
     assert "POST /api/public/v2/prompts  prompt support/system: a new text version" in out
     trace_id, span_id = item_ids(rec["run_id"], "candidate", "c0")
     assert f"trace {trace_id} observation {span_id}" in out  # each score with its id and subject
@@ -462,7 +463,12 @@ def test_push_scores_corrects_verdicts_and_tags_failures(tmp_path, fake, keys, m
     assert v["timestamp"].startswith("2026-12-20")  # the trace's own start: fixed, so a re-push updates
     d = got[("T1", "fiden.judge_disagrees")]
     assert d["value"] == 1 and d["comment"].startswith("the evaluator said fail")
-    assert ("T3", "fiden.failure_type") in got  # the crashed run's failure type
+    assert ("T1", "fiden.failure_type") in got
+    # the crashed run's rate limit is infra: no failure type of the agent's, but its error class
+    assert ("T3", "fiden.failure_type") not in got and got[("T3", "fiden.error_class")][
+        "value"
+    ] == "infra/rate_limit"
+    assert got[("T1", "fiden.error_class")]["value"] == "tool/raised"
     assert all(s["name"].startswith("fiden.") for s in fake.scores.values())
     first = dict(fake.scores)
     assert cli.main(args) == 0  # again: the same ids, nothing added

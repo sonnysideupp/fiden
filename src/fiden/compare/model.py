@@ -126,6 +126,7 @@ class Trial:
     replay_misses: int = 0
     detail: str = ""
     error: str | None = None
+    error_class: str | None = None  # fiden.attribution: tool/raised, infra/rate_limit, ...
     trace: str | None = None
     input: str | None = None
     output: str | None = None
@@ -298,6 +299,7 @@ class Comparison:
     warnings: list[str] = field(default_factory=list)
     timing: list[str] = field(default_factory=list)
     replay: dict[str, dict[str, int]] = field(default_factory=dict)  # side -> hits, misses
+    errors: dict[str, dict] = field(default_factory=dict)  # side -> error-class breakdown (fiden.attribution)
     thresholds: Thresholds = field(default_factory=Thresholds)
     has_runs: bool = False  # per-trial data (gate_run.json) was available
     run_id: str | None = None
@@ -320,6 +322,21 @@ class Comparison:
         return " · ".join(
             f"{n} {LABELS[k].lower() if n == 1 else many[k]}" for k, n in self.counts.items() if n
         )
+
+    @property
+    def error_rows(self) -> list[tuple[str, int, int, str]]:
+        """(class, base runs, candidate runs, kinds) for each error class either side hit."""
+        from fiden.attribution import compare_rows
+
+        base, cand = self.errors.get("base"), self.errors.get("candidate")
+        return compare_rows(base, cand) if base and cand else []
+
+    @property
+    def error_brief(self) -> str:
+        """`tool 3 → 1 · infra 1 → 0`: the tool outages and infra noise, base → candidate."""
+        rows = self.error_rows
+        parts = [f"{cls} {b} → {c}" for cls, b, c, _ in rows if cls in ("tool", "infra")]
+        return " · ".join(parts) or f"{len(rows)} kinds"
 
     @property
     def has_replay(self) -> bool:
@@ -465,6 +482,7 @@ def _trial(r: dict, unit: str | None) -> Trial:
         replay_misses=int(replay.get("misses") or 0),
         detail=str(r.get("detail") or ""),
         error=r.get("error") or None,
+        error_class=r.get("error_class") or None,
         trace=r.get("trace"),
         input=_display(r.get("input")),
         output=_display(r.get("output")),
@@ -713,6 +731,7 @@ def build(
         warnings=list(record.get("warnings") or gate.get("warnings") or []),
         timing=list(timing_lines),
         replay=replay,
+        errors=dict(gate.get("errors") or {}),
         thresholds=th,
         has_runs=bool(rows["baseline"] or rows["candidate"]),
         run_id=record.get("run_id"),

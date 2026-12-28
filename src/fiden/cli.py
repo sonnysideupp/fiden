@@ -72,6 +72,7 @@ from pathlib import Path
 
 from fiden import history
 from fiden import settings as settings_mod
+from fiden.attribution import CLASSES as ERROR_CLASSES
 from fiden.cluster import cluster_failures
 from fiden.evals.gate import project_fingerprint
 from fiden.evals.stats import wilson
@@ -262,6 +263,7 @@ def cmd_eval(a) -> int:
             else ""
         )
         + (f"; {result.unavailable} not run" if result.unavailable else "")
+        + (f"; {infra} infra" if (infra := result.infra - result.unavailable) > 0 else "")
     )
     from fiden.evals.sanity import is_binary
 
@@ -269,6 +271,10 @@ def cmd_eval(a) -> int:
         print(f"  mean score {sum(result.scores().values()) / max(len(result.scores()), 1):.1%} "
               "(scores are partial credit: the optimizer compares this, not the pass rate)")  # fmt: skip
     print("  " + _cost_line(result.traces))
+    from fiden.attribution import lines as error_lines
+
+    for line in error_lines(run.errors):
+        print(f"  errors  {line}")
     from fiden.toolcall import protocol_report
 
     for line in protocol_report(result.traces):
@@ -284,7 +290,7 @@ def cmd_eval(a) -> int:
         print("  failure types that repeat:" if clusters else "  no failure repeats")
     for c in clusters[:10]:
         print(
-            f"  {c.size:4d}  {c.label}"
+            f"  {c.size:4d}  [{c.error_class}] {c.label}"
             + (f"  (fails {c.fail_rate:.0%} of runs)" if c.fail_rate is not None else "")
         )
     return 0
@@ -1681,16 +1687,18 @@ def cmd_comment(a) -> int:
 
 def cmd_clusters(a) -> int:
     traces = TraceStore(a.traces).load()
-    from fiden import behavior
+    from fiden import attribution, behavior
 
     llm = _private(make_llm(a.llm), a)
     intended = behavior.text(settings=_settings(a)) if llm is not None else None
+    rules = _settings(a).errors
     blamed = None
     if a.blame:
         from fiden.blame import Blame
 
         blamed = Blame.load(a.blame)
-    clusters = cluster_failures(traces, llm, min_fail_rate=a.min_fail_rate, behavior=intended, blame=blamed)
+    clusters = cluster_failures(traces, llm, min_fail_rate=a.min_fail_rate, behavior=intended, blame=blamed,
+                                errors=rules)  # fmt: skip
     failed = sum(c.size for c in clusters)
     what = (
         f"cases failing at least {a.min_fail_rate:.0%} of their runs"
@@ -1698,11 +1706,16 @@ def cmd_clusters(a) -> int:
         else "failed"
     )
     print(f"{failed} {what} of {len(traces)} traces, {len(clusters)} failure types")
+    infra = [t for t in traces if attribution.of(t, rules).infra]
+    if infra:
+        print(f"  left out: {len(infra)} run{'s' * (len(infra) != 1)} an infra error spoiled "
+              f"({attribution.infra_kinds(infra)})")  # fmt: skip
     for c in clusters:
         rate = f"  (fails {c.fail_rate:.0%} of runs)" if c.fail_rate is not None else ""
         cause = f"  [{c.cause}]" if c.cause else ""
         print(
-            f"\n{c.size:4d}  {c.label}{rate}{cause}" + (f"\n      {c.description}" if c.description else "")
+            f"\n{c.size:4d}  [{c.error_class}] {c.label}{rate}{cause}"
+            + (f"\n      {c.description}" if c.description else "")
         )
         if c.case_ids:  # production traces have none
             print("      cases: " + ", ".join(c.case_ids[:8]) + (" …" if len(c.case_ids) > 8 else ""))
@@ -1757,7 +1770,7 @@ def cmd_blame(a) -> int:
     kw = dict(
         components=a.component, sources=tuple(x.strip() for x in a.sources.split(",") if x.strip()),
         stronger=_stronger(project, a), fixtures=fixtures, match=a.match, max_runs=a.max_runs,
-        trials=a.trials, control=a.control,
+        trials=a.trials, control=a.control, classes=set(a.error_class) if a.error_class else None,
     )  # fmt: skip
     try:
         planned = blame(project, traces, **kw, dry_run=True)
@@ -1997,11 +2010,20 @@ def cmd_rescore(a) -> int:
 
 
 def cmd_show(a) -> int:
+    from fiden import attribution
+
     traces = TraceStore(a.traces).load()
+    rules = _settings(a).errors
     if a.failed:
         traces = [t for t in traces if t.error or t.passed is False]
+    if a.error_class:
+        traces = [t for t in traces if (attribution.of(t, rules).cls or "ok") in a.error_class]
     for t in traces[: a.limit]:
-        print(t.summary(4000), end="\n\n")
+        found = attribution.of(t, rules)
+        notes = [f"error: {found.line()}"]
+        notes += [f"  also: {f.line()}" + (" (recovered)" if f.recovered else "")
+                  for f in found.findings if f != found.evidence][:5]  # fmt: skip
+        print(t.summary(4000, notes=notes), end="\n\n")
     return 0
 
 
@@ -2692,6 +2714,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="swapped calls get outputs by order per caller (default) or by exact inputs")  # fmt: skip
     p.add_argument("--max-runs", type=int, help="swap runs to make at most (cached ones are free)")
     p.add_argument("--trials", type=int, default=1, help="runs per swap")
+    p.add_argument("--error-class", action="append", choices=[c for c in ERROR_CLASSES if c != "infra"],
+                   metavar="CLASS", help="only failing runs of this error class (repeat): "
+                   + ", ".join(c for c in ERROR_CLASSES if c != "infra"))  # fmt: skip
     p.add_argument("--control", action="store_true",
                    help="also re-run each component as is, upstream held: the chance a failure goes away")  # fmt: skip
     p.add_argument("--plan", action="store_true", help="say what it would run, then stop")
@@ -2778,6 +2803,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("traces")
     p.add_argument("--failed", action="store_true")
     p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--error-class", action="append", choices=("ok", *ERROR_CLASSES), metavar="CLASS",
+                   help="only runs of this error class (repeat): ok, " + ", ".join(ERROR_CLASSES))  # fmt: skip
     p.set_defaults(fn=cmd_show)
 
     p = sub.add_parser(
