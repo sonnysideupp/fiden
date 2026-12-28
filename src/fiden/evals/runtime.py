@@ -5,9 +5,10 @@ of every look at the test split.
 look at a test set is recorded (`fiden.evals.evidence`), whichever command made the runs: a gate, an
 eval on the test split, an optimizer's gate. A look is a non-base config's runs on the test cases
 (or on a guard suite that is itself a test set, `Suite.ledger`) that bring fresh evidence: runs made
-now, or runs no earlier look counted. Re-reading runs an earlier look counted is no new look. Inside
-`looking(...)` every run_suite call counts toward one look per test set (a gate's batches), and a
-continuation can pass the look it extends.
+now, or runs no earlier look counted. Re-reading runs an earlier look counted is no new look, and
+runs that never happened or that an infra error spoiled (`fiden.attribution`) are no evidence at
+all. Inside `looking(...)` every run_suite call counts toward one look per test set (a gate's
+batches); `continues` extends an earlier look instead.
 
 `scorers` pins what scores the runs: the project whose scorers score them, instead of the runs' own.
 Certify (`fiden gate --base/--head`) runs the head's agent and scores its outputs with the base
@@ -156,7 +157,7 @@ class EvalRuntime:
 
     def count_fresh(self, suite: Suite, config: dict, traces: list[Trace]) -> None:
         """Runs made outside run_suite (re-runs of failures, never cached) are fresh evidence too."""
-        self._record_look(suite, config, {}, set(), [t for t in traces if not t.outcome.get("unavailable")])
+        self._record_look(suite, config, {}, set(), [t for t in traces if _evidence(t)])
 
     # -- evaluation -------------------------------------------------------------------------------
     def scoring_suite(self, suite: Suite) -> Suite:
@@ -205,8 +206,9 @@ class EvalRuntime:
         result = RunResult(config, [by_job[(c.id, k)] for c, k in jobs if (c.id, k) in by_job])
         result.stats = made.stats
         self.timing.add(made.traces, len(hits), made.stats)
-        fresh = [t for t in made.traces if not t.outcome.get("unavailable")]
-        self._record_look(suite, config, keys, set(hits) | {_job(t) for t in fresh}, fresh)
+        fresh = [t for t in made.traces if _evidence(t)]
+        seen = {j for j, t in hits.items() if _evidence(t)} | {_job(t) for t in fresh}
+        self._record_look(suite, config, keys, seen, fresh)
         self._observe(result)
         return result
 
@@ -275,6 +277,7 @@ class EvalRuntime:
 
         scoring = self.scoring_suite(suite)
         label = f"{self.project.name}:{name}"
+        # the error rules are part of the test set (the fingerprint): the scoring side's, as its scorer
         runner = self.project.runner
         if runner is not None and callable(getattr(runner, "score", None)):
             # elsewhere (fiden.certify): the runs come back unscored, and the scoring side scores them
@@ -287,7 +290,8 @@ class EvalRuntime:
                                    score_workers=self.score_workers)  # fmt: skip
             else:
                 workers = self.score_workers or self.project.workers
-                part = RunResult(config, score_outputs(part.traces, cases, scoring.scorer, workers, on_trace))
+                part = RunResult(config, score_outputs(part.traces, cases, scoring.scorer, workers, on_trace,
+                                                       errors=self._rules))  # fmt: skip
         elif runner is not None:  # a runner of the project's own, scoring its own runs
             part = runner(suite, config, cases, trials=trials, name=label, on_trace=on_trace, wait=self.usage_wait,
                           jobs=jobs, score_workers=self.score_workers)  # fmt: skip
@@ -307,6 +311,7 @@ class EvalRuntime:
                 jobs=jobs,
                 score_workers=self.score_workers,
                 on_ran=progress.ran if progress is not None else None,
+                errors=self._rules,
             )
         if own:
             progress.done()
@@ -320,6 +325,10 @@ class EvalRuntime:
         self.verdict_hits += sum(t.meta.get("verdict") == "cached" for t in part.traces)
         return part
 
+    @property
+    def _rules(self):
+        return getattr(self.scorers or self.project, "errors", None)
+
     def _on_trace(self, progress: Progress | None):
         if progress is None:
             return self.on_trace
@@ -330,3 +339,12 @@ class EvalRuntime:
                 self.on_trace(t)
 
         return both
+
+
+def _evidence(t: Trace) -> bool:
+    """Whether a run is evidence about the agent: not a run that never happened (a usage limit, a
+    provider down) nor one an infra error spoiled (`fiden.attribution`), which measured the
+    infrastructure. (A run the scorer failed on still showed its output: it counts.)"""
+    from fiden import attribution
+
+    return not (t.outcome.get("unavailable") or t.outcome.get("infra") or attribution.is_infra(t))

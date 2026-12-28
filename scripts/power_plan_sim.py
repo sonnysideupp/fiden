@@ -13,7 +13,7 @@ Two tables:
    recommended number of added groups is then tried in a simulated gate. Over `--pilots` pilots the
    accept rate is the power the recommendation really delivers, estimation noise included.
 
-    uv run python scripts/power_plan_sim.py              # the tables in the README
+    uv run python scripts/power_plan_sim.py              # the tables in docs/guides/to-a-verdict.md
     uv run python scripts/power_plan_sim.py --sims 4000 --pilots 1000
 
 Deterministic: every simulated gate has its own seed."""

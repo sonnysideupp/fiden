@@ -6,7 +6,7 @@ Trace conventions read here (all optional; a missing one is reported as unknown,
 - timing: ``trace.start`` / ``trace.end`` (seconds since the epoch);
 - cancelled: ``meta["cancelled"]`` is true, or the error or the failure label says cancelled;
 - tokens: ``meta["input_tokens"]`` / ``meta["output_tokens"]`` (or ``prompt_tokens`` / ``completion_tokens``),
-  else the sum over spans' ``attrs["usage"]`` (or ``gen_ai.usage.*`` attributes);
+  else the sum over spans' ``usage`` (or ``gen_ai.usage.*`` attributes);
 - cost: ``meta["cost_usd"]``, else the sum of spans' ``attrs["cost_usd"]``;
 - sampling: why a trace was judged, in ``outcome["labels"]["sample_reason"]`` (or ``sampled``) or
   ``meta["sample_reason"]`` (or ``sampled``). ``"random"`` means drawn at random; anything else (a failed
@@ -86,7 +86,7 @@ def tokens(t: Trace) -> tuple[float, float] | None:
     seen = False
     for s in t.spans:
         a = s.attrs or {}
-        u = a.get("usage") if isinstance(a.get("usage"), dict) else a
+        u = s.usage if isinstance(s.usage, dict) else a
         i = _pick(
             u, "input_tokens", "prompt_tokens", "gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens"
         )
@@ -206,7 +206,7 @@ def model_family(model: str | None) -> str | None:
 
 
 def agent_model(traces: list[Trace]) -> str | None:
-    """The model most of these runs used: ``meta["model"]``, else the llm spans' ``attrs["model"]``."""
+    """The model most of these runs used: ``meta["model"]``, else the llm spans' ``model``."""
     seen: Counter[str] = Counter()
     for t in traces:
         m = (t.meta or {}).get("model")
@@ -214,8 +214,8 @@ def agent_model(traces: list[Trace]) -> str | None:
             seen[m] += 1
             continue
         for s in t.spans:
-            m = (s.attrs or {}).get("model")
-            if s.kind == "llm" and isinstance(m, str) and m:
+            m = s.model
+            if s.kind == "llm" and m:
                 seen[m] += 1
                 break
     return seen.most_common(1)[0][0] if seen else None

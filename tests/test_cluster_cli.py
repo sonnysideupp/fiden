@@ -160,3 +160,9 @@ def test_labeler_sees_contrast_and_routine_patterns():
     prompt = llm.calls[0][0]["content"]
     assert "about as often in PASSING runs" in prompt and "2/2 failing runs, 3/3 passing" in prompt
     assert c.label == "Gives up"
+
+
+def test_normalize_masks_prefixed_ids_but_not_model_names():
+    assert normalize("account acct_12345 not found") == "account <id> not found"
+    assert normalize("order order-98765 shipped") == "order <id> shipped"
+    assert normalize("gpt-5 is overloaded") == "gpt-<n> is overloaded"  # the model family stays

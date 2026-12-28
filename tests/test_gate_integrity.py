@@ -20,6 +20,7 @@ from fiden import cli
 from fiden.actions import HeldOutSplitError, run_eval, run_gate
 from fiden.evals.evidence import EvidenceStore
 from fiden.evals.gate import GateLedger, GatePolicy, fingerprint, project_fingerprint
+from fiden.evals.runtime import EvalRuntime
 from fiden.evals.scoring import ScaleError, declare
 from fiden.optimize.cache import ResultCache
 from fiden.tracing.recorder import Cassette
@@ -656,3 +657,85 @@ def test_a_gate_on_a_test_set_version_is_a_look_at_it_and_counts_its_parents_loo
     assert store.uses(child) == 1 and store.uses(parent) == 11  # the version's runs include the parent's
     fresh = next(c for c in run.checks if c.name == "test set fresh")
     assert not fresh.passed and run.verdict != "ACCEPTED"  # the parent's looks count against the version
+
+
+# -- error attribution (main's [errors]) and the evidence store --------------------------------------
+class RateLimitError(Exception):
+    pass
+
+
+@fd.llm
+def _limited_model(i):
+    raise RateLimitError("Error code: 429 - rate_limit_error")
+
+
+def test_runs_an_infra_error_spoiled_are_no_look(tmp_path):
+    def build(config):
+        def agent(q, i):
+            _limited_model(i)
+            return "right"
+
+        return agent
+
+    p = null_project(tmp_path, build=build, errors=fd.ErrorRules(backoff=0, retries=0))
+    rt = EvalRuntime(p)
+    with rt.looking("eval"):
+        result = rt.run_suite(p.primary, {"label": 5}, p.splits().test)
+    assert result.infra == len(p.splits().test) and rt.looks == []
+    assert GateLedger(p.workdir).uses(project_fingerprint(p)) == 0
+
+
+def test_error_rules_that_change_scores_are_part_of_the_test_set(tmp_path):
+    from fiden.evals.gate import changed_parts, fingerprint_parts
+    from fiden.provenance import error_rules_version, provenance
+
+    p = null_project(tmp_path)
+    strict = dataclasses.replace(p, errors=fd.ErrorRules(fail_ungrounded=True))
+    assert error_rules_version(p) is None and error_rules_version(strict)
+    assert project_fingerprint(p) != project_fingerprint(strict)
+    assert provenance(p).tests != provenance(strict).tests
+    assert changed_parts(fingerprint_parts(p), fingerprint_parts(strict)) == ["error rules"]
+    refused = run_gate(p, {"label": 1}, head=dataclasses.replace(strict, code_version="head"))
+    assert refused.stopped == "fingerprint" and "changed: error rules" in refused.checks[0].detail
+
+
+def test_runner_side_retries_survive_the_run_and_score_split():
+    from fiden.evals.runner import evaluate, score_outputs
+
+    calls = {"n": 0}
+
+    @fd.llm
+    def flaky(i):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RateLimitError("Error code: 429 - rate_limit_error")
+        return "right"
+
+    def build(config):
+        def agent(i):
+            flaky(i)
+            return "right"
+
+        return agent
+
+    cases = [fd.Case("c0", {"i": 0})]
+    ran = evaluate(build, {}, cases, None, errors=fd.ErrorRules(backoff=0, retries=1))
+    (t,) = ran.traces
+    assert t.meta["infra_retries"][0]["kind"] == "rate_limit" and t.meta["needs_score"]
+    (scored,) = score_outputs(ran.traces, cases, right)
+    assert scored.outcome["passed"] is True and "needs_score" not in scored.meta
+
+
+def test_b3_eval_on_an_empty_validation_split_says_what_to_pass(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "emptyval.py").write_text(
+        "import fiden as fd\n"
+        "cases = [fd.Case(f'c{i}', {'q': f'question number {i} about topic {i * 7919}'}) for i in range(6)]\n"
+        "project = fd.Project('ev', lambda c: (lambda q: 'x'), {}, cases, lambda c, o, t=None: True,\n"
+        "                     fractions=(0.0, 0.0, 1.0), code_version='v1', case_text=None)\n"
+    )
+    with pytest.raises(
+        SystemExit, match=r"the val split has no cases \(train 0, val 0, test 6\).*--spend-test-look"
+    ):
+        cli.main(["eval", "emptyval.py:project", "--quiet"])

@@ -27,7 +27,7 @@ chance of acceptance is summed exactly over it with the gate's own rule:
   (`fiden.evals.continuation`), with the same CI and loss conditions.
 
 `scripts/power_plan_sim.py` checks the predicted power against simulated gates run with the real
-rule (bootstrap and sign test), and the README has the table."""
+rule (bootstrap and sign test), and docs/guides/to-a-verdict.md has the table."""
 
 from __future__ import annotations
 

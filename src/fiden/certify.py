@@ -381,7 +381,8 @@ def _child(request_file: str) -> int:
             lines = Path(req["traces"]).read_text().splitlines()
             todo = [Trace.from_dict(json.loads(x)) for x in lines if x]
             workers = req.get("score_workers") or project.workers
-            scored = score_outputs(todo, [by_id[i] for i in req["cases"]], suite.scorer, workers, emit)
+            scored = score_outputs(todo, [by_id[i] for i in req["cases"]], suite.scorer, workers, emit,
+                                   errors=project.errors)  # fmt: skip
             result = RunResult({}, scored)
         else:
             wait = UsageWait(max_wait=req["max_wait"]) if req["max_wait"] is not None else None
@@ -418,6 +419,7 @@ def _run(req: dict, project, suite, by_id: dict, emit, wait):
         wait=wait,
         jobs=[(by_id[i], k) for i, k in req["jobs"]] if req.get("jobs") is not None else None,
         score_workers=req.get("score_workers"),
+        errors=project.errors,
     )
 
 

@@ -371,6 +371,7 @@ def _trial_data(t: Trial, c: Comparison) -> dict:
         "trace": t.trace,
         "detail": t.detail or None,
         "error": t.error,
+        "error_class": t.error_class,
         "output": t.output,
         "spans": [
             {
@@ -483,6 +484,19 @@ def _slices_section(c: Comparison) -> str:
     return _fold("By tag", fmt.plural(len(c.slices), "tag"), body)
 
 
+def _errors_section(c: Comparison) -> str:
+    rows = c.error_rows
+    if not rows:
+        return ""
+    body = "".join(f'<tr><td class="mono">{e(cls)}</td><td class="r num">{b}</td><td class="r num">{n}</td>'
+                   f'<td class="muted">{e(note)}</td></tr>' for cls, b, n, note in rows)  # fmt: skip
+    body = ('<p class="muted" style="font-size:12.5px">Where failures came from, in runs per side. Infra runs '
+            "(rate limits, outages, replay misses) were not run: they are left out of the scores.</p>"
+            '<table class="plain"><thead><tr><th>Error class</th><th class="r">Base</th><th class="r">Candidate</th>'
+            f"<th>Kinds (base/candidate)</th></tr></thead><tbody>{body}</tbody></table>")  # fmt: skip
+    return _fold("Errors", c.error_brief, body)
+
+
 def _checks_section(c: Comparison) -> str:
     if not c.checks:
         return ""
@@ -568,7 +582,7 @@ def render(c: Comparison) -> str:
         f"<title>{e(title)}</title><style>{stylesheet()}</style></head><body>"
         f"{_header(c)}<main>{_notes(c)}"
         f"{f'<div class=cards>{cards}</div>' if cards else ''}"
-        f"{cases_html}{_scrollable(_groups_section(c) + _slices_section(c) + _checks_section(c) + _change_section(c))}"
+        f"{cases_html}{_scrollable(_groups_section(c) + _slices_section(c) + _errors_section(c) + _checks_section(c) + _change_section(c))}"
         f"{_footer(c)}</main>"
         f'<script type="application/json" id="fiden-data">{script_json({"cases": data})}</script>'
         f"<script>{_asset('report.js')}</script></body></html>\n"

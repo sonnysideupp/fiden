@@ -95,7 +95,7 @@ def test_each_node_is_a_component_span_with_its_tools_and_model_calls_under_it()
     llms = [s for s in t.spans if s.kind == "llm"]
     assert len(llms) == 4 and all(s.name == "scripted:small" and s.attrs["observed"] for s in llms)
     assert [s.parent_id for s in llms] == [nodes[i].span_id for i in (0, 2, 4, 5)]
-    assert plain(llms[0].attrs["usage"])["input_tokens"] == 10
+    assert plain(llms[0].usage)["input_tokens"] == 10
     assert component_spans(t, "agent") == [nodes[0], nodes[2], nodes[4]]
 
 

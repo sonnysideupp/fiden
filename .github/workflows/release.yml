@@ -13,10 +13,16 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Tag matches the package version
         run: |
-          version=$(uv run --no-project python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/fiden/__init__.py)
           test "v$version" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != v$version"; exit 1; }
       - run: uv sync && uv run ruff check . && uv run pytest -q
       - run: uv build
+      - run: uvx twine check --strict dist/*
+      - name: The wheel installs and runs, with nothing else
+        run: |
+          uv venv /tmp/wheel-check && VIRTUAL_ENV=/tmp/wheel-check uv pip install dist/*.whl
+          /tmp/wheel-check/bin/fiden --version
+          cd "$(mktemp -d)" && /tmp/wheel-check/bin/fiden start --demo --quiet > /dev/null
       - uses: actions/upload-artifact@v4
         with: { name: dist, path: dist/ }
   publish:

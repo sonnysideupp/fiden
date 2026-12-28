@@ -181,7 +181,7 @@ def test_claude_markup_runs_the_tool_and_spans_carry_model_tokens_and_protocol()
     assert "delivered" in str(tool_span.output)  # Claude's native markup was a real call
     llm = t.find(kind="llm")
     assert llm[0].name == "haiku"
-    assert plain(llm[0].attrs["usage"])["input_tokens"] == 100
+    assert plain(llm[0].usage)["input_tokens"] == 100
     assert plain(llm[0].attrs["tool_protocol"])["calls"] == 1
 
 

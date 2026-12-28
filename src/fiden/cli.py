@@ -1,5 +1,10 @@
 """fiden command line.
 
+  fiden start     [PLATFORM | --traces FILE | --demo]   (a first verdict on traces you have: failure
+                             types, judge trust, power, replay coverage; no agent code)
+  fiden doctor    (environment, keys present, project, replay coverage, ledger, cache: PASS/WARN/FAIL)
+  fiden verify    A B   (recompute an A/B you already ran: paired CI, sign test, power; exit 0 helps,
+                             1 hurts, 2 not shown)
   fiden eval      PROJECT [--config c.json] [--split val|train|test|all [--spend-test-look]] [--traces out.jsonl]
                              [--repeat-failures K]   (re-run failures: which repeat, which were chance)
   fiden splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
@@ -63,6 +68,7 @@ from pathlib import Path
 
 from fiden import history
 from fiden import settings as settings_mod
+from fiden.attribution import CLASSES as ERROR_CLASSES
 from fiden.cluster import cluster_failures
 from fiden.evals.gate import project_fingerprint
 from fiden.evals.stats import wilson
@@ -184,7 +190,7 @@ def _speed_flags(p, gate: bool = False) -> None:
         stop = p.add_mutually_exclusive_group()
         stop.add_argument("--sequential", action="store_true",
                           help="stop the gate as soon as the evidence is clear either way (group-sequential "
-                               "sign test at the same alpha; see the README). Default: stop only when the "
+                               "sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the "
                                "fixed gate's verdict is already certain")  # fmt: skip
         stop.add_argument("--no-early-stop", action="store_true",
                           help="run the candidate on every test group, even once the verdict is certain")  # fmt: skip
@@ -229,12 +235,19 @@ def cmd_eval(a) -> int:
 
     from fiden.actions import HeldOutSplitError
 
+    wait = _usage_wait(a)  # (a bad --max-wait is reported first)
+    if a.split in ("val", "train") and not project.splits()[a.split]:
+        sizes = ", ".join(f"{k} {len(project.splits()[k])}" for k in ("train", "val", "test"))
+        other = "train" if a.split == "val" and project.splits().train else None
+        raise SystemExit(f"fiden eval: the {a.split} split has no cases ({sizes}): "
+                         + (f"pass --split {other}, or " if other else "pass ")
+                         + "--split test --spend-test-look (a candidate's test runs spend a look)")  # fmt: skip
     if a.split in ("test", "all") and a.spend_test_look:
         print(f"NOTE  --split {a.split} looks at the test split: a candidate config's runs on it spend one of "
               "the test set's looks, as a gate does (the base config's do not)", file=sys.stderr)  # fmt: skip
     try:
         run = run_eval(project, config, a.split, repeat_failures=a.repeat_failures or 0, cache=not a.no_cache,
-                       on_trace=keep, usage_wait=_usage_wait(a), progress=not a.quiet,
+                       on_trace=keep, usage_wait=wait, progress=not a.quiet,
                        allow_test=a.spend_test_look)  # fmt: skip
     except HeldOutSplitError as exc:
         raise SystemExit(f"fiden eval: {exc}: pass --spend-test-look") from None
@@ -259,6 +272,7 @@ def cmd_eval(a) -> int:
             else ""
         )
         + (f"; {result.unavailable} not run" if result.unavailable else "")
+        + (f"; {infra} infra" if (infra := result.infra - result.unavailable) > 0 else "")
     )
     from fiden.evals.sanity import is_binary
 
@@ -266,6 +280,10 @@ def cmd_eval(a) -> int:
         print(f"  mean score {sum(result.scores().values()) / max(len(result.scores()), 1):.1%} "
               "(scores are partial credit: the optimizer compares this, not the pass rate)")  # fmt: skip
     print("  " + _cost_line(result.traces))
+    from fiden.attribution import lines as error_lines
+
+    for line in error_lines(run.errors):
+        print(f"  errors  {line}")
     from fiden.toolcall import protocol_report
 
     for line in protocol_report(result.traces):
@@ -281,7 +299,7 @@ def cmd_eval(a) -> int:
         print("  failure types that repeat:" if clusters else "  no failure repeats")
     for c in clusters[:10]:
         print(
-            f"  {c.size:4d}  {c.label}"
+            f"  {c.size:4d}  [{c.error_class}] {c.label}"
             + (f"  (fails {c.fail_rate:.0%} of runs)" if c.fail_rate is not None else "")
         )
     return 0
@@ -1631,16 +1649,18 @@ def cmd_comment(a) -> int:
 
 def cmd_clusters(a) -> int:
     traces = TraceStore(a.traces).load()
-    from fiden import behavior
+    from fiden import attribution, behavior
 
     llm = _private(make_llm(a.llm), a)
     intended = behavior.text(settings=_settings(a)) if llm is not None else None
+    rules = _settings(a).errors
     blamed = None
     if a.blame:
         from fiden.blame import Blame
 
         blamed = Blame.load(a.blame)
-    clusters = cluster_failures(traces, llm, min_fail_rate=a.min_fail_rate, behavior=intended, blame=blamed)
+    clusters = cluster_failures(traces, llm, min_fail_rate=a.min_fail_rate, behavior=intended, blame=blamed,
+                                errors=rules)  # fmt: skip
     failed = sum(c.size for c in clusters)
     what = (
         f"cases failing at least {a.min_fail_rate:.0%} of their runs"
@@ -1648,11 +1668,16 @@ def cmd_clusters(a) -> int:
         else "failed"
     )
     print(f"{failed} {what} of {len(traces)} traces, {len(clusters)} failure types")
+    infra = [t for t in traces if attribution.of(t, rules).infra]
+    if infra:
+        print(f"  left out: {len(infra)} run{'s' * (len(infra) != 1)} an infra error spoiled "
+              f"({attribution.infra_kinds(infra)})")  # fmt: skip
     for c in clusters:
         rate = f"  (fails {c.fail_rate:.0%} of runs)" if c.fail_rate is not None else ""
         cause = f"  [{c.cause}]" if c.cause else ""
         print(
-            f"\n{c.size:4d}  {c.label}{rate}{cause}" + (f"\n      {c.description}" if c.description else "")
+            f"\n{c.size:4d}  [{c.error_class}] {c.label}{rate}{cause}"
+            + (f"\n      {c.description}" if c.description else "")
         )
         if c.case_ids:  # production traces have none
             print("      cases: " + ", ".join(c.case_ids[:8]) + (" …" if len(c.case_ids) > 8 else ""))
@@ -1707,7 +1732,7 @@ def cmd_blame(a) -> int:
     kw = dict(
         components=a.component, sources=tuple(x.strip() for x in a.sources.split(",") if x.strip()),
         stronger=_stronger(project, a), fixtures=fixtures, match=a.match, max_runs=a.max_runs,
-        trials=a.trials, control=a.control,
+        trials=a.trials, control=a.control, classes=set(a.error_class) if a.error_class else None,
     )  # fmt: skip
     try:
         planned = blame(project, traces, **kw, dry_run=True)
@@ -1947,11 +1972,20 @@ def cmd_rescore(a) -> int:
 
 
 def cmd_show(a) -> int:
+    from fiden import attribution
+
     traces = TraceStore(a.traces).load()
+    rules = _settings(a).errors
     if a.failed:
         traces = [t for t in traces if t.error or t.passed is False]
+    if a.error_class:
+        traces = [t for t in traces if (attribution.of(t, rules).cls or "ok") in a.error_class]
     for t in traces[: a.limit]:
-        print(t.summary(4000), end="\n\n")
+        found = attribution.of(t, rules)
+        notes = [f"error: {found.line()}"]
+        notes += [f"  also: {f.line()}" + (" (recovered)" if f.recovered else "")
+                  for f in found.findings if f != found.evidence][:5]  # fmt: skip
+        print(t.summary(4000, notes=notes), end="\n\n")
     return 0
 
 
@@ -2209,7 +2243,13 @@ def main(argv: list[str] | None = None) -> int:
         prog="fiden", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--settings", help="fiden.toml to use (default: the nearest one)")
+    from fiden import __version__
+
+    ap.add_argument("--version", action="version", version=f"fiden {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    from fiden.onboard.cli import add_parsers as add_onboard_parsers
+
+    add_onboard_parsers(sub)  # start, doctor, verify: the first commands a new user runs
 
     p = sub.add_parser(
         "init", help="set up fiden here: fiden.toml, and a project from a template or your repo"
@@ -2308,7 +2348,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--quiet", action="store_true", help="no progress lines")
     p.add_argument("--continue", dest="continue_dir", metavar="DIR",
                    help="continue the INSUFFICIENT_EVIDENCE / INCONCLUSIVE gate in DIR on added evidence: its "
-                        "looks share one alpha (an e-process; see the README)")  # fmt: skip
+                        "looks share one alpha (an e-process; see docs/guides/to-a-verdict.md)")  # fmt: skip
     p.add_argument("--test-set", metavar="VERSION",
                    help="judge on a test-set version from `fiden tests generate --to-power`")  # fmt: skip
     p.add_argument("--effect", type=float,
@@ -2620,6 +2660,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="swapped calls get outputs by order per caller (default) or by exact inputs")  # fmt: skip
     p.add_argument("--max-runs", type=int, help="swap runs to make at most (cached ones are free)")
     p.add_argument("--trials", type=int, default=1, help="runs per swap")
+    p.add_argument("--error-class", action="append", choices=[c for c in ERROR_CLASSES if c != "infra"],
+                   metavar="CLASS", help="only failing runs of this error class (repeat): "
+                   + ", ".join(c for c in ERROR_CLASSES if c != "infra"))  # fmt: skip
     p.add_argument("--control", action="store_true",
                    help="also re-run each component as is, upstream held: the chance a failure goes away")  # fmt: skip
     p.add_argument("--plan", action="store_true", help="say what it would run, then stop")
@@ -2706,6 +2749,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("traces")
     p.add_argument("--failed", action="store_true")
     p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--error-class", action="append", choices=("ok", *ERROR_CLASSES), metavar="CLASS",
+                   help="only runs of this error class (repeat): ok, " + ", ".join(ERROR_CLASSES))  # fmt: skip
     p.set_defaults(fn=cmd_show)
 
     p = sub.add_parser(

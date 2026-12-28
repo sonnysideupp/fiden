@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 from fiden.evals.cases import Case
 from fiden.evals.gate import fingerprint
 from fiden.evals.runner import RunResult
-from fiden.provenance import fiden_version, recording_digest
+from fiden.provenance import error_rules_version, fiden_version, recording_digest
 from fiden.tracing.span import Trace
 
 if TYPE_CHECKING:
@@ -45,7 +45,12 @@ Job = tuple[str, int]  # (case id, trial)
 
 
 def _usable(t: Trace) -> bool:
-    return not (t.outcome.get("unavailable") or t.outcome.get("scorer_error") or t.meta.get("needs_score"))
+    """Worth keeping: made and scored, or spoiled by an infra error a rerun would hit again (a replay
+    miss). Runs a usage limit, a scorer failure or a transient infra error left unscored are made
+    again next time, and so are runs made unscored for another side to score (`needs_score`)."""
+    from fiden.attribution import rerun_worthy
+
+    return not (rerun_worthy(t) or t.meta.get("needs_score"))
 
 
 class ResultCache:
@@ -81,6 +86,8 @@ class ResultCache:
         h.update(
             f"|{project.code()}|{self.suite_name(suite)}|{self.scorer_fingerprint(suite)}|{fiden_version()}".encode()
         )
+        if rules := error_rules_version(project):  # failing ungrounded passes changes scores
+            h.update(f"|{rules}".encode())
         return h.hexdigest()
 
     @staticmethod

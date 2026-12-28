@@ -20,12 +20,14 @@
   code, in any module, through globals, closures, attributes and imported modules; the plain data
   they read; a class scorer's instance data; `functools.partial` arguments; its declared `version`
   and `scale`, a judge's `scorer_version` and deterministic checks' version), and every guard suite's
-  cases and scorer.
+  cases and scorer, and the project's error rules (`[errors]`, `fiden.attribution.ErrorRules`) when
+  they change how runs are scored (`error_rules_version`: a rule that fails ungrounded passes).
 - `recordings`: the cassettes every suite replays from (their recorded calls, states, swaps and held
   components), hashed per case: the run cache keys each run on its own case's recording.
 - `fiden`: fiden's version.
 
-The run cache keys a run on `code`, the run's recording, `fiden`, the scorer's fingerprint and the case
+The run cache keys a run on `code`, the run's recording, `fiden`, the scorer's fingerprint, the error
+rules' version and the case
 (`fiden.optimize.cache`); the gate refuses a test set whose `tests` changed; certify takes each side's
 `code` from its own checkout and refuses a head whose `tests` differ from the base's.
 
@@ -82,6 +84,12 @@ def provenance(project: Project) -> Provenance:
         for c in sorted(s.cases, key=lambda c: c.id):
             rec.update(f"{s.name}|{c.id}|{recording_digest(s, c) or '-'}\n".encode())
     return Provenance(project.code(), project_fingerprint(project), rec.hexdigest()[:16], fiden_version())
+
+
+def error_rules_version(project) -> str | None:
+    """The version of the project's error rules that changes scores, or None when they change none."""
+    rules = getattr(project, "errors", None)
+    return rules.version if rules is not None and rules.version else None
 
 
 def fiden_version() -> str:

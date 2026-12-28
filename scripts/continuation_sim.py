@@ -16,7 +16,7 @@ Groups are one case each, run `trials` times per side; the base passes a case wi
 breaks a passing one with probability `harm`. `effect = harm = 0` is an A/A test and `harm > 0` with
 no effect a harmful change: every accept is false.
 
-    uv run python scripts/continuation_sim.py           # the table in the README
+    uv run python scripts/continuation_sim.py           # the table in docs/guides/to-a-verdict.md
     uv run python scripts/continuation_sim.py --sims 20000
 
 Deterministic: every gate's data comes from its own seed."""

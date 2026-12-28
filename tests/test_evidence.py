@@ -403,3 +403,81 @@ def test_cli_plan_generate_and_continue(tmp_path, monkeypatch, capsys):
     saved = json.loads((tmp_path / "g" / "gate.json").read_text())
     assert saved["verdict"] == "ACCEPTED" and saved["continuation"]["decision"] == "accept"
     assert (tmp_path / "g" / "gate.look1.json").exists()  # the earlier look is kept
+
+
+# -- infra noise is not evidence (fiden.attribution) -------------------------------------------------------
+class RateLimitError(Exception):
+    pass
+
+
+NOISE: dict[bool, set[str]] = {False: set(), True: set()}  # config["good"] -> questions a rate limit hits
+
+
+@fd.llm(name="model")
+def _model(q):
+    raise RateLimitError("Error code: 429 - rate_limit_error")
+
+
+def noisy_build(config):
+    def agent(q: str, hard: bool) -> str:
+        if q in NOISE[config["good"]]:
+            return _model(q)
+        return build(config)(q, hard)
+
+    return agent
+
+
+def noisy_project(tmp_path, **kw):
+    p = make_project(tmp_path, errors=fd.ErrorRules(retries=0), **kw)
+    p.build = noisy_build
+    return p
+
+
+@pytest.fixture
+def noise():
+    yield NOISE
+    for s in NOISE.values():
+        s.clear()
+
+
+def test_a_continuation_look_leaves_infra_runs_out_of_its_evidence(tmp_path, noise):
+    def final(p, root):
+        first = run_gate(p, {"good": True})
+        _save(first, root / "g")
+        generate_for_power(p, scripted_writer(), gate_dir=root / "g", groups=12, accept=True)
+        return continue_gate(p, root / "g")
+
+    clean = final(noisy_project(tmp_path / "a"), tmp_path / "a")
+    noise[True].add("novel hard request 1 zeta 31 quux 7")  # a case the candidate would win hits a rate limit
+    noisy = final(noisy_project(tmp_path / "b"), tmp_path / "b")
+    assert clean.verdict == noisy.verdict == "ACCEPTED"
+    (c_look, n_look) = (r.evidence["looks"]["looks"][-1] for r in (clean, noisy))
+    assert n_look["wins"] == c_look["wins"] - 1 and n_look["losses"] == c_look["losses"] == 0
+    check = {c.name: c for c in noisy.result.checks}
+    assert check["infra noise"].passed and "candidate" in check["infra noise"].detail
+    assert noisy.result.primary.n == clean.result.primary.n - 1  # left out of both sides
+
+
+def test_a_continuation_look_past_the_infra_floor_is_inconclusive_and_says_to_rerun(tmp_path, noise):
+    p = noisy_project(tmp_path)
+    first = run_gate(p, {"good": True})
+    _save(first, tmp_path / "g")
+    generate_for_power(p, scripted_writer(), gate_dir=tmp_path / "g", groups=12, accept=True)
+    noise[True].update(f"novel hard request {k} zeta {k * 31} quux {k * 7}" for k in range(1, 5))
+    run = continue_gate(p, tmp_path / "g")
+    assert run.verdict == "INCONCLUSIVE" and "infra noise" in run.result.reason
+    step = run.next_step
+    assert step["kind"] == "infra" and step["runs"] == 4 and "fiden gate --continue" in step["line"]
+    assert run.evidence["looks"]["looks"][-1]["wins"] < 12  # the spoiled runs were never counted
+
+
+def test_the_power_plan_counts_only_runs_that_ran(tmp_path, noise):
+    from fiden.actions import plan_power
+
+    noise[False].update({"question number 0 about topic 0", "question number 5 about topic 35"})
+    p = noisy_project(tmp_path)
+    run = run_gate(p, {"good": True})
+    assert set(run.evidence["base_scores"]) == {f"c{i}" for i in range(12)} - {"c0", "c5"}
+    _save(run, tmp_path / "g")
+    plan = plan_power(p, gate_dir=tmp_path / "g")
+    assert plan.groups == 10 and sum(len(v) for v in plan.profile.groups.values()) == 10

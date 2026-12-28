@@ -236,7 +236,7 @@ def test_datasets_and_experiments():
                                      "example": "RGF0YXNldEV4YW1wbGU6MQ==", "repetition": 1}  # fmt: skip
     assert e1.outcome["expected"] == {"answer": "Order 7 was already refunded."}
     assert e1.passed is True and e1.outcome["feedback_labels"] == {"correctness": "correct"}
-    assert [s.attrs["model"] for s in e1.spans] == ["claude-y"]
+    assert [s.model for s in e1.spans] == ["claude-y"]
     (failed,) = [
         t for t in traces.values() if t.trace_id.startswith("phoenix-run:")
     ]  # no trace: the run is one

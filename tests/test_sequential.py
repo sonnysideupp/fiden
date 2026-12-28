@@ -115,7 +115,7 @@ def test_exact_early_stopping_gives_the_fixed_gates_verdict_every_time(effect, h
 
 def test_sequential_a_a_false_accepts_stay_at_alpha():
     """A/A: the candidate is the base config. The pinned run of scripts/sequential_sim.py (10,000 gates
-    per size, in the README) is the real check; this is a quick one that keeps it honest."""
+    per size, in docs/guides/fast-gates.md) is the real check; this is a quick one that keeps it honest."""
     s = sim.Scenario("aa", 20)
     accepts = sum(sim._early("sequential", *sim._data(s, i), POLICY, i, 4)[0] for i in range(600))
     assert accepts / 600 <= 0.05
