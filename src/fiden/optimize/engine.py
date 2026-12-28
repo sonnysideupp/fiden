@@ -700,7 +700,7 @@ class Optimizer:
         for line in splits.summary():
             state.log(line)
         state.log(f"test fingerprint {fp}")
-        power = self._known_power(fp, test) if self.preflight != "off" else None
+        power = self.known_power(fp, test) if self.preflight != "off" else None
         if power is not None and power.possible is False:
             why = f"the gate can't accept any change ({self._known_why(power)})"
             if self.preflight == "stop":
@@ -728,10 +728,7 @@ class Optimizer:
             )  # fmt: skip
         state.log(f"base config: train {_pct(state.best.result)}, val {_pct(state.best.val)}")
         if self.preflight != "off" and power is None:  # no earlier gate to go by: estimate from train + val
-            seen = {**state.best.result.scores(), **state.best.val.scores()}
-            power = estimate(
-                len({c.group for c in test}), seen, {**tgroups, **vgroups}, self.policy
-            )  # fmt: skip
+            power = self.estimated_power(state.best.result, state.best.val, splits)
             if power.unlikely:
                 state.log(f"WARNING: the gate most likely can't accept any change: {power.summary()}")
                 state.log(f"WARNING: {power.advice(len({c.group for c in train + val + test}))}")
@@ -873,7 +870,26 @@ class Optimizer:
             prop.name: prop.summary() for prop in self.proposers if callable(getattr(prop, "summary", None))
         }
 
-    def _known_power(self, fp: str, test: list[Case]) -> Power | None:
+    def estimated_power(self, base_train: RunResult, base_val: RunResult, splits: Splits) -> Power:
+        """Before any test run: what the gate could certify, from the base config's train and
+        validation scores (the test outcomes are not read)."""
+        seen = {**base_train.scores(), **base_val.scores()}
+        groups = {c.id: c.group for c in splits.train + splits.val}
+        return estimate(len({c.group for c in splits.test}), seen, groups, self.policy)
+
+    def cached(self, suite: Suite, config: dict, cases: list[Case]) -> RunResult | None:
+        """The cached result of `config` on `cases`, if every run in it was made and scored; never
+        runs anything and charges nothing."""
+        if self.cache is None:
+            return None
+        hit = self.cache.get(self.cache.key(self.project, suite, config, cases))
+        if hit is None or any(
+            t.outcome.get("unavailable") or t.outcome.get("scorer_error") for t in hit.traces
+        ):
+            return None
+        return hit
+
+    def known_power(self, fp: str, test: list[Case]) -> Power | None:
         """What the gate could certify, from the base config's own test results in an earlier gate on
         this same test set (same fingerprint) with this same base config, if one saved them. Only
         the base config's outcomes are read; the gate runs them again anyway."""

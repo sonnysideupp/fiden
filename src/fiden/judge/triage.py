@@ -271,3 +271,54 @@ def human_pass_rate(plan: Plan, human: dict[str, bool]) -> tuple[float, tuple[fl
     )
     se = math.sqrt(var) / covered
     return est, (max(0.0, est - 1.96 * se), min(1.0, est + 1.96 * se))
+
+
+@dataclass
+class AgreementReport:
+    """Every grader's estimated agreement with people, from the labels on a plan's outputs."""
+
+    planned: int  # outputs in the plan
+    labeled: int  # of those, labeled by people
+    graders: dict[str, Agreement | None]  # None: the grader decided none of the labeled outputs
+    human_pass_rate: tuple[float, tuple[float, float]] | None = None
+
+    def to_dict(self) -> dict:
+        pr = self.human_pass_rate
+        return {
+            "planned": self.planned,
+            "labeled": self.labeled,
+            "graders": {
+                name: None if ag is None else {**ag.__dict__, "ci": list(ag.ci)}
+                for name, ag in self.graders.items()
+            },
+            "human_pass_rate": None if pr is None else {"value": pr[0], "ci": list(pr[1])},
+        }
+
+
+def agreement_report(
+    plan: Plan,
+    traces: dict[str, Trace],
+    labels: dict,
+    votes: dict[str, Votes],
+    check: Callable[[Trace], bool | None] | None = None,
+) -> AgreementReport:
+    """The production judge (the traces' own verdicts), the reference judge (`votes`) and, with
+    `check`, a code check, each against people's `labels` (output key -> Label) on `plan`."""
+    human = {i.trace_id: labels[i.key].passed for i in plan.items if i.key in labels}
+    report = AgreementReport(len(plan.items), len(human), {})
+    if not human:
+        return report
+    graders = {
+        "production judge": {
+            k: (None if t.outcome.get("passed") is None else bool(t.outcome["passed"]))
+            for k, t in traces.items()
+        },  # fmt: skip
+        "reference judge": {k: v.majority for k, v in votes.items()},
+    }
+    if check is not None:
+        graders["code check (where it decides)"] = {
+            i.trace_id: check(traces[i.trace_id]) for i in plan.items if i.trace_id in traces
+        }
+    report.graders = {name: agreement(plan, human, verdicts, name) for name, verdicts in graders.items()}
+    report.human_pass_rate = human_pass_rate(plan, human)
+    return report

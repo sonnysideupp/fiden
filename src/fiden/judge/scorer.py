@@ -284,6 +284,13 @@ class LLMJudge:
         return score
 
 
+def judge_of(scorer) -> LLMJudge | None:
+    """The fd.llm_judge a project scores with: the scorer itself, or the fallback of a ground-truth
+    scorer (`expectation_scorer(fallback=fd.llm_judge(...))`); None when it has none."""
+    scorer = scorer if isinstance(scorer, LLMJudge) else getattr(scorer, "fallback", None)
+    return scorer if isinstance(scorer, LLMJudge) else None
+
+
 def llm_judge(
     llm,
     rubric: str | None = None,
