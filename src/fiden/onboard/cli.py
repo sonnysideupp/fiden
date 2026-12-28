@@ -1,4 +1,4 @@
-"""The `fiden start`, `fiden doctor` and `fiden verify` commands (registered by `fiden.cli.main`)."""
+"""The `fiden start`, `fiden doctor` and `fiden verify` commands (registered by `fiden.cli.onboard`)."""
 
 from __future__ import annotations
 
