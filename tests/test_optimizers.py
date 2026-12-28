@@ -692,14 +692,22 @@ def test_the_report_lists_a_searching_proposers_own_steps(tiny):
     assert "   - #1 edit instructions: count active staff\n   - #2 edit instructions: tighten" in found
 
 
+def _reflection(prompt: str, n: int) -> str:
+    """A GEPA reply like a reflection model's: a rule for the failures this minibatch shows, else a new
+    note (a fixed reply would repeat itself, and GEPA skips an edit it has tried)."""
+    current = prompt.split("```\n", 1)[1].split("\n```", 1)[0]
+    runs = prompt.split("```", 2)[2].lower()
+    add = [r for r, hint in ((ACTIVE_RULE, "count("), (ORDER_RULE, "order by hired")) if hint in runs]
+    add = [r for r in add if r not in current] or [f"Check each query ({n})."]
+    return f"Rationale: fix\n```\n{current} {' '.join(add)}\n```"
+
+
 def test_gepa_end_to_end_sees_only_training_cases(tiny):
     seen: list[str] = []
 
     def reply(prompt):
         seen.append(prompt)
-        current = prompt.split("```\n", 1)[1].split("\n```", 1)[0]
-        add = ORDER_RULE if ACTIVE_RULE in current else ACTIVE_RULE
-        return f"Rationale: fix\n```\n{current} {add}\n```"
+        return _reflection(prompt, len(seen))
 
     report = Optimizer(
         tiny, [GEPAProposer(ScriptedChat(reply), max_iterations=8)], rounds=2, verbose=False
@@ -716,9 +724,11 @@ def test_gepa_end_to_end_sees_only_training_cases(tiny):
 
 
 def test_budget_holds_with_a_searching_proposer(tiny):
+    calls = []
+
     def reply(prompt):
-        current = prompt.split("```\n", 1)[1].split("\n```", 1)[0]
-        return f"Rationale: fix\n```\n{current} {ACTIVE_RULE}\n```"
+        calls.append(prompt)
+        return _reflection(prompt, len(calls))
 
     opt = Optimizer(tiny, [GEPAProposer(ScriptedChat(reply))], rounds=3, verbose=False, max_runs=150)
     report = opt.run()

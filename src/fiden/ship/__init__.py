@@ -214,7 +214,10 @@ def render_report(r: OptimizationReport) -> str:
             "REJECTED": "❌ **Rejected**",
             "INSUFFICIENT_EVIDENCE": "⚠️ **Insufficient evidence** (no change could have been accepted on "
             "this test split; not a rejection of this one)",
-        }.get(r.gate.verdict, "⚠️ **Inconclusive** (no verdict: some test cases were not scored)")
+        }.get(
+            r.gate.verdict,
+            f"⚠️ **Inconclusive** (no verdict: {r.gate.reason or 'some test cases were not scored'})",
+        )
         g = r.gate.primary
         missing, total, reason = not_run(r.baseline_test, r.best_test)
         if g.n == 0:
@@ -227,7 +230,7 @@ def render_report(r: OptimizationReport) -> str:
         out += [
             f"{verdict}: test {measure} {g.baseline:.1%} → {g.candidate:.1%} averaged over {g.n} case groups "
             f"(Δ {g.delta:+.1%}, 95% CI [{g.ci_low:+.1%}, {g.ci_high:+.1%}], {g.wins} better / {g.losses} worse, "
-            f"sign-test p = {g.p_value:.2g}).",
+            f"one-sided sign-test p = {g.p_better:.2g}).",
             "",
             "The optimizer learned from the training cases and chose between candidates on the validation "
             "cases; the test cases were fixed before optimizing and used only for this verdict.",

@@ -829,6 +829,8 @@ class Optimizer:
             verdict = gate_result.verdict
             pr = gate_result.primary  # the same per-group average the verdict and its report use
             state.log(f"test gate: {verdict} ({gate_line(pr, base_test, best_test)})")
+            if gate_result.reason:
+                state.log(f"test gate: no verdict: {gate_result.reason}")
         else:
             state.log("no candidate beat the base config on validation")
         return OptimizationReport(

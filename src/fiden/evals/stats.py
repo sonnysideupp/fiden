@@ -23,6 +23,7 @@ class PairedResult:
     wins: int  # groups where the candidate is better
     losses: int  # groups where the candidate is worse
     p_value: float  # two-sided sign test on wins vs losses
+    p_better: float = 1.0  # one-sided sign test: P(at least `wins` of the disagreeing groups by chance)
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -44,6 +45,28 @@ def sign_test(wins: int, losses: int) -> float:
     k = min(wins, losses)
     tail = sum(math.comb(n, i) for i in range(k + 1)) / 2**n
     return min(1.0, 2 * tail)
+
+
+def sign_test_greater(wins: int, losses: int) -> float:
+    """Exact one-sided binomial test that the candidate wins more often than it loses (ties dropped):
+    P(at least `wins` of `wins + losses` fair coin flips). 4 wins and 0 losses give 1/16 = 0.0625."""
+    n = wins + losses
+    if n == 0:
+        return 1.0
+    return min(1.0, sum(math.comb(n, i) for i in range(wins, n + 1)) / 2**n)
+
+
+def sign_alpha(confidence: float) -> float:
+    """The level of the gate's one-sided sign test: 0.05 at the default 95% confidence."""
+    return 1 - confidence
+
+
+def shows_improvement(r: PairedResult, min_delta: float, confidence: float) -> bool:
+    """The gate's improvement rule: the paired bootstrap CI's lower bound clears the margin AND the exact
+    one-sided sign test is significant at `sign_alpha(confidence)`. The bootstrap alone is lenient on
+    few groups (4 better and 0 worse resample to a lower bound above 0, while p = 0.0625); the sign test
+    is exact at any n, so at least 5 groups must improve with none worse at the default policy."""
+    return r.ci_low > min_delta and r.p_better <= sign_alpha(confidence) + 1e-12
 
 
 def paired_compare(
@@ -83,6 +106,7 @@ def paired_compare(
         wins,
         losses,
         sign_test(wins, losses),
+        sign_test_greater(wins, losses),
     )
 
 
