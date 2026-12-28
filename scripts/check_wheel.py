@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = [  # read at run time from the installed package
     "fiden/__init__.py",
     "fiden/py.typed",
-    "fiden/cli.py",
+    "fiden/cli/__init__.py",
     "fiden/onboard/demo/traces.jsonl",
     "fiden/onboard/demo/baseline.csv",
     "fiden/onboard/demo/candidate.csv",
@@ -60,7 +60,7 @@ def check(wheel: Path) -> list[str]:
         problems.append(f"extras {sorted(extras)} != {sorted(project['optional-dependencies'])}")
     if meta.get_all("Requires-Dist") and any("extra ==" not in r for r in meta.get_all("Requires-Dist")):
         problems.append("the core must stay dependency-free: a Requires-Dist without an extra marker")
-    if "fiden = fiden.cli:main" not in entry_points or "fiden = fiden.pytest_plugin" not in entry_points:
+    if "fiden = fiden.cli:run" not in entry_points or "fiden = fiden.pytest_plugin" not in entry_points:
         problems.append("entry points: the fiden script or the pytest11 plugin is missing")
     body = re.sub(r"```.*?```|`[^`\n]*`", "", meta.get_payload() or "", flags=re.S)  # links outside code
     relative = re.findall(r"\]\((?!https?://|#|mailto:)([^)]+)\)", body)

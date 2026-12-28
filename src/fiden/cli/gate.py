@@ -1,0 +1,390 @@
+"""`fiden gate`, `fiden compare`, `fiden fingerprint` and `fiden power`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fiden.cli._common import (
+    _component_flags,
+    _component_project,
+    _early_stop,
+    _project,
+    _settings,
+    _speed_flags,
+    _timing_lines,
+    _usage_wait,
+    _wait_flags,
+)
+from fiden.evals.gate import project_fingerprint
+
+
+def _write_gate(a, payload: dict, comment: str | None = None, comp=None) -> None:
+    """gate.json, report.md and report.html with --out (the HTML holds case inputs and outputs: a
+    local file only), and the pull-request comment with --comment."""
+    if a.out:
+        out = Path(a.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "gate.json").write_text(json.dumps(payload, indent=2, default=str))
+        if comp is not None:
+            from fiden.compare import html, markdown
+
+            (out / "report.md").write_text(markdown.report(comp, scrub=_scrub(a)))
+            (out / "report.html").write_text(html.render(comp))
+    if getattr(a, "comment", None) and comment is not None:
+        Path(a.comment).write_text(comment)
+
+
+def _scrub(a):
+    """The [privacy] filter from fiden.toml (every kind, when there is none)."""
+    from fiden.sinks.base import Scrub
+
+    try:
+        return Scrub.from_settings(_settings(a))
+    except (ValueError, OSError):
+        from fiden.redact import DEFAULT_KINDS
+
+        return Scrub(DEFAULT_KINDS)
+
+
+def cmd_gate(a) -> int:
+    from fiden.actions import fingerprint_beside, run_gate
+    from fiden.evals.gate import GatePolicy
+    from fiden.sinks.cli import gate_sink, gate_writeback
+
+    if getattr(a, "continue_dir", None):
+        return _gate_continue(a)
+    if a.base or a.head:
+        return _gate_change(a)
+    if a.copy_ignored:
+        raise SystemExit(
+            "fiden gate: --copy-ignored is for --base/--head, whose sides are fresh git worktrees"
+        )
+    if not a.candidate:
+        raise SystemExit("fiden gate: pass --candidate CONFIG (a config change), or --base REF [--head REF] "
+                         "(any change between two commits)")  # fmt: skip
+    project, _ = _component_project(a, _project(a))
+    if a.trials:
+        project.trials = a.trials
+    # a candidate file may hold only the changes: the rest is the base config
+    candidate = json.loads(Path(a.candidate).read_text())
+    expected = a.expect_fingerprint
+    if expected is None:  # a candidate from `fiden optimize --out`: its own record
+        expected = fingerprint_beside(a.candidate)
+    policy = GatePolicy()
+    sink = gate_sink(a, _settings(a))  # --push: missing keys fail before anything runs
+    extra = {}
+    if getattr(a, "test_set", None):  # a test-set version (fiden tests generate --to-power)
+        from fiden.evals.testsets import test_cases
+
+        try:
+            extra = {"test": test_cases(project, a.test_set), "test_version": a.test_set}
+        except ValueError as exc:
+            raise SystemExit(f"fiden: {exc}") from None
+    try:
+        run = run_gate(project, candidate, expected_fingerprint=expected, run_anyway=a.run_anyway, policy=policy,
+                       max_runs=a.max_runs, usage_wait=_usage_wait(a), progress=not a.quiet,
+                       early_stop=_early_stop(a), trust_unverified_model=a.trust_unverified_model,
+                       **extra)  # fmt: skip
+    except ValueError as exc:  # the candidate changes something the search space doesn't declare
+        raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
+    code = _report_gate(a, project.name, project.base_config, run, policy, expected)
+    gate_writeback(
+        a, project.name, run, sink
+    )  # --out: gate_run.json; --push: the run and verdict, written back
+    _print_next(a, run)
+    return code
+
+
+def _print_next(a, run, gate_dir: str | None = None) -> None:
+    """The last line of a gate without a verdict: the single cheapest next step and its cost."""
+    step = getattr(run, "next_step", None)
+    if run.verdict not in ("INSUFFICIENT_EVIDENCE", "INCONCLUSIVE") or not step:
+        return
+    where = gate_dir or getattr(a, "out", None)
+    line = step["line"].replace("{gate}", where or "DIR")
+    if not where and "{gate}" in step["line"]:
+        line += " (re-run this gate with --out DIR to keep what continuing needs)"
+    print(f"NEXT  {line}")
+
+
+def _gate_continue(a) -> int:
+    """`fiden gate --continue DIR`: the same gate, on added evidence (fiden.evals.continuation)."""
+    from fiden.actions import continue_gate
+    from fiden.evals.gate import GatePolicy
+
+    if a.candidate or a.base or a.head:
+        raise SystemExit(
+            "fiden gate --continue DIR takes the candidate from DIR/gate.json: drop --candidate/--base"
+        )
+    project, _ = _component_project(a, _project(a))
+    policy = GatePolicy()
+    gate_dir = Path(a.continue_dir)
+    try:
+        run = continue_gate(project, gate_dir, version=a.test_set, trials=a.trials, target_effect=a.effect,
+                            policy=policy, max_runs=a.max_runs, usage_wait=_usage_wait(a),
+                            progress=not a.quiet,
+                            trust_unverified_model=a.trust_unverified_model)  # fmt: skip
+    except ValueError as exc:
+        raise SystemExit(f"fiden: {exc}") from None
+    k = len(list(gate_dir.glob("gate.look*.json"))) + 1
+    old = gate_dir / "gate.json"
+    (gate_dir / f"gate.look{k}.json").write_text(old.read_text())  # the earlier look, kept
+    looks = run.evidence.get("looks", {})
+    print(f"LOOK  look {len(looks.get('looks', []))} of gate {looks.get('gate')}: alpha {looks.get('alpha', 0):.3g} "
+          f"in all, {looks.get('fixed_alpha', 0):.3g} spent by the first look, the e-process needs "
+          f"{looks.get('threshold') or float('inf'):.1f}")  # fmt: skip
+    a.out = str(gate_dir)
+    code = _report_gate(a, project.name, project.base_config, run, policy, run.fingerprint)
+    _print_next(a, run, str(gate_dir))
+    return code
+
+
+def _gate_change(a) -> int:
+    """`fiden gate --base REF [--head REF]`: the change between two checkouts (fiden.certify)."""
+    from fiden.certify import ChangeError, certify, change_lines
+    from fiden.evals.gate import GatePolicy
+    from fiden.sinks.cli import gate_sink, gate_writeback
+
+    if a.candidate:
+        raise SystemExit("fiden gate: --candidate and --base/--head are two ways to name the change: pass one. "
+                         "With --base/--head the candidate is the head's own config.")  # fmt: skip
+    if getattr(a, "component", None):
+        raise SystemExit("fiden gate: --component does not take --base/--head yet")
+    if not a.base:
+        raise SystemExit("fiden gate: --head needs --base, the commit the change is judged against")
+    st = _settings(a)
+    spec = a.project or st.project
+    if not spec:
+        raise SystemExit("no project: pass PROJECT (module:attr) or set `project` in fiden.toml")
+    from_settings = st.path is not None and a.project is None
+    policy = GatePolicy()
+    sink = gate_sink(a, st)  # --push: missing keys fail before anything runs
+    try:
+        run = certify(a.base, a.head or "HEAD", spec, start=st.root if from_settings else None,
+                      workdir=st.workdir if from_settings else None, expected_fingerprint=a.expect_fingerprint,
+                      run_anyway=a.run_anyway, policy=policy, trials=a.trials, max_runs=a.max_runs,
+                      usage_wait=_usage_wait(a), progress=not a.quiet, early_stop=_early_stop(a),
+                      concurrency=a.concurrency or int((st.concurrency or {}).get("runs") or 0) or None,
+                      limits=st.concurrency, copy_ignored=a.copy_ignored or ())  # fmt: skip
+    except (ChangeError, ValueError) as exc:
+        raise SystemExit(f"fiden: {exc}") from None
+    for line in change_lines(run.diff):
+        print(line)
+    # the base side is the reference: its fingerprint is the one the head is checked against
+    code = _report_gate(a, run.diff["project"], None, run, policy, run.fingerprint)
+    gate_writeback(a, run.diff["project"], run, sink)
+    return code
+
+
+def _print_models(comp) -> None:
+    """MODEL and LOCAL lines: the local models in the change, before the verdict decides anything."""
+    for m in comp.models:
+        print(f"MODEL {m.summary}")
+        for where, line in m.usage.items():
+            print(f"LOCAL {where}: {line}")
+
+
+def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) -> int:
+    """Print a gate's verdict and write gate.json, report.md, report.html and the pull-request
+    comment. `base_config` is None for a code change: its reports show the change (run.diff)."""
+    from fiden.compare import from_run
+    from fiden.compare.text import render, wants_color
+
+    comp = from_run(run, name, component=getattr(a, "component", None))
+    comment = _gate_comment(a, comp)
+    from fiden.train.report import unseen_note
+
+    if note := unseen_note(run.models):
+        print(f"NOTE  {note}")
+    result = run.result
+    if result is None:  # decided before (all) runs: changed tests, a budget too small, no power
+        if run.stopped == "training data":
+            _print_models(comp)
+            for c in run.checks:
+                print(f"FAIL  {c.name}: {c.detail}")
+            print(f"REJECTED: {run.headline}")
+        elif run.stopped == "fingerprint":
+            for c in run.checks:
+                print(f"FAIL  {c.name}: {c.detail}")
+            if run.diff is not None:
+                print(f"REJECTED: {run.note}; no test case was run")
+            else:
+                print("REJECTED: the test cases, scorer or a guard suite differ from the ones this candidate is "
+                      "judged against; no test case was run (--run-anyway runs them)")  # fmt: skip
+        elif run.stopped == "power":
+            print(f"INSUFFICIENT_EVIDENCE: {run.power.summary()}")
+            print(f"The candidate was not run ({run.not_run} runs saved): on this test split no change could be "
+                  "accepted, so a verdict would say nothing about it. Add test cases the base config fails "
+                  "(--run-anyway runs it regardless).")  # fmt: skip
+        else:
+            print(f"{run.verdict}: {run.note or run.headline}")
+        _write_gate(a, run.report(), comment, comp)
+        return run.exit_code
+    for c in result.checks:
+        print(f"{c.label:<5} {c.name}: {c.detail}")
+    if expected is None:
+        print(
+            f"NOTE  tests untouched: not checked (fingerprint {run.fingerprint}); pass --expect-fingerprint from the base branch"
+        )
+    print()
+    hint = f"fiden compare {a.out}" if a.out else "--out DIR keeps every case: fiden compare DIR"
+    print(render(comp, sort=a.sort, only=a.only, limit=a.limit, color=wants_color(), more_hint=hint))
+    for w in run.warnings:
+        print(f"WARN  {w}")
+    if run.early is not None:
+        print(f"STOP  {run.early.summary()} (order seed {run.early.seed}, {run.early.batch} groups per look)")
+    for line in _timing_lines(run.timing):
+        print(f"TIME  {line}")
+    print(f"{result.verdict}: {result.reason}" if result.reason else result.verdict)
+    if a.out:
+        print(f"report: {Path(a.out) / 'report.html'} (local: it holds each case's input and outputs)")
+    _write_gate(a, run.report(), comment, comp)
+    return run.exit_code  # 1 rejected, 2 inconclusive (no verdict, re-run), 3 insufficient evidence
+
+
+def cmd_power(a) -> int:
+    """Could a gate on this project accept anything? Reads earlier results only; runs nothing."""
+    from fiden.actions import plan_power, power_check
+
+    if getattr(a, "plan", False) or getattr(a, "gate", None):
+        try:
+            plan = plan_power(_project(a), gate_dir=a.gate, fix=a.fix, effect=a.effect)
+        except ValueError as exc:
+            raise SystemExit(f"fiden: {exc}") from None
+        if a.json:
+            print(json.dumps(plan.to_dict(), indent=2, default=str))
+        else:
+            for line in plan.summary():
+                print(line)
+        return 0 if plan.cheapest is not None or plan.power_now >= plan.target else 3
+    check = power_check(_project(a))
+    for line in check.splits:
+        print(line)
+    print(check.summary())
+    if check.note:
+        print(f"  note: {check.note}")
+    return {"no": 3, "unlikely": 3}.get(check.can_decide, 0)
+
+
+def _gate_comment(a, comp) -> str | None:
+    """The pull-request comment (with --comment): regressions first, the rest folded, every outside
+    text through the [privacy] filter."""
+    if not getattr(a, "comment", None):
+        return None
+    from fiden.compare.markdown import comment
+
+    return comment(comp, scrub=_scrub(a))
+
+
+def cmd_compare(a) -> int:
+    """A saved gate, baseline vs candidate case by case: `fiden gate --out DIR`, then this."""
+    from fiden.compare import html, load, markdown
+    from fiden.compare.text import render, wants_color
+
+    try:
+        comp = load(a.dir)
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"fiden compare: {exc}") from None
+    print(render(comp, sort=a.sort, only=a.only, limit=a.limit, color=wants_color() and not a.no_color,
+                 more_hint="--limit N shows more"), end="")  # fmt: skip
+    if a.html:
+        Path(a.html).write_text(html.render(comp))
+        print(f"report: {a.html} (local: it holds each case's input and outputs)")
+    if a.md:
+        Path(a.md).write_text(markdown.report(comp, scrub=_scrub(a), sort=a.sort))
+        print(f"markdown: {a.md}")
+    return 0
+
+
+def _compare_flags(p, limit: int | None) -> None:
+    from fiden.compare import ONLY, SORTS
+
+    p.add_argument("--sort", choices=SORTS, default="regressions",
+                   help="case order: regressions first (default), largest score change, or case id")  # fmt: skip
+    p.add_argument("--only", choices=list(ONLY), help="only the cases of this class")
+    p.add_argument("--limit", type=int, default=limit, metavar="N",
+                   help=f"case rows to print (default {'all' if limit is None else limit})")  # fmt: skip
+
+
+def cmd_fingerprint(a) -> int:
+    print(project_fingerprint(_project(a)))
+    return 0
+
+
+def register(sub) -> None:
+    p = sub.add_parser(
+        "gate",
+        help="accept or reject a candidate config or a code change (exit 1 rejected, 2 inconclusive, 3 insufficient evidence)",
+    )
+    p.add_argument("project", nargs="?")
+    p.add_argument("--candidate", help="a config change: config.json (only the changed keys, or all of them)")
+    p.add_argument("--base", metavar="REF",
+                   help="certify any change: the commit (or a checkout's directory) it is judged against")  # fmt: skip
+    p.add_argument("--head", metavar="REF",
+                   help="with --base: the change, as a commit or a checkout's directory (default HEAD)")  # fmt: skip
+    p.add_argument("--copy-ignored", metavar="PATH", action="append",
+                   help="with --base: a git-ignored file or directory both sides need (.env, a local database), "
+                        "copied from this checkout into each worktree; repeat for more")  # fmt: skip
+    p.add_argument("--max-runs", type=int,
+                   help="agent runs the gate may make (cached ones are free); more needed: INCONCLUSIVE, nothing run")  # fmt: skip
+    p.add_argument("--out")
+    p.add_argument("--comment", help="also write the verdict as a pull-request comment (markdown) here")
+    p.add_argument(
+        "--expect-fingerprint",
+        metavar="FP",
+        help="`fiden fingerprint` on the base branch: fail if the tests, scorer or guards changed "
+        "(default: the fingerprint in run.json next to the candidate, if any)",
+    )
+    p.add_argument("--trials", type=int, help="runs per test case (default: the project's trials)")
+    p.add_argument("--run-anyway", action="store_true",
+                   help="run every test case even when the verdict is decided before (changed tests, no power)")  # fmt: skip
+    p.add_argument("--trust-unverified-model", action="store_true",
+                   help="pass the training-data check for a local model served at a URL (whose training data "
+                        "can't be checked) as trusted, not verified; without it such a gate is never ACCEPTED")  # fmt: skip
+    p.add_argument("--quiet", action="store_true", help="no progress lines")
+    p.add_argument("--continue", dest="continue_dir", metavar="DIR",
+                   help="continue the INSUFFICIENT_EVIDENCE / INCONCLUSIVE gate in DIR on added evidence: its "
+                        "looks share one alpha (an e-process; see docs/guides/to-a-verdict.md)")  # fmt: skip
+    p.add_argument("--test-set", metavar="VERSION",
+                   help="judge on a test-set version from `fiden tests generate --to-power`")  # fmt: skip
+    p.add_argument("--effect", type=float,
+                   help="with --continue: the effect (0..1 points) the evidence was planned for; a CI below it "
+                        "rejects for futility")  # fmt: skip
+    p.add_argument("--llm", help="the component judge's model, with --component (or --judge)")
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
+    _component_flags(p, optimize=False)
+    _wait_flags(p)
+    _speed_flags(p, gate=True)
+    from fiden.sinks.cli import add_gate_flags
+
+    add_gate_flags(p)
+    _compare_flags(p, limit=15)
+    p.set_defaults(fn=cmd_gate)
+
+    p = sub.add_parser(
+        "compare", help="a saved gate (fiden gate --out DIR), baseline vs candidate case by case"
+    )
+    p.add_argument(
+        "dir", help="the gate's --out directory (gate.json, gate_run.json), or fiden optimize --out"
+    )
+    _compare_flags(p, limit=None)
+    p.add_argument("--html", metavar="FILE", help="also write the self-contained HTML report here")
+    p.add_argument("--md", metavar="FILE", help="also write the markdown report here")
+    p.add_argument("--no-color", action="store_true", help="no color, even on a terminal")
+    p.set_defaults(fn=cmd_compare)
+
+    p = sub.add_parser("fingerprint", help="print the fingerprint of the test cases, scorer and guards")
+    p.add_argument("project", nargs="?")
+    p.set_defaults(fn=cmd_fingerprint)
+
+    p = sub.add_parser("power", help="could a gate on this project accept any change? (runs nothing)")
+    p.add_argument("project", nargs="?")
+    p.add_argument("--plan", action="store_true",
+                   help="how many more groups or trials 80%% power needs, what each costs in runs, and the "
+                        "minimum detectable effect now")  # fmt: skip
+    p.add_argument("--gate", metavar="DIR", help="plan for continuing the gate in DIR (implies --plan)")
+    p.add_argument("--effect", type=float, help="the change to plan for, in points of pass rate (0..1)")
+    p.add_argument("--fix", type=float, help="... or as the share of failing runs it fixes (default 0.5)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_power)
