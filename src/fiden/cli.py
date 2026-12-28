@@ -19,6 +19,7 @@
   fiden init                       (write a fiden.toml)
   fiden comment  GATE.md           (post / update the gate's pull-request comment in CI)
   fiden import    EXPORT.json [--feedback NAME]   (OTLP/JSON, LangSmith runs, Langfuse traces)
+  fiden push langfuse --run DIR | --scores T.jsonl [--dry-run]   (scores, experiments, certified prompts)
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
   fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
   fiden power     [PROJECT]     (could a gate decide at all? from earlier runs; runs nothing; exit 3: no)
@@ -421,8 +422,8 @@ def _write_gate(a, payload: dict, comment: str | None = None) -> None:
 
 def cmd_gate(a) -> int:
     from fiden.actions import fingerprint_beside, run_gate
-    from fiden.evals.costs import describe
     from fiden.evals.gate import GatePolicy
+    from fiden.sinks.cli import gate_sink, gate_writeback
 
     project, _ = _component_project(a, _project(a))
     if a.trials:
@@ -433,11 +434,20 @@ def cmd_gate(a) -> int:
     if expected is None:  # a candidate from `fiden optimize --out`: its own record
         expected = fingerprint_beside(a.candidate)
     policy = GatePolicy()
+    sink = gate_sink(a, _settings(a))  # --push: missing keys fail before anything runs
     try:
         run = run_gate(project, candidate, expected_fingerprint=expected, run_anyway=a.run_anyway, policy=policy,
                        usage_wait=_usage_wait(a), progress=not a.quiet)  # fmt: skip
     except ValueError as exc:  # the candidate changes something the search space doesn't declare
         raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
+    code = _print_gate(a, project, run, expected, policy)
+    gate_writeback(a, project, run, sink)  # --out: gate_run.json; --push: the run and verdict, written back
+    return code
+
+
+def _print_gate(a, project, run, expected, policy) -> int:
+    from fiden.evals.costs import describe
+
     result = run.result
     if result is None and run.verdict == "REJECTED":  # the tests changed: decided before any run
         for c in run.checks:
@@ -1537,6 +1547,13 @@ def cmd_import(a) -> int:
     return 0 if traces else 1
 
 
+def cmd_push(a) -> int:
+    """Write fiden's results back to the tool the traces came from (Langfuse)."""
+    from fiden.sinks.cli import cmd_push as push
+
+    return push(a, _settings(a))
+
+
 def cmd_collect(a) -> int:
     from fiden.tracing.collector import Collector, serve
 
@@ -1653,6 +1670,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     _component_flags(p, optimize=False)
     _wait_flags(p)
+    from fiden.sinks.cli import add_gate_flags, add_push_parser
+
+    add_gate_flags(p)
     p.set_defaults(fn=cmd_gate)
 
     p = sub.add_parser("fingerprint", help="print the fingerprint of the test cases, scorer and guards")
@@ -1968,6 +1988,9 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--rate", type=float, default=30, help="requests per minute (default 30, the Hobby limit)")
     g.add_argument("--save-raw", metavar="PATH", help="also write the rows as read, to import again later")
     p.set_defaults(fn=cmd_import)
+
+    add_push_parser(sub)
+    sub.choices["push"].set_defaults(fn=cmd_push)
 
     p = sub.add_parser("collect", help="receive traces from any OpenTelemetry exporter (OTLP/HTTP)")
     p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
