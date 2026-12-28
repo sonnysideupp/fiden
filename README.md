@@ -694,6 +694,13 @@ with fd.trace(inputs=t.inputs, cassette=Cassette.upstream(t, "qa")) as again:
   cases and adds the end-to-end test set as a guard, which must be non-inferior; that look is counted
   in the end-to-end test set's gate ledger too. `fiden gate --component qa` re-checks a candidate.
 
+On a two-agent CrewAI support crew (Haiku agents, Sonnet judge), `fiden blame` over 37 failing train
+runs (74 swap runs) put QA at 59% (CI 39-77%) and the support drafter at 41% (24-57%), with 9 failures
+no single swap fixed. Optimizing QA alone with the drafts replayed found one edit of its expected output;
+the gate accepted it on QA's test cases (18% to 89%) and on the end-to-end guard (16% to 69%, CI of the
+gain +39 to +66 pp). That matched an end-to-end search of the same crew (70%) with 250 runs against 364,
+its search runs being QA alone (1.25 model calls a run against 5).
+
 ## 6. On its own: `fiden loop`
 
 `fiden loop` runs the whole cycle next to your production agent, with nobody running commands:
