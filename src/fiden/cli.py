@@ -1288,7 +1288,7 @@ def cmd_review(a) -> int:
             raise
         server = make_server(app, 0, **opts)  # busy: any free port, and say which
         print(f"port {port} is in use; using {server.server_address[1]} instead", flush=True)
-    shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host  # noqa: S104 - compares a host name, binds nothing
     url = f"http://{shown}:{server.server_address[1]}/"
     ways = []
     if auth is not None:

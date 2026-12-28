@@ -53,7 +53,7 @@ class ChangeError(RuntimeError):
 
 
 def _git(cwd: str | Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-    out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)  # noqa: S603, S607 - argument list, no shell; the program is fiden's own choice; git/claude from PATH, as the user's shell finds them
     if check and out.returncode != 0:
         raise ChangeError(f"git {' '.join(args)}: {(out.stderr or out.stdout).strip()}")
     return out
@@ -292,7 +292,7 @@ class WorktreeRunner:
                 "error": str(t / "error.txt"),
             }
             (t / "request.json").write_text(json.dumps(request, default=str))
-            proc = subprocess.Popen([self.python, "-m", "fiden.certify", str(t / "request.json")],
+            proc = subprocess.Popen([self.python, "-m", "fiden.certify", str(t / "request.json")],  # noqa: S603 - argument list, no shell; the program is fiden's own choice
                                     cwd=self.side.dir, stdin=subprocess.DEVNULL)  # fmt: skip
             offset = 0
             try:

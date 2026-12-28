@@ -54,8 +54,17 @@ line-length = 110
 src = ["src"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "SIM"]
-ignore = ["E501"]
+select = ["E", "F", "I", "B", "UP", "SIM", "S"]
+# S311: `random` here draws statistics (bootstrap resamples, case splits, label samples, shuffles),
+# never a secret; secrets (review keys, session ids) come from `secrets`. Every other S finding in
+# src is fixed or carries a `# noqa: S... - why` on its line.
+ignore = ["E501", "S311"]
+
+[tool.ruff.lint.per-file-ignores]
+# tests assert, run git and fiden in subprocesses, bind and fetch on loopback, and use fake secrets
+"tests/**" = ["S101", "S603", "S607", "S104", "S105", "S106", "S108", "S310", "S608"]
+# the example agent is a text-to-SQL agent: building SQL from the model's output is what it shows
+"examples/**" = ["S608"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

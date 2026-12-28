@@ -79,7 +79,7 @@ class SupabaseAuth:
         """Trade the code from the callback for the person; raises SignInError when they may not in."""
         if not code or not verifier:
             raise SignInError("Sign-in took too long or started in another browser. Try again.")
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
             f"{self.url}/auth/v1/token?grant_type=pkce",
             data=json.dumps({"auth_code": code, "code_verifier": verifier}).encode(),
             headers={"apikey": self.anon_key, "Content-Type": "application/json"},

@@ -161,7 +161,7 @@ class Loop:
                 self.on_event(ev)
         if self.webhook and kind in ALERT_KINDS:
             with contextlib.suppress(Exception):
-                req = urllib.request.Request(self.webhook, json.dumps({"text": f"fiden: {message}"}).encode(),
+                req = urllib.request.Request(self.webhook, json.dumps({"text": f"fiden: {message}"}).encode(),  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
                                              {"Content-Type": "application/json"})  # fmt: skip
                 safe_urlopen(req, timeout=10).close()
         return ev

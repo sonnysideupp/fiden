@@ -1210,7 +1210,8 @@ def _lf_trace(
         end = max((s.end for s in spans), default=start + (latency if latency and latency > 0 else 0.0))
         end = max(end, start)
     else:
-        assert root is not None and root_span is not None
+        if root is None or root_span is None:
+            raise ValueError("a Langfuse trace with neither a head row nor observations")
         name = root.get("traceName") or root.get("name")
         inputs, output = _lf_value(root.get("input")), _lf_value(root.get("output"))
         start, error = root_span.start, root_span.error

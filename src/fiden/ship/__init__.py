@@ -482,7 +482,7 @@ def commit_branch(repo: str | Path, branch: str, files: dict[str, str], message:
     repo = Path(repo)
 
     def git(*args: str, input: str | None = None, env: dict | None = None) -> str:
-        out = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, input=input,
+        out = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, input=input,  # noqa: S603, S607 - argument list, no shell; the program is fiden's own choice; git/claude from PATH, as the user's shell finds them
                              env={**os.environ, **(env or {})})  # fmt: skip
         if out.returncode != 0:
             raise RuntimeError(f"git {args[0]}: {(out.stderr or out.stdout).strip()[:500]}")
@@ -490,12 +490,8 @@ def commit_branch(repo: str | Path, branch: str, files: dict[str, str], message:
 
     ref = f"refs/heads/{branch}"
     git("check-ref-format", ref)
-    if (
-        subprocess.run(
-            ["git", "rev-parse", "--verify", "--quiet", ref], cwd=repo, capture_output=True
-        ).returncode
-        == 0
-    ):
+    probe = ["git", "rev-parse", "--verify", "--quiet", ref]
+    if subprocess.run(probe, cwd=repo, capture_output=True).returncode == 0:  # noqa: S603 - no shell
         raise RuntimeError(f"branch {branch} already exists in {repo}")
     head = git("rev-parse", "--verify", "HEAD^{commit}")
     top = Path(git("rev-parse", "--show-toplevel")).resolve()

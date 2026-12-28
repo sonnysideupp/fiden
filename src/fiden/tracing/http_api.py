@@ -240,7 +240,7 @@ class JSONAPI:
         for attempt in range(self.retries + 1):
             self._pace()
             self.requests += 1
-            req = urllib.request.Request(url, data=data, headers=sent, method=method)
+            req = urllib.request.Request(url, data=data, headers=sent, method=method)  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
             try:
                 with self._urlopen(req, timeout=self.timeout) as resp:
                     raw = resp.read()

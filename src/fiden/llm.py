@@ -89,7 +89,7 @@ def _post(
     data = json.dumps(body).encode()
     slots = provider_limit(provider) if provider else None
     for attempt in range(retries + 1):
-        req = urllib.request.Request(url, data=data, headers={"content-type": "application/json", **headers})
+        req = urllib.request.Request(url, data=data, headers={"content-type": "application/json", **headers})  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
         try:
             if slots is None:
                 with safe_urlopen(req, timeout=timeout) as resp:
@@ -272,7 +272,7 @@ class ClaudeCodeChat(_Usage):
         cmd = self._cmd(system, "json")
         for attempt in range(4):
             with self._slots:
-                proc = subprocess.run(
+                proc = subprocess.run(  # noqa: S603 - argument list, no shell; the program is fiden's own choice
                     cmd,
                     input=prompt,
                     capture_output=True,
@@ -340,7 +340,7 @@ class ClaudeCodeChat(_Usage):
         import tempfile
 
         with tempfile.TemporaryFile(mode="w+") as err:  # a file, not a pipe: stderr can't block the CLI
-            proc = subprocess.Popen(
+            proc = subprocess.Popen(  # noqa: S603 - argument list, no shell; the program is fiden's own choice
                 cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -425,7 +425,7 @@ class OpenAICompatChat(_Usage):
         )
         self.key = os.environ.get(api_key_env, "")
         host = urllib.parse.urlparse(self.base_url).hostname or ""
-        local = host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".local")
+        local = host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".local")  # noqa: S104 - compares a host name, binds nothing
         self.provider = "local" if local else "openai"  # whose concurrency limit its calls take
 
     def complete(
@@ -513,7 +513,7 @@ class FidenChat(_Usage):
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
         from fiden import __version__
 
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
             self.url + path, data=json.dumps(body).encode() if body is not None else None, method=method,
             headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
                      "User-Agent": f"fiden/{__version__}"},

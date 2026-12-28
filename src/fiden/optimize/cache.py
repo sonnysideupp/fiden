@@ -117,9 +117,9 @@ class ResultCache:
             db = self._conn()
             for i in range(0, len(keys), 500):
                 part = keys[i : i + 500]
-                rows = db.execute(
-                    f"SELECT key, trace FROM runs WHERE key IN ({','.join('?' * len(part))})", part
-                ).fetchall()
+                marks = ",".join("?" * len(part))
+                sql = f"SELECT key, trace FROM runs WHERE key IN ({marks})"  # noqa: S608 - ? placeholders only
+                rows = db.execute(sql, part).fetchall()
                 out.update({k: Trace.from_dict(json.loads(body)) for k, body in rows})
         return out
 

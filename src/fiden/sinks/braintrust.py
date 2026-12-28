@@ -74,7 +74,8 @@ def merge_rows(scores: list[Score]) -> dict[str, list[dict]]:
     rows: dict[str, dict[str, dict]] = defaultdict(dict)
     for s in scores:
         row_id = s.observation_id or s.trace_id
-        assert s.container and row_id
+        if not (s.container and row_id):  # push_gate only makes scores with both; never write a row nowhere
+            raise ValueError(f"a Braintrust score without a container or row id: {s.name}")
         row = rows[insert_path(s.container)].setdefault(
             row_id, {"id": row_id, "_is_merge": True, "metadata": {FIDEN_METADATA_KEY: {}}}
         )

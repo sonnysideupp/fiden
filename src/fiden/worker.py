@@ -43,7 +43,7 @@ class Client:
         self.server, self.token, self.timeout = server.rstrip("/"), token, timeout
 
     def call(self, path: str, body: dict | None = None, timeout: float | None = None) -> tuple[int, Any]:
-        req = urllib.request.Request(
+        req = urllib.request.Request(  # noqa: S310 - safe_urlopen refuses every scheme but http(s)
             self.server + path,
             data=json.dumps(body or {}, default=str).encode(),
             method="POST",

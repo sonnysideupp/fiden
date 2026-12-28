@@ -203,7 +203,7 @@ class BraintrustAPI(JSONAPI):
         if until is not None and not trace:
             where.append(f"created < {sql_string(iso(until))}")
         query = (
-            f"SELECT * FROM project_logs({sql_string(project_id)}, shape => 'traces')"
+            f"SELECT * FROM project_logs({sql_string(project_id)}, shape => 'traces')"  # noqa: S608 - only ? placeholders or sql_string-quoted values are interpolated
             + (f" WHERE {' AND '.join(where)}" if where else "")
             + f" ORDER BY _trace_pagination_key DESC LIMIT {TRACE_PAGE}"
         )
