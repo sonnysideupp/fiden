@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -32,6 +32,9 @@ class RunResult:
     # They count toward `mean` (so means stay comparable) but never toward paired statistics.
     imputed: dict[str, float] = field(default_factory=dict)
     partial: bool = False  # stopped early: not every case was run
+    # how the runs were made (not saved with them): wall and busy seconds, peak runs in flight; see
+    # `evaluate`. Empty for runs read from the cache.
+    stats: dict = field(default_factory=dict, compare=False, repr=False)
 
     def scores(self) -> dict[str, float]:
         """Mean score per case over scored trials (unscored runs, where the scorer itself failed, are left out)."""
@@ -90,7 +93,7 @@ class Progress:
     ):
         self.label, self.total, self.every = label, total, every
         self.stream = stream if stream is not None else sys.stderr
-        self.n = self.failed = self.unscored = 0
+        self.n = self.failed = self.unscored = self.reused = self.finished_runs = 0
         self.started = self._last = time.monotonic()
         self._lock = threading.Lock()
         self._wait = wait  # time spent waiting out a usage limit is left out of the time-left estimate
@@ -98,6 +101,18 @@ class Progress:
 
     def _waited(self) -> float:
         return sum(self._wait.waited) if self._wait is not None else 0.0
+
+    def ran(self) -> None:
+        """A run finished and is waiting for, or being given, its score."""
+        with self._lock:
+            self.finished_runs += 1
+
+    def skip(self, n: int) -> None:
+        """`n` runs of this evaluation came from the result cache."""
+        with self._lock:
+            self.n += n
+            self.reused += n
+            self.finished_runs += n
 
     def tick(self, t: Trace) -> None:
         with self._lock:
@@ -120,9 +135,15 @@ class Progress:
         line = f"[fiden] {self.label} {self.n}/{self.total} runs, {self.failed} failed"
         if self.unscored:
             line += f", {self.unscored} unscored"
+        if self.reused:
+            line += f", {self.reused} from the cache"
+        scoring = self.finished_runs - self.n
+        if scoring > 0 and not final:
+            line += f", {scoring} being scored"
         waited = self._waited() - self._waited0
-        if not final and self.n:
-            left = max(0.0, now - self.started - waited) / self.n * (self.total - self.n)
+        made = self.n - self.reused
+        if not final and made > 0:
+            left = max(0.0, now - self.started - waited) / made * (self.total - self.n)
             line += f", ~{left / 60:.0f} min left" if left >= 90 else f", ~{left:.0f} s left"
         elif final:
             line += f" in {(now - self.started) / 60:.1f} min"
@@ -144,17 +165,17 @@ def _not_run(case: Case, detail: str, resets_at: float | None = None) -> dict:
     }
 
 
-def run_case(
+def run_agent(
     target: Callable[..., Any],
     case: Case,
-    scorer: Scorer,
     config: dict | None = None,
     trial: int = 0,
     cassette: Cassette | None = None,
     name: str = "run",
     replay: set[str] | None = None,
-    scorer_retries: int = 1,
-) -> Trace:
+) -> tuple[Trace, Any, bool]:
+    """Run the target on one case: (the trace, the output, whether it still needs scoring). A run
+    that could not happen (a usage limit, a budget) comes back with its outcome already set."""
     meta = {"config": encode(config or {}), "trial": trial, "case_tags": case.tags}
     output, crashed = None, None
     t0 = time.monotonic()
@@ -167,47 +188,72 @@ def run_case(
             if (cause := unavailable_cause(exc)) is not None:
                 t.error = crashed
                 t.outcome = _not_run(case, f"not run: {cause}", getattr(cause, "resets_at", None))
-                return t
+                return t, None, False
     if (swallowed := last_raised_since(t0)) is not None:
         # a model or budget ran out during the run and the agent carried on without it: whatever it
         # returned says nothing about the agent, so the case is unscored, not failed
         t.error = crashed
         t.outcome = _not_run(case, f"not run: unavailable during the run ({swallowed[0]})", swallowed[1])
-        return t
+        return t, None, False
     t.error = crashed
     if crashed:
-        score = Score(0.0, False, f"crashed: {crashed}")
-    else:
-        score, error = None, None
-        for _ in range(1 + scorer_retries):  # scorers that call a judge model fail transiently
-            try:
-                score = as_score(scorer(case, output, t))
-                break
-            except Exception as exc:
-                error = f"{type(exc).__name__}: {exc}"
-                if (cause := unavailable_cause(exc)) is not None and cause.resets_at is not None:
-                    # the judge hit a usage limit that lifts: rerun it then, like the agent's own
-                    t.outcome = _not_run(case, f"not run: the scorer stopped: {cause}", cause.resets_at)
-                    return t
-        if score is None:
-            # The measurement failed, not the target: record it as unscored so it is left out of the
-            # statistics instead of being counted as a failure of the system under test.
-            t.outcome = {
-                "score": None,
-                "passed": None,
-                "detail": f"unscored: {error}"[:500],
-                "expected": case.expected,
-                "scorer_error": True,
-            }
-            return t
-    t.outcome = {
+        t.outcome = _outcome(case, Score(0.0, False, f"crashed: {crashed}"))
+        return t, None, False
+    return t, output, True
+
+
+def _outcome(case: Case, score: Score) -> dict:
+    return {
         "score": score.value,
         "passed": score.passed,
         "detail": score.detail,
         "expected": case.expected,
         **({"labels": score.labels} if score.labels else {}),
     }
+
+
+def score_run(t: Trace, case: Case, output: Any, scorer: Scorer, scorer_retries: int = 1) -> Trace:
+    """Score a finished run in place (`run_agent` said it needs it)."""
+    score, error = None, None
+    for _ in range(1 + scorer_retries):  # scorers that call a judge model fail transiently
+        try:
+            score = as_score(scorer(case, output, t))
+            break
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            if (cause := unavailable_cause(exc)) is not None and cause.resets_at is not None:
+                # the judge hit a usage limit that lifts: rerun it then, like the agent's own
+                t.outcome = _not_run(case, f"not run: the scorer stopped: {cause}", cause.resets_at)
+                return t
+    if score is None:
+        # The measurement failed, not the target: record it as unscored so it is left out of the
+        # statistics instead of being counted as a failure of the system under test.
+        t.outcome = {
+            "score": None,
+            "passed": None,
+            "detail": f"unscored: {error}"[:500],
+            "expected": case.expected,
+            "scorer_error": True,
+        }
+        return t
+    t.outcome = _outcome(case, score)
     return t
+
+
+def run_case(
+    target: Callable[..., Any],
+    case: Case,
+    scorer: Scorer,
+    config: dict | None = None,
+    trial: int = 0,
+    cassette: Cassette | None = None,
+    name: str = "run",
+    replay: set[str] | None = None,
+    scorer_retries: int = 1,
+) -> Trace:
+    """Run the target on one case and score the run."""
+    t, output, needs_score = run_agent(target, case, config, trial, cassette, name, replay)
+    return score_run(t, case, output, scorer, scorer_retries) if needs_score else t
 
 
 def scorer_version(scorer: Scorer) -> str | None:
@@ -243,21 +289,41 @@ def evaluate(
     on_trace: Callable[[Trace], None] | None = None,
     replay: set[str] | None = None,
     wait: UsageWait | None = None,
+    jobs: list[tuple[Case, int]] | None = None,
+    score_workers: int | None = None,
+    on_ran: Callable[[], None] | None = None,
 ) -> RunResult:
-    """`cassettes` maps case id -> recording (or builds one per case) so runs replay recorded tool calls.
-    Use `workers` > 1 only if the target is thread-safe.
+    """Run `config` on every case `trials` times (or on exactly `jobs`, (case, trial) pairs) and score
+    each run. `cassettes` maps case id -> recording (or builds one per case) so runs replay recorded
+    tool calls.
+
+    Concurrency: `workers` agent runs at a time (use more than 1 only if the target is thread-safe)
+    and `score_workers` scorer calls at a time (default: `workers`). With more than one of either,
+    running and scoring overlap as a pipeline: a run that finishes is handed to the scorers and its
+    worker starts the next run at once, so a slow judge never holds up the agent runs. With one of
+    each, everything runs in the calling thread, as a target that is not thread-safe needs. Model
+    calls are further limited per provider (`fiden.llm.provider_limit`). `on_ran` is called as each
+    run finishes, before it is scored (progress lines show both).
 
     With `wait`, a usage limit that says when it resets (within `wait.max_wait`) pauses the
     evaluation: runs not yet started are held back, and after the reset every run the limit left
     unscored is run again, same case and trial, replacing the unscored one. `store` and `on_trace`
-    see each run once, in its final form."""
+    see each run once, in its final form.
+
+    The result's `stats` say how it went: `wall_s`, `agent_s` and `score_s` (seconds spent running and
+    scoring, summed over workers: busy / wall is the concurrency achieved), `peak_runs` and
+    `peak_scoring` (the most at once), and `runs`."""
     target = build(config)
-    jobs = [(c, k) for c in cases for k in range(trials)]
+    jobs = list(jobs) if jobs is not None else [(c, k) for c in cases for k in range(trials)]
+    workers = max(1, workers or 1)
+    score_workers = workers if score_workers is None else max(1, score_workers)
     version = scorer_version(scorer)
     lock = threading.Lock()
     held: dict[int, Trace] = {}  # job -> unscored by a limit that will be waited out; emitted at the end
     limit: list[tuple[float, str]] = []  # (reset time, detail) of the limit hit in this round, if any
     too_far: dict[int, float] = {}  # job -> a reset too far off to wait for
+    stats = {"agent_s": 0.0, "score_s": 0.0, "peak_runs": 0, "peak_scoring": 0}
+    active = {"runs": 0, "scoring": 0}
 
     def emit(t: Trace) -> None:
         if store is not None:
@@ -265,15 +331,38 @@ def evaluate(
         if on_trace is not None:
             on_trace(t)
 
-    def one(i: int) -> Trace:
+    def busy(kind: str, delta: int, seconds: float = 0.0) -> None:
+        with lock:
+            active[kind] += delta
+            stats[f"peak_{kind}"] = max(stats[f"peak_{kind}"], active[kind])
+            stats["agent_s" if kind == "runs" else "score_s"] += seconds
+
+    def run_one(i: int) -> tuple[Trace, Any, bool]:
         case, k = jobs[i]
         if limit:  # a known usage limit is reached: starting more runs would only hit it
-            t = _deferred(case, k, config, name, limit[0])
-        else:
-            cas = cassettes(case) if callable(cassettes) else (cassettes or {}).get(case.id)
-            if isinstance(cas, Cassette):
-                cas = cas.copy()  # each run consumes its own recordings
-            t = run_case(target, case, scorer, config, k, cas, name, replay)
+            return _deferred(case, k, config, name, limit[0]), None, False
+        cas = cassettes(case) if callable(cassettes) else (cassettes or {}).get(case.id)
+        if isinstance(cas, Cassette):
+            cas = cas.copy()  # each run consumes its own recordings
+        busy("runs", 1)
+        t0 = time.monotonic()
+        try:
+            out = run_agent(target, case, config, k, cas, name, replay)
+        finally:
+            busy("runs", -1, time.monotonic() - t0)
+        if on_ran is not None:
+            on_ran()
+        return out
+
+    def finish(i: int, t: Trace, output: Any, needs_score: bool) -> Trace:
+        case, _ = jobs[i]
+        if needs_score:
+            busy("scoring", 1)
+            t0 = time.monotonic()
+            try:
+                score_run(t, case, output, scorer)
+            finally:
+                busy("scoring", -1, time.monotonic() - t0)
             if version and t.outcome.get("passed") is not None and not t.error:
                 t.outcome["scorer"] = version  # which scorer gave this score: stale scores show
         if wait is not None and t.outcome.get("resets_at") is not None:
@@ -289,12 +378,29 @@ def evaluate(
         return t
 
     def run(indices: list[int]) -> list[Trace]:
-        if workers > 1 and len(indices) > 1:
-            with ThreadPoolExecutor(workers) as pool:
-                return list(pool.map(one, indices))
-        return [one(i) for i in indices]
+        if (workers == 1 and score_workers == 1) or len(indices) <= 1:
+            return [finish(i, *run_one(i)) for i in indices]
+        with (
+            ThreadPoolExecutor(score_workers, thread_name_prefix="fiden-score") as scoring,
+            ThreadPoolExecutor(workers, thread_name_prefix="fiden-run") as running,
+        ):
+
+            def stage(i: int) -> Trace | Future:
+                t, output, needs_score = run_one(i)
+                if needs_score:  # hand it to the scorers; this worker starts its next run now
+                    return scoring.submit(finish, i, t, output, True)
+                return finish(i, t, output, False)
+
+            staged = [running.submit(stage, i) for i in indices]
+            out = []
+            for f in staged:
+                r = f.result()
+                out.append(r.result() if isinstance(r, Future) else r)
+            return out
 
     start = time.time()
+    t_start = time.monotonic()
+    waited0 = sum(wait.waited) if wait is not None else 0.0
     traces = run(list(range(len(jobs))))
     idle = 0
     while held and wait is not None:
@@ -319,6 +425,8 @@ def evaluate(
     if too_far and wait is not None:
         wait.too_far(max(too_far.values()), len(too_far))
     result = RunResult(dict(config), traces)
+    waited = (sum(wait.waited) - waited0) if wait is not None else 0.0
+    result.stats = {**stats, "wall_s": time.monotonic() - t_start, "runs": len(traces), "waited_s": waited}
     for t in traces:
         t.meta.setdefault("eval_started", start)
     return result

@@ -1,0 +1,926 @@
+"""fiden's tools for coding agents, over MCP.
+
+Each tool is a thin wrapper over a library function (`fiden.actions`, `fiden.cluster`, `fiden.judge`,
+`fiden.history`); none re-implements a verdict. The rules the tools keep:
+
+- **Read-only by default.** Only `evaluate` and `gate` run the agent (and so its model calls and an
+  LLM judge's). Both refuse without `confirm=true` and a `max_runs` budget that covers the most runs
+  they could make, and both run in the background: they return a run id at once, and
+  `show_report(run_id, wait_seconds=...)` reads the result. Nothing here calls a model to cluster,
+  draft or propose.
+- **Summaries and ids, not raw traces.** Trace contents may hold customer data. Tools return counts,
+  ids and short excerpts; `show_trace(raw=true)` returns a whole trace only when asked. Every excerpt
+  goes through the same filter as fiden's model calls (`[privacy]` in fiden.toml), since the agent
+  reading it is a model too.
+- **Structured results.** Each result carries `structured_content` (the JSON its output schema
+  describes) and, for the model, a one-line summary followed by the same JSON as text.
+- **The gate decides.** Only an ACCEPTED verdict is evidence that a change helps; REJECTED,
+  INCONCLUSIVE and INSUFFICIENT_EVIDENCE are all no."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import math
+import time
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from pydantic import BaseModel, Field
+
+from fiden import actions, history
+from fiden import settings as settings_mod
+from fiden.mcp.jobs import DONE, RUNNING, Busy, Jobs
+from fiden.tracing.codec import plain
+from fiden.tracing.span import Trace
+from fiden.tracing.store import TraceStore
+
+INSTRUCTIONS = """fiden certifies changes to an AI agent's config and prompts on held-out test cases.
+Work in this order: power_check (can a gate decide at all?), failure_clusters and show_trace (what
+fails, and why), show_project (the base config and the parameters a candidate may change), then
+write a candidate as changes to the base config, evaluate it on validation, and gate it once.
+Only a gate verdict of ACCEPTED is evidence of an improvement; REJECTED, INCONCLUSIVE and
+INSUFFICIENT_EVIDENCE all mean no. evaluate and gate run the agent: they need confirm=true and a
+max_runs budget, start in the background, and return a run id for show_report."""
+
+READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+SPEND = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
+)
+
+ProjectArg = Annotated[
+    str | None,
+    Field(
+        description="A fiden Project as `file.py:attr` or `module:attr`; default: `project` in fiden.toml."
+    ),
+]
+TracesArg = Annotated[
+    str | None, Field(description="A traces file (JSON Lines); default: `traces` in fiden.toml.")
+]
+RunIdArg = Annotated[
+    str | None, Field(description="Read the traces of an `evaluate` run instead of a traces file.")
+]
+CandidateArg = Annotated[
+    dict[str, Any] | None,
+    Field(description='The candidate as changes to the base config, e.g. {"instructions": "..."}.'),
+]
+CandidateFileArg = Annotated[
+    str | None,
+    Field(description="A JSON file with the candidate config (all of it, or only its changes)."),
+]
+ConfirmArg = Annotated[
+    bool,
+    Field(description="Must be true: this runs the agent, which spends its model calls (and a judge's)."),
+]
+MaxRunsArg = Annotated[
+    int | None,
+    Field(ge=1, description="Agent runs this call may make; it refuses to start when it could need more."),
+]
+
+
+# -- output schemas -------------------------------------------------------------------------------
+class RunEntry(BaseModel):
+    id: str
+    kind: str
+    at: str | None = Field(description="When it ran (ISO 8601, local time).")
+    status: str = Field(description="done, running, failed or interrupted.")
+    verdict: str | None = None
+    summary: str
+    change: dict[str, Any] | None = None
+
+
+class ListRunsOut(BaseModel):
+    summary: str
+    runs: list[RunEntry]
+
+
+class ReportOut(BaseModel):
+    summary: str
+    id: str | None = None
+    kind: str | None = None
+    status: str
+    verdict: str | None = None
+    details: dict[str, Any] = Field(description="The report: checks, intervals, change, cost, power.")
+    markdown: str | None = Field(None, description="report.md, when include_markdown is true.")
+    files: list[str] = []
+
+
+class ClusterOut(BaseModel):
+    label: str
+    size: int = Field(description="Failed runs of this type.")
+    fail_rate: float | None = Field(None, description="Failed runs over all runs of its cases, if re-run.")
+    description: str = ""
+    case_ids: list[str]
+    case_count: int
+    trace_ids: list[str] = Field(description="Example traces: read one with show_trace.")
+    evidence: list[str] = Field(description="Span patterns these failures share, against passing runs.")
+    example: str = Field(description="One failure's error or scorer detail, shortened and redacted.")
+
+
+class ClustersOut(BaseModel):
+    summary: str
+    traces: int
+    failed: int
+    clusters: list[ClusterOut]
+
+
+class TraceOut(BaseModel):
+    summary: str
+    trace_id: str
+    name: str
+    case_id: str | None
+    passed: bool | None
+    crashed: bool
+    duration_s: float
+    spans: int
+    errored_spans: int
+    text: str = Field(description="The run as readable lines, spans trimmed, redacted.")
+    raw: dict[str, Any] | None = Field(None, description="The whole trace (redacted), only with raw=true.")
+
+
+class AuditOut(BaseModel):
+    summary: str
+    judged: int
+    stats: dict[str, Any]
+    blind: list[dict[str, Any]] = Field(description="Failed verdicts citing facts the judge never saw.")
+    text: str
+
+
+class AgreementOut(BaseModel):
+    summary: str
+    planned: int
+    labeled: int
+    graders: dict[str, Any]
+    human_pass_rate: dict[str, Any] | None
+
+
+class PowerOut(BaseModel):
+    summary: str
+    can_decide: Literal["yes", "possible", "unknown", "unlikely", "no"]
+    source: str = Field(description="earlier gate, cached base runs, or split sizes.")
+    test_groups: int
+    total_groups: int
+    splits: list[str]
+    fingerprint: str
+    power: dict[str, Any]
+    advice: str | None
+    note: str | None
+
+
+class ProjectOut(BaseModel):
+    summary: str
+    name: str
+    base_config: dict[str, Any]
+    params: list[dict[str, Any]] = Field(description="What a candidate may change, with allowed values.")
+    trials: int
+    guards: list[str]
+    splits: list[str]
+    fingerprint: str
+    gate_runs: int = Field(description="Agent runs a gate takes at most.")
+
+
+class DryRunOut(BaseModel):
+    summary: str
+    agent_runs: dict[str, Any]
+    max_runs: int | None
+    runs_at_most: int | None
+    searching_proposers: list[str]
+    model_calls: dict[str, Any]
+    per_run: dict[str, Any] | None
+    agent_usd_at_most: float | None
+    power: dict[str, Any]
+    too_small: str | None = None
+
+
+class StartedOut(BaseModel):
+    summary: str
+    run_id: str
+    kind: str
+    status: str
+    runs_at_most: int
+    change: dict[str, Any]
+
+
+# -- helpers --------------------------------------------------------------------------------------
+def _finite(value: Any) -> Any:
+    """JSON has no NaN or infinity: they become null."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {str(k): _finite(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_finite(v) for v in value]
+    return value
+
+
+def _jsonable(value: Any) -> Any:
+    """Plain JSON (what a config holds that JSON can't write, as text)."""
+    return _finite(json.loads(json.dumps(value, default=str)))
+
+
+def _result(out: BaseModel) -> CallToolResult:
+    data = _finite(out.model_dump(mode="json"))
+    return CallToolResult(
+        content=[TextContent(type="text", text=out.summary), TextContent(type="text", text=json.dumps(data))],
+        structured_content=data,
+    )
+
+
+def _when(at) -> str | None:
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(float(at)))
+    except (TypeError, ValueError):
+        return None
+
+
+class _Scrub:
+    """The privacy filter fiden's model calls use, for text from traces that a tool returns."""
+
+    def __init__(self, st) -> None:
+        from fiden.redact import Redactor
+
+        self.r = Redactor(st.pii, st.pii_patterns) if (st.pii or st.pii_patterns) else None
+
+    def __call__(self, value: Any) -> Any:
+        if self.r is None:
+            return value
+        if isinstance(value, str):
+            return self.r.redact(value)
+        if isinstance(value, dict):
+            return {k: self(v) for k, v in value.items()}
+        if isinstance(value, list | tuple):
+            return [self(v) for v in value]
+        return value
+
+
+def _n(count: int, noun: str) -> str:
+    return f"{count} {noun}" + ("" if count == 1 else "s")
+
+
+def _short(text: str, n: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _clusters(clusters, scrub: _Scrub, examples: int, cases: int = 20) -> list[ClusterOut]:
+    return [
+        ClusterOut(
+            label=scrub(_short(c.label, 200)),
+            size=c.size,
+            fail_rate=c.fail_rate,
+            description=scrub(_short(c.description, 400)),
+            case_ids=c.case_ids[:cases],
+            case_count=len(c.case_ids),
+            trace_ids=[t.trace_id for t in c.traces[:examples]],
+            evidence=[scrub(_short(e, 200)) for e in c.evidence],
+            example=scrub(_short(c.example, 200)),
+        )
+        for c in clusters
+    ]
+
+
+def _gate_brief(d: dict | None, cases: int = 20) -> dict | None:
+    """A gate's result without the per-case table: the changed cases only, a few of them."""
+    if not d:
+        return d
+    rows = d.get("cases") or []
+    out = {k: v for k, v in d.items() if k != "cases"}
+    out["changed_cases"] = [r for r in rows if r.get("change")][:cases]
+    out["cases_total"] = len(rows)
+    return out
+
+
+def _run_json_brief(run: dict) -> dict:
+    base, best = run.get("base_config") or {}, run.get("best_config") or {}
+    return {
+        "project": run.get("project"),
+        "accepted": run.get("accepted"),
+        "verdict": (run.get("gate") or {}).get("verdict"),
+        "change": {k: v for k, v in best.items() if base.get(k) != v},
+        "gate": _gate_brief(run.get("gate")),
+        "power": run.get("power"),
+        "stopped": run.get("stopped"),
+        "cost": run.get("cost"),
+        "claims": run.get("claims"),
+        "fingerprint": run.get("fingerprint"),
+        "splits": run.get("splits"),
+        "candidates_tried": len(run.get("history") or []),
+    }
+
+
+def _entry_line(rec: dict) -> str:
+    kind, v = rec.get("kind"), rec.get("verdict")
+    if kind == "gate" and rec.get("delta") is not None:
+        lo, hi = (rec.get("ci") or [None, None])[:2]
+        ci = f", 95% CI {lo:+.3f} to {hi:+.3f}" if lo is not None and hi is not None else ""
+        return f"{v}: delta {rec['delta']:+.3f}{ci}"
+    if kind == "eval" and rec.get("n") is not None:
+        return f"{rec.get('split')}: {rec.get('passed')}/{rec.get('n')} passed"
+    if kind == "optimize":
+        return f"{v or 'no verdict'}" + (f"; report {rec['report']}" if rec.get("report") else "")
+    return str(v or kind)
+
+
+# -- the server -----------------------------------------------------------------------------------
+def build_server(settings_path: str | Path | None = None, root: str | Path | None = None) -> MCPServer:
+    """An MCP server over the fiden project found from `root` (default: the current directory) or
+    named by `settings_path` (a fiden.toml). Settings and the project are read again on every call, so
+    edits to fiden.toml, cases or the config are seen without a restart."""
+    root = Path(root or Path.cwd()).resolve()
+    jobs = Jobs()
+    server = MCPServer("fiden", instructions=INSTRUCTIONS, version=_version(), log_level="WARNING")
+
+    def settings():
+        try:
+            return settings_mod.load(start=root, path=settings_path)
+        except ValueError as exc:
+            raise ToolError(f"fiden.toml: {exc}") from None
+
+    def resolve(p: str | Path) -> Path:
+        p = Path(p).expanduser()
+        return p if p.is_absolute() else (root / p).resolve()
+
+    def open_project(st, spec: str | None):
+        if spec and ":" in spec and spec.split(":", 1)[0].endswith(".py"):
+            target, _, attr = spec.partition(":")
+            spec = f"{resolve(target)}:{attr}"
+        try:
+            return actions.configured_project(st, spec, fresh=True)
+        except (ValueError, TypeError, ImportError, AttributeError, OSError, SyntaxError) as exc:
+            raise ToolError(f"could not load the project: {type(exc).__name__}: {exc}") from None
+
+    def load_attr(spec: str, default: str):
+        from fiden.project import load_attr as load
+
+        target, sep, attr = spec.partition(":")
+        if target.endswith(".py"):
+            spec = f"{resolve(target)}{sep}{attr}"
+        try:
+            return load(spec, default, fresh=True)
+        except (ImportError, AttributeError, OSError, SyntaxError) as exc:
+            raise ToolError(f"could not load {spec}: {type(exc).__name__}: {exc}") from None
+
+    def traces_of(st, traces: str | None, run_id: str | None) -> tuple[list[Trace], Path]:
+        if traces and run_id:
+            raise ToolError("pass traces or run_id, not both")
+        if run_id:
+            file = jobs.traces_path(st.workdir, run_id)
+            if not file.is_file():
+                raise ToolError(f"run {run_id} has no traces (only evaluate runs keep them)")
+        else:
+            if not (traces or st.traces):
+                raise ToolError("no traces file: pass traces, or set `traces` in fiden.toml")
+            file = resolve(traces) if traces else Path(st.traces)
+            if not file.is_file():
+                raise ToolError(f"no traces file at {file}")
+        return TraceStore(file).load(), file
+
+    def candidate_of(candidate: dict | None, candidate_file: str | None) -> dict:
+        if candidate is not None and candidate_file:
+            raise ToolError("pass candidate or candidate_file, not both")
+        if candidate_file:
+            try:
+                data = json.loads(resolve(candidate_file).read_text())
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ToolError(f"could not read {candidate_file}: {exc}") from None
+            if not isinstance(data, dict):
+                raise ToolError(f"{candidate_file} must hold a JSON object (a config)")
+            return data
+        return dict(candidate or {})
+
+    def full(p, changes: dict) -> dict:
+        try:
+            return actions.full_config(p, changes)
+        except ValueError as exc:
+            raise ToolError(f"the candidate is outside the search space: {exc}") from None
+
+    def spend_check(what: str, needed: int, confirm: bool, max_runs: int | None) -> None:
+        if not confirm or max_runs is None:
+            raise ToolError(
+                f"{what} runs the agent up to {needed} times, spending its model calls (and an LLM judge's). "
+                f"Call again with confirm=true and max_runs={needed} (or more) to start it."
+            )
+        if max_runs < needed:
+            raise ToolError(f"{what} could need {needed} agent runs, more than max_runs={max_runs}; "
+                            f"nothing was run. Raise max_runs to {needed} to start it.")  # fmt: skip
+        busy = jobs.running()
+        if busy is not None:
+            raise ToolError(f"run {busy} is still going; one run at a time (read it with show_report)")
+
+    def start(st, kind: str, params: dict, fn) -> dict:
+        try:
+            return jobs.start(st.workdir, kind, params, fn)
+        except Busy as exc:
+            raise ToolError(
+                f"run {exc} is still going; one run at a time (read it with show_report)"
+            ) from None
+
+    def project_or_none(st, spec: str | None):
+        if spec or st.project:
+            return open_project(st, spec)
+        return None
+
+    # -- reading ---------------------------------------------------------------------------------
+    @server.tool(annotations=READ)
+    def list_runs(
+        kind: Annotated[
+            Literal["gate", "optimize", "eval", "checks", "loop"] | None, Field(description="Only this kind.")
+        ] = None,
+        limit: Annotated[int, Field(ge=1, le=200)] = 20,
+    ) -> Annotated[CallToolResult, ListRunsOut]:
+        """Recent gate, optimize and eval runs (from the CLI, the loop or this server), newest first,
+        each with its id, verdict and change. Read one in full with show_report."""
+        st = settings()
+        entries: dict[str, RunEntry] = {}
+        when: dict[str, float] = {}  # sorted on the time itself: ISO seconds tie
+        for rec in history.load(st.workdir, kind):
+            rid = history.record_id(rec)
+            when[rid] = float(rec.get("at") or 0)
+            entries[rid] = RunEntry(id=rid, kind=rec.get("kind", "?"), at=_when(rec.get("at")), status=DONE,
+                                    verdict=rec.get("verdict"), summary=_entry_line(rec),
+                                    change=rec.get("change"))  # fmt: skip
+        for job in jobs.list(st.workdir):
+            if kind and job["kind"] != kind:
+                continue
+            res = job.get("result") or {}
+            when.setdefault(job["id"], float(job.get("started") or 0))
+            entries[job["id"]] = RunEntry(
+                id=job["id"], kind=job["kind"], at=_when(job.get("started")), status=job["status"],
+                verdict=res.get("verdict"), change=res.get("change"),
+                summary=res.get("summary") or job.get("error") or f"{job['status']} (started from MCP)",
+            )  # fmt: skip
+        runs = sorted(entries.values(), key=lambda e: when[e.id], reverse=True)[:limit]
+        line = f"{len(runs)} runs" + (f" of kind {kind}" if kind else "")
+        if runs:
+            line += f"; latest: {runs[0].kind} {runs[0].id}: {runs[0].summary}"
+        return _result(ListRunsOut(summary=line, runs=runs))
+
+    @server.tool(annotations=READ)
+    def show_report(
+        run_id: Annotated[str | None, Field(description="An id from list_runs, evaluate or gate.")] = None,
+        path: Annotated[
+            str | None, Field(description="Or a report: a gate.json, run.json, report.md or their directory.")
+        ] = None,
+        include_markdown: Annotated[
+            bool, Field(description="Also return report.md (optimize runs).")
+        ] = False,
+        wait_seconds: Annotated[
+            int, Field(ge=0, le=600, description="For a running run: wait up to this long for it to finish.")
+        ] = 0,
+    ) -> Annotated[CallToolResult, ReportOut]:
+        """A gate, optimize or eval report: the verdict, every check, the paired interval, the change,
+        changed test cases and cost. For a run started here, its status; wait_seconds blocks until it
+        finishes (or the wait ends)."""
+        if bool(run_id) == bool(path):
+            raise ToolError("pass run_id or path")
+        st = settings()
+        files: list[str] = []
+        markdown = None
+        if run_id:
+            job = jobs.get(st.workdir, run_id)
+            if job is not None:
+                if job["status"] == RUNNING and wait_seconds:
+                    jobs.wait(run_id, wait_seconds)
+                    job = jobs.get(st.workdir, run_id) or job
+                res = job.get("result") or {}
+                if job["status"] == RUNNING:
+                    took = time.time() - float(job.get("started") or time.time())
+                    line = f"{job['kind']} {run_id} is running ({took:.0f}s so far); call again with wait_seconds"
+                elif job["status"] == DONE:
+                    line = res.get("summary") or f"{job['kind']} {run_id} finished"
+                else:
+                    line = (
+                        f"{job['kind']} {run_id} {job['status']}: {job.get('error') or 'the server stopped'}"
+                    )
+                details = _gate_brief(res) if "cases" in res else dict(res)
+                details.update(params=job.get("params"), error=job.get("error"))
+                return _result(ReportOut(summary=line, id=run_id, kind=job["kind"], status=job["status"],
+                                         verdict=res.get("verdict"), details=details))  # fmt: skip
+            rec = next((r for r in history.load(st.workdir) if history.record_id(r) == run_id), None)
+            if rec is None:
+                raise ToolError(f"no run {run_id}: list_runs shows the ids")
+            details = dict(rec)
+            report = Path(rec["report"]) if rec.get("report") else None
+            if report is not None and (report.parent / "run.json").is_file():
+                details["run"] = _run_json_brief(json.loads((report.parent / "run.json").read_text()))
+                files.append(str(report.parent / "run.json"))
+            if report is not None and report.is_file():
+                files.append(str(report))
+                if include_markdown:
+                    markdown = report.read_text()
+            out = ReportOut(summary=f"{rec.get('kind')} {run_id}: {_entry_line(rec)}", id=run_id,
+                            kind=rec.get("kind"), status=DONE, verdict=rec.get("verdict"), details=details,
+                            markdown=markdown, files=files)  # fmt: skip
+            return _result(out)
+        target = resolve(path)
+        if not target.exists():
+            raise ToolError(f"nothing at {target}")
+        folder = target if target.is_dir() else target.parent
+        named = {target.name} if target.is_file() else {"run.json", "gate.json", "report.md"}
+        details: dict = {}
+        kind = None
+        if "run.json" in named and (folder / "run.json").is_file():
+            details = _run_json_brief(json.loads((folder / "run.json").read_text()))
+            kind = "optimize"
+            files.append(str(folder / "run.json"))
+        elif "gate.json" in named and (folder / "gate.json").is_file():
+            details = _gate_brief(json.loads((folder / "gate.json").read_text())) or {}
+            kind = "gate"
+            files.append(str(folder / "gate.json"))
+        if (folder / "report.md").is_file() and ("report.md" in named or kind == "optimize"):
+            files.append(str(folder / "report.md"))
+            if include_markdown or target.name == "report.md":
+                markdown = (folder / "report.md").read_text()
+        if not files:
+            raise ToolError(f"no gate.json, run.json or report.md at {target}")
+        verdict = details.get("verdict")
+        line = f"{kind or 'report'} at {folder}: {verdict or 'see markdown'}"
+        if kind == "gate" and details.get("primary"):
+            pr = details["primary"]
+            line = (f"{verdict}: test mean {pr.get('baseline', 0):.3f} -> {pr.get('candidate', 0):.3f} "
+                    f"(delta {pr.get('delta', 0):+.3f}, 95% CI {pr.get('ci_low', 0):+.3f} to {pr.get('ci_high', 0):+.3f})")  # fmt: skip
+        return _result(ReportOut(summary=line, kind=kind, status=DONE, verdict=verdict, details=details,
+                                 markdown=markdown, files=files))  # fmt: skip
+
+    @server.tool(annotations=READ)
+    def failure_clusters(
+        traces: TracesArg = None,
+        run_id: RunIdArg = None,
+        min_fail_rate: Annotated[
+            float | None,
+            Field(
+                ge=0, le=1, description="Only cases failing at least this share of their runs (re-run cases)."
+            ),
+        ] = None,
+        limit: Annotated[int, Field(ge=1, le=100, description="Failure types to return.")] = 10,
+        examples: Annotated[int, Field(ge=1, le=20, description="Example trace ids per type.")] = 3,
+    ) -> Annotated[CallToolResult, ClustersOut]:
+        """The failure types in a set of traces, largest first: each with its count, the cases and
+        example trace ids, and the span patterns that set its failures apart from passing runs. Groups
+        by failure signature without calling a model."""
+        from fiden.cluster import cluster_failures
+
+        st = settings()
+        loaded, file = traces_of(st, traces, run_id)
+        clusters = cluster_failures(loaded, min_fail_rate=min_fail_rate)
+        failed = sum(c.size for c in clusters)
+        top = ", ".join(f"{c.size} {_short(c.label, 60)}" for c in clusters[:3])
+        scrub = _Scrub(st)
+        line = f"{failed} failed of {len(loaded)} traces in {_n(len(clusters), 'failure type')}" + (
+            f"; largest: {scrub(top)}" if clusters else ""
+        )
+        out = ClustersOut(summary=line, traces=len(loaded), failed=failed,
+                          clusters=_clusters(clusters[:limit], scrub, examples))  # fmt: skip
+        return _result(out)
+
+    @server.tool(annotations=READ)
+    def show_trace(
+        trace_id: Annotated[str, Field(min_length=4, description="A trace id, or a unique prefix of one.")],
+        traces: TracesArg = None,
+        run_id: RunIdArg = None,
+        max_chars: Annotated[int, Field(ge=200, le=50_000, description="Longest text to return.")] = 3000,
+        raw: Annotated[
+            bool, Field(description="Also return the whole trace, every span (redacted).")
+        ] = False,
+    ) -> Annotated[CallToolResult, TraceOut]:
+        """One run: its input, output, verdict and a line per span (outputs trimmed), redacted like
+        fiden's model calls. raw=true adds the whole trace; ask for it only when the lines are not
+        enough, since traces may hold customer data."""
+        st = settings()
+        loaded, file = traces_of(st, traces, run_id)
+        hits = [t for t in loaded if t.trace_id == trace_id] or [
+            t for t in loaded if t.trace_id.startswith(trace_id)
+        ]
+        ids = sorted({t.trace_id for t in hits})
+        if not ids:
+            raise ToolError(f"no trace {trace_id} in {file}")
+        if len(ids) > 1:
+            raise ToolError(
+                f"{trace_id} matches {len(ids)} traces ({', '.join(ids[:5])}…): give more of the id"
+            )
+        t = hits[-1]
+        scrub = _Scrub(st)
+        whole = None
+        if raw:
+            d = dataclasses.asdict(t)
+            for item in [d, *d["spans"]]:
+                item["inputs"], item["output"] = plain(item.get("inputs")), plain(item.get("output"))
+            whole = scrub(json.loads(json.dumps(d, default=str)))
+        verdict = {True: "passed", False: "failed", None: "unscored"}[t.passed]
+        line = (
+            f"trace {t.trace_id} ({t.name}) {'crashed' if t.error else verdict}, {len(t.spans)} spans, "
+            + (f"{t.duration_s:.1f}s" + (f", case {t.case_id}" if t.case_id else ""))
+        )
+        out = TraceOut(summary=line, trace_id=t.trace_id, name=t.name, case_id=t.case_id, passed=t.passed,
+                       crashed=bool(t.error), duration_s=t.duration_s, spans=len(t.spans),
+                       errored_spans=len(t.errored_spans()), text=scrub(t.summary(max_chars)), raw=whole)  # fmt: skip
+        return _result(out)
+
+    # -- the judge -------------------------------------------------------------------------------
+    @server.tool(annotations=READ)
+    def judge_audit(
+        traces: TracesArg = None,
+        project: ProjectArg = None,
+        view: Annotated[
+            str | None,
+            Field(
+                description="file.py:fn, a function trace -> the text your judge is given (an outside judge)."
+            ),
+        ] = None,
+        failed_only: Annotated[bool, Field(description="Only failed verdicts.")] = False,
+        limit: Annotated[int | None, Field(ge=1, description="Only the last N traces.")] = None,
+        threshold: Annotated[float, Field(gt=0, le=1, description="Share of facts a view must carry.")] = 0.9,
+        examples: Annotated[int, Field(ge=0, le=50)] = 5,
+    ) -> Annotated[CallToolResult, AuditOut]:
+        """Does the judge see what the agent saw? For each judged trace, compares the facts (numbers,
+        ids) in the tool results and the output with the text the judge was given, and counts failed
+        verdicts that cite facts the judge never saw. Needs no labels and calls no model."""
+        from fiden.judge.audit import audit
+        from fiden.monitor import judge_view
+
+        st = settings()
+        loaded, _ = traces_of(st, traces, None)
+        if failed_only:
+            loaded = [t for t in loaded if t.outcome.get("passed") is False]
+        if limit:
+            loaded = loaded[-limit:]
+        if view:
+            fn = load_attr(view, "view")
+        else:
+            p = project_or_none(st, project)
+            fn, _ = judge_view(st, p)
+            if fn is None:
+                raise ToolError("no judge view: pass view (file.py:fn, trace -> the text your judge is given), "
+                                "or a project whose scorer is an fd.llm_judge")  # fmt: skip
+        report = audit(loaded, fn, threshold)
+        if not report.traces:
+            raise ToolError("no judged traces (traces with a pass/fail outcome) to audit")
+        stats = report.summary()
+        scrub = _Scrub(st)
+        worst = sorted((t for t in report.traces if t.blind), key=lambda t: -len(t.blind))[:examples]
+        blind = [{"trace_id": t.trace_id, "facts": scrub(t.blind[:10])} for t in worst]
+        line = (
+            f"{stats['judged']} judged traces; "
+            + (
+                f"the judge sees {stats['evidence_shown_mean']:.0%} of tool-result facts on average; "
+                if stats["evidence_shown_mean"] is not None
+                else ""
+            )
+            + f"{stats['failed_blind']} of {stats['failed']} failed verdicts cite facts the judge never saw"
+        )
+        out = AuditOut(summary=line, judged=stats["judged"], stats=stats, blind=blind,
+                       text=scrub(report.render(examples)))  # fmt: skip
+        return _result(out)
+
+    @server.tool(annotations=READ)
+    def judge_agreement(
+        traces: TracesArg = None,
+        labels: Annotated[
+            str | None, Field(description="Labels file; default: `labels` in fiden.toml.")
+        ] = None,
+        check: Annotated[
+            str | None, Field(description="file.py:fn, the code check the label plan used, if any.")
+        ] = None,
+    ) -> Annotated[CallToolResult, AgreementOut]:
+        """How often the production judge, the reference judge (and a code check) agree with people,
+        estimated over all outputs from the weighted labels of the label plan (`fiden judge plan`).
+        Reads existing labels and votes; calls no model."""
+        from fiden.judge import LabelStore
+        from fiden.judge.triage import Plan, agreement_report, load_votes
+
+        st = settings()
+        plan = Plan.load(Path(st.workdir) / "label_plan.json")
+        if plan is None:
+            raise ToolError("no label plan: run `fiden judge reference` and `fiden judge plan`, then label in "
+                            "`fiden review`")  # fmt: skip
+        loaded, _ = traces_of(st, traces, None)
+        label_file = resolve(labels) if labels else Path(st.labels)
+        report = agreement_report(
+            plan,
+            {t.trace_id: t for t in loaded},
+            LabelStore(label_file).load(),
+            load_votes(Path(st.workdir) / "reference.jsonl"),
+            load_attr(check, "check") if check else None,
+        )
+        d = report.to_dict()
+        parts = [f"{report.labeled} of {report.planned} planned outputs labeled"]
+        parts += [
+            f"{name}: {ag['value']:.0%} agreement, kappa {ag['kappa']:.2f}" if ag else f"{name}: no overlap"
+            for name, ag in d["graders"].items()
+        ]
+        return _result(AgreementOut(summary="; ".join(parts), **d))
+
+    # -- before spending -------------------------------------------------------------------------
+    @server.tool(annotations=READ)
+    def show_project(project: ProjectArg = None) -> Annotated[CallToolResult, ProjectOut]:
+        """The project's base config and its search space: the parameters a candidate may change, with
+        their allowed values. A candidate for evaluate or gate is a dict of changes to the base config."""
+        from fiden.evals.gate import project_fingerprint
+
+        st = settings()
+        p = open_project(st, project)
+        params = [
+            _jsonable({k: v for k, v in dataclasses.asdict(x).items() if v is not None and v != ""})
+            for x in p.space.params
+        ]
+        names = [x["name"] for x in params]
+        line = f"{p.name}: {len(params)} parameters a candidate may change ({', '.join(names)}); " + (
+            "; ".join(p.splits().summary()[:1])
+        )
+        out = ProjectOut(summary=line, name=p.name, base_config=_jsonable(p.base_config), params=params,
+                         trials=p.trials, guards=[g.name for g in p.guards], splits=p.splits().summary(),
+                         fingerprint=project_fingerprint(p), gate_runs=actions.gate_runs(p))  # fmt: skip
+        return _result(out)
+
+    @server.tool(annotations=READ)
+    def power_check(project: ProjectArg = None) -> Annotated[CallToolResult, PowerOut]:
+        """Will a gate on this project be able to decide? From an earlier gate's base results, else the
+        cached base-config runs on train and validation, else the split sizes. can_decide "no" or
+        "unlikely" means no change can be certified here: add test cases instead of gating. Runs nothing."""
+        st = settings()
+        check = actions.power_check(open_project(st, project))
+        return _result(PowerOut(**check.to_dict()))
+
+    @server.tool(annotations=READ)
+    def optimize_dry_run(
+        project: ProjectArg = None,
+        rounds: Annotated[int, Field(ge=1, le=100)] = 3,
+        max_candidates: Annotated[int, Field(ge=1, le=200)] = 8,
+        proposers: Annotated[
+            list[Literal["sweep", "reflect", "gepa", "fewshot"]] | None,
+            Field(min_length=1, description="The proposers to plan for; default: sweep."),
+        ] = None,
+        max_runs: Annotated[int | None, Field(ge=1, description="The agent-run budget to plan with.")] = None,
+    ) -> Annotated[CallToolResult, DryRunOut]:
+        """What `fiden optimize` would cost with these settings: the most agent runs by phase, the cap the
+        budget sets, per-run tokens and cost from cached runs, and whether the gate could decide at the
+        end. Runs nothing and calls no model."""
+        st = settings()
+        p = open_project(st, project)
+        est = actions.optimize_estimate(p, rounds=rounds, max_candidates=max_candidates, proposers=list(proposers or ["sweep"]),
+                                        max_runs=max_runs, settings=st)  # fmt: skip
+        runs, total, usd = est["runs_at_most"], est["agent_runs"]["max_total"], est["agent_usd_at_most"]
+        if runs is None:
+            line = "no run cap: the gepa and fewshot searches run until max_runs, so set one"
+        elif runs < total:
+            line = f"at most {runs:,} agent runs (the budget; the search could use {total:,} uncapped)"
+        else:
+            line = f"at most {runs:,} agent runs"
+        if usd is not None:
+            line += f", about ${usd:,.2f} for the agent's own calls"
+        elif runs is not None:
+            line += "; cost per run unknown until the base config has run (an eval on train and val)"
+        line += f"; can the gate decide: {est['power']['can_decide']}"
+        if est.get("too_small"):
+            line += f"; {est['too_small']}"
+        return _result(DryRunOut(summary=line, **est))
+
+    # -- spending --------------------------------------------------------------------------------
+    @server.tool(annotations=SPEND)
+    def evaluate(
+        candidate: CandidateArg = None,
+        candidate_file: CandidateFileArg = None,
+        split: Annotated[
+            Literal["train", "val"], Field(description="train or val; the test split is the gate's alone.")
+        ] = "val",
+        repeat_failures: Annotated[
+            int, Field(ge=0, le=5, description="Re-run each failing case this many more times.")
+        ] = 0,
+        confirm: ConfirmArg = False,
+        max_runs: MaxRunsArg = None,
+        project: ProjectArg = None,
+    ) -> Annotated[CallToolResult, StartedOut]:
+        """Score a candidate (default: the base config) on the train or validation split, in the
+        background; returns a run id. show_report gives its pass rate and failure types, and
+        failure_clusters / show_trace read its traces by run_id. Use it to try ideas before the gate:
+        each gate on a new candidate uses up one of the test set's limited judgments."""
+        st = settings()
+        p = open_project(st, project)
+        changes = candidate_of(candidate, candidate_file)
+        config = full(p, changes)
+        cases = p.splits()[split]
+        needed = len(cases) * p.trials * (1 + repeat_failures)
+        spend_check("evaluate", needed, confirm, max_runs)
+        scrub = _Scrub(st)
+
+        def work(run_id: str) -> dict:
+            from fiden.evals.stats import wilson
+
+            store = TraceStore(jobs.traces_path(st.workdir, run_id))
+            store.path.parent.mkdir(parents=True, exist_ok=True)
+            saved: set[str] = set()
+
+            def keep(t) -> None:
+                store.save(t)
+                saved.add(t.trace_id)
+
+            run = actions.run_eval(
+                p, config, split, repeat_failures=repeat_failures, on_trace=keep, run_id=run_id
+            )
+            store.save_all(t for t in run.traces if t.trace_id not in saved)  # cached runs
+            lo, hi = wilson(run.passed, run.n)
+            clusters = [c.model_dump() for c in _clusters(run.clusters[:10], scrub, 3)]
+            return {
+                "summary": f"{split}: {run.passed}/{run.n} passed = {run.passed / max(run.n, 1):.1%} "
+                f"(95% CI {lo:.1%}-{hi:.1%}); {_n(len(run.clusters), 'failure type')}; "
+                f"{run.runs} runs made, {run.cached} cached",
+                "split": split,
+                "change": actions.change_of(p, config),
+                "passed": run.passed,
+                "n": run.n,
+                "pass_rate": run.passed / run.n if run.n else None,
+                "ci": [lo, hi],
+                "mean": run.result.mean,
+                "unscored": run.result.unscored,
+                "runs": run.runs,
+                "cached": run.cached,
+                "failure_types": clusters,
+                "flaky": run.flaky,
+                "repeating": run.repeating,
+                "traces": str(store.path),
+            }
+
+        rec = start(
+            st, "eval", {"split": split, "change": actions.change_of(p, config), "max_runs": max_runs}, work
+        )
+        line = (f"evaluate {rec['id']} started on {split} ({needed} runs at most); "
+                f"read it with show_report(run_id={rec['id']!r}, wait_seconds=...)")  # fmt: skip
+        return _result(StartedOut(summary=line, run_id=rec["id"], kind="eval", status=rec["status"],
+                                  runs_at_most=needed, change=actions.change_of(p, config)))  # fmt: skip
+
+    @server.tool(annotations=SPEND)
+    def gate(
+        candidate: CandidateArg = None,
+        candidate_file: CandidateFileArg = None,
+        confirm: ConfirmArg = False,
+        max_runs: MaxRunsArg = None,
+        expected_fingerprint: Annotated[
+            str | None,
+            Field(
+                description="The test-set fingerprint to hold the gate to (default: run.json beside the file)."
+            ),
+        ] = None,
+        sequential: Annotated[
+            bool,
+            Field(
+                description="Stop as soon as the evidence is clear either way (a group-sequential sign test at "
+                "the same alpha). Default false: stop only once the fixed gate's verdict is certain."
+            ),
+        ] = False,
+        project: ProjectArg = None,
+    ) -> Annotated[CallToolResult, StartedOut]:
+        """The held-out gate: base config against the candidate on the test cases and every guard suite,
+        in the background; returns a run id for show_report. Cached base runs are reused, and the
+        candidate's test groups run in batches that stop once the verdict is certain. Verdicts: ACCEPTED (the only one that
+        supports claiming an improvement), REJECTED, INCONCLUSIVE (runs missing; re-run later) and
+        INSUFFICIENT_EVIDENCE (the test split cannot show any change; not run further). Gate a
+        candidate once, after evaluating it on validation."""
+        st = settings()
+        p = open_project(st, project)
+        changes = candidate_of(candidate, candidate_file)
+        config = full(p, changes)
+        change = actions.change_of(p, config)
+        if not change:
+            raise ToolError("the candidate changes nothing in the base config: there is nothing to gate")
+        expected = expected_fingerprint or (
+            actions.fingerprint_beside(resolve(candidate_file)) if candidate_file else None
+        )
+        needed = actions.gate_runs(p)
+        spend_check("the gate", needed, confirm, max_runs)
+
+        def work(run_id: str) -> dict:
+            return actions.run_gate(p, config, expected_fingerprint=expected, run_id=run_id,
+                                    early_stop="sequential" if sequential else "exact").to_dict()  # fmt: skip
+
+        params = {
+            "change": change,
+            "max_runs": max_runs,
+            "expected_fingerprint": expected,
+            "sequential": sequential,
+        }
+        rec = start(st, "gate", params, work)
+        line = (f"gate {rec['id']} started ({needed} runs at most); "
+                f"read the verdict with show_report(run_id={rec['id']!r}, wait_seconds=...)")  # fmt: skip
+        return _result(StartedOut(summary=line, run_id=rec["id"], kind="gate", status=rec["status"],
+                                  runs_at_most=needed, change=change))  # fmt: skip
+
+    return server
+
+
+def _version() -> str:
+    from fiden import __version__
+
+    return __version__
+
+
+def serve(settings_path: str | None = None, transport: str = "stdio", host: str = "127.0.0.1",
+          port: int = 8000) -> None:  # fmt: skip
+    """Run the server: stdio for a local coding agent (the default), or streamable HTTP."""
+    server = build_server(settings_path)
+    if transport == "stdio":
+        server.run()
+    else:
+        server.run(transport="streamable-http", host=host, port=port)

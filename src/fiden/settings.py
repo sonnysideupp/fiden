@@ -25,6 +25,10 @@
     [worker]
     examples = false                   # send short redacted failure examples to fiden cloud
 
+    [concurrency]                      # how many at once (fiden.concurrency)
+    runs = 8                           # agent runs; the agent must be thread-safe above 1
+    claude-code = 2                    # model calls per provider
+
 Paths are relative to the file. Commands look for it in the current directory and its parents;
 explicit command-line arguments always win."""
 
@@ -91,6 +95,12 @@ by = "{by}"
 [worker]
 # examples = false                     # send up to 2 short, redacted failure examples per type to fiden cloud
 
+[concurrency]
+# runs = 8                     # agent runs at once (default: the project's workers); the agent must be thread-safe
+# claude-code = 2              # model calls at once per provider (default 4; or $FIDEN_CLAUDE_CODE_WORKERS)
+# anthropic = 16               # hosted APIs: anthropic, openai, fiden (default 16)
+# local = 8                    # an OpenAI-compatible server on localhost (default 8)
+
 [budget]
 # Limits per command; reaching one stops cleanly and leaves unrun cases unscored.
 # llm_calls = 2000
@@ -137,6 +147,7 @@ class Settings:
     budget_llm_usd: float | None = None
     budget_price: dict[str, float] = field(default_factory=dict)  # input / output, USD per million tokens
     budget_agent_runs: int | None = None
+    concurrency: dict[str, int] = field(default_factory=dict)  # [concurrency]: runs, and calls per provider
     behavior: Path | None = None  # the intended-behavior file (default: BEHAVIOR.md beside this file)
     path: Path | None = None  # the file these came from, if any
 
@@ -180,6 +191,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         "judge",
         "worker",
         "behavior",
+        "concurrency",
     }
     unknown = set(data) - known
     if unknown:
@@ -243,6 +255,13 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         raise ValueError(f"{file}: [worker] has examples")
     if not isinstance(worker.get("examples", False), bool):
         raise ValueError(f"{file}: worker.examples is true or false")
+    conc = data.get("concurrency", {})
+    if not isinstance(conc, dict) or not all(
+        isinstance(v, int) and not isinstance(v, bool) and v >= 1 for v in conc.values()
+    ):
+        raise ValueError(
+            f"{file}: [concurrency] maps runs or a provider (claude-code, anthropic, ...) to a count >= 1"
+        )
     name = data.get("name")
     if name is not None and (not isinstance(name, str) or not name.strip()):
         raise ValueError(f"{file}: name must be a non-empty string")
@@ -284,5 +303,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         loop=dict(loop),
         judge=judge,
         worker=dict(worker),
+        concurrency=dict(conc),
         path=file,
     )

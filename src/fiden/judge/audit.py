@@ -162,13 +162,33 @@ def audit(traces: Iterable[Trace], view: Callable[[Trace], str], threshold: floa
     return AuditReport(rows, threshold)
 
 
-def llm_judge_view(judge) -> Callable[[Trace], str]:
-    """The view of an fd.llm_judge: its own prompt for the trace's case and output."""
+def find_judge(scorer: Any) -> Any:
+    """The judge inside a project's scorer, or None. A judge is any scorer with a
+    `view(case, output, trace) -> str` method, the text it grades: fd.llm_judge (its prompt) and a
+    DeepEval metric (`fiden.integrations.deepeval.metric_scorer`: the test case fields the metric
+    reads). Wrappers are looked through: a scorer's `fallback` (ground-truth scorers) and
+    `__wrapped__` (with_checks, cache_verdicts)."""
+    for _ in range(8):
+        if scorer is None:
+            return None
+        if callable(getattr(scorer, "view", None)):
+            return scorer
+        scorer = getattr(scorer, "fallback", None) or getattr(scorer, "__wrapped__", None)
+    return None
+
+
+def trace_case(t: Trace):
+    """The case a recorded run was scored on, as far as the trace keeps it: its inputs and expected."""
     from fiden.evals.cases import Case
 
-    def view(t: Trace) -> str:
-        inputs = plain(t.inputs)
-        case = Case(t.case_id or t.trace_id, inputs if isinstance(inputs, dict) else {"input": inputs})
-        return judge.prompt(case, plain(t.output), t)
+    inputs = plain(t.inputs)
+    inputs = inputs if isinstance(inputs, dict) else {"input": inputs}
+    return Case(t.case_id or t.trace_id, inputs, plain(t.outcome.get("expected")))
 
-    return view
+
+def judge_view(judge) -> Callable[[Trace], str]:
+    """A judge's view of a recorded run: what it is shown for the trace's case and output."""
+    return lambda t: judge.view(trace_case(t), plain(t.output), t)
+
+
+llm_judge_view = judge_view  # the name it had when fd.llm_judge was the only judge

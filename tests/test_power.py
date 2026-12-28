@@ -3,6 +3,7 @@ verdict is INSUFFICIENT_EVIDENCE rather than REJECTED."""
 
 import io
 import json
+import sqlite3
 
 import fiden as fd
 from fiden.errors import Unavailable
@@ -14,6 +15,7 @@ from fiden.evals.runner import Progress, RunResult, evaluate
 from fiden.evals.sanity import scorer_warnings
 from fiden.evals.stats import paired_compare
 from fiden.optimize import Optimizer, Param, SearchSpace, SweepProposer
+from fiden.tracing.codec import plain
 from fiden.tracing.span import Trace
 
 
@@ -264,12 +266,15 @@ def test_cli_gate_decides_before_running_what_it_can(tmp_path, monkeypatch, caps
     out = capsys.readouterr().out
     assert "INSUFFICIENT_EVIDENCE" in out and "The candidate was not run" in out
     assert json.loads((tmp_path / "g" / "gate.json").read_text())["verdict"] == "INSUFFICIENT_EVIDENCE"
-    assert len(list((tmp_path / ".fiden" / "cache").glob("*.jsonl"))) == 1  # the base runs only
+    stored = sqlite3.connect(tmp_path / ".fiden" / "cache" / "runs.sqlite").execute("SELECT trace FROM runs")
+    configs = {json.dumps(plain(json.loads(t)["meta"]["config"])) for (t,) in stored}
+    assert configs == {'{"good": false}'}  # the base runs only
 
     assert cli.main([*args, "--run-anyway"]) == 3
     out = capsys.readouterr().out
-    assert "INSUFFICIENT_EVIDENCE" in out and "CASE  c0: 0.00 -> 1.00" in out
-    assert "COST  latency per run" in out
+    assert "INSUFFICIENT_EVIDENCE" in out and "latency / run" in out
+    row = next(line for line in out.splitlines() if line.strip().startswith("c0 "))
+    assert "0/1" in row and "1/1" in row and "▲ +100.0 pts" in row and "Improvement" in row
 
 
 def _known_project(tmp_path, base=None, failing_test=1):
@@ -367,3 +372,25 @@ def test_cli_optimize_stops_on_an_earlier_gate_of_the_same_test_set(tmp_path, mo
     assert "test groups" in out and "(CLI: --anyway)" in out
     assert "Stopped without a verdict" in (tmp_path / "o" / "report.md").read_text()
     assert cli.main(["optimize", "known_proj.py:project", "--quiet", "--out", "o", "--anyway"]) == 0
+
+
+def test_fiden_power_says_whether_a_gate_could_decide_from_earlier_runs_only(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+
+    from fiden.cli import main
+
+    example = Path(__file__).parents[1] / "examples" / "tiny_sql_agent"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text(
+        f"import dataclasses, sys\nsys.path.insert(0, {str(example)!r})\nfrom project import project as ex\n"
+        "project = dataclasses.replace(ex, base_config=dict(ex.base_config), guards=[])\n"
+    )
+    (tmp_path / "fiden.toml").write_text('project = "app.py:project"\n')
+    assert main(["power"]) == 0
+    assert "can the gate decide? unknown (split sizes)" in capsys.readouterr().out
+    assert not (tmp_path / ".fiden" / "cache").exists()  # nothing ran
+    (tmp_path / "c.json").write_text(json.dumps({"few_shot_k": 4}))
+    assert main(["gate", "--candidate", "c.json", "--quiet"]) == 0
+    capsys.readouterr()
+    assert main(["power"]) == 0
+    assert "can the gate decide? yes (earlier gate)" in capsys.readouterr().out

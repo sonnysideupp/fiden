@@ -37,6 +37,18 @@ def make(spec=""):
     return ScriptedChat(reply)
 """
 
+
+@pytest.fixture(autouse=True)
+def plenty_of_disk(monkeypatch):
+    """`fiden train run` refuses a nearly full disk; the fake trainer writes a few bytes, so these
+    tests must not depend on how full this machine's disk is (one test sets it to nearly full)."""
+    import shutil
+    from collections import namedtuple
+
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: usage(100e9, 50e9, 50e9))
+
+
 COMPONENT = ["--component", "reviewer", "--component-traces", "runs.jsonl", "--judge", "judge.py:make"]
 
 
@@ -327,14 +339,30 @@ def test_a_fine_tuned_model_is_gated_like_any_change(crew, tmp_path, capsys):
                  "--out", "gate"])  # fmt: skip
     out = capsys.readouterr().out
     assert code == 0 and "ACCEPTED" in out
-    assert f"MODEL reviewer_model = {spec}: mlx-community/Qwen3-8B-4bit + LoRA (mlx, rank 16, 30 steps" in out
     assert "PASS  training data held out:" in out and "none is a validation or test case" in out
     assert "PASS  guard: end-to-end" in out
-    assert "LOCAL test:" in out and "API cost $0.00" in out and "tok/s generated" in out
+    # the comparison report shows the model and what serving it cost: terminal, report.md, report.html
+    flat = " ".join(out.split())
+    assert (
+        f"model reviewer_model = {spec}: mlx-community/Qwen3-8B-4bit + LoRA (mlx, rank 16, 30 steps" in flat
+    )
     gate = json.loads((tmp_path / "gate" / "gate.json").read_text())
+    ran = gate["primary"]["n"]  # the test runs it made: one per group
+    assert (
+        f"local test: {spec}: {ran} calls in {ran} runs" in flat
+        and "API cost $0.00" in flat
+        and "tok/s generated" in flat
+    )
+    md = (tmp_path / "gate" / "report.md").read_text()
+    md_spec = spec.replace("@", "&#64;")  # markdown escapes @ (no GitHub mention)
+    assert "## Models in this change" in md and f"- **reviewer_model** = {md_spec}: mlx-community/" in md
+    assert f"  - test: {md_spec}: {ran} calls" in md and f"  - guard: end-to-end: {md_spec}: 20 calls" in md
+    html = (tmp_path / "gate" / "report.html").read_text()
+    assert "Models in this change" in html and "API cost $0.00 (served on this machine)" in html
     assert gate["models"][0]["training"]["data"]["split"] == "train"
     assert (
-        gate["local_usage"]["test"][spec]["calls"] == 20 and gate["local_usage"]["test"][spec]["api_usd"] == 0
+        gate["local_usage"]["test"][spec]["calls"] == ran
+        and gate["local_usage"]["test"][spec]["api_usd"] == 0
     )
     assert all(r["auth"] is None for r in server.requests)
 
@@ -355,6 +383,7 @@ def test_a_model_trained_on_test_cases_is_rejected_before_any_run(crew, tmp_path
         and f"FAIL  training data held out: {spec} was trained on held-out cases: {test_case}" in out
     )
     assert "REJECTED" in out and not server.requests
+    assert f"MODEL reviewer_model = {spec}: mlx-community/Qwen3-8B-4bit + LoRA" in out
 
 
 def test_a_base_open_model_is_a_change_too(crew, tmp_path, capsys):

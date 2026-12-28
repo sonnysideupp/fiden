@@ -103,8 +103,9 @@ def test_claude_code_plan_limit_while_streaming_is_unavailable(fake_claude, monk
 
 
 def test_claude_code_instances_share_one_process_wide_limit(fake_claude, monkeypatch):
-    llm = sys.modules["fiden.llm"]  # `fiden.llm` the attribute is the @llm decorator
-    monkeypatch.setattr(llm, "_CLAUDE_CODE_SLOTS", {})
+    from fiden import concurrency
+
+    monkeypatch.setattr(concurrency, "_LIMITS", {})
     monkeypatch.setenv("FIDEN_CLAUDE_CODE_WORKERS", "2")
     a, b = ClaudeCodeChat("haiku", binary=fake_claude), ClaudeCodeChat("sonnet", binary=fake_claude)
     assert a._slots is b._slots

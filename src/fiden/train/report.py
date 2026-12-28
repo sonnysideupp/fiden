@@ -112,11 +112,10 @@ def local_usage(traces) -> dict[str, dict]:
             for k in ("calls", "input_tokens", "output_tokens", "seconds"):
                 acc[k] += row.get(k, 0)
     for acc in out.values():
-        acc["seconds"] = round(acc["seconds"], 1)
-        acc["output_tokens_per_s"] = (
-            round(acc["output_tokens"] / acc["seconds"], 1) if acc["seconds"] else None
-        )
-        acc["seconds_per_call"] = round(acc["seconds"] / acc["calls"], 2) if acc["calls"] else None
+        secs = acc["seconds"]
+        acc["output_tokens_per_s"] = round(acc["output_tokens"] / secs, 1) if secs else None
+        acc["seconds_per_call"] = round(secs / acc["calls"], 2) if acc["calls"] else None
+        acc["seconds"] = round(secs, 1)
         acc["api_usd"] = 0.0
     return out
 
@@ -124,6 +123,10 @@ def local_usage(traces) -> dict[str, dict]:
 def usage_line(spec: str, u: dict) -> str:
     return (
         f"{spec}: {u['calls']} calls in {u['runs']} runs, {u['input_tokens']:,} prompt + "
-        f"{u['output_tokens']:,} completion tokens, {u['output_tokens_per_s']} tok/s generated, "
-        f"{u['seconds_per_call']} s/call; API cost $0.00 (served on this machine)"
+        f"{u['output_tokens']:,} completion tokens, {_or_dash(u.get('output_tokens_per_s'))} tok/s generated, "
+        f"{_or_dash(u.get('seconds_per_call'))} s/call; API cost $0.00 (served on this machine)"
     )
+
+
+def _or_dash(v) -> str:
+    return "–" if v is None else f"{v:g}"

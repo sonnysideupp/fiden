@@ -63,7 +63,8 @@ def test_otlp_genai_conventions_become_a_trace():
     assert plain(t.inputs)[0]["parts"][0]["content"] == "refund order 7"
     assert [(s.kind, s.name) for s in t.spans] == [("llm", "chat gpt-x"), ("tool", "refund")]
     llm, tool = t.spans
-    assert llm.attrs == {"model": "gpt-x"} and llm.parent_id is None  # children of the run are top level
+    assert llm.parent_id is None  # children of the run are top level
+    assert llm.attrs == {"model": "gpt-x", "semconv": "genai", "gen_ai.operation.name": "chat"}
     assert plain(tool.inputs) == {"order": 7} and tool.error == "order 7 already refunded"
     assert t.start == 10 and t.end == 14 and t.passed is None  # no crash, no feedback: unscored
 
@@ -135,7 +136,7 @@ def test_langsmith_runs_become_a_trace_with_feedback():
     (t,) = from_langsmith(LANGSMITH, feedback="user_score")
     assert t.name == "support" and plain(t.inputs) == {"q": "refund 7"} and t.meta["tags"] == ["prod"]
     llm, tool = t.spans
-    assert (llm.kind, llm.attrs, llm.parent_id) == ("llm", {"model": "gpt-x"}, None)
+    assert (llm.kind, llm.attrs, llm.parent_id) == ("llm", {"model": "gpt-x", "langsmith_type": "llm"}, None)
     assert (tool.kind, tool.parent_id, tool.error) == ("tool", "l1", "already refunded")
     assert t.passed is False and t.outcome["feedback"] == {"user_score": 0.0}
     assert t.end - t.start == 4

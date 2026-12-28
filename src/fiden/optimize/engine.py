@@ -18,8 +18,9 @@
 5. Gate the final best against the base config, once, on the test cases and on every guard suite.
    The test set never influences a choice; it only accepts or rejects the final one.
 
-Every evaluation is cached on disk by (config, cases, scorer, code version), so a re-run, or the gate
-in CI, does not pay for the baseline again.
+Every agent run is cached on disk by (case, trial, config, code version, suite, scorer;
+`fiden.optimize.cache`), so a re-run, another optimizer, or the gate in CI never pays for the same
+run again: the gate's base side in particular is made once per test set and base config.
 
 The run budget (`max_runs`) counts every run the search uses, whether it was made now or read from the
 cache: what the search may do does not depend on what an earlier command left in the cache. Two
@@ -40,18 +41,18 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import itertools
-import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from fiden.evals.cases import Case, Splits
-from fiden.evals.gate import GateLedger, GatePolicy, GateResult, fingerprint, gate, project_fingerprint
+from fiden.evals.gate import GateLedger, GatePolicy, GateResult, project_fingerprint
 from fiden.evals.power import Power, best_case, estimate
 from fiden.evals.runner import Progress, RunResult, evaluate
 from fiden.evals.stats import paired_compare, sequential_decision
+from fiden.evals.timing import Timing
 from fiden.limits import UsageWait
+from fiden.optimize.cache import ResultCache
 from fiden.optimize.proposers import Candidate, Proposer
 from fiden.optimize.space import SearchSpace, config_key
 from fiden.optimize.text import EXAMPLES, block, with_block
@@ -61,43 +62,6 @@ from fiden.tracing.span import Trace
 
 class BudgetTooSmall(ValueError):
     """`max_runs` can't pay for the base config's runs and the gate."""
-
-
-class ResultCache:
-    def __init__(self, root: str | Path):
-        self.root = Path(root) / "cache"
-
-    def key(
-        self, project: Project, suite: Suite, config: dict, cases: list[Case], tag: str | None = None
-    ) -> str:
-        h = hashlib.sha256()
-        h.update(json.dumps(config, sort_keys=True, default=str).encode())
-        h.update(fingerprint(cases, suite.scorer).encode())
-        # A suite that runs the project's own build with nothing replayed gives the same runs whatever
-        # it is called: an end-to-end guard reuses the end-to-end evaluation of the same cases.
-        plain = suite.build is None and suite.cassettes is None and not suite.replay
-        name = "primary" if plain else suite.name
-        h.update(f"{project.code_version}|{name}|{suite.trials or project.trials}".encode())
-        if tag:  # another sample of the same runs (a teacher's second try): its own entry
-            h.update(f"|tag:{tag}".encode())
-        return h.hexdigest()[:20]
-
-    def get(self, key: str) -> RunResult | None:
-        path = self.root / f"{key}.jsonl"
-        if not path.exists():
-            return None
-        lines = path.read_text().splitlines()
-        config = json.loads(lines[0])
-        return RunResult(config, [Trace.from_dict(json.loads(x)) for x in lines[1:] if x])
-
-    def put(self, key: str, result: RunResult) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        body = [json.dumps(result.config, default=str)] + [
-            json.dumps(t.to_dict(), default=str) for t in result.traces
-        ]
-        tmp = self.root / f"{key}.tmp"
-        tmp.write_text("\n".join(body) + "\n")
-        tmp.replace(self.root / f"{key}.jsonl")
 
 
 @dataclass
@@ -267,6 +231,9 @@ class Optimizer:
         preflight: str = "warn",  # "stop": don't search when the gate most likely can't accept anything
         progress: bool | None = None,  # a progress line per suite evaluation on stderr (default: verbose)
         usage_wait: UsageWait | None = None,  # wait out usage limits that say when they reset
+        score_workers: int | None = None,  # scorer calls at once (default: project.workers)
+        early_stop: str = "exact",  # how the final gate may stop early (fiden.evals.sequential)
+        seed: int = 0,  # the final gate's random order of test groups
     ):
         self.project = project
         self.proposers = proposers
@@ -293,59 +260,68 @@ class Optimizer:
         self.preflight = preflight
         self.progress = verbose if progress is None else progress
         self.usage_wait = usage_wait
+        self.score_workers = score_workers
+        self.early_stop, self.seed = early_stop, seed
         self.by_proposer: dict[str, dict[str, int]] = {}  # origin -> phase -> agent runs charged
         self.cached_by_proposer: dict[str, int] = {}  # origin -> runs of those reused from the cache
         self._charge: tuple[str, str] = ("base", "base")
         self._full_train: dict[str, RunResult] = {}  # config key -> result on every training case
+        self.timing = Timing()  # wall time, runs made and reused, judge calls, concurrency: per phase
 
     # -- evaluation -------------------------------------------------------------------------------
     def run_suite(
-        self, suite: Suite, config: dict, cases: list[Case] | None = None, tag: str | None = None
+        self,
+        suite: Suite,
+        config: dict,
+        cases: list[Case] | None = None,
+        name: str | None = None,
+        progress: Progress | None = None,
     ) -> RunResult:
-        """`tag` names another sample of the same runs, cached apart from the first (`None`)."""
+        """`config` on `cases` (default: the suite's), every trial: runs the result cache has are reused
+        (and charged to `max_runs` once per optimization), the rest are made and cached as each
+        finishes. Runs that never happened (budget, outage) or were never scored are made again."""
         cases = suite.cases if cases is None else cases
-        key = None
-        if self.cache is not None:
-            key = self.cache.key(self.project, suite, config, cases, tag)
-            hit = self.cache.get(key)
-            if hit is not None:
-                # Runs that never happened (budget, outage) or were never scored are retried, not reused.
-                redo = {
-                    t.case_id
-                    for t in hit.traces
-                    if t.outcome.get("unavailable") or t.outcome.get("scorer_error")
-                }
-                if not redo:
-                    self._reuse(key, len(hit.traces))
-                    self._observe(hit)
-                    return hit
-                kept = [t for t in hit.traces if t.case_id not in redo]
-                self._reuse(key, len(kept))
-                fresh = self._evaluate(suite, config, [c for c in cases if c.id in redo], suite.name)
-                result = RunResult(config, kept + fresh.traces)
-                self._observe(result)
-                self._put(key, result)
-                return result
-        result = self._evaluate(suite, config, cases, suite.name)
+        trials = suite.trials or self.project.trials
+        jobs = [(c, k) for c in cases for k in range(trials)]
+        hits, keys = {}, {}
+        if self.cache is not None and jobs:
+            hits, keys = self.cache.lookup(self.project, suite, config, cases, trials)
+        self._reuse([keys[j] for j in hits])
+        todo = [(c, k) for c, k in jobs if (c.id, k) not in hits]
+        made = RunResult(config)
+        if todo:
+            made = self._evaluate(
+                suite, config, cases, name or suite.name, jobs=todo, keys=keys, progress=progress
+            )
+        if progress is not None and hits:
+            progress.skip(len(hits))
+        by_job = dict(hits)
+        by_job.update({(t.case_id or "", int(t.meta.get("trial", 0) or 0)): t for t in made.traces})
+        result = RunResult(config, [by_job[(c.id, k)] for c, k in jobs if (c.id, k) in by_job])
+        result.stats = made.stats
+        self.timing.add(made.traces, len(hits), made.stats)
         self._observe(result)
-        if key is not None:
-            self._put(key, result)
         return result
+
+    def all_cached(self, suite: Suite, config: dict, cases: list[Case]) -> bool:
+        if self.cache is None or not cases:
+            return False
+        return (
+            self.cache.missing(self.project, suite, config, cases, suite.trials or self.project.trials) == 0
+        )
 
     @property
     def charged(self) -> int:
         """Runs counted against `max_runs`: made now, or reused from the cache (see the module doc)."""
         return self.evaluations + self.reused
 
-    def _put(self, key: str, result: RunResult) -> None:
-        self.cache.put(key, result)
-        self._charged_keys.add(key)  # its runs were charged as they were made
-
-    def _reuse(self, key: str, n: int) -> None:
-        """Charge `n` runs read from the cache, once per cache entry per optimization."""
-        if key in self._charged_keys or not n:
+    def _reuse(self, keys: list[str]) -> None:
+        """Charge runs read from the cache, once per run per optimization."""
+        new = [k for k in keys if k not in self._charged_keys]
+        if not new:
             return
-        self._charged_keys.add(key)
+        self._charged_keys.update(new)
+        n = len(new)
         self.reused += n
         who, phase = self._charge
         spent = self.by_proposer.setdefault(who, {})
@@ -373,6 +349,7 @@ class Optimizer:
             "settled_skipped": self.skipped,
             "by_proposer": {k: dict(v) for k, v in self.by_proposer.items()},  # charged runs
             "cached_by_proposer": dict(self.cached_by_proposer),
+            "timing": self.timing.to_dict(),  # per phase: wall time, runs made/reused, judge calls, concurrency
         }
 
     # -- spending less ---------------------------------------------------------------------------
@@ -394,26 +371,57 @@ class Optimizer:
         h = hashlib.sha256(f"{cand.key}:{case_id}".encode()).digest()
         return h[0] / 256 < self.audit_share
 
-    def _evaluate(self, suite: Suite, config: dict, cases: list[Case], name: str) -> RunResult:
+    def _evaluate(
+        self,
+        suite: Suite,
+        config: dict,
+        cases: list[Case],
+        name: str,
+        jobs: list[tuple[Case, int]] | None = None,
+        keys: dict | None = None,
+        progress: Progress | None = None,
+    ) -> RunResult:
+        """Make these runs (all of `cases`' trials, or `jobs`), never from the cache; with `keys`, each
+        run is stored in the result cache as it finishes."""
         trials = suite.trials or self.project.trials
-        progress = (
-            Progress(name, len(cases) * trials, wait=self.usage_wait) if self.progress and cases else None
-        )
-        part = evaluate(
-            suite.build or self.project.build,
-            config,
-            cases,
-            suite.scorer,
-            trials=suite.trials or self.project.trials,
-            workers=self.project.workers,
-            cassettes=suite.cassettes,
-            name=f"{self.project.name}:{name}",
-            on_trace=self._on_trace(progress),
-            replay=suite.replay,
-            wait=self.usage_wait,
-        )
-        if progress is not None:
+        total = len(jobs) if jobs is not None else len(cases) * trials
+        own = progress is None and self.progress and total
+        if own:
+            progress = Progress(name, total, wait=self.usage_wait)
+        on_trace = self._on_trace(progress)
+        if keys and self.cache is not None:
+            cache, inner = self.cache, on_trace
+
+            def on_trace(t: Trace, inner=inner) -> None:
+                cache.store(keys, [t])
+                if inner is not None:
+                    inner(t)
+
+        if self.project.runner is not None:  # elsewhere: the project's own checkout (fiden.certify)
+            part = self.project.runner(suite, config, cases, trials=trials, name=f"{self.project.name}:{name}",
+                                       on_trace=on_trace, wait=self.usage_wait, jobs=jobs,
+                                       score_workers=self.score_workers)  # fmt: skip
+        else:
+            part = evaluate(
+                suite.build or self.project.build,
+                config,
+                cases,
+                suite.scorer,
+                trials=trials,
+                workers=self.project.workers,
+                cassettes=suite.cassettes,
+                name=f"{self.project.name}:{name}",
+                on_trace=on_trace,
+                replay=suite.replay,
+                wait=self.usage_wait,
+                jobs=jobs,
+                score_workers=self.score_workers,
+                on_ran=progress.ran if progress is not None else None,
+            )
+        if own:
             progress.done()
+        if keys:  # made now: charged as they were made, never again as a reuse
+            self._charged_keys.update(keys.values())
         self.evaluations += len(part.traces)
         who, phase = self._charge
         spent = self.by_proposer.setdefault(who, {})
@@ -467,18 +475,18 @@ class Optimizer:
         done: list[Trace] = []
         done_groups: dict[str, list[str]] = {}
         alpha = 1 - self.policy.confidence
+        scale = max([1.0, *inc.values()])
         for i in range(0, len(order), self.race_chunk):
             chunk_groups = order[i : i + self.race_chunk]
             chunk = [c for g in chunk_groups for c in by_group[g]]
-            done.extend(self._evaluate(suite, cand.config, chunk, name).traces)
+            done.extend(self.run_suite(suite, cand.config, chunk, name).traces)
             for g in chunk_groups:
                 done_groups[g] = [c.id for c in by_group[g]]
             if i + self.race_chunk >= len(order):
                 break
-            so_far = RunResult(cand.config, list(done))
-            decision = sequential_decision(
-                self._group_diffs(inc, so_far.scores(), groups, done_groups), alpha
-            )
+            so_far = RunResult(cand.config, list(done)).scores()
+            scale = max([scale, *so_far.values()])
+            decision = sequential_decision(self._group_diffs(inc, so_far, groups, done_groups), alpha, scale)
             if decision == "loss" or (decision == "win" and stop_on_win):
                 return RunResult(cand.config, done, partial=True), decision
         return RunResult(cand.config, done), None
@@ -495,36 +503,22 @@ class Optimizer:
         run_cases = [c for c in cases if settled[c.id] is None or self._audit(cand, c.id)]
         imputed = {c.id: settled[c.id] for c in cases if c not in run_cases}
         self.skipped += len(imputed) * (suite.trials or self.project.trials)
-        if self.cache is not None:
-            key = self.cache.key(self.project, suite, cand.config, run_cases)
-            hit = self.cache.get(key)
-            if hit is not None:
-                self._reuse(key, len(hit.traces))
-                hit.imputed = imputed
-                return hit, False
+        if self.all_cached(suite, cand.config, run_cases):  # all of it ran before: reuse it, whole
+            hit = self.run_suite(suite, cand.config, run_cases, "race")
+            hit.imputed = imputed
+            return hit, False
         result, decision = self.sequential(cand, run_cases, incumbent, "race", stop_on_win=False)
         result.imputed = imputed
-        if decision == "loss":
-            return result, True
-        if self.cache is not None:
-            self._put(self.cache.key(self.project, suite, cand.config, run_cases), result)
-        return result, False
+        return result, decision == "loss"
 
     def validate(
         self, cand: Candidate, val: list[Case], incumbent: RunResult
     ) -> tuple[RunResult, str | None]:
         """Score `cand` on validation, stopping early once the outcome is clear either way."""
         suite = self.project.primary
-        if self.cache is not None:
-            key = self.cache.key(self.project, suite, cand.config, val)
-            hit = self.cache.get(key)
-            if hit is not None:
-                self._reuse(key, len(hit.traces))
-                return hit, None
-        result, decision = self.sequential(cand, val, incumbent, "val", stop_on_win=True)
-        if decision is None and self.cache is not None:
-            self._put(self.cache.key(self.project, suite, cand.config, val), result)
-        return result, decision
+        if self.all_cached(suite, cand.config, val):
+            return self.run_suite(suite, cand.config, val, "val"), None
+        return self.sequential(cand, val, incumbent, "val", stop_on_win=True)
 
     def complete(self, cand: Evaluated, val: list[Case]) -> None:
         """A partial validation run that won becomes the incumbent: finish it, so later candidates are
@@ -534,11 +528,9 @@ class Optimizer:
         have = {t.case_id for t in cand.val.traces}
         rest = [c for c in val if c.id not in have]
         extra = (
-            self._evaluate(self.project.primary, cand.config, rest, "val") if rest else RunResult(cand.config)
+            self.run_suite(self.project.primary, cand.config, rest, "val") if rest else RunResult(cand.config)
         )
         cand.val = RunResult(cand.config, cand.val.traces + extra.traces)
-        if self.cache is not None:
-            self._put(self.cache.key(self.project, self.project.primary, cand.config, val), cand.val)
 
     def _new_demos(self, config: dict, name: str) -> bool:
         """`name` holds few-shot demos the base config doesn't: a `<param>__examples` holder, or an
@@ -707,7 +699,7 @@ class Optimizer:
         for line in splits.summary():
             state.log(line)
         state.log(f"test fingerprint {fp}")
-        power = self._known_power(fp, test) if self.preflight != "off" else None
+        power = self.known_power(fp, test) if self.preflight != "off" else None
         if power is not None and power.possible is False:
             why = f"the gate can't accept any change ({self._known_why(power)})"
             if self.preflight == "stop":
@@ -720,11 +712,12 @@ class Optimizer:
         elif power is not None:
             note = f" ({power.known_note})" if power.known_note else ""
             state.log(f"power, from the gate run on {power.known_from}: {power.summary()}{note}")
-        state.best = Evaluated(
-            base,
-            self.run_suite(p.primary, base.config, train),
-            val=self.run_suite(p.primary, base.config, val),
-        )
+        with self.timing.phase("base (train + val)"):
+            state.best = Evaluated(
+                base,
+                self.run_suite(p.primary, base.config, train),
+                val=self.run_suite(p.primary, base.config, val),
+            )
         state.history.append(state.best)
         base_runs = state.best.result.traces + state.best.val.traces
         if base_runs and not [t for t in base_runs if not t.outcome.get("unavailable")]:
@@ -735,10 +728,7 @@ class Optimizer:
             )  # fmt: skip
         state.log(f"base config: train {_pct(state.best.result)}, val {_pct(state.best.val)}")
         if self.preflight != "off" and power is None:  # no earlier gate to go by: estimate from train + val
-            seen = {**state.best.result.scores(), **state.best.val.scores()}
-            power = estimate(
-                len({c.group for c in test}), seen, {**tgroups, **vgroups}, self.policy
-            )  # fmt: skip
+            power = self.estimated_power(state.best.result, state.best.val, splits)
             if power.unlikely:
                 state.log(f"WARNING: the gate most likely can't accept any change: {power.summary()}")
                 state.log(f"WARNING: {power.advice(len({c.group for c in train + val + test}))}")
@@ -756,6 +746,7 @@ class Optimizer:
         access = TrainAccess(self, train, reserve, trials * len(val))
         access.seed(state.best.result)
         self._full_train.setdefault(base.key, state.best.result)
+        self.timing.switch("search (train + val)")
         for rnd in range(1, self.rounds + 1):
             # Interleave proposers before capping, so a prolific one (a sweep) can't starve the others.
             access.seed(state.best.result)
@@ -824,34 +815,24 @@ class Optimizer:
                 break
 
         self._charge = ("simplify", "simplify")
+        self.timing.switch("simplify (val)")
         if self.simplify and state.best.config != p.base_config:
             self._simplify(state, val, vgroups, reserve)
+        self.timing.switch(None)
 
         best_cfg = state.best.config
         base_test = best_test = gate_result = None
         guard_runs: dict[str, tuple[RunResult, RunResult]] = {}
         self._charge = ("gate", "gate")
         if best_cfg != p.base_config:
-            base_test = self.run_suite(p.primary, p.base_config, test)
-            best_test = self.run_suite(p.primary, best_cfg, test)
-            guards = {}
-            for g in p.guards:
-                gb, gc = self.run_suite(g, p.base_config), self.run_suite(g, best_cfg)
-                guards[g.name] = (gb, gc, g.cases)
-                guard_runs[g.name] = (gb, gc)
-            ledger = GateLedger(p.workdir)
-            if {c.id for c in test} <= set(base_test.scores()):  # complete: what the next preflight reads
-                ledger.save_base(fp, p.base_config, base_test.scores(), p.code_version)
-            uses = record_uses(ledger, fp, best_cfg, p.guards)
-            from fiden.train.report import held_out_check, models_in
+            from fiden.actions import run_gate  # the one gate: `fiden gate`, MCP and assert_gate run it too
 
-            change = {k: v for k, v in best_cfg.items() if p.base_config.get(k) != v}
-            trained = held_out_check(models_in(change), p)  # a local model trained on these tests fails
-            gate_result = gate(
-                base_test, best_test, test, self.policy, guards, fp, p.scorer, uses,
-                actual_fingerprint=project_fingerprint(p, test),  # re-taken: did anything change since?
-                extra_checks=[trained] if trained is not None else None,
-            )  # fmt: skip
+            # run_anyway: a search that got here gates its result even on a split with no room, so the
+            # report shows the candidate's test runs; the fingerprint is re-taken against `fp`
+            g = run_gate(p, best_cfg, expected_fingerprint=fp, run_anyway=True, policy=self.policy,
+                         early_stop=self.early_stop, seed=self.seed, optimizer=self, record=False)  # fmt: skip
+            base_test, best_test, gate_result = g.base_run, g.candidate_run, g.result
+            guard_runs = dict(g.guard_runs)
             verdict = gate_result.verdict
             pr = gate_result.primary  # the same per-group average the verdict and its report use
             state.log(f"test gate: {verdict} ({gate_line(pr, base_test, best_test)})")
@@ -885,7 +866,21 @@ class Optimizer:
             prop.name: prop.summary() for prop in self.proposers if callable(getattr(prop, "summary", None))
         }
 
-    def _known_power(self, fp: str, test: list[Case]) -> Power | None:
+    def estimated_power(self, base_train: RunResult, base_val: RunResult, splits: Splits) -> Power:
+        """Before any test run: what the gate could certify, from the base config's train and
+        validation scores (the test outcomes are not read)."""
+        seen = {**base_train.scores(), **base_val.scores()}
+        groups = {c.id: c.group for c in splits.train + splits.val}
+        return estimate(len({c.group for c in splits.test}), seen, groups, self.policy)
+
+    def cached(self, suite: Suite, config: dict, cases: list[Case]) -> RunResult | None:
+        """The cached result of `config` on `cases`, if every run in it was made and scored; never
+        runs anything and charges nothing."""
+        if self.cache is None or not cases:
+            return None
+        return self.cache.cached_result(self.project, suite, config, cases)
+
+    def known_power(self, fp: str, test: list[Case]) -> Power | None:
         """What the gate could certify, from the base config's own test results in an earlier gate on
         this same test set (same fingerprint) with this same base config, if one saved them. Only
         the base config's outcomes are read; the gate runs them again anyway."""
@@ -928,13 +923,16 @@ class Optimizer:
         )  # fmt: skip
 
 
-def record_uses(ledger: GateLedger, fp: str, config: dict, guards: list[Suite]) -> int:
-    """Record that `config` is judged on this test set, and on every guard that is itself a test set
-    (`Suite.ledger`); the most uses any of them has had."""
-    uses = ledger.record(fp, config)
+def record_uses(
+    ledger: GateLedger, fp: str, config: dict, guards: list[Suite], code: str | None = None
+) -> int:
+    """Record that `config` (run on `code`, when the candidate is a code change) is judged on this
+    test set, and on every guard that is itself a test set (`Suite.ledger`); the most uses any of
+    them has had."""
+    uses = ledger.record(fp, config, code)
     for g in guards:
         if g.ledger:
-            uses = max(uses, ledger.record(g.ledger, config))
+            uses = max(uses, ledger.record(g.ledger, config, code))
     return uses
 
 

@@ -1,0 +1,145 @@
+"""Where a gate's or an optimization's time went: per phase, the wall time, the agent runs made and
+reused from the result cache, the judge calls made and answered from the verdict cache, and the
+concurrency achieved (seconds of agent runs per second of wall time, and the most at once)."""
+
+from __future__ import annotations
+
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+
+from fiden.tracing.span import Trace
+
+
+@dataclass
+class Phase:
+    name: str
+    wall_s: float = 0.0
+    runs_made: int = 0
+    runs_reused: int = 0
+    judge_made: int = 0
+    judge_cached: int = 0
+    agent_s: float = 0.0  # seconds of agent runs, summed over concurrent runs
+    score_s: float = 0.0  # seconds of scoring, summed likewise
+    eval_s: float = 0.0  # wall seconds spent evaluating (concurrency is measured over these)
+    waited_s: float = 0.0  # of those, waiting for a usage limit to reset
+    peak_runs: int = 0
+    peak_scoring: int = 0
+
+    @property
+    def concurrency(self) -> float | None:
+        """Agent runs in flight on average while runs were being made, waits excluded."""
+        busy = self.eval_s - self.waited_s
+        return self.agent_s / busy if self.runs_made and busy > 0 else None
+
+    def to_dict(self) -> dict:
+        return {**self.__dict__, "concurrency": self.concurrency}
+
+    def line(self) -> str:
+        parts = [f"{self.name}: {_secs(self.wall_s)}"]
+        runs = self.runs_made + self.runs_reused
+        if runs:
+            parts.append(f"{runs} runs ({self.runs_made} made, {self.runs_reused} reused)")
+        if self.judge_made or self.judge_cached:
+            parts.append(f"judge calls {self.judge_made} made, {self.judge_cached} cached")
+        if self.concurrency is not None:
+            parts.append(f"{self.concurrency:.1f} runs at once on average (peak {self.peak_runs})")
+        if self.waited_s:
+            parts.append(f"{_secs(self.waited_s)} waiting for a usage limit")
+        return "; ".join(parts)
+
+
+def _secs(s: float) -> str:
+    return f"{s / 60:.1f} min" if s >= 90 else f"{s:.1f} s"
+
+
+@dataclass
+class Timing:
+    """Phases in the order they started. `phase(name)` (a context) and `switch(name)` say which phase
+    the clock and the runs are charged to; time in a nested phase is not counted in the outer one."""
+
+    phases: dict[str, Phase] = field(default_factory=dict)
+    current: str | None = None
+    _mark: float = field(default_factory=time.monotonic, repr=False)
+
+    def get(self, name: str) -> Phase:
+        if name not in self.phases:
+            self.phases[name] = Phase(name)
+        return self.phases[name]
+
+    def _accrue(self) -> None:
+        now = time.monotonic()
+        if self.current is not None:
+            self.get(self.current).wall_s += now - self._mark
+        self._mark = now
+
+    def switch(self, name: str | None) -> None:
+        """From now on, charge `name` (None: nothing)."""
+        self._accrue()
+        self.current = name
+
+    @contextmanager
+    def phase(self, name: str):
+        self._accrue()
+        before, self.current = self.current, name
+        try:
+            yield self.get(name)
+        finally:
+            self._accrue()
+            self.current = before
+
+    def add(self, made: list[Trace], reused: int, stats: dict | None) -> None:
+        """Runs made (with the evaluation's `stats`) and reused, into the current phase."""
+        p = self.get(self.current or "other")
+        p.runs_made += len(made)
+        p.runs_reused += reused
+        p.judge_made += sum(t.meta.get("verdict") == "judged" for t in made)
+        p.judge_cached += sum(t.meta.get("verdict") == "cached" for t in made)
+        st = stats or {}
+        p.agent_s += st.get("agent_s", 0.0)
+        p.score_s += st.get("score_s", 0.0)
+        p.eval_s += st.get("wall_s", 0.0)
+        p.waited_s += st.get("waited_s", 0.0)
+        p.peak_runs = max(p.peak_runs, st.get("peak_runs", 0))
+        p.peak_scoring = max(p.peak_scoring, st.get("peak_scoring", 0))
+
+    def select(self, prefix: str) -> Timing:
+        return Timing({k: v for k, v in self.phases.items() if k.startswith(prefix)})
+
+    @property
+    def total(self) -> Phase:
+        t = Phase("total")
+        for p in self.phases.values():
+            for k in ("wall_s", "runs_made", "runs_reused", "judge_made", "judge_cached", "agent_s", "score_s",
+                      "eval_s", "waited_s"):  # fmt: skip
+                setattr(t, k, getattr(t, k) + getattr(p, k))
+            t.peak_runs, t.peak_scoring = max(t.peak_runs, p.peak_runs), max(t.peak_scoring, p.peak_scoring)
+        return t
+
+    def to_dict(self) -> dict:
+        from fiden import concurrency
+
+        return {
+            "phases": [p.to_dict() for p in self.phases.values()],
+            "total": self.total.to_dict(),
+            "providers": concurrency.report(),
+        }
+
+    def lines(self) -> list[str]:
+        return lines(self.to_dict())
+
+
+def lines(timing: dict) -> list[str]:
+    """Report lines from a `Timing.to_dict()` (as saved in gate.json / run.json)."""
+    phases = [Phase(**{k: v for k, v in p.items() if k != "concurrency"}) for p in timing.get("phases", [])]
+    t = Timing({p.name: p for p in phases})
+    out = [p.line() for p in phases]
+    if len(phases) > 1:
+        out.append(t.total.line())
+    for name, r in (timing.get("providers") or {}).items():
+        out.append(
+            f"model calls via {name}: {r['calls']}, at most {r['peak']} at once (limit {r['max']}"
+            + (f", throttled {r['throttled']}x" if r["throttled"] else "")
+            + ")"
+        )
+    return out

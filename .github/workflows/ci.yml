@@ -12,3 +12,18 @@ jobs:
       - run: uv sync --python ${{ matrix.python }}
       - run: uv run ruff check . && uv run ruff format --check .
       - run: uv run pytest -q
+  package:  # the wheel a user would install: builds, has its data files, runs the first-run path
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv build
+      - run: uvx twine check --strict dist/*
+      - run: uv run --no-project python scripts/check_wheel.py dist/*.whl
+      - name: Fresh install; first verdict and verify in under a minute, offline
+        run: |
+          uv venv --python 3.12 /tmp/fresh && VIRTUAL_ENV=/tmp/fresh uv pip install dist/*.whl
+          cd "$(mktemp -d)"
+          time timeout 60 /tmp/fresh/bin/fiden start --demo
+          /tmp/fresh/bin/fiden verify --demo || test $? -eq 2
+          /tmp/fresh/bin/fiden doctor

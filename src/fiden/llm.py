@@ -30,10 +30,12 @@ import os
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
+from fiden.concurrency import AdaptiveLimit, is_rate_limit, provider_limit
 from fiden.errors import Unavailable
 from fiden.limits import retry_after
 
@@ -81,15 +83,27 @@ def complete(
     return cut_at_stop(chat.complete(messages, **kw), stop)
 
 
-def _post(url: str, body: dict, headers: dict, timeout: float, retries: int = 3) -> dict:
+def _post(
+    url: str, body: dict, headers: dict, timeout: float, retries: int = 3, provider: str | None = None
+) -> dict:
+    """POST JSON, holding a slot of `provider`'s concurrency limit (`fiden.concurrency`) while the
+    request is in flight; a rate limit shrinks that limit and is retried after a backoff."""
     data = json.dumps(body).encode()
+    slots = provider_limit(provider) if provider else None
     for attempt in range(retries + 1):
         req = urllib.request.Request(url, data=data, headers={"content-type": "application/json", **headers})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read())
+            if slots is None:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return json.loads(resp.read())
+            with slots, urllib.request.urlopen(req, timeout=timeout) as resp:
+                out = json.loads(resp.read())
+            slots.succeeded()
+            return out
         except urllib.error.HTTPError as exc:
             resets = retry_after(exc.headers.get("retry-after")) if exc.headers else None
+            if exc.code in (429, 529) and slots is not None:
+                slots.throttled()
             if exc.code in (429, 500, 502, 503, 529) and attempt < retries:
                 time.sleep(_backoff(attempt, resets))
                 continue
@@ -155,7 +169,9 @@ class AnthropicChat(_Usage):
             **({"stop_sequences": [x for x in stop if x.strip()]} if stop else {}),
         }
         headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01"}
-        out = _post("https://api.anthropic.com/v1/messages", body, headers, self.timeout)
+        out = _post(
+            "https://api.anthropic.com/v1/messages", body, headers, self.timeout, provider="anthropic"
+        )
         u = out.get("usage") or {}
         self._count(
             int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
@@ -166,19 +182,11 @@ class AnthropicChat(_Usage):
         return cut_at_stop(text, stop)  # the API rejects whitespace-only stops: cut those here
 
 
-_CLAUDE_CODE_SLOTS: dict[str, threading.BoundedSemaphore] = {}
-_SLOTS_LOCK = threading.Lock()
-
-
-def _shared_slots(binary: str) -> threading.BoundedSemaphore:
+def _shared_slots(binary: str) -> AdaptiveLimit:
     """One limit on concurrent `claude -p` processes for the whole process, shared by every
     ClaudeCodeChat (the agent's models, the judge, the proposer): they all draw on one CLI and one
-    plan. Size: $FIDEN_CLAUDE_CODE_WORKERS (default 4)."""
-    with _SLOTS_LOCK:
-        if binary not in _CLAUDE_CODE_SLOTS:
-            n = int(os.environ.get("FIDEN_CLAUDE_CODE_WORKERS") or 4)
-            _CLAUDE_CODE_SLOTS[binary] = threading.BoundedSemaphore(max(1, n))
-        return _CLAUDE_CODE_SLOTS[binary]
+    plan. Size: $FIDEN_CLAUDE_CODE_WORKERS (default 4), or [concurrency] claude-code in fiden.toml."""
+    return provider_limit("claude-code" if binary == "claude" else f"claude-code:{binary}")
 
 
 class ClaudeCodeChat(_Usage):
@@ -189,7 +197,9 @@ class ClaudeCodeChat(_Usage):
     all switched off, so the model sees only the messages given.
 
     Concurrency: every instance shares one process-wide limit on running CLI processes
-    ($FIDEN_CLAUDE_CODE_WORKERS, default 4), unless `workers` gives this instance its own.
+    ($FIDEN_CLAUDE_CODE_WORKERS, default 4), unless `workers` gives this instance its own. The limit
+    halves when the CLI reports a rate or usage limit and grows back as calls succeed
+    (`fiden.concurrency`).
 
     `stop` and `max_tokens` (per call, or `max_tokens` for every call) stream the reply and end the
     process at the first stop sequence or at the cap, so a ReAct model that would write its own
@@ -215,7 +225,7 @@ class ClaudeCodeChat(_Usage):
         self.calls = 0
         self.cost_usd = 0.0  # list-price equivalent Claude Code reports; not billed on a plan
         self._lock = threading.Lock()
-        self._slots = threading.Semaphore(workers) if workers else _shared_slots(binary)
+        self._slots = AdaptiveLimit(f"claude-code:{model}", workers) if workers else _shared_slots(binary)
         self._cwd = tempfile.mkdtemp(prefix="fiden-cc-")  # no project CLAUDE.md in scope
 
     @staticmethod
@@ -271,6 +281,7 @@ class ClaudeCodeChat(_Usage):
             except json.JSONDecodeError:
                 out = {"is_error": True, "result": (proc.stderr or proc.stdout)[:500]}
             if not out.get("is_error"):
+                self._slots.succeeded()
                 with self._lock:
                     self.cost_usd += float(out.get("total_cost_usd") or 0)
                 u = out.get("usage") or {}
@@ -283,7 +294,10 @@ class ClaudeCodeChat(_Usage):
                 return out.get("result") or ""
             msg = str(out.get("result", ""))
             if "limit" in msg.lower() and "reset" in msg.lower():
+                self._slots.throttled()
                 raise Unavailable(f"Claude plan usage limit reached: {msg[:300]}")
+            if is_rate_limit(msg):
+                self._slots.throttled()
             if attempt < 3:
                 time.sleep(2 ** (attempt + 1))
         raise RuntimeError(f"claude -p failed: {msg[:500]}")
@@ -299,12 +313,16 @@ class ClaudeCodeChat(_Usage):
             with self._slots:
                 text, usage, error = self._stream(cmd, prompt, env, stop)
             if error is None:
+                self._slots.succeeded()
                 self._count(usage[0], usage[1], usage[2])
                 with self._lock:
                     self.cost_usd += usage[2]
                 return text
             if "limit" in error.lower() and "reset" in error.lower():
+                self._slots.throttled()
                 raise Unavailable(f"Claude plan usage limit reached: {error[:300]}")
+            if is_rate_limit(error):
+                self._slots.throttled()
             if attempt < 3:
                 time.sleep(2 ** (attempt + 1))
         raise RuntimeError(f"claude -p failed: {error[:500]}")
@@ -401,6 +419,9 @@ class OpenAICompatChat(_Usage):
             timeout,
         )
         self.key = os.environ.get(api_key_env, "")
+        host = urllib.parse.urlparse(self.base_url).hostname or ""
+        local = host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".local")
+        self.provider = "local" if local else "openai"  # whose concurrency limit its calls take
 
     def complete(
         self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
@@ -413,7 +434,7 @@ class OpenAICompatChat(_Usage):
             **({"stop": list(stop)[:4]} if stop else {}),  # OpenAI takes at most 4; the rest are cut here
         }
         headers = {"authorization": f"Bearer {self.key}"} if self.key else {}
-        out = _post(f"{self.base_url}/chat/completions", body, headers, self.timeout)
+        out = _post(f"{self.base_url}/chat/completions", body, headers, self.timeout, provider=self.provider)
         u = out.get("usage") or {}
         self._count(u.get("prompt_tokens", 0), u.get("completion_tokens", 0))
         return cut_at_stop(out["choices"][0]["message"]["content"] or "", stop)
@@ -492,10 +513,13 @@ class FidenChat(_Usage):
             headers={"Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
                      "User-Agent": f"fiden/{__version__}"},
         )  # fmt: skip
+        slots = provider_limit("fiden")
         for attempt in range(4):
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as r:  # noqa: S310
-                    return json.loads(r.read() or b"{}")
+                with slots, urllib.request.urlopen(req, timeout=self.timeout) as r:  # noqa: S310
+                    out = json.loads(r.read() or b"{}")
+                slots.succeeded()
+                return out
             except urllib.error.HTTPError as exc:
                 try:
                     msg = json.loads(exc.read() or b"{}").get("error") or exc.reason
@@ -506,6 +530,8 @@ class FidenChat(_Usage):
                 if exc.code == 402:  # out of credit: stop cleanly, like a budget
                     raise Unavailable(f"fiden:{self.model}: {msg}") from exc
                 resets = retry_after(exc.headers.get("retry-after")) if exc.headers else None
+                if exc.code == 429:
+                    slots.throttled()
                 if exc.code in (429, 500, 502, 503) and attempt < 3:
                     time.sleep(_backoff(attempt, resets))
                     continue
@@ -609,19 +635,9 @@ def _adapter(obj: Any, spec: str) -> ChatModel:
 
 
 def _load_reference(spec: str) -> ChatModel:
-    import importlib
-    import sys
-    from pathlib import Path
+    from fiden.project import load_attr  # a same-named file loaded before is not mistaken for this one
 
-    target, _, attr = spec.partition(":")
-    if target.endswith(".py"):
-        path = Path(target).resolve()
-        sys.path.insert(0, str(path.parent))
-        module = importlib.import_module(path.stem)
-    else:
-        sys.path.insert(0, str(Path.cwd()))
-        module = importlib.import_module(target)
-    return _adapter(getattr(module, attr), spec)
+    return _adapter(load_attr(spec, spec.partition(":")[2]), spec)
 
 
 def make_llm(spec: str | None) -> ChatModel | None:

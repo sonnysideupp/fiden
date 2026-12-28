@@ -1,6 +1,7 @@
 """The gate's verdict as one pull-request comment that updates in place.
 
-`gate_comment` renders the verdict as markdown; `upsert_comment` posts it to a pull request through
+`gate_comment` and `stopped_comment` render the verdict as markdown (through `fiden.compare`: the
+regressions table first, the rest folded, under GitHub's size limit); `upsert_comment` posts it to a pull request through
 the GitHub REST API, editing fiden's earlier comment (found by a hidden marker) instead of adding
 a new one on every push. `pr_from_env` reads the repository and pull-request number from a GitHub
 Actions run. Only the standard library is used; the token is the workflow's GITHUB_TOKEN."""
@@ -14,70 +15,70 @@ import urllib.request
 from typing import Any
 
 MARKER = "<!-- fiden-gate -->"
-_ICON = {"ACCEPTED": "✅", "REJECTED": "❌", "INCONCLUSIVE": "⚠️", "INSUFFICIENT_EVIDENCE": "⚠️"}
-_WHY = {
-    "ACCEPTED": "better on held-out test cases, with no guard regressions.",
-    "REJECTED": "not shown to be better on held-out test cases, or a check failed. Don't merge on this evidence.",
-    "INCONCLUSIVE": "no verdict: some test cases could not be scored (model budget, outage), or too many "
-    "tool calls ran live instead of replaying. Re-run the gate once that is fixed.",
-    "INSUFFICIENT_EVIDENCE": "the test split could not have shown any change to be better (too few test "
-    "cases the base config fails). Add test cases; this is not evidence against the change.",
-}
+COMMENT_LIMIT = 65_536  # characters GitHub accepts in one comment
 
 
 def _val(v: Any, n: int = 60) -> str:
+    """A value for a code span in a table: one line, pipes escaped, backticks defused, cut to n."""
     text = v if isinstance(v, str) else json.dumps(v, default=str)
     text = " ".join(text.split()).replace("|", "\\|").replace("`", "'")
     return text if len(text) <= n else text[:n] + "…"
 
 
-def gate_comment(project: str, base: dict, candidate: dict, result, details_url: str | None = None) -> str:
-    """Markdown for a pull request: verdict, the change, the test numbers, every check."""
-    p = result.primary
-    lines = [
-        MARKER,
-        f"### {_ICON.get(result.verdict, '')} fiden gate: {result.verdict.lower()}",
-        "",
-        f"**{project}**: {_WHY.get(result.verdict, '')}",
-        "",
-        "| | base | this change | difference (95% CI) | groups better / worse |",
-        "|---|---|---|---|---|",
-        f"| test cases | {p.baseline:.1%} | {p.candidate:.1%} | {p.delta:+.1%} ({p.ci_low:+.1%} to {p.ci_high:+.1%}) | {p.wins} / {p.losses} of {p.n} |",
-    ]
-    for name, g in result.guards.items():
-        lines.append(
-            f"| guard: {_val(name, 40)} | {g.baseline:.1%} | {g.candidate:.1%} | {g.delta:+.1%} ({g.ci_low:+.1%} to {g.ci_high:+.1%}) | {g.wins} / {g.losses} of {g.n} |"
-        )
-    from fiden.evals.costs import LABELS
+def gate_comment(
+    project: str,
+    base: dict,
+    candidate: dict,
+    result,
+    details_url: str | None = None,
+    diff: dict | None = None,
+    scrub=None,
+) -> str:
+    """Markdown for a pull request from a `GateResult` (see `fiden.compare.markdown.comment`, which
+    `fiden gate --comment` renders from the whole gate run)."""
+    from fiden.compare import build
+    from fiden.compare.markdown import comment
 
-    for metric, r in (getattr(result, "costs", None) or {}).items():
-        lines.append(f"| {LABELS[metric]} per run | {r.baseline:,.2f} | {r.candidate:,.2f} | "
-                     f"{r.delta:+,.2f} ({r.ci_low:+,.2f} to {r.ci_high:+,.2f}) | |")  # fmt: skip
-    if getattr(result, "reason", None):
-        lines += ["", f"⚠️ {_val(result.reason, 400)}"]
-    if getattr(result, "power", None) is not None and result.power.possible is False:
-        lines += ["", f"⚠️ {result.power.summary()}"]
-    moved = [c for c in getattr(result, "cases", None) or [] if c.get("change")]
     changed = {
-        k: (base.get(k), candidate.get(k))
-        for k in sorted(set(base) | set(candidate))
-        if base.get(k) != candidate.get(k)
+        k: candidate.get(k) for k in sorted(set(base) | set(candidate)) if base.get(k) != candidate.get(k)
     }
-    lines += ["", "<details><summary>What changed</summary>", ""]
-    if changed:
-        lines += ["| setting | base | this change |", "|---|---|---|"]
-        lines += [f"| `{k}` | {_val(a)} | {_val(b)} |" for k, (a, b) in changed.items()]
-    else:
-        lines.append("No setting differs from the base config.")
-    if moved:
-        lines += ["", "</details>", "", f"<details><summary>Cases that changed ({len(moved)})</summary>", ""]
-        lines += [f"- `{_val(c['case'], 60)}`: {c['base']:.2f} → {c['candidate']:.2f}" for c in moved[:20]]
-    lines += ["", "</details>", "", "<details><summary>Checks</summary>", ""]
-    lines += [f"- {'✅' if c.passed else '❌'} **{c.name}**: {_val(c.detail, 300)}" for c in result.checks]
-    lines += ["", "</details>"]
-    if details_url:
-        lines += ["", f"[Full gate output]({details_url})"]
-    return "\n".join(lines) + "\n"
+    gate = {**result.to_dict(), **({"diff": diff} if diff else {})}
+    comp = build(gate, {"project": project, "change": changed, "base_values": base}, project=project)
+    return comment(comp, scrub=scrub, details_url=details_url)
+
+
+def stopped_comment(
+    project: str, run, base: dict | None = None, details_url: str | None = None, scrub=None
+) -> str:
+    """Markdown for a gate decided before the candidate ran (`fiden.actions.GateRun` with no result)."""
+    from fiden.compare import from_run
+    from fiden.compare.markdown import comment
+
+    return comment(from_run(run, project), scrub=scrub, details_url=details_url)
+
+
+def _side(s: dict) -> str:
+    return f"`{_val(s['ref'], 40)}` ({s['commit'][:12]})" if s.get("commit") else f"`{_val(s['ref'], 60)}`"
+
+
+def change_section(diff: dict, limit: int = 30) -> list[str]:
+    """A code change (fiden.certify): base and head, the files, and the prompts, models and
+    parameters found changed."""
+    files = diff.get("files", [])
+    lines = [
+        f"{_side(diff['base'])} → {_side(diff['head'])}: {len(files)} file{'s' * (len(files) != 1)} changed",
+        "",
+    ]
+    found = [(kind, e) for kind in ("prompts", "models", "params") for e in diff.get(kind, [])]
+    if found:
+        lines += ["| what | where | base | this change |", "|---|---|---|---|"]
+        lines += [f"| {kind[:-1]} | `{_val(e['where'], 60)}` | {_val(e['base'] or '(none)')} | {_val(e['head'] or '(none)')} |"
+                  for kind, e in found[:limit]]  # fmt: skip
+        lines.append("")
+    lines += [f"- {f['status']} `{_val(f['path'], 100)}`" for f in files[:limit]]
+    if len(files) > limit:
+        lines.append(f"- … {len(files) - limit} more (gate.json)")
+    return lines
 
 
 def pr_from_env(env: dict | None = None) -> tuple[str, int] | None:
@@ -119,6 +120,8 @@ def upsert_comment(repo: str, pr: int, body: str, token: str, api: str = "https:
     {"action": "updated" | "created", "url": ...}."""
     if MARKER not in body:
         body = MARKER + "\n" + body
+    if len(body.encode("utf-16-le")) // 2 > COMMENT_LIMIT:
+        raise ValueError(f"the comment is longer than GitHub's {COMMENT_LIMIT:,} characters")
     base = f"{api.rstrip('/')}/repos/{repo}/issues/{pr}/comments"
     page = 1
     while True:

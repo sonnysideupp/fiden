@@ -33,8 +33,14 @@ def test_the_loop_finds_types_drafts_tests_and_ships_a_gated_fix_people_merge(ap
     kinds = [e["kind"] for e in seen]
     assert kinds.count("new_failure_type") == 2 and "drafted_tests" in kinds and "needs_review" in kinds
     assert r["tests"]["draft"] == 20 and r["optimize"] is None  # nothing confirmed: no search
+    # the system graph of the new traffic, with the failure types through each node
+    g = r["graph"]
+    assert g["runs"] == 48 and g["fingerprint"] and g["nodes"]
+    typed = [c for n in g["nodes"] for c in n["clusters"]]
+    assert {c["label"] for c in typed} >= {"Misspelled column", "Wrong filter"}
 
-    assert lp.tick()["traces_new"] == 0  # read once; a second run in a row has nothing new
+    again = lp.tick()
+    assert again["traces_new"] == 0 and again["graph"] is None  # read once; nothing new, no graph
     assert not [e for e in seen[len(kinds) :] if e["kind"] == "new_failure_type"]  # reported once
 
     store = ExpectationStore(st.tests)  # people confirm some drafts in fiden review

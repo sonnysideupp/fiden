@@ -1,0 +1,12 @@
+{
+ "items": [
+  {
+   "id": "b3f1c0de-0000-4000-8000-000000000001",
+   "name": "support-bot",
+   "type": "PROJECT",
+   "tenant_id": "0195aaaa-0000-7000-8000-000000000001",
+   "start_time": "2026-11-01T00:00:00Z"
+  }
+ ],
+ "next_cursor": null
+}
