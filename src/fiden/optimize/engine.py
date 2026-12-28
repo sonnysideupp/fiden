@@ -67,7 +67,9 @@ class ResultCache:
     def __init__(self, root: str | Path):
         self.root = Path(root) / "cache"
 
-    def key(self, project: Project, suite: Suite, config: dict, cases: list[Case]) -> str:
+    def key(
+        self, project: Project, suite: Suite, config: dict, cases: list[Case], tag: str | None = None
+    ) -> str:
         h = hashlib.sha256()
         h.update(json.dumps(config, sort_keys=True, default=str).encode())
         h.update(fingerprint(cases, suite.scorer).encode())
@@ -76,6 +78,8 @@ class ResultCache:
         plain = suite.build is None and suite.cassettes is None and not suite.replay
         name = "primary" if plain else suite.name
         h.update(f"{project.code_version}|{name}|{suite.trials or project.trials}".encode())
+        if tag:  # another sample of the same runs (a teacher's second try): its own entry
+            h.update(f"|tag:{tag}".encode())
         return h.hexdigest()[:20]
 
     def get(self, key: str) -> RunResult | None:
@@ -295,11 +299,14 @@ class Optimizer:
         self._full_train: dict[str, RunResult] = {}  # config key -> result on every training case
 
     # -- evaluation -------------------------------------------------------------------------------
-    def run_suite(self, suite: Suite, config: dict, cases: list[Case] | None = None) -> RunResult:
+    def run_suite(
+        self, suite: Suite, config: dict, cases: list[Case] | None = None, tag: str | None = None
+    ) -> RunResult:
+        """`tag` names another sample of the same runs, cached apart from the first (`None`)."""
         cases = suite.cases if cases is None else cases
         key = None
         if self.cache is not None:
-            key = self.cache.key(self.project, suite, config, cases)
+            key = self.cache.key(self.project, suite, config, cases, tag)
             hit = self.cache.get(key)
             if hit is not None:
                 # Runs that never happened (budget, outage) or were never scored are retried, not reused.
@@ -836,9 +843,14 @@ class Optimizer:
             if {c.id for c in test} <= set(base_test.scores()):  # complete: what the next preflight reads
                 ledger.save_base(fp, p.base_config, base_test.scores(), p.code_version)
             uses = record_uses(ledger, fp, best_cfg, p.guards)
+            from fiden.train.report import held_out_check, models_in
+
+            change = {k: v for k, v in best_cfg.items() if p.base_config.get(k) != v}
+            trained = held_out_check(models_in(change), p)  # a local model trained on these tests fails
             gate_result = gate(
                 base_test, best_test, test, self.policy, guards, fp, p.scorer, uses,
                 actual_fingerprint=project_fingerprint(p, test),  # re-taken: did anything change since?
+                extra_checks=[trained] if trained is not None else None,
             )  # fmt: skip
             verdict = gate_result.verdict
             pr = gate_result.primary  # the same per-group average the verdict and its report use

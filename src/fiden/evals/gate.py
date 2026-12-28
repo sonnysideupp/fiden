@@ -344,9 +344,11 @@ def gate(
     scorer: Scorer | None = None,
     test_uses: int | None = None,
     actual_fingerprint: str | None = None,
+    extra_checks: list[Check] | None = None,
 ) -> GateResult:
     """`expected_fingerprint` is the fingerprint taken before optimizing (or on the base branch); it is
-    compared with `actual_fingerprint`, or with fingerprint(cases, scorer) when that is not given."""
+    compared with `actual_fingerprint`, or with fingerprint(cases, scorer) when that is not given.
+    `extra_checks` are decided by the caller (a trained model's data held out) and must pass too."""
     policy = policy or GatePolicy()
     ids = {c.id for c in cases}
     missing = {
@@ -419,6 +421,7 @@ def gate(
                 + ("" if test_uses <= policy.max_test_uses else "; add new test cases before trusting it"),
             )
         )
+    checks.extend(extra_checks or [])
     checks.insert(0, complete)
     power = best_case(baseline.scores(), _groups(cases), policy, top=_top(baseline, candidate))
     if power.possible is False and not primary_check_passed(checks):

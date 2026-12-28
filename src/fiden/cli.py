@@ -26,6 +26,10 @@
                              [--max-runs N]  (which component caused each failure: counterfactual swaps)
   fiden optimize  PROJECT --component NAME --component-traces T.jsonl ...  (optimize one component:
                              its own cases with the upstream replayed, gated with the end-to-end guard)
+  fiden train export PROJECT --component NAME --component-traces T.jsonl --format sft|dpo --out DIR
+                             [--teacher KEY=VALUE]  (training rows from train-split runs only)
+  fiden train run --data DIR --base MODEL --name NAME   (LoRA adapter -> local:NAME@DIGEST)
+  fiden train register | serve | models   (local open models on 127.0.0.1)
   fiden rescore   [PROJECT] TRACES.jsonl [--out F | --in-place]   (current scorer, recorded outputs)
   fiden show      TRACES.jsonl [--failed] [--limit N]
   fiden otlp      TRACES.jsonl OUT.json
@@ -35,7 +39,8 @@ unscored (--no-wait leaves it unscored; --max-wait caps a wait, default 6h).
 
 PROJECT is `module:attr` or `file.py:attr` naming a fiden Project; it, and every path, defaults
 from the nearest fiden.toml (see `fiden init`). An LLM SPEC is `anthropic:<model>`,
-`claude-code:<model>` or `openai:<model>[@<base_url>]`."""
+`claude-code:<model>`, `openai:<model>[@<base_url>]` or `local:<name>[@<digest>]` (an open model,
+fine-tuned or not, served on this machine)."""
 
 from __future__ import annotations
 
@@ -132,6 +137,9 @@ def _project(a):
             bind = getattr(scorer, "bind_workdir", None)
             if bind is not None:
                 bind(project.workdir)
+    from fiden.train import local
+
+    local.set_root(Path(project.workdir) / "models")  # local:NAME models are the project's
     return project
 
 
@@ -472,6 +480,22 @@ def cmd_gate(a) -> int:
     if expected is None and run_file.exists():  # a candidate from `fiden optimize --out`: its own record
         expected = json.loads(run_file.read_text()).get("fingerprint")
     change = {k: v for k, v in candidate.items() if project.base_config.get(k) != v}
+    from fiden.train import report as train_report
+
+    models = train_report.models_in(change)
+    trained_check = train_report.held_out_check(models, project)
+    for m in models:
+        print(f"MODEL {train_report.describe(m)}")
+    if trained_check is not None and not trained_check.passed:
+        # decided before any run: a model trained on the cases that judge it can't be judged by them
+        print(f"FAIL  {trained_check.name}: {trained_check.detail}")
+        print("REJECTED: the change's model was trained on validation or test cases (or can't be "
+              "resolved); no test case was run")  # fmt: skip
+        checks = [trained_check.__dict__]
+        history.record(project.workdir, "gate", project=project.name, verdict="REJECTED", change=change,
+                       checks=checks)  # fmt: skip
+        _write_gate(a, {"accepted": False, "verdict": "REJECTED", "checks": checks, "models": models})
+        return 1
     if expected is not None and expected != actual and not a.run_anyway:
         # decided before any run: a gate on different tests can only fail "tests untouched"
         detail = f"fingerprint {actual} != {expected}"
@@ -520,6 +544,7 @@ def cmd_gate(a) -> int:
         test_uses=uses,
         expected_fingerprint=expected,
         actual_fingerprint=actual,
+        extra_checks=[trained_check] if trained_check is not None else None,
     )
     for c in result.checks:
         print(f"{'PASS' if c.passed else 'FAIL'}  {c.name}: {c.detail}")
@@ -536,6 +561,15 @@ def cmd_gate(a) -> int:
         print(f"CASE  ... {len(moved) - 10} more changed cases in gate.json")
     for w in _sanity(base_run.traces + cand_run.traces):
         print(f"WARN  {w}")
+    usage = {}
+    if models:
+        usage = {"test": train_report.local_usage(cand_run.traces)}
+        usage.update(
+            {f"guard: {name}": train_report.local_usage(runs[1].traces) for name, runs in guards.items()}
+        )
+        for where, per in usage.items():
+            for spec, u in per.items():
+                print(f"LOCAL {where}: {train_report.usage_line(spec, u)}")
     print(f"{result.verdict}: {result.reason}" if result.reason else result.verdict)
     history.record(
         project.workdir,
@@ -550,7 +584,10 @@ def cmd_gate(a) -> int:
         change=change,
         checks=[{"name": c.name, "passed": c.passed, "detail": c.detail} for c in result.checks],
     )
-    _write_gate(a, result.to_dict(), _gate_comment(project, candidate, result))
+    payload = result.to_dict()
+    if models:
+        payload.update(models=models, local_usage=usage)
+    _write_gate(a, payload, _gate_comment(project, candidate, result, models, usage))
     if result.accepted:
         return 0
     return 2 if result.inconclusive else (3 if result.insufficient else 1)  # 2: no verdict, re-run
@@ -1346,10 +1383,19 @@ def cmd_worker(a) -> int:
     return 0
 
 
-def _gate_comment(project, candidate: dict, result) -> str:
+def _gate_comment(project, candidate: dict, result, models=None, usage=None) -> str:
     from fiden.ship.github import gate_comment
 
-    return gate_comment(project.name, project.base_config, candidate, result)
+    body = gate_comment(project.name, project.base_config, candidate, result)
+    if models:
+        from fiden.train import report as train_report
+
+        lines = ["", "<details><summary>Models in this change</summary>", ""]
+        lines += [f"- {train_report.describe(m)}" for m in models]
+        for where, per in (usage or {}).items():
+            lines += [f"- {where}: {train_report.usage_line(spec, u)}" for spec, u in per.items()]
+        body += "\n".join([*lines, "", "</details>"]) + "\n"
+    return body
 
 
 def cmd_comment(a) -> int:
@@ -1401,6 +1447,166 @@ def cmd_clusters(a) -> int:
             print(f"      e.g. {c.example[:160]}")
         for e in c.evidence:
             print(f"      seen: {e}")
+    return 0
+
+
+# -- post-training ---------------------------------------------------------------------------------
+def _kv(items: list[str], flag: str) -> dict:
+    """KEY=VALUE pairs (values read as JSON when they parse)."""
+    out = {}
+    for item in items:
+        key, eq, value = item.partition("=")
+        if not (eq and key):
+            raise SystemExit(f"fiden: {flag} {item!r}: expected KEY=VALUE")
+        try:
+            out[key] = json.loads(value)
+        except json.JSONDecodeError:
+            out[key] = value
+    return out
+
+
+def _models_dir(a) -> Path:
+    """The local-model registry: --workdir (or fiden.toml's work dir, else .fiden) + /models."""
+    from fiden.train import local
+
+    if os.environ.get("FIDEN_MODELS"):
+        return local.root()
+    workdir = getattr(a, "workdir", None)
+    if workdir is None:
+        st = _settings(a)
+        workdir = st.workdir if st.path is not None else ".fiden"
+    local.set_root(Path(workdir) / "models")
+    return local.root()
+
+
+def cmd_train_export(a) -> int:
+    """Training rows for one component (or the whole agent) from train-split runs only."""
+    from dataclasses import replace
+
+    from fiden.train import data
+
+    original = _project(a)
+    project, recorded = _component_project(a, original)
+    splits = project.splits()
+    guard = data.TrainOnly(splits, original.splits() if a.component else None)
+    train = [guard.check(c) for c in splits.train]
+    if not train:
+        raise SystemExit("fiden: the train split is empty: nothing to train on")
+    opt = Optimizer(project, [], verbose=False, progress=not a.quiet, usage_wait=_usage_wait(a))
+    if recorded is not None:
+        from fiden.components import seed_base
+
+        seed_base(opt, project, recorded)
+    base = opt.run_suite(project.primary, project.base_config, train)
+    runs = [("passing", base.traces)]
+    teacher = _kv(a.teacher, "--teacher") if a.teacher else None
+    made = 0
+    if teacher:
+        tconfig = {**project.base_config, **teacher}
+        budget = a.max_runs if a.max_runs is not None else 10**9
+        suite = replace(project.primary, trials=1)
+        for r in range(a.teacher_samples):
+            have: dict[str, int] = {}
+            for _, traces in runs:
+                for t in traces:
+                    if t.passed:
+                        have[t.case_id] = have.get(t.case_id, 0) + 1
+            todo = train if r == 0 else [c for c in train if have.get(c.id, 0) < a.min_per_case]
+            todo = todo[: max(0, budget - made)]
+            if not todo:
+                break
+            before = opt.evaluations
+            got = opt.run_suite(suite, tconfig, todo, tag=f"teacher-sample-{r}" if r else None)
+            made += opt.evaluations - before
+            runs.insert(r, ("teacher", got.traces))  # teacher rows first: preferred under --per-case
+            ok = sum(1 for t in got.traces if t.passed)
+            print(f"[fiden] teacher sample {r + 1}: {ok}/{len(got.traces)} of {len(todo)} train cases pass "
+                  f"({opt.evaluations - before} runs made)")  # fmt: skip
+    rows = data.collect(runs, train, guard, a.component, a.unit)
+    scorer = getattr(project.scorer, "scorer_version", None)
+    manifest = data.write(
+        a.out, a.format, rows, guard, component=a.component, unit=a.unit, project=original.name,
+        teacher={"config": teacher, "samples": a.teacher_samples, "runs_made": made} if teacher else None,
+        scorer=scorer, per_case=a.per_case, test_fingerprint=project_fingerprint(original),
+    )  # fmt: skip
+    n = manifest["rows"]
+    print(f"{a.format} rows: {n['train']} train + {n['valid']} valid (the trainer's held-out loss; "
+          f"train-split groups) from {len(manifest['cases'])} of {len(train)} train-split cases; "
+          f"by origin {manifest['by_origin']}")  # fmt: skip
+    print(f"split {manifest['split_fingerprint']}; manifest: {Path(a.out) / 'manifest.json'}")
+    print(f"next: fiden train run --data {a.out} --base MODEL --name NAME")
+    return 0
+
+
+def cmd_train_run(a) -> int:
+    """Train an adapter on exported rows, and register base + adapter as a local model."""
+    from fiden.train import backends, data, local
+
+    where = _models_dir(a)
+    manifest = data.load_manifest(a.data)
+    job = backends.TrainJob(
+        a.base, str(Path(a.data).resolve()), method=manifest["format"], rank=a.rank, scale=a.scale,
+        layers=a.layers, iters=a.iters, batch_size=a.batch_size, grad_accumulation=a.grad_accumulation,
+        learning_rate=a.learning_rate, max_seq_length=a.max_seq_length, seed=a.seed,
+        save_every=a.save_every or a.iters, steps_per_eval=a.steps_per_eval,
+    )  # fmt: skip
+    trainer = backends.make_trainer(a.backend, **({"python": a.python} if a.python else {}))
+    out = where / local._name_ok(a.name)
+    print(f"[fiden] training {a.backend} LoRA on {a.base}: {manifest['rows']['train']} rows, {a.iters} steps "
+          f"-> {out}", flush=True)  # fmt: skip
+    trained = trainer.train(job, out)
+    model = local.register_model(
+        a.name, trained.base_model, trained.adapter_path, backend=trained.backend,
+        training={"job": job.to_dict(), "metrics": trained.meta, "data": manifest, "data_dir": job.data},
+        serve={"chat_template_args": {"enable_thinking": bool(a.thinking)}}, where=where,
+    )  # fmt: skip
+    m = trained.meta
+    print(f"trained: {m.get('steps')} steps in {m.get('seconds', 0) / 60:.1f} min, peak memory "
+          f"{m.get('peak_memory_gb')} GB; loss {m.get('train_loss', [[0, None]])[-1][1]} (train), "
+          f"{(m.get('val_loss') or [[0, None]])[-1][1]} (held-out train rows)")  # fmt: skip
+    print(f'model: {model.spec}  (use it in a config, e.g. {{"qa_model": "{model.spec}"}}, and gate it)')
+    return 0
+
+
+def cmd_train_register(a) -> int:
+    from fiden.train import local
+
+    model = local.register_model(
+        a.name, a.base, a.adapter, serve={"chat_template_args": {"enable_thinking": bool(a.thinking)}},
+        where=_models_dir(a),
+    )  # fmt: skip
+    print(f"model: {model.spec}")
+    return 0
+
+
+def cmd_train_models(a) -> int:
+    from fiden.train import local
+
+    models = local.registered(_models_dir(a))
+    for m in models:
+        print(m.summary())
+    if not models:
+        print(f"no local models in {local.root()}")
+    return 0
+
+
+def cmd_train_serve(a) -> int:
+    """Serve a local model in the foreground (agents can then use local:NAME@URL)."""
+    from fiden.train import local
+
+    _models_dir(a)
+    model = local.resolve(a.name)
+    server = local.LocalServer(model, port=a.port)
+    url = server.start()
+    print(f"serving {model.summary()} at {url}  (Ctrl-C to stop)")
+    print(f"model id: local:{model.name}@{url}")
+    try:
+        while server.proc is not None and server.proc.poll() is None:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stop()
     return 0
 
 
@@ -1983,6 +2189,74 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--quiet", action="store_true", help="no progress lines")
     _wait_flags(p)
     p.set_defaults(fn=cmd_blame)
+
+    train = sub.add_parser(
+        "train", help="post-train an open model for a component: export rows, train, serve"
+    )
+    tsub2 = train.add_subparsers(dest="train_cmd", required=True)
+    p = tsub2.add_parser(
+        "export", help="SFT or DPO rows from train-split runs (known-good: passing or teacher runs)"
+    )
+    p.add_argument("project", nargs="?")
+    p.add_argument("--split", choices=["train"], default="train",
+                   help="always train: validation and test cases can never become training data")  # fmt: skip
+    p.add_argument("--format", choices=["sft", "dpo"], default="sft")
+    p.add_argument("--unit", choices=["llm", "component"], default="llm",
+                   help="a row per model call inside the component (as the model saw it), or per component call")  # fmt: skip
+    p.add_argument("--teacher", action="append", default=[], metavar="KEY=VALUE",
+                   help="a teacher config change (repeat), e.g. qa_model=sonnet: its passing outputs are rows too")  # fmt: skip
+    p.add_argument("--teacher-samples", type=int, default=1,
+                   help="teacher passes: the first over every train case, later ones over cases still short")  # fmt: skip
+    p.add_argument("--min-per-case", type=int, default=1,
+                   help="passing calls a case should have before later teacher passes skip it")  # fmt: skip
+    p.add_argument("--per-case", type=int, help="at most this many passing calls per case in the rows")
+    p.add_argument("--max-runs", type=int, help="teacher runs to make at most (cached ones are free)")
+    p.add_argument("--out", required=True, help="directory for train.jsonl, valid.jsonl, manifest.json")
+    p.add_argument("--llm", help="the component judge's model, with --component (or --judge)")
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
+    p.add_argument("--quiet", action="store_true", help="no progress lines")
+    _component_flags(p, optimize=False)
+    _wait_flags(p)
+    p.set_defaults(fn=cmd_train_export)
+
+    p = tsub2.add_parser("run", help="train a LoRA adapter on exported rows and register it as local:NAME")
+    p.add_argument("--data", required=True, help="a directory from fiden train export")
+    p.add_argument("--base", required=True, help="the base model, e.g. mlx-community/Qwen3-8B-4bit")
+    p.add_argument("--name", required=True, help="the local model's name: agents use local:NAME@DIGEST")
+    p.add_argument("--backend", default="mlx", help="training backend (built in: mlx)")
+    p.add_argument("--python", help="the Python with the backend installed (default $FIDEN_MLX_PYTHON)")
+    p.add_argument("--iters", type=int, default=200)
+    p.add_argument("--rank", type=int, default=16)
+    p.add_argument("--scale", type=float, default=20.0)
+    p.add_argument("--layers", type=int, default=-1, help="blocks to adapt from the last; -1 all")
+    p.add_argument("--batch-size", type=int, default=1)
+    p.add_argument("--grad-accumulation", type=int, default=4)
+    p.add_argument("--learning-rate", type=float, default=1e-4)
+    p.add_argument("--max-seq-length", type=int, default=8192)
+    p.add_argument("--steps-per-eval", type=int, default=50)
+    p.add_argument("--save-every", type=int, help="checkpoint every N steps (default: only the last)")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--thinking", action="store_true", help="serve with the chat template's thinking on")
+    p.add_argument("--workdir", help="where models are kept (default: fiden.toml's work dir, else .fiden)")
+    p.set_defaults(fn=cmd_train_run)
+
+    p = tsub2.add_parser("register", help="register a base model (and optionally an adapter) as local:NAME")
+    p.add_argument("name")
+    p.add_argument("--base", required=True)
+    p.add_argument("--adapter", help="an adapter directory (adapters.safetensors, adapter_config.json)")
+    p.add_argument("--thinking", action="store_true", help="serve with the chat template's thinking on")
+    p.add_argument("--workdir")
+    p.set_defaults(fn=cmd_train_register)
+
+    p = tsub2.add_parser("models", help="list the registered local models")
+    p.add_argument("--workdir")
+    p.set_defaults(fn=cmd_train_models)
+
+    p = tsub2.add_parser("serve", help="serve a local model on 127.0.0.1 in the foreground")
+    p.add_argument("name")
+    p.add_argument("--port", type=int)
+    p.add_argument("--workdir")
+    p.set_defaults(fn=cmd_train_serve)
 
     p = sub.add_parser("rescore", help="apply the current scorer to recorded runs (no agent runs)")
     p.add_argument("project", nargs="?")

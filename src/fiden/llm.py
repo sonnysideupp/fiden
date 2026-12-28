@@ -7,6 +7,8 @@ A model is named by a spec string, resolved by `make_llm`:
 - `fiden:<name>` (fiden's hosted, continuously tuned models, with $FIDEN_API_KEY);
 - `anthropic:<model>`, `openai:<model>[@base_url]` (any OpenAI-compatible server: vLLM, Ollama,
   OpenRouter, Together, Azure...), `claude-code:<model>` (the local Claude Code CLI);
+- `local:<name>[@<digest>]`: an open model (and its fine-tuned adapter) served on this machine
+  (`fiden.train.local`; loopback only, no API key, zero API cost);
 - a provider you registered: `register("bedrock", lambda model: BedrockChat(model))`, or one an
   installed package registers through the `fiden.llm` entry point group;
 - your own adapter by reference: `mymodule:MyChat` or `path/to/adapters.py:make_chat`, an object
@@ -546,6 +548,7 @@ def label(chat: Any) -> str:
         "ClaudeCodeChat": "claude-code",
         "OpenAICompatChat": "openai",
         "FidenChat": "fiden",
+        "LocalChat": "local",
     }.get(type(chat).__name__)
     model = getattr(chat, "model", None)
     model = model if isinstance(model, str) else None
@@ -573,6 +576,15 @@ register("anthropic", lambda rest: AnthropicChat(rest or "claude-sonnet-5-5"))
 register("claude-code", lambda rest: ClaudeCodeChat(rest or "haiku"))  # billed to the signed-in plan
 register("openai", _openai)
 register("fiden", lambda rest: FidenChat(rest or "judge"))  # hosted, with FIDEN_API_KEY
+
+
+def _local(rest: str) -> ChatModel:
+    from fiden.train.local import make_local_chat  # an open model served on this machine
+
+    return make_local_chat(rest)
+
+
+register("local", _local)
 _ENTRY_POINTS_LOADED = False
 
 
