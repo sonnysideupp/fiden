@@ -863,10 +863,18 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                 description="The test-set fingerprint to hold the gate to (default: run.json beside the file)."
             ),
         ] = None,
+        sequential: Annotated[
+            bool,
+            Field(
+                description="Stop as soon as the evidence is clear either way (a group-sequential sign test at "
+                "the same alpha). Default false: stop only once the fixed gate's verdict is certain."
+            ),
+        ] = False,
         project: ProjectArg = None,
     ) -> Annotated[CallToolResult, StartedOut]:
         """The held-out gate: base config against the candidate on the test cases and every guard suite,
-        in the background; returns a run id for show_report. Verdicts: ACCEPTED (the only one that
+        in the background; returns a run id for show_report. Cached base runs are reused, and the
+        candidate's test groups run in batches that stop once the verdict is certain. Verdicts: ACCEPTED (the only one that
         supports claiming an improvement), REJECTED, INCONCLUSIVE (runs missing; re-run later) and
         INSUFFICIENT_EVIDENCE (the test split cannot show any change; not run further). Gate a
         candidate once, after evaluating it on validation."""
@@ -884,11 +892,16 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         spend_check("the gate", needed, confirm, max_runs)
 
         def work(run_id: str) -> dict:
-            return actions.run_gate(p, config, expected_fingerprint=expected, run_id=run_id).to_dict()
+            return actions.run_gate(p, config, expected_fingerprint=expected, run_id=run_id,
+                                    early_stop="sequential" if sequential else "exact").to_dict()  # fmt: skip
 
-        rec = start(
-            st, "gate", {"change": change, "max_runs": max_runs, "expected_fingerprint": expected}, work
-        )
+        params = {
+            "change": change,
+            "max_runs": max_runs,
+            "expected_fingerprint": expected,
+            "sequential": sequential,
+        }
+        rec = start(st, "gate", params, work)
         line = (f"gate {rec['id']} started ({needed} runs at most); "
                 f"read the verdict with show_report(run_id={rec['id']!r}, wait_seconds=...)")  # fmt: skip
         return _result(StartedOut(summary=line, run_id=rec["id"], kind="gate", status=rec["status"],

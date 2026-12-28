@@ -466,6 +466,7 @@ def gate(
         power=power,
         cases=per_case(baseline, candidate, cases),
         costs=cost_compare(baseline, candidate, _groups(cases), policy.confidence),
+        early=early,
     )
 
 

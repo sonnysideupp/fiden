@@ -30,6 +30,7 @@ from dataclasses import dataclass
 
 from fiden.evals.gate import GatePolicy
 from fiden.evals.sequential import GroupSequential, fixed_rule
+from fiden.evals.stats import paired_compare, shows_improvement, wilson
 
 
 @dataclass(frozen=True)
@@ -93,9 +94,12 @@ def one(args: tuple[Scenario, int, int]) -> dict:
     policy = GatePolicy()
     base, cand, groups = _data(s, seed)
     fixed = fixed_rule(base, cand, groups, policy)
+    ci_sign = fixed or shows_improvement(
+        paired_compare(base, cand, groups), policy.min_delta, policy.confidence
+    )
     ex, ex_n = _early("exact", base, cand, groups, policy, seed, batch)
     sq, sq_n = _early("sequential", base, cand, groups, policy, seed, batch)
-    return {"fixed": fixed, "exact": ex, "exact_n": ex_n, "seq": sq, "seq_n": sq_n}
+    return {"fixed": fixed, "ci_sign": ci_sign, "exact": ex, "exact_n": ex_n, "seq": sq, "seq_n": sq_n}
 
 
 def run(s: Scenario, sims: int, batch: int, processes: int, seed0: int = 0) -> dict:
@@ -106,6 +110,7 @@ def run(s: Scenario, sims: int, batch: int, processes: int, seed0: int = 0) -> d
     else:
         rows = [one(j) for j in jobs]
     n = len(rows)
+    seq_accepts = sum(r["seq"] for r in rows)
     return {
         "scenario": s.name,
         "groups": s.groups,
@@ -118,11 +123,29 @@ def run(s: Scenario, sims: int, batch: int, processes: int, seed0: int = 0) -> d
         "exact_accept": sum(r["exact"] for r in rows) / n,
         "exact_disagree": sum(r["exact"] != r["fixed"] for r in rows),
         "exact_groups": sum(r["exact_n"] for r in rows) / n / s.groups,
-        "seq_accept": sum(r["seq"] for r in rows) / n,
+        "seq_accept": seq_accepts / n,
+        "seq_accept_upper": wilson(seq_accepts, n)[1],  # 95% upper bound on the true accept rate
         "seq_accept_fixed_reject": sum(r["seq"] and not r["fixed"] for r in rows) / n,
+        "seq_accept_ci_sign_reject": sum(r["seq"] and not r["ci_sign"] for r in rows) / n,
         "seq_reject_fixed_accept": sum(r["fixed"] and not r["seq"] for r in rows) / n,
         "seq_groups": sum(r["seq_n"] for r in rows) / n / s.groups,
     }
+
+
+COLUMNS = [
+    ("scenario", "scenario", "{}"),
+    ("sims", "gates", "{:,}"),
+    ("fixed_accept", "fixed accepts", "{:.2%}"),
+    ("exact_accept", "exact accepts", "{:.2%}"),
+    ("exact_disagree", "exact ≠ fixed", "{}"),
+    ("exact_groups", "exact: groups run", "{:.0%}"),
+    ("seq_accept", "sequential accepts", "{:.2%}"),
+    ("seq_accept_upper", "(95% upper)", "{:.2%}"),
+    ("seq_accept_fixed_reject", "seq accepts, fixed rejects", "{:.2%}"),
+    ("seq_accept_ci_sign_reject", "… of which CI + sign test reject", "{:.2%}"),
+    ("seq_reject_fixed_accept", "seq rejects, fixed accepts", "{:.2%}"),
+    ("seq_groups", "seq: groups run", "{:.0%}"),
+]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -134,26 +157,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", help="also write the rows here")
     a = ap.parse_args(argv)
     rows = []
-    print(
-        "| scenario | fixed accepts | exact accepts | exact ≠ fixed | exact groups run | sequential accepts "
-        "| seq accepts, fixed rejects | seq rejects, fixed accepts | seq groups run |"
-    )
-    print("|---|---|---|---|---|---|---|---|---|")
+    print("| " + " | ".join(title for _, title, _ in COLUMNS) + " |")
+    print("|" + "---|" * len(COLUMNS))
     for key in a.scenario or list(SCENARIOS):
         for s in SCENARIOS[key]:
             t0 = time.time()
             r = run(s, a.sims, a.batch, a.processes)
             rows.append(r)
-            print(
-                f"| {r['scenario']} | {r['fixed_accept']:.2%} | {r['exact_accept']:.2%} | {r['exact_disagree']} "
-                f"| {r['exact_groups']:.0%} | {r['seq_accept']:.2%} | {r['seq_accept_fixed_reject']:.2%} "
-                f"| {r['seq_reject_fixed_accept']:.2%} | {r['seq_groups']:.0%} |",
-                flush=True,
-            )
+            print("| " + " | ".join(fmt.format(r[k]) for k, _, fmt in COLUMNS) + " |", flush=True)
             print(f"  ({time.time() - t0:.0f}s)", file=sys.stderr, flush=True)
-    if a.json:
-        with open(a.json, "w") as f:
-            json.dump(rows, f, indent=1)
+            if a.json:
+                with open(a.json, "w") as f:
+                    json.dump(rows, f, indent=1)
     return 0
 
 

@@ -265,6 +265,11 @@ def render_report(r: OptimizationReport) -> str:
             f"- before: {_rate(r.baseline_test)}",
             f"- after: {_rate(r.best_test)}",
         ]
+        if r.gate.early is not None and r.gate.early.stopped:
+            out.append(
+                f"- {r.gate.early.summary()} ({r.gate.early.mode} early stopping): the candidate's numbers "
+                "are over the groups it ran"
+            )
         if r.gate.costs:
             out += [f"- {describe(m, c)}" for m, c in r.gate.costs.items()]
         else:
@@ -354,6 +359,10 @@ def render_report(r: OptimizationReport) -> str:
             out.append(
                 f"- judge calls: {c['judged']}; {c['verdicts_reused']} verdicts reused for outputs already judged"
             )
+        if c.get("timing"):
+            from fiden.evals.timing import lines
+
+            out += ["", "## Time", ""] + [f"- {line}" for line in lines(c["timing"])]
     return "\n".join(out) + "\n"
 
 

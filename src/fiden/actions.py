@@ -46,6 +46,13 @@ def configured_project(settings, spec: str | None = None, fresh: bool = False) -
     if not named:
         raise ValueError("no project: pass PROJECT (module:attr) or set `project` in fiden.toml")
     project = load_project(named, fresh=fresh)
+    conc = getattr(settings, "concurrency", None) or {}
+    if conc:  # fiden.toml's [concurrency]: agent runs at once, and model calls at once per provider
+        from fiden import concurrency
+
+        concurrency.configure(conc)
+        if conc.get("runs"):
+            project.workers = int(conc["runs"])
     if settings.path is not None and spec is None:
         project.workdir = str(settings.workdir)  # the project file says where the work dir is
         for scorer in [project.scorer, *(g.scorer for g in project.guards)]:
@@ -364,7 +371,7 @@ def run_gate(
         # the verdict is decided: the rest of the test groups and the guards could not change it
         trials_ = project.trials
         run.not_run = len(test) * trials_ - len(cand_run.traces) + 2 * guard_runs
-    else:
+    elif project.guards:
         with opt.timing.phase("gate: guards"):
             guards = {
                 g.name: (opt.run_suite(g, project.base_config, name=f"gate:{g.name}"),

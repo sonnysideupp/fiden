@@ -349,6 +349,7 @@ class Optimizer:
             "settled_skipped": self.skipped,
             "by_proposer": {k: dict(v) for k, v in self.by_proposer.items()},  # charged runs
             "cached_by_proposer": dict(self.cached_by_proposer),
+            "timing": self.timing.to_dict(),  # per phase: wall time, runs made/reused, judge calls, concurrency
         }
 
     # -- spending less ---------------------------------------------------------------------------
