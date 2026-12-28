@@ -17,10 +17,16 @@ Each run does the following:
   each component judge (`components`), and, with `sessions = true`, a session judge that grades a
   finished multi-turn conversation as one unit. A trace is in the sample when a hash of its id falls
   below the rate, so the sample stays random and a re-run picks the same traces. `daily_budget`
-  caps judge calls per UTC day: the day's rate is lowered from yesterday's volume so the budget
-  lasts the whole day, and when it runs out anyway the rest of the day goes unscored and an alert
-  says so. Outputs already judged are not judged again (dedupe by content). Verdicts are written
-  to the TraceStore, and `fiden loop` reuses them.
+  caps judge calls per UTC day: the day's rate is lowered from the last full traffic day's volume so
+  the budget lasts the whole day, and each run spends only its share of what is left (by how long
+  ago the last run was), so a morning spike cannot spend the afternoon's budget. A run whose sample
+  is still too big scores a uniform part of it (the smallest hashes) and an alert says so; crashes
+  and repeated outputs, which cost no call, are never kept in preference to the rest, so a spike or
+  a backlog read at once is sampled as evenly as quiet traffic. Outputs already judged are not
+  judged again (dedupe by content). Verdicts are written to the TraceStore, and `fiden loop` reuses
+  them. Trace times may be in seconds, milliseconds, microseconds, nanoseconds or ISO 8601; a time
+  that cannot be right (before 2000, or ahead of the clock) is quarantined, reported, and not scored.
+  Runs on one work dir take turns, so overlapping runs (cron and `--every`) never judge a trace twice.
 - **Tests for drift.** It compares a frozen reference window (the first `reference_days` of an
   epoch) with the traffic since, for the pass rate, each component, sessions, and each failure
   type's share of runs. A metric alarms only when the reference's exact (Clopper–Pearson) interval
@@ -32,6 +38,11 @@ Each run does the following:
   It is split by weight across the metrics, and a failure type takes a share only once it is
   established (`slot_after`, 3 failures), so one-off failure types use none of it. Each alarm
   carries the change with an interval, plus the level at which that interval holds at every look.
+  An alarm stays open across epochs, against the same reference, until the metric is shown back
+  (its confidence sequence rules out half the change that raised it) or you accept the new level
+  with `fiden monitor --rebaseline`: regressed traffic never becomes the reference on its own. An
+  epoch whose pass rate is on "watch" goes on past `epoch_days` (up to four epochs) instead of
+  freezing the drifted traffic as the next reference.
 - **Finds gaps in the test set.** A failure type that appears in production but resembles no test
   case is flagged "new in production", with a suggestion to add tests for it.
 - **Keeps an annotation queue filled.** The queue is a stratified triage plan in this order: new
