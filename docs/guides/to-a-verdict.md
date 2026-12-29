@@ -137,6 +137,11 @@ look 3, 11 groups: 7 better / 0 worse; e-value 31.9 >= 20.0; CI +0.227 to +0.591
 
 All three looks are recorded as one gate (`ca2b75cd…`), with alpha_1 = 0.
 
+A gate that keeps coming back inconclusive because its cases are flaky can plan its trials case by
+case instead: `fiden gate --design paired-v2` gives steady cases two runs per arm and mixed ones up
+to five, pools stored base runs behind a drift check, and decides with a permutation test on every
+run ([The paired-v2 design](fast-gates.md#the-paired-v2-design)).
+
 `fiden gate --trials N` and `fiden eval --trials N` set runs per case. Long evaluations print a
 progress line on stderr (`--quiet` turns it off).
 
