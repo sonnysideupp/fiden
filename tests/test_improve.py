@@ -237,3 +237,16 @@ def test_a_thin_blame_is_not_ranked_on(tmp_path):
     assert [s.verdict for s in res.steps] == ["ACCEPTED"]
     assert res.stop.startswith(f"the blame ranking is too thin: {left} failing train run(s)")
     assert res.blames[1]["thin"] is True and res.gates == 1
+
+
+def test_improve_gates_each_step_with_the_gate_design(tmp_path, monkeypatch, capsys):
+    _cli_setup(tmp_path, monkeypatch)
+    (tmp_path / "fiden.toml").write_text('[gate]\ndesign = "paired-v2"\ndraws = 1000\n')
+    base = ["improve", "proj.py:project", "--traces", "runs.jsonl", "--judge", "judge.py:make",
+            "--proposers", "sweep", "--rounds", "2", "--stronger", "strong", "--quiet", "--max-steps", "1"]  # fmt: skip
+    assert main([*base, "--out", "imp"]) == 0
+    gate = json.loads((tmp_path / "imp" / "step-1-reviewer" / "gate.json").read_text())
+    assert gate["design"]["name"] == "paired-v2" and gate["design"]["settings"]["draws"] == 1000
+    capsys.readouterr()
+    assert main([*base, "--out", "imp2", "--design", "default"]) == 0  # the flag overrides fiden.toml
+    assert "design" not in json.loads((tmp_path / "imp2" / "step-1-reviewer" / "gate.json").read_text())

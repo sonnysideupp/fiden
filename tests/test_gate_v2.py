@@ -296,6 +296,27 @@ def test_a_budget_cuts_mixed_cases_first_then_every_case_to_one_candidate_run():
     assert all(c.candidate == 1 for c in floor.cases.values()) and "below the floor" in floor.notes[-1]
 
 
+def test_must_pass_cases_are_never_cut_the_budget_is_exceeded_by_what_they_need():
+    cases = _cases(10, tags={0: ["category:adversarial"], 1: ["category:adversarial"]})
+    history = {f"c{i}": [1, 0] * 3 for i in range(10)}
+    d = dict(must_pass=("category:adversarial",), max_trials=5)
+    # 2 must-pass cases x 5 trials x 2 arms = 20 runs; the 8 others at their floor of 1 x 2 = 16
+    plan = allocate(cases, history, {}, V2(budget=30, **d), trials=1)
+    assert [plan.cases[f"c{i}"].candidate for i in (0, 1)] == [5, 5]
+    assert all(plan.cases[f"c{i}"].candidate == 1 for i in range(2, 10))
+    assert (
+        plan.fresh_runs == 36
+        and plan.notes[-1] == "budget 30, planned 36: must-pass cases are never cut (20 runs)"
+    )
+    fits = allocate(cases, history, {}, V2(budget=40, **d), trials=1)
+    assert fits.fresh_runs <= 40 and [fits.cases[f"c{i}"].candidate for i in (0, 1)] == [5, 5]
+    assert fits.notes[-1] == "cut to the budget of 40 runs"
+    from fiden.evals.design import design_lines
+
+    lines = design_lines({"name": "paired-v2", "allocation": plan.to_dict()})
+    assert "plan: budget 30, planned 36: must-pass cases are never cut (20 runs)" in lines
+
+
 # -- schedule ---------------------------------------------------------------------------------------------
 def test_each_cases_runs_are_interleaved_and_the_first_arm_alternates():
     cases = _cases(4)

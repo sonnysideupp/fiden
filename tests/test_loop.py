@@ -211,3 +211,39 @@ def test_a_type_that_stops_happening_fades_at_once_and_made_up_keys_become_label
     for t in r["types"]:
         assert (t["status"] == "fading") == (t["recent"] == 0)
     assert any(t["status"] == "fading" and t["count"] > 0 for t in r["types"])
+
+
+def test_the_loops_search_gates_with_the_gate_design_in_its_settings(app):
+    import dataclasses
+
+    from fiden.evals.design import PairedV2
+
+    root, st = app
+    st = dataclasses.replace(st, gate={"design": "paired-v2", "draws": 1000})
+    assert loop_for(st).gate == {"design": "paired-v2", "paired": PairedV2(draws=1000)}
+    assert loop_for(st, gate={}).gate == {}  # `fiden loop --design default`
+    production(st)
+    loop_for(st, ScriptedChat(model)).tick()
+    store = ExpectationStore(st.tests)
+    for e in store.with_status("draft")[:6]:
+        store.review(e.id, "confirm", by="ana")
+    r = loop_for(st, ScriptedChat(model)).tick()
+    assert r["optimize"]["verdict"] in ("ACCEPTED", "REJECTED", "INCONCLUSIVE", "INSUFFICIENT_EVIDENCE")
+    gate = json.loads((Path(r["optimize"]["gate_dir"]) / "gate.json").read_text())
+    assert gate["design"]["name"] == "paired-v2" and gate["design"]["settings"]["draws"] == 1000
+
+
+def test_fiden_loop_and_the_worker_read_the_gate_design_and_the_flag_overrides_it(tmp_path, monkeypatch):
+    from fiden import cli
+
+    (tmp_path / "fiden.toml").write_text('[gate]\ndesign = "paired-v2"\ndraws = 1000\n')
+    monkeypatch.chdir(tmp_path)
+    got = {}
+    monkeypatch.setattr(cli.loop, "cmd_loop", lambda a: got.setdefault("loop", a) and 0)
+    monkeypatch.setattr(cli.worker, "cmd_worker", lambda a: got.setdefault("worker", a) and 0)
+    cli.main(["loop", "--once"])
+    assert cli._loop(got.pop("loop")).gate["design"] == "paired-v2"
+    cli.main(["loop", "--once", "--design", "default"])
+    assert cli._loop(got.pop("loop")).gate == {}
+    cli.main(["worker", "--server", "http://127.0.0.1:1"])  # a cloud job runs this machine's design
+    assert cli._loop(got["worker"], {"rounds": 1}).gate["paired"].draws == 1000

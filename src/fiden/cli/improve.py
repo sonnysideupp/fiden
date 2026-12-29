@@ -6,6 +6,8 @@ from pathlib import Path
 
 from fiden.cli._common import (
     _budget,
+    _design,
+    _design_flag,
     _early_stop,
     _path,
     _private,
@@ -55,6 +57,7 @@ def cmd_improve(a) -> int:
         max_runs=_budget(a).agent_runs, max_steps=a.max_steps, rounds=a.rounds, max_candidates=a.max_candidates,
         calls=a.calls, blame_kw=kw, blame_runs=a.blame_runs, usage_wait=_usage_wait(a), progress=not a.quiet,
         out=a.out, preflight="warn" if a.anyway else "stop", min_failing=a.min_failing, early_stop=_early_stop(a),
+        **_design(a),
     )  # fmt: skip
     plan = imp.plan(start)
     lk = plan["looks"]
@@ -138,6 +141,7 @@ def register(sub) -> None:
                    help="fewest failing train runs blame must rank on; below it the loop stops (default 10)")  # fmt: skip
     p.add_argument("--out", default=".fiden/improve")
     _speed_flags(p, gate=True)
+    _design_flag(p)
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.add_argument("--quiet", action="store_true", help="no progress lines")

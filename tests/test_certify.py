@@ -549,19 +549,20 @@ def test_paired_v2_must_pass_strata_reject_a_code_change_that_breaks_one(repo, c
     )
     _branch(repo, "breaks", "tagged", {"agent.py": breaks})
     must = ("category:adversarial",)
-    # the default budget (the default design's runs: 11 cases x 1 trial x 2) cuts every case, the
-    # must-pass one last, to one candidate run, too few for one regression to be significant
-    cut = certify("tagged", "breaks", "fiden_project.py:project", **_paired(must_pass=must))
-    assert cut.design["allocation"]["cases"][f"case-{n:02d}"]["candidate"] == 1
-    run = certify("tagged", "breaks", "fiden_project.py:project", **_paired(must_pass=must, budget=200))
+    # under the default budget (the default design's runs: 11 cases x 1 trial x 2) the must-pass case
+    # keeps its max_trials: the plan goes over the budget by what it needs, and says so
+    run = certify("tagged", "breaks", "fiden_project.py:project", **_paired(must_pass=must))
     assert run.verdict == "REJECTED", run.summary()
+    alloc = run.design["allocation"]
+    assert alloc["cases"][f"case-{n:02d}"]["candidate"] == 5 and alloc["fresh_runs"] > alloc["budget"] == 22
+    assert alloc["notes"][-1].endswith("must-pass cases are never cut (10 runs)")
     check = next(c for c in run.checks if c.name == "must-pass: category:adversarial")
     assert not check.passed and f"case-{n:02d}" in check.detail
     assert run.design["allocation"]["cases"][f"case-{n:02d}"]["klass"] == "must-pass"
     assert run.result.primary.candidate > run.result.primary.baseline  # the rest improved
     # through the CLI: [gate] in fiden.toml chooses the design for --base/--head too
     (repo / "fiden.toml").write_text('project = "fiden_project.py:project"\n\n[gate]\ndesign = "paired-v2"\n'
-                                     'must_pass = ["category:adversarial"]\nbudget = 200\ndraws = 2000\n')  # fmt: skip
+                                     'must_pass = ["category:adversarial"]\ndraws = 2000\n')  # fmt: skip
     assert cli.main(["gate", "--base", "tagged", "--head", "breaks", "--quiet", "--no-early-stop"]) == 1
     out = capsys.readouterr().out
     assert (

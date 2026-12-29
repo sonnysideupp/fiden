@@ -132,14 +132,10 @@ def _design_flag(p) -> None:
 
 def _design(a) -> dict:
     """run_gate's design arguments: --design, else [gate] design in fiden.toml, else the default."""
-    from fiden.evals.design import PairedV2
+    from fiden.evals.design import design_args
 
-    table = dict(getattr(_settings(a), "gate", None) or {})
-    name = getattr(a, "design", None) or table.get("design") or "default"
-    if name == "default":
-        return {}
     try:
-        return {"design": name, "paired": PairedV2.from_dict(table)}
+        return design_args(getattr(_settings(a), "gate", None), getattr(a, "design", None))
     except (TypeError, ValueError) as exc:
         raise SystemExit(f"fiden: [gate]: {exc}") from None
 

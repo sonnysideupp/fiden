@@ -71,7 +71,8 @@ break is listed under "Breaking changes").
   verdict text that cannot issue workflow commands).
 - `fiden gate --design paired-v2` (or `[gate] design = "paired-v2"` in fiden.toml), an opt-in gate
   design: trials per case planned from stored runs (2 for steady cases, up to 5 for mixed and
-  must-pass cases, never more runs than the default design), a within-case relabelling test,
+  must-pass cases, never more runs than the default design except for must-pass cases, which are
+  never cut to fit the budget), a within-case relabelling test,
   Benjamini-Hochberg over per-case regressions plus Holm within `must_pass` tags, and optional
   group-sequential stopping (`--sequential`). Pooling stored base runs is off by default
   (`pool = true` opts in, behind a drift check). In simulation on a real agent's pass rates it holds
@@ -82,6 +83,11 @@ break is listed under "Breaking changes").
   run, with the plan from the base side's stored runs and every output scored by the base side's
   scorer. Each side keeps one subprocess up for the schedule instead of one per run.
   `EvalRuntime.run_schedule` takes `Arm`s, each of which may carry its own runtime.
+- paired-v2 never cuts a must-pass case to fit the budget. Each keeps its `max_trials`, and when
+  the budget cannot pay for them, the plan goes over it by what they need, with a DESIGN line that
+  says so (`plan: budget 640, planned 660: must-pass cases are never cut (50 runs)`). Before, the
+  default budget could cut a must-pass case to one run per arm, too few for a regression to count,
+  so a change that broke it could be ACCEPTED. The DESIGN lines now also show the plan's notes.
 
 ### Power and evidence
 
@@ -99,9 +105,10 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
-- `fiden optimize` uses the `[gate]` design for its final gate, and takes `--design` as `fiden gate`
-  does; a code winner is gated with paired-v2 too. `--estimate` and the runs set aside for the gate
-  follow the design's plan, and `--out` writes the gate's `gate.json`.
+- `fiden optimize`, `fiden improve` and `fiden loop` use the `[gate]` design for their gates and
+  take `--design` as `fiden gate` does; a code winner is gated with paired-v2 too. A `fiden worker`
+  job runs the machine's design. `--estimate`, `improve --plan` and the runs set aside for the gate
+  follow the design's plan, and `fiden optimize --out` writes the gate's `gate.json`.
 - New proposers: GEPA (`gepa`) and few-shot demo selection in the style of MIPROv2 (`fewshot`).
   Rule induction is `--rules`. The report counts runs per proposer.
 - `fiden simplify` reverts the parts of a candidate it doesn't need, on validation only.

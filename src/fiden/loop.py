@@ -279,14 +279,22 @@ class Loop:
         webhook: str | None = None,
         should_stop: Callable[[], bool] | None = None,
         confirm_lease: Callable[[], bool] | None = None,
+        gate: dict | None = None,
     ):
         """`project` is a fiden Project or a function returning a fresh one (so tests confirmed
         between ticks are picked up); without it the loop only monitors and drafts.
 
         For `fiden worker`: `should_stop()` says the job's lease is gone (checked between steps: the
         tick raises LeaseLost); `confirm_lease()` checks it with the server right before shipping
-        (a pull request cannot be taken back), and nothing is shipped unless it says True."""
+        (a pull request cannot be taken back), and nothing is shipped unless it says True.
+
+        `gate` is the search's gate design (`fiden.evals.design.design_args`: {} for the default
+        design); default: `[gate]` in the settings, as `fiden gate` and `fiden optimize` read it. A
+        cloud job's params cannot change it: the design is this machine's."""
+        from fiden.evals.design import design_args
+
         self.s = settings
+        self.gate = gate if gate is not None else design_args(getattr(settings, "gate", None))
         self._project = project
         self.llm = llm
         self.policy = policy or LoopPolicy()
@@ -661,7 +669,7 @@ class Loop:
         proposers = [SweepProposer()] + ([ReflectiveProposer(self.llm)] if self.llm is not None else [])
         self.emit("optimize_started", f"Searching for a better config ({self.policy.rounds} rounds)")
         opt = Optimizer(project, proposers, rounds=self.policy.rounds, max_runs=self.policy.max_runs,
-                        verbose=False)  # fmt: skip
+                        verbose=False, **self.gate)  # fmt: skip
         rep = opt.run()
         out = self.dir / "candidates" / time.strftime("%Y%m%d-%H%M%S")
         paths = write_outputs(rep, out, opt.gate_run)
