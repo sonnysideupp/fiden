@@ -231,6 +231,24 @@ def test_progress_lines_on_long_evaluations():
     assert "3 failed in" in out.getvalue().splitlines()[-1]
 
 
+def test_progress_lines_say_why_runs_were_left_unscored():
+    from fiden.errors import Unavailable
+
+    out = io.StringIO()
+    prog = Progress("gate", 3, every=0.0, stream=out)
+    cases = [fd.Case(f"c{i}", {"i": i}, expected=0) for i in range(3)]
+
+    def agent(i):
+        if i:
+            raise Unavailable("budget: frozen server (redis 11) did not start")
+        return 0
+
+    evaluate(lambda cfg: agent, {}, cases, exact_match, on_trace=prog.tick)
+    prog.done()
+    last = out.getvalue().splitlines()[-1]
+    assert "2 unscored (latest: " in last and "did not start" in last, last
+
+
 PROJECT_PY = """
 import fiden as fd
 
