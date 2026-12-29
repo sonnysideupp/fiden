@@ -37,6 +37,11 @@
     runs = 8                           # agent runs; the agent must be thread-safe above 1
     claude-code = 2                    # model calls per provider
 
+    [gate]                             # the gate's design (fiden.evals.design); default: "default"
+    design = "paired-v2"               # plan trials from stored runs, interleave, permutation test
+    must_pass = ["category:adversarial"]   # tags whose significant regressions reject on their own
+    max_trials = 5                     # and min_trials, budget, pool, sentinels, regression_q, looks, seed, ...
+
     [errors]                           # what counts as a tool error (fiden.attribution.ErrorRules)
     error_patterns = ["no data recorded"]   # tool outputs matching these are error results
     expect_data = ["search_*"]         # tools whose empty result is an error
@@ -197,6 +202,9 @@ class Settings:
     budget_agent_runs: int | None = None
     concurrency: dict[str, int] = field(default_factory=dict)  # [concurrency]: runs, and calls per provider
     errors: ErrorRules | None = None  # [errors]: what counts as a tool error, infra retries
+    gate: dict = field(
+        default_factory=dict
+    )  # [gate]: the gate's design and its settings (fiden.evals.design)
     behavior: Path | None = None  # the intended-behavior file (default: BEHAVIOR.md beside this file)
     path: Path | None = None  # the file these came from, if any
 
@@ -243,6 +251,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         "behavior",
         "concurrency",
         "errors",
+        "gate",
     }
     unknown = set(data) - known
     if unknown:
@@ -322,6 +331,17 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         raise ValueError(
             f"{file}: [concurrency] maps runs or a provider (claude-code, anthropic, ...) to a count >= 1"
         )
+    gate = data.get("gate", {})
+    if not isinstance(gate, dict):
+        raise ValueError(f"{file}: [gate] is a table")
+    from fiden.evals.design import DESIGNS, PairedV2
+
+    if gate.get("design", "default") not in DESIGNS:
+        raise ValueError(f"{file}: [gate] design is one of {', '.join(DESIGNS)}")
+    try:
+        PairedV2.from_dict(gate)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{file}: {exc}") from None
     errors = None
     if "errors" in data:
         try:
@@ -372,5 +392,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         monitor=monitor,
         concurrency=dict(conc),
         errors=errors,
+        gate=dict(gate),
         path=file,
     )

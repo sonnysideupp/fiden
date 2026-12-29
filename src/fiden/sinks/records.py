@@ -115,6 +115,8 @@ def gate_record(run: Any, project: str) -> dict:
         "note": run.note,
         "stopped": run.stopped,
         "base_values": plain(getattr(run, "base_values", None) or {}),
+        # the gate's design when it is not the default (fiden.evals.design): every choice it planned
+        **({"design": plain(run.design)} if getattr(run, "design", None) else {}),
         "cases": {
             c.id: {"group": c.group, "tags": list(c.tags), "expected": _cap(c.expected)}
             for c in getattr(run, "test_cases", None) or []

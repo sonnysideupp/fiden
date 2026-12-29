@@ -174,6 +174,44 @@ class ResultCache:
                 self._env_of[key] = (self.identity(config, c, k, rec), env)
         return out
 
+    def job_keys(
+        self, project: Project, suite: Suite, config: dict, jobs: list[tuple[Case, int]]
+    ) -> dict[Job, str]:
+        """`keys` for exactly these (case, trial) jobs: a design that gives each case its own number of
+        trials (`fiden.evals.design`) keys each run as any other."""
+        prefix = self.prefix(project, suite, config)
+        env = json.dumps(self.environment(project, suite), sort_keys=True)
+        out = {}
+        recs: dict[str, str | None] = {}
+        for c, k in jobs:
+            if c.id not in recs:
+                recs[c.id] = recording_digest(suite, c)
+            key = out[(c.id, k)] = self.run_key(prefix, c, k, recs[c.id])
+            self._env_of[key] = (self.identity(config, c, k, recs[c.id]), env)
+        return out
+
+    def stored_trials(
+        self, project: Project, suite: Suite, config: dict, cases: list[Case]
+    ) -> dict[str, list[int]]:
+        """Per case, the trial numbers of `config` the cache holds with exactly this run key (same
+        code version, suite, scorer, error rules and fiden): runs of the same base under any trial
+        number, which a design that pools stored runs reads as more trials of it. Never the runs of a
+        config whose weights fiden can't see."""
+        if not cases or not self._exists() or not self.cacheable(config):
+            return {}
+        with self._lock, guard(self.root / "runs.sqlite"):
+            top = self._conn().execute("SELECT MAX(trial) FROM runs").fetchone()[0]
+        if top is None:
+            return {}
+        jobs = [(c, k) for c in cases for k in range(int(top) + 1)]
+        keys = self.job_keys(project, suite, config, jobs)
+        have = self.has_many(sorted(keys.values()))
+        out: dict[str, list[int]] = {}
+        for (cid, k), key in keys.items():
+            if key in have:
+                out.setdefault(cid, []).append(k)
+        return {cid: sorted(v) for cid, v in out.items()}
+
     # -- storage --------------------------------------------------------------------------------
     def _conn(self) -> sqlite3.Connection:
         if self._db is None:

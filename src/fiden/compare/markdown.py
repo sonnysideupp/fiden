@@ -434,9 +434,12 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
     if comp.models:
         out += ["## Models in this change", "", *_models(comp, t), ""]
     out += ["## What changed", "", *_change(comp, t), ""]
+    if comp.design:
+        out += ["## Design", "", *[f"- {t(x, 2000)}" for x in comp.design], ""]
     if comp.timing:
         out += ["## Time", "", *[f"- {t(x, 400)}" for x in comp.timing], ""]
     if comp.fingerprint:
-        out += [f"Test fingerprint `{t(comp.fingerprint, 40)}` · {comp.confidence:.0%} confidence · sign test at "
+        test = "stratified permutation test" if comp.design else "sign test"
+        out += [f"Test fingerprint `{t(comp.fingerprint, 40)}` · {comp.confidence:.0%} confidence · {test} at "
                 f"alpha {comp.alpha:.3g}"]  # fmt: skip
     return "\n".join(out).rstrip() + "\n"

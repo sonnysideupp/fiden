@@ -320,6 +320,7 @@ class Comparison:
     has_runs: bool = False  # per-trial data (gate_run.json) was available
     run_id: str | None = None
     models: list[ModelUse] = field(default_factory=list)  # local models in the change (fiden.train)
+    design: list[str] = field(default_factory=list)  # a gate of another design: what it planned and found
 
     @property
     def alpha(self) -> float:
@@ -762,7 +763,14 @@ def build(
         has_runs=bool(rows["baseline"] or rows["candidate"]),
         run_id=record.get("run_id"),
         models=_models(gate),
+        design=_design(gate.get("design") or record.get("design") or {}),
     )
+
+
+def _design(design: dict) -> list[str]:
+    from fiden.evals.design import design_lines
+
+    return design_lines(design) if design else []
 
 
 def _models(gate: dict) -> list[ModelUse]:
