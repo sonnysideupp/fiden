@@ -122,6 +122,24 @@ def _speed_flags(p, gate: bool = False) -> None:
                           help="run the candidate on every test group, even once the verdict is certain")  # fmt: skip
 
 
+def _design_flag(p) -> None:
+    p.add_argument("--design", choices=["default", "paired-v2"],
+                   help="the gate's design (default: [gate] design in fiden.toml, else default). paired-v2 plans "
+                        "each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), "
+                        "interleaves the two arms and decides with a stratified permutation test; see "
+                        "docs/guides/fast-gates.md")  # fmt: skip
+
+
+def _design(a) -> dict:
+    """run_gate's design arguments: --design, else [gate] design in fiden.toml, else the default."""
+    from fiden.evals.design import design_args
+
+    try:
+        return design_args(getattr(_settings(a), "gate", None), getattr(a, "design", None))
+    except (TypeError, ValueError) as exc:
+        raise SystemExit(f"fiden: [gate]: {exc}") from None
+
+
 def _early_stop(a) -> str:
     return (
         "sequential"

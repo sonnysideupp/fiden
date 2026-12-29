@@ -149,6 +149,12 @@ its diff, `--out` writes `code.patch` and `code.json` (commit, ref, base, files,
 and `fiden gate --base <base> --head <ref> --candidate config.json` judges it again. The `fiden loop`
 shippers make their branch on top of the commit, so the pull request carries the code diff.
 
+The final gate uses the design `[gate]` in fiden.toml names (`--design` overrides it, as for `fiden
+gate`): with `design = "paired-v2"` a code winner is judged with paired-v2, its base arm on the base
+commit and its candidate arm on the winner's checkout, interleaved run for run
+([fast gates](fast-gates.md)). `--estimate` counts the gate's runs as that design plans them, and the
+optimizer sets them aside from `--max-runs` the same way. `--out` also writes the gate's `gate.json`.
+
 Each session's brief, reply and patch are kept in `.fiden/code/<time>-<n>/`. The base runs on your
 working tree and candidates on commits, so tracked files must have no uncommitted changes (fiden
 refuses to start otherwise). In Python, `CodeProposer(project, Checkouts(spec, start), editable=[...])`

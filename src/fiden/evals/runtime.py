@@ -49,6 +49,18 @@ def config_text(config: dict) -> str:
     return config_json(config)
 
 
+@dataclasses.dataclass(frozen=True)
+class Arm:
+    """One arm of an interleaved schedule (`EvalRuntime.run_schedule`): `config` on `suite`, run in
+    `runtime` (default: the runtime making the schedule). An arm with its own runtime runs its
+    project there: a code change's head arm runs in the head's checkout (`fiden.certify`), its runs
+    cached, scored and recorded as that runtime does (scored by the base side's scorer)."""
+
+    suite: Suite
+    config: dict
+    runtime: EvalRuntime | None = None
+
+
 def _job(t: Trace) -> tuple[str, int]:
     return (t.case_id or "", int(t.meta.get("trial", 0) or 0))
 
@@ -236,7 +248,7 @@ class EvalRuntime:
 
     def run_schedule(
         self,
-        arms: dict[str, tuple[Suite, dict]],
+        arms: dict[str, Arm],
         jobs: list[tuple[str, Case, int]],
         *,
         name: str = "gate",
@@ -244,10 +256,13 @@ class EvalRuntime:
         retries: int = 4,
         backoff: float = 2.0,
     ) -> tuple[dict[str, RunResult], dict]:
-        """Make `jobs`, (arm, case, trial) triples, in exactly this order through one pool of the
-        project's workers, whichever arm (name -> (suite, config)) each belongs to: the interleaved
-        schedule of `fiden.evals.design`. Runs the result cache has are reused, as in `run_suite`, and
-        each run is cached as it finishes; each arm's runs on test cases are recorded as its look.
+        """Make `jobs`, (arm, case, trial) triples, in exactly this order through one pool of this
+        project's workers, whichever arm (name -> `Arm`) each belongs to: the interleaved schedule of
+        `fiden.evals.design`. Each arm's runs are made, cached, charged, timed and recorded in its own
+        runtime (`Arm.runtime`, default this one), so a code change's two sides keep one schedule run
+        for run; a runner that can stay up (`fiden.certify.WorktreeRunner.serving`) stays up for it.
+        Runs the result cache has are reused, as in `run_suite`, and each run is cached as it
+        finishes; each arm's runs on test cases are recorded as its look.
 
         Rate limits: a run that a rate limit or an overload left unscored halves the runs in flight
         (`fiden.concurrency.AdaptiveLimit`: it grows back by one after as many successes as the
@@ -259,22 +274,23 @@ class EvalRuntime:
         workers = max(1, self.project.workers or 1)
         limit = AdaptiveLimit("runs", workers)
         side: dict[str, dict] = {}
-        for arm, (suite, config) in arms.items():
+        for arm, spec in arms.items():
+            rt, suite, config = spec.runtime or self, spec.suite, spec.config
             mine = [(c, k) for a, c, k in jobs if a == arm]
-            scoring = self.scoring_suite(suite)
-            store = self.cache is not None and self.cache.cacheable(config)
-            keying = self.cache if store else self._keying
-            keys = keying.job_keys(self.project, scoring, config, mine) if mine else {}
+            scoring = rt.scoring_suite(suite)
+            store = rt.cache is not None and rt.cache.cacheable(config)
+            keying = rt.cache if store else rt._keying
+            keys = keying.job_keys(rt.project, scoring, config, mine) if mine else {}
             hits: dict = {}
             if store and keys:
-                found = self.cache.get_many(list(keys.values()))
+                found = rt.cache.get_many(list(keys.values()))
                 hits = {j: found[k] for j, k in keys.items() if k in found}
-            self._reuse([keys[j] for j in hits])
+            rt._reuse([keys[j] for j in hits])
             todo = [(c, k) for c, k in mine if (c.id, k) not in hits]
             if store and todo:
-                self._stale([keys[(c.id, k)] for c, k in todo])
-            side[arm] = {"suite": suite, "config": config, "keys": keys, "hits": hits, "store": store,
-                         "made": {}, "stats": [], "build": _once(suite.build or self.project.build)}  # fmt: skip
+                rt._stale([keys[(c.id, k)] for c, k in todo])
+            side[arm] = {"rt": rt, "suite": suite, "config": config, "keys": keys, "hits": hits, "store": store,
+                         "made": {}, "stats": [], "build": _once(suite.build or rt.project.build)}  # fmt: skip
         todo = [(a, c, k) for a, c, k in jobs if (c.id, k) not in side[a]["hits"]]
         if progress is not None:
             progress.skip(len(jobs) - len(todo))
@@ -287,8 +303,8 @@ class EvalRuntime:
             t = None
             for attempt in range(retries + 1):
                 with limit:
-                    part = self._evaluate(st["suite"], st["config"], [case], f"{name}:{arm}", jobs=[(case, k)],
-                                          keys=key, progress=_QUIET, store=st["store"], build=st["build"])  # fmt: skip
+                    part = st["rt"]._evaluate(st["suite"], st["config"], [case], f"{name}:{arm}", jobs=[(case, k)],
+                                              keys=key, progress=_QUIET, store=st["store"], build=st["build"])  # fmt: skip
                 t = part.traces[0] if part.traces else None
                 if t is None or not _throttled(t):
                     limit.succeeded()
@@ -309,39 +325,50 @@ class EvalRuntime:
                 progress.tick(t)
 
         started = time.monotonic()
-        if todo:
-            self.project.keep_splits()
-        if workers == 1 or len(todo) <= 1:
-            for job in todo:
-                one(*job)
-        else:
-            pool = ThreadPoolExecutor(workers, thread_name_prefix="fiden-schedule")
-            try:
-                futures = [pool.submit(one, *job) for job in todo]
-                for f in futures:
-                    f.result()
-            except BaseException:
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
-            pool.shutdown()
+        busy = {a for a, _, _ in todo}
+        with contextlib.ExitStack() as up:
+            for rt in {id(st["rt"]): st["rt"] for a, st in side.items() if a in busy}.values():
+                rt.project.keep_splits()
+                # a runner in a checkout (and the scoring side's) stays up for the schedule's runs
+                for runner in {
+                    id(r): r for r in (rt.project.runner, (rt.scorers or rt.project).runner)
+                }.values():
+                    if callable(getattr(runner, "serving", None)):
+                        up.enter_context(runner.serving())
+            if workers == 1 or len(todo) <= 1:
+                for job in todo:
+                    one(*job)
+            else:
+                pool = ThreadPoolExecutor(workers, thread_name_prefix="fiden-schedule")
+                try:
+                    futures = [pool.submit(one, *job) for job in todo]
+                    for f in futures:
+                        f.result()
+                except BaseException:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    raise
+                pool.shutdown()
         wall = time.monotonic() - started
         out: dict[str, RunResult] = {}
-        charged = False  # the arms share one pool: its wall time goes to the timing once, not once per arm
+        # the arms share one pool: its wall time goes to each timing once, not once per arm (two arms
+        # in runtimes that share one Timing, a gate's base and head, charge it once between them)
+        charged: set[int] = set()
         for arm, st in side.items():
-            suite, config = st["suite"], st["config"]
+            rt, suite, config = st["rt"], st["suite"], st["config"]
             by_job = {**st["hits"], **st["made"]}
             mine = [(c, k) for a, c, k in jobs if a == arm]
             result = RunResult(config, [by_job[(c.id, k)] for c, k in mine if (c.id, k) in by_job])
             made = list(st["made"].values())
-            stats = {"wall_s": wall if made and not charged else 0.0, "peak_runs": limit.peak,
+            stats = {"wall_s": wall if made and id(rt.timing) not in charged else 0.0, "peak_runs": limit.peak,
                      **{f: sum(x.get(f, 0.0) for x in st["stats"]) for f in ("agent_s", "score_s", "waited_s")}}  # fmt: skip
             result.stats = stats
-            self.timing.add(made, len(st["hits"]), stats)
-            charged = charged or bool(made)
+            rt.timing.add(made, len(st["hits"]), stats)
+            if made:
+                charged.add(id(rt.timing))
             fresh = [t for t in made if _evidence(t)]
             seen = {j for j, t in st["hits"].items() if _evidence(t)} | {_job(t) for t in fresh}
-            self._record_look(suite, config, st["keys"], seen, fresh)
-            self._observe(result)
+            rt._record_look(suite, config, st["keys"], seen, fresh)
+            rt._observe(result)
             out[arm] = result
         made_n = sum(len(st["made"]) for st in side.values())
         return out, {"jobs": len(jobs), "made": made_n, "reused": len(jobs) - len(todo), "workers": workers,

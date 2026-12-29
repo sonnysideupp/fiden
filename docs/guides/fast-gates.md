@@ -117,8 +117,11 @@ max_trials = 5                         # per arm, for the most variable case and
   must-pass case `max_trials`, and a case nothing classifies the project's trials (at least
   `min_trials`). Every case gets at least one candidate run. The plan fits a `budget` of fresh runs,
   both arms, by default what the default design would make (cases x trials x 2): mixed cases are cut
-  back first, then every case down to one candidate run. So paired-v2 never plans more runs than the
-  default design unless you set a budget.
+  back first, then every other case down to one candidate run. Must-pass cases are never cut: a
+  must-pass case cut to one run per arm could never show a significant regression, so a budget that
+  cannot pay for their `max_trials` is exceeded by what they need, and a DESIGN line says so
+  (`plan: budget 640, planned 660: must-pass cases are never cut (50 runs)`). So paired-v2 plans
+  more runs than the default design only for must-pass cases, or when you set a budget.
 - **Stored base runs can be pooled, behind a drift check (opt-in, `pool = true`).** Pooling is off
   by default because the drift check is weak: in the simulation below, when the stored runs came
   from a base 0.15 worse on every case, 30 sentinels caught it about a quarter of the time and 73 to
@@ -150,8 +153,20 @@ max_trials = 5                         # per arm, for the most variable case and
   spending on the same relabellings at every look, and a non-binding futility bound (z at or below
   -0.5 at the first look, 0 at the second). Without `--sequential` every group runs.
 
-paired-v2 does not judge a code change (`--base/--head`) yet, `--continue` re-decides with the
-default design, and `fiden optimize` keeps the default.
+**A code change** (`fiden gate --base REF --head REF --design paired-v2`, or `[gate]`): the base
+arm runs in the base commit's checkout and the candidate arm in the head's, one interleaved schedule
+run for run, each side through one subprocess kept up in its checkout for the whole schedule (it
+loads the project and builds each config's agent once). The plan reads the base side's stored runs
+only; every output, the head's included, is scored by the base side's scorer; the head spends one
+look; the result cache keys each side's runs on its own code. `--candidate config.json` sets the
+config the head's code runs.
+
+**In `fiden optimize`, `fiden improve` and `fiden loop`** the gate uses `[gate]` too (or
+`--design`): `optimize`'s final gate, on a config winner and on a code winner (`--proposers code`)
+alike, each `improve` step's component gate, and the gate of each `loop` search (a `fiden worker`
+job runs the machine's own design: a job's params cannot change it). `--estimate` and `improve
+--plan` count the gate's runs as the design plans them. `--continue` re-decides with the default
+design.
 
 Simulated with `scripts/gate_v2_sim.py` (1,000 relabellings per test; accept rates with 95% Wilson
 intervals; "runs" are the fresh runs a gate makes, both arms, on average). The tables measure

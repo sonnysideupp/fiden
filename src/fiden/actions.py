@@ -406,15 +406,14 @@ def run_gate(
     trials from stored runs, pools stored base runs behind a drift check, interleaves the two arms'
     runs and decides with the stratified permutation, per-case and must-pass tests (`fiden.evals.design`);
     `early_stop` "sequential" then means its group-sequential looks, and any other mode runs every
-    group. A continuation and a code change (`head`) use the default design."""
+    group. With `head`, the base arm runs in the base side's runtime and the candidate arm in the
+    head's (`head_runtime`), interleaved run for run as one schedule, the plan made from the base
+    side's stored runs only and every output scored by the base side's scorer. A continuation uses
+    the default design."""
     if early_stop not in MODES:
         raise ValueError(f"early_stop is one of {MODES}, not {early_stop!r}")
     if design not in DESIGNS:
         raise ValueError(f"design is one of {DESIGNS}, not {design!r}")
-    if design == "paired-v2" and head is not None:
-        raise ValueError(
-            "--design paired-v2 does not judge a code change (--base/--head) yet: use the default design"
-        )
     v2 = design == "paired-v2" and continuation is None
     paired = (paired or PairedV2()) if v2 else None
     runtime = runtime or optimizer
@@ -603,8 +602,8 @@ def run_gate(
         opt.timing.phase("gate: base and candidate, interleaved" if plan is not None else "gate: candidate"),
     ):
         if plan is not None:
-            base_run, cand_run, early, paired_args = _paired_runs(opt, project, candidate, test, plan, look_policy,
-                                                                  early_stop == "sequential", scale)  # fmt: skip
+            base_run, cand_run, early, paired_args = _paired_runs(opt, cand_opt, project, candidate, test, plan,
+                                                                  look_policy, early_stop == "sequential", scale)  # fmt: skip
             check_scale(base_run.traces, scale, "the base config's test runs")
             run.base_run = base_run
             run.evidence["base_scores"] = dict(sorted(base_run.scores().items()))
@@ -979,6 +978,7 @@ def _paired_need(opt: EvalRuntime, cand: EvalRuntime, candidate: dict, test: lis
 
 def _paired_runs(
     opt: EvalRuntime,
+    cand_opt: EvalRuntime,
     project: Project,
     candidate: dict,
     test: list,
@@ -989,19 +989,21 @@ def _paired_runs(
 ) -> tuple[RunResult, RunResult, EarlyStop | None, dict]:
     """paired-v2's test runs: the stored base runs read, then each block of groups run interleaved
     (`fiden.evals.design.schedule`, `EvalRuntime.run_schedule`), the drift check after the first block,
-    and with `sequential` a look after each block. Returns (the base runs compared, the candidate's
-    runs, the early stop when sequential, `gate`'s `paired`)."""
+    and with `sequential` a look after each block. The base arm runs in `opt`, the candidate arm in
+    `cand_opt` (the head's runtime for a code change; else `opt` itself). Returns (the base runs
+    compared, the candidate's runs, the early stop when sequential, `gate`'s `paired`)."""
     from fiden.evals.design import Drift, compare, drift_check, group_diffs, schedule
     from fiden.evals.gate import _trial_scores
     from fiden.evals.paired import PermSequential, group_nulls
+    from fiden.evals.runtime import Arm
     from fiden.evals.sequential import Look as SeqLook
 
     design, alloc = plan.design, plan.alloc
     by_id = {c.id: c for c in test}
     groups = {c.id: c.group for c in test}
     tags = {c.id: list(c.tags) for c in test}
-    base_arm = (project.primary, project.base_config)
-    arms = {"base": base_arm, "candidate": (project.primary, candidate)}
+    base_arm = Arm(project.primary, project.base_config)
+    arms = {"base": base_arm, "candidate": Arm(cand_opt.project.primary, candidate, cand_opt)}
     stored_jobs = [("base", by_id[cid], k) for cid, cp in sorted(alloc.cases.items()) for k in cp.stored]
     stored_run = (opt.run_schedule({"base": base_arm}, stored_jobs, name="gate")[0]["base"] if stored_jobs
                   else RunResult(project.base_config))  # fmt: skip

@@ -328,6 +328,8 @@ class Improver:
     # fewer failing train runs than this and blame's shares say too little to spend a test-set look on
     min_failing: int = MIN_FAILING
     early_stop: str = "exact"  # how each step's gate may stop early (fiden.evals.sequential)
+    design: str = "default"  # each step's gate design (fiden.evals.design): "default" or "paired-v2"
+    paired: Any = None  # fiden.evals.design.PairedV2: paired-v2's settings ([gate] in fiden.toml)
     usage_wait: Any = None
     progress: bool = False
     out: str | Path | None = None
@@ -366,6 +368,8 @@ class Improver:
             max_runs=self.left(),
             policy=self.policy,
             early_stop=self.early_stop,
+            design=self.design,
+            paired=self.paired,
             preflight=self.preflight,
             verbose=self.progress,
             progress=self.progress,
@@ -430,7 +434,14 @@ class Improver:
             try:
                 cp = self._component(project, ranking[0].node, traces, _Null())
                 est = Optimizer(
-                    cp, [], rounds=self.rounds, max_candidates=self.max_candidates, cache=False
+                    cp,
+                    [],
+                    rounds=self.rounds,
+                    max_candidates=self.max_candidates,
+                    cache=False,
+                    design=self.design,
+                    paired=self.paired,
+                    early_stop=self.early_stop,
                 ).estimate()
                 out["first_step"] = {
                     "node": ranking[0].node,

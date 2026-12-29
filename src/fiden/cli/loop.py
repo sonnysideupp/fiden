@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 
-from fiden.cli._common import _budget, _private, _settings, make_llm
+from fiden.cli._common import _budget, _design, _design_flag, _private, _settings, make_llm
 
 
 def _shipper(st):
@@ -93,7 +93,7 @@ def _loop(a, params: dict | None = None, on_event=None, should_stop=None, confir
         policy.max_runs = tighter(policy.max_runs, runs)
     return Loop(st, (lambda: load_project(spec, fresh=True)) if spec else None, llm, policy, _shipper(st),
                 on_event=on_event, webhook=st.loop.get("webhook"), should_stop=should_stop,
-                confirm_lease=confirm_lease)  # fmt: skip
+                confirm_lease=confirm_lease, gate=_design(a))  # fmt: skip
 
 
 def _print_tick(r: dict) -> None:
@@ -161,4 +161,5 @@ def register(sub) -> None:
     p.add_argument("--max-llm-calls", type=int)
     p.add_argument("--max-llm-usd", type=float)
     p.add_argument("--max-runs", type=int)
+    _design_flag(p)
     p.set_defaults(fn=cmd_loop)

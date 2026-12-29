@@ -296,6 +296,27 @@ def test_a_budget_cuts_mixed_cases_first_then_every_case_to_one_candidate_run():
     assert all(c.candidate == 1 for c in floor.cases.values()) and "below the floor" in floor.notes[-1]
 
 
+def test_must_pass_cases_are_never_cut_the_budget_is_exceeded_by_what_they_need():
+    cases = _cases(10, tags={0: ["category:adversarial"], 1: ["category:adversarial"]})
+    history = {f"c{i}": [1, 0] * 3 for i in range(10)}
+    d = dict(must_pass=("category:adversarial",), max_trials=5)
+    # 2 must-pass cases x 5 trials x 2 arms = 20 runs; the 8 others at their floor of 1 x 2 = 16
+    plan = allocate(cases, history, {}, V2(budget=30, **d), trials=1)
+    assert [plan.cases[f"c{i}"].candidate for i in (0, 1)] == [5, 5]
+    assert all(plan.cases[f"c{i}"].candidate == 1 for i in range(2, 10))
+    assert (
+        plan.fresh_runs == 36
+        and plan.notes[-1] == "budget 30, planned 36: must-pass cases are never cut (20 runs)"
+    )
+    fits = allocate(cases, history, {}, V2(budget=40, **d), trials=1)
+    assert fits.fresh_runs <= 40 and [fits.cases[f"c{i}"].candidate for i in (0, 1)] == [5, 5]
+    assert fits.notes[-1] == "cut to the budget of 40 runs"
+    from fiden.evals.design import design_lines
+
+    lines = design_lines({"name": "paired-v2", "allocation": plan.to_dict()})
+    assert "plan: budget 30, planned 36: must-pass cases are never cut (20 runs)" in lines
+
+
 # -- schedule ---------------------------------------------------------------------------------------------
 def test_each_cases_runs_are_interleaved_and_the_first_arm_alternates():
     cases = _cases(4)
@@ -498,12 +519,10 @@ def test_max_runs_counts_the_paired_plan(tmp_path):
     assert r.not_run == r.design["allocation"]["fresh_runs"]
 
 
-def test_paired_v2_refuses_a_code_change_and_an_unknown_design(tmp_path):
+def test_an_unknown_design_is_refused(tmp_path):
     p = make_project(tmp_path, n=10)
     with pytest.raises(ValueError, match="design is one of"):
         run_gate(p, {"good": True}, design="bayes")
-    with pytest.raises(ValueError, match="code change"):
-        run_gate(p, {"good": True}, design="paired-v2", head=p)
 
 
 def test_rate_limited_runs_back_off_and_are_made_again_never_scored_as_failures(tmp_path, monkeypatch):

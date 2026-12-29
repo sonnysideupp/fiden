@@ -518,3 +518,39 @@ def test_after_a_code_change_wins_config_candidates_run_on_its_commit():
     other = Candidate({"instructions": "c"}, "code", code="def456")
     Optimizer._on_best_code(other, best)
     assert other.code == "def456"
+
+
+def test_optimize_gates_a_code_winner_with_the_gate_design_in_fiden_toml(git_env, monkeypatch, capsys):
+    fake = git_env / "fake_agent.py"
+    fake.write_text(FAKE_AGENT.format(fixed=FIXED_GATES))
+    repo = make_repo(git_env / "r", f"{fake}:agent")
+    with (repo / "fiden.toml").open("a") as f:
+        f.write('\n[gate]\ndesign = "paired-v2"\nmin_trials = 3\nbudget = 100\ndraws = 2000\n')
+    git(repo, "commit", "-qam", "paired-v2 gate")
+    monkeypatch.chdir(repo)
+    # --estimate counts the gate's runs as paired-v2 plans them: 16 test cases with no stored run, at
+    # least min_trials (3) each per arm, within the budget (the default design would make 32)
+    assert cli.main(["optimize", "--proposers", "code", "--estimate"]) == 0
+    assert "gate (test+guards)       96" in capsys.readouterr().out
+    assert cli.main(["optimize", "--proposers", "code", "--estimate", "--design", "default"]) == 0
+    assert "gate (test+guards)       32" in capsys.readouterr().out
+    out_dir = git_env / "out"
+    assert (
+        cli.main(["optimize", "--proposers", "code", "--rounds", "1", "--quiet", "--out", str(out_dir)]) == 0
+    )
+    out = capsys.readouterr().out
+    assert "test gate: ACCEPTED (" in out and "test gate: design paired-v2: planned before any run" in out
+    gate = json.loads((out_dir / "gate.json").read_text())
+    assert gate["design"]["name"] == "paired-v2" and gate["verdict"] == "ACCEPTED"
+    # both arms ran, each on its own commit: the base asks back on "tonight" questions, the fix never
+    assert gate["primary"]["candidate"] == 1.0 and 0.0 < gate["primary"]["baseline"] < 1.0
+    run = json.loads((out_dir / "run.json").read_text())
+    assert run["best_code"]["files"] == ["gates.py"]
+    alloc = gate["design"]["allocation"]
+    assert alloc["fresh_runs"] == alloc["candidate_runs"] + alloc["base_runs"] == 96
+    # --design overrides fiden.toml: the default design, on the cached runs
+    again = git_env / "again"
+    assert cli.main(["optimize", "--proposers", "code", "--rounds", "1", "--quiet", "--out", str(again),
+                     "--design", "default"]) == 0  # fmt: skip
+    assert "design paired-v2" not in capsys.readouterr().out
+    assert "design" not in json.loads((again / "gate.json").read_text())

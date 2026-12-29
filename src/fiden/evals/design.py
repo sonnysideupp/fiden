@@ -15,10 +15,13 @@ What paired-v2 changes, in the order the gate does it:
    a *mixed* case gets more, in proportion to its standard deviation (Neyman allocation, the most
    variable case `max_trials`), and cases in a must-pass stratum get `max_trials`. A case with no
    stored run gets the project's trials (at least `min_trials`). The plan fits a `budget` of fresh
-   runs, both arms: by default what the default design would make (cases x trials x 2), so
-   paired-v2 never plans more runs than it unless the budget is set. Mixed cases are cut back
-   first, largest first, then every case down to one candidate run. Every case gets at least one
-   candidate run.
+   runs, both arms: by default what the default design would make (cases x trials x 2). Mixed cases
+   are cut back first, largest first, then every other case down to one candidate run. Every case
+   gets at least one candidate run. Must-pass cases are never cut: when the budget cannot pay for
+   their `max_trials`, the plan exceeds it by what they need and says so ("budget 640, planned 660:
+   must-pass cases are never cut"), since a must-pass case cut to one run per arm can never show a
+   significant regression. So paired-v2 plans more runs than the default design only for must-pass
+   cases, or when the budget is set.
 2. **Reuse of stored base runs, with a drift check** (`drift_check`; opt-in, `pool = true`: off by
    default, since 30 sentinels caught a drift of 0.15 only about a quarter of the time and the pooled
    base then made 73 to 80% of A/A gates accept in scripts/gate_v2_sim.py). Stored runs of the base config
@@ -125,6 +128,18 @@ class PairedV2:
         if self.futility is not None:
             out["futility"] = list(self.futility)
         return out
+
+
+def design_args(table: dict | None, name: str | None = None) -> dict:
+    """`run_gate`'s (and `Optimizer`'s) design arguments from fiden.toml's `[gate]` table: `name`
+    (a --design flag), else the table's `design`, else the default design (no arguments)."""
+    table = dict(table or {})
+    name = name or table.get("design") or "default"
+    if name not in DESIGNS:
+        raise ValueError(f"design is one of {DESIGNS}, not {name!r}")
+    if name == "default":
+        return {}
+    return {"design": name, "paired": PairedV2.from_dict(table)}
 
 
 # -- allocation ---------------------------------------------------------------------------------------
@@ -263,8 +278,10 @@ def _total(plans: dict[str, CasePlan]) -> int:
 
 def _cut(plans: dict[str, CasePlan], design: PairedV2, budget: int, notes: list[str]) -> None:
     """Fit the plan into the budget: mixed (and unknown) cases first, the largest first, down to
-    `min_trials`; then every case down to one candidate trial (must-pass cases last)."""
-    order = [("mixed", "unknown"), ("steady", "mixed", "unknown"), ("must-pass",)]
+    `min_trials`; then every other case down to one candidate trial. Must-pass cases are never cut:
+    a budget that cannot pay for them is exceeded by what they need, and a note says so (a safety
+    check a budget could switch off silently would be no check)."""
+    order = [("mixed", "unknown"), ("steady", "mixed", "unknown")]
     for stage, classes in enumerate(order):
         floor = design.min_trials if stage == 0 else 1
         while _total(plans) > budget:
@@ -274,11 +291,15 @@ def _cut(plans: dict[str, CasePlan], design: PairedV2, budget: int, notes: list[
             top = max(pick, key=lambda c: (c.candidate, c.case))
             top.candidate -= 1
             _fill_base({top.case: top})
-    if _total(plans) > budget:
-        notes.append(f"the budget of {budget} runs is below the floor (one candidate run per case, and the base's "
-                     f"fresh runs): {_total(plans)} planned")  # fmt: skip
-    else:
+    total = _total(plans)
+    must = sum(c.runs for c in plans.values() if c.klass == "must-pass")
+    if total <= budget:
         notes.append(f"cut to the budget of {budget} runs")
+    elif total - must <= budget:
+        notes.append(f"budget {budget}, planned {total}: must-pass cases are never cut ({must} runs)")
+    else:
+        notes.append(f"budget {budget}, planned {total}: below the floor (one candidate run per case and the base's "
+                     f"fresh runs){f', and must-pass cases are never cut ({must} runs)' if must else ''}")  # fmt: skip
 
 
 # -- the drift check -------------------------------------------------------------------------------------
@@ -492,6 +513,7 @@ def design_lines(design: dict) -> list[str]:
         out.append("settings: " + ", ".join(f"{k} {v}" for k, v in st.items()))
     if alloc := design.get("allocation"):
         out.append(alloc.get("summary", ""))
+        out += [f"plan: {n}" for n in alloc.get("notes") or []]
     if drift := design.get("drift"):
         out.append(drift.get("summary", ""))
     if base := design.get("base"):

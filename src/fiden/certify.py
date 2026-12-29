@@ -304,6 +304,30 @@ class WorktreeRunner:
             python,
         )
         self.workers, self.limits, self.scratch = workers, dict(limits or {}), scratch
+        self._server: _Server | None = None
+        self._serving = 0  # nested serving() blocks
+        self._serving_lock = threading.Lock()
+
+    @contextlib.contextmanager
+    def serving(self) -> Iterator[None]:
+        """Keep one subprocess up in the checkout while the block runs: every call in it (`__call__`,
+        `score`) is a request to that process, which loaded the project once and builds each config's
+        agent once, instead of a process of its own. For many small calls: the interleaved schedule
+        (`EvalRuntime.run_schedule`) makes one run per call. Nested blocks share the process."""
+        with self._serving_lock:
+            if self._serving == 0:
+                self._server = _Server(self)
+            self._serving += 1
+        try:
+            yield
+        finally:
+            with self._serving_lock:
+                self._serving -= 1
+                server = self._server if self._serving == 0 else None
+                if server is not None:
+                    self._server = None
+            if server is not None:
+                server.close()
 
     def __call__(self, suite, config: dict, cases: list, *, trials: int, name: str, on_trace=None, wait=None,
                  jobs=None, score_workers=None, score: bool = True):  # fmt: skip
@@ -321,6 +345,9 @@ class WorktreeRunner:
             "name": name,
             "max_wait": wait.max_wait if wait is not None else None,
         }
+        server = self._server
+        if server is not None:
+            return server.call(request, config, on_trace)
         return self._spawn(request, config, on_trace)
 
     def score(self, suite, result, cases: list, *, name: str, on_trace=None, score_workers=None,
@@ -330,7 +357,16 @@ class WorktreeRunner:
         runs: every outcome they report is discarded (`fiden.evals.runner.score_outputs`)."""
         request = {"mode": "score", "suite": suite.name, "cases": [c.id for c in cases], "name": name,
                    "score_workers": score_workers, "trust_outcomes": trust_outcomes}  # fmt: skip
+        server = self._server
+        if server is not None:
+            return server.call(request, result.config, on_trace, traces=result.traces)
         return self._spawn(request, result.config, on_trace, traces=result.traces)
+
+    def _base_request(self) -> dict:
+        """What every request to this checkout's subprocess carries: where and what to load."""
+        return {"spec": self.spec, "dir": str(self.side.dir), "top": str(self.side.top),
+                "caller": str(self.caller) if self.caller else None, "workers": self.workers,
+                "limits": self.limits}  # fmt: skip
 
     def _spawn(self, request: dict, config: dict, on_trace, traces: list | None = None):
         from fiden.evals.runner import RunResult
@@ -340,13 +376,8 @@ class WorktreeRunner:
             t = Path(tmp)
             request = {
                 **request,
-                "spec": self.spec,
-                "dir": str(self.side.dir),
-                "top": str(self.side.top),
-                "caller": str(self.caller) if self.caller else None,
+                **self._base_request(),
                 "workdir": str(t / "workdir") if self.scratch else self.workdir,
-                "workers": self.workers,
-                "limits": self.limits,
                 "events": str(t / "events.jsonl"),
                 "result": str(t / "result.jsonl"),
                 "error": str(t / "error.txt"),
@@ -396,31 +427,202 @@ def _follow(path: Path, offset: int, on_trace) -> int:
     return offset + end
 
 
+class _Server:
+    """A WorktreeRunner's subprocess kept up across calls (`WorktreeRunner.serving`): `python -m
+    fiden.certify --serve`, which loads the project once, then reads one request per line on stdin
+    and answers each (its traces, or its error) on a pipe of its own, as soon as it is done; requests
+    run at once up to the runner's workers. Every caller thread waits for its own answer."""
+
+    def __init__(self, runner: WorktreeRunner):
+        self.runner = runner
+        self._tmp = tempfile.TemporaryDirectory(prefix="fiden-serve-")
+        t = Path(self._tmp.name)
+        req = {**runner._base_request(), "error": str(t / "error.txt"),
+               "workdir": str(t / "workdir") if runner.scratch else runner.workdir}  # fmt: skip
+        (t / "request.json").write_text(json.dumps(req, default=str))
+        self._error_file = t / "error.txt"
+        read, write = os.pipe()
+        try:
+            self._proc = subprocess.Popen(  # noqa: S603 - argument list, no shell; the program is fiden's own choice
+                [runner.python, "-m", "fiden.certify", "--serve", str(t / "request.json"), str(write)],
+                cwd=runner.side.dir, stdin=subprocess.PIPE, pass_fds=(write,),
+            )  # fmt: skip
+        finally:
+            os.close(write)
+        self._answers = os.fdopen(read, "rb")
+        self._lock = threading.Lock()
+        self._pending: dict[int, list] = {}  # request id -> [event, answer]
+        self._next = 0
+        self._dead: str | None = None
+        self._reader = threading.Thread(target=self._read, name="fiden-serve", daemon=True)
+        self._reader.start()
+
+    def _read(self) -> None:
+        for line in self._answers:
+            if not line.strip():
+                continue
+            msg = json.loads(line)
+            with self._lock:
+                slot = self._pending.pop(msg["id"], None)
+            if slot is not None:
+                slot[1] = msg
+                slot[0].set()
+        self._proc.wait()
+        err = self._error_file.read_text().strip() if self._error_file.exists() else ""
+        why = err or f"exit code {self._proc.returncode}"
+        with self._lock:
+            self._dead = why
+            pending, self._pending = self._pending, {}
+        for slot in pending.values():
+            slot[1] = {"error": why}
+            slot[0].set()
+
+    def call(self, request: dict, config: dict, on_trace, traces: list | None = None):
+        from fiden.evals.runner import RunResult
+        from fiden.tracing.span import Trace
+
+        slot = [threading.Event(), None]
+        with self._lock:
+            if self._dead is not None:
+                raise ChangeError(f"the {self.runner.side.name} side's runs failed in {self.runner.side.dir}: "
+                                  f"{self._dead}")  # fmt: skip
+            rid, self._next = self._next, self._next + 1
+            self._pending[rid] = slot
+            body = {**request, "id": rid}
+            if traces is not None:
+                body["traces"] = [x.to_dict() for x in traces]
+            try:
+                self._proc.stdin.write((json.dumps(body, default=str) + "\n").encode())
+                self._proc.stdin.flush()
+            except (BrokenPipeError, OSError):
+                self._pending.pop(rid, None)
+                raise ChangeError(f"the {self.runner.side.name} side's subprocess in {self.runner.side.dir} "
+                                  "stopped") from None  # fmt: skip
+        slot[0].wait()
+        answer = slot[1]
+        if "error" in answer:
+            raise ChangeError(f"the {self.runner.side.name} side's runs failed in {self.runner.side.dir}: "
+                              f"{answer['error']}")  # fmt: skip
+        out = [Trace.from_dict(x) for x in answer["traces"]]
+        if on_trace is not None:
+            for t in out:
+                on_trace(t)
+        return RunResult(config, out)
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            self._proc.stdin.close()  # end of requests: it finishes what it has and exits
+        try:
+            self._proc.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+            self._proc.wait()
+        self._reader.join(timeout=10)
+        self._answers.close()
+        self._tmp.cleanup()
+
+
+def _load(req: dict) -> Project:
+    """This checkout's project, as a WorktreeRunner subprocess loads it."""
+    top, caller = Path(req["top"]), Path(req["caller"]) if req["caller"] else None
+    sys.path[:] = [req["dir"], *_side_paths(sys.path, caller, top)]
+    project = load_project(req["spec"])
+    use_workdir(project, req["workdir"])
+    if req.get("limits"):
+        from fiden import concurrency
+
+        concurrency.configure(req["limits"])
+    return project
+
+
+def _answer(req: dict, project: Project, emit, builds: dict | None = None, traces: list | None = None):
+    """One request's runs (or scores) in this checkout. `builds`: suite name -> the build, once per
+    config (a serving subprocess builds each config's agent once)."""
+    from fiden.limits import UsageWait
+
+    suites = {"primary": project.primary, **{g.name: g for g in project.guards}}
+    suite = suites.get(req["suite"])
+    if suite is None:
+        raise ChangeError(f"no suite {req['suite']!r} in {req['spec']}")
+    by_id = {c.id: c for c in (project.cases if suite.name == "primary" else suite.cases)}
+    missing = [i for i in req["cases"] + [i for i, _ in req.get("jobs") or []] if i not in by_id]
+    if missing:
+        raise ChangeError(f"{len(missing)} cases are not in this side's {suite.name} suite: {missing[:5]}")
+    if req.get("mode") == "score":  # another run's outputs, scored with this checkout's scorer
+        from fiden.evals.runner import RunResult, score_outputs
+
+        workers = req.get("score_workers") or project.workers
+        scored = score_outputs(traces or [], [by_id[i] for i in req["cases"]], suite.scorer, workers, emit,
+                               errors=project.errors, trust_outcomes=req.get("trust_outcomes", True))  # fmt: skip
+        return RunResult({}, scored)
+    wait = UsageWait(max_wait=req["max_wait"]) if req["max_wait"] is not None else None
+    build = None
+    if builds is not None:
+        from fiden.evals.runtime import _once
+
+        build = builds.setdefault(suite.name, _once(suite.build or project.build))
+    return _run(req, project, suite, by_id, emit, wait, build)
+
+
+def _serve(request_file: str, out_fd: str) -> int:
+    """The subprocess side of WorktreeRunner.serving: load the project once, answer requests (one per
+    line on stdin) until stdin closes, up to `workers` at once, each answer one line on `out_fd`."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fiden.tracing.span import Trace
+
+    os.dup2(2, 1)  # the agent's prints go to stderr
+    req = json.loads(Path(request_file).read_text())
+    out = os.fdopen(int(out_fd), "wb")
+    lock = threading.Lock()
+
+    def send(msg: dict) -> None:
+        line = (json.dumps(msg, default=str) + "\n").encode()
+        with lock:
+            out.write(line)
+            out.flush()
+
+    try:
+        project = _load(req)
+    except BaseException as exc:
+        import traceback
+
+        Path(req["error"]).write_text(f"{type(exc).__name__}: {exc}\n\n{traceback.format_exc()[-4000:]}")
+        print(traceback.format_exc(), file=sys.stderr)
+        return 1
+    builds: dict = {}
+
+    def one(job: dict) -> None:
+        try:
+            todo = [Trace.from_dict(x) for x in job.pop("traces", None) or []]
+            # one run (or score) per request: the caller's pool is the concurrency
+            job = {**job, "spec": req["spec"], "workers": 1, "score_workers": 1}
+            result = _answer(job, project, None, builds, todo)
+            send({"id": job["id"], "traces": [t.to_dict() for t in result.traces]})
+        except BaseException as exc:  # an answer for this request; the process serves on
+            send({"id": job["id"], "error": f"{type(exc).__name__}: {exc}"})
+
+    pool = ThreadPoolExecutor(
+        max(1, req.get("workers") or project.workers or 1), thread_name_prefix="fiden-serve"
+    )
+    try:
+        for line in sys.stdin.buffer:
+            if line.strip():
+                pool.submit(one, json.loads(line))
+    finally:
+        pool.shutdown(wait=True)
+        out.close()
+    return 0
+
+
 def _child(request_file: str) -> int:
     """The subprocess side of WorktreeRunner: run one evaluation of this checkout's project."""
     os.dup2(2, 1)  # the agent's prints go to stderr
     req = json.loads(Path(request_file).read_text())
     try:
-        from fiden.limits import UsageWait
+        from fiden.tracing.span import Trace
 
-        top, caller = Path(req["top"]), Path(req["caller"]) if req["caller"] else None
-        sys.path[:] = [req["dir"], *_side_paths(sys.path, caller, top)]
-        project = load_project(req["spec"])
-        use_workdir(project, req["workdir"])
-        if req.get("limits"):
-            from fiden import concurrency
-
-            concurrency.configure(req["limits"])
-        suites = {"primary": project.primary, **{g.name: g for g in project.guards}}
-        suite = suites.get(req["suite"])
-        if suite is None:
-            raise ChangeError(f"no suite {req['suite']!r} in {req['spec']}")
-        by_id = {c.id: c for c in (project.cases if suite.name == "primary" else suite.cases)}
-        missing = [i for i in req["cases"] + [i for i, _ in req.get("jobs") or []] if i not in by_id]
-        if missing:
-            raise ChangeError(
-                f"{len(missing)} cases are not in this side's {suite.name} suite: {missing[:5]}"
-            )
+        project = _load(req)
         lock = threading.Lock()
         events = open(req["events"], "a")  # noqa: SIM115 - written to from the evaluation's threads
 
@@ -429,19 +631,11 @@ def _child(request_file: str) -> int:
                 events.write(json.dumps(t.to_dict(), default=str) + "\n")
                 events.flush()
 
-        if req.get("mode") == "score":  # another run's outputs, scored with this checkout's scorer
-            from fiden.evals.runner import RunResult, score_outputs
-            from fiden.tracing.span import Trace
-
+        traces = None
+        if req.get("mode") == "score":
             lines = Path(req["traces"]).read_text().splitlines()
-            todo = [Trace.from_dict(json.loads(x)) for x in lines if x]
-            workers = req.get("score_workers") or project.workers
-            scored = score_outputs(todo, [by_id[i] for i in req["cases"]], suite.scorer, workers, emit,
-                                   errors=project.errors, trust_outcomes=req.get("trust_outcomes", True))  # fmt: skip
-            result = RunResult({}, scored)
-        else:
-            wait = UsageWait(max_wait=req["max_wait"]) if req["max_wait"] is not None else None
-            result = _run(req, project, suite, by_id, emit, wait)
+            traces = [Trace.from_dict(json.loads(x)) for x in lines if x]
+        result = _answer(req, project, emit, traces=traces)
         events.close()
         body = "".join(json.dumps(t.to_dict(), default=str) + "\n" for t in result.traces)
         tmp = Path(req["result"] + ".tmp")
@@ -456,12 +650,12 @@ def _child(request_file: str) -> int:
         return 1
 
 
-def _run(req: dict, project, suite, by_id: dict, emit, wait):
+def _run(req: dict, project, suite, by_id: dict, emit, wait, build=None):
     """The runs of one request: scored by this checkout's scorer, or (mode "run") left unscored."""
     from fiden.evals.runner import evaluate
 
     return evaluate(
-        suite.build or project.build,
+        build or suite.build or project.build,
         req["config"],
         [by_id[i] for i in req["cases"]],
         None if req.get("mode") == "run" else suite.scorer,
@@ -927,4 +1121,4 @@ def _outside(workdir: Path, side: Side, caller: Path | None) -> Path:
 
 
 if __name__ == "__main__":
-    sys.exit(_child(sys.argv[1]))
+    sys.exit(_serve(sys.argv[2], sys.argv[3]) if sys.argv[1] == "--serve" else _child(sys.argv[1]))

@@ -10,6 +10,8 @@ from fiden.cli._common import (
     _budget,
     _component_flags,
     _component_project,
+    _design,
+    _design_flag,
     _early_stop,
     _private,
     _project,
@@ -118,6 +120,7 @@ def cmd_optimize(a) -> int:
         progress=not a.quiet,
         usage_wait=_usage_wait(a),
         early_stop=_early_stop(a),
+        **_design(a),
     )
     if a.estimate:
         e = opt.estimate()
@@ -149,7 +152,7 @@ def cmd_optimize(a) -> int:
     report = opt.run()
     from fiden.ship import write_outputs
 
-    paths = write_outputs(report, a.out)
+    paths = write_outputs(report, a.out, opt.gate_run)
     for w in _sanity(
         [t for e in report.history[:1] for t in e.result.traces + (e.val.traces if e.val else [])]
     ):
@@ -256,6 +259,7 @@ def register(sub) -> None:
     _component_flags(p)
     _wait_flags(p)
     _speed_flags(p, gate=True)
+    _design_flag(p)
     p.set_defaults(fn=cmd_optimize)
 
     p = sub.add_parser(
