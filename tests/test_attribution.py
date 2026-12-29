@@ -563,3 +563,35 @@ def test_an_errors_origin_is_named_by_its_system_graph_component():
     assert a.evidence.component == "searcher/web_search"  # the node `fiden graph` shows, in every run
     assert "at tool:web_search [" in a.line() and "] in searcher/web_search:" in a.line()
     assert attribution.Finding.from_dict(a.evidence.to_dict()) == a.evidence
+
+
+def test_the_memo_never_hands_one_trace_anothers_attribution():
+    # a freed trace's id() is reused by the next one of its size: the memo must not answer for the new trace
+    import gc
+
+    def tool_fail(tid):
+        return Trace(tid, "run", case_id=tid, spans=[Span("s", None, "lookup", "tool", error="TimeoutError: slow")],
+                     outcome={"passed": False, "detail": "x"})  # fmt: skip
+
+    def parse_fail(tid):
+        return Trace(tid, "run", case_id=tid, spans=[Span("s", None, "Step 1", "component", error="AgentParsingError: x")],
+                     outcome={"passed": False, "detail": "x"})  # fmt: skip
+
+    want = attribute(parse_fail("f1")).cls
+    assert attribute(tool_fail("f1")).cls != want
+    for _ in range(200):  # CPython hands a freed object's address to the next allocation of its size
+        old = tool_fail("f1")
+        attribution.of(old)
+        old_id = id(old)
+        del old
+        gc.collect()
+        new = parse_fail("f1")
+        if id(new) == old_id:
+            break
+    assert attribution.of(new).cls == want
+
+    # and a span's error edited in place, the span count unchanged, is seen
+    t = parse_fail("f2")
+    assert attribution.of(t).cls == want
+    t.spans[0].kind, t.spans[0].name, t.spans[0].error = "tool", "lookup", "TimeoutError: slow"
+    assert attribution.of(t).cls == attribute(t).cls != want
