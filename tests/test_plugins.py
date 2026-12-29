@@ -233,7 +233,9 @@ def test_an_installed_source_is_detected_after_the_builtins_and_imports(acme, tm
     with pytest.raises(SystemExit):  # argparse checks --format against every source there is
         cli.main(["import", str(tmp_path / "acme.jsonl"), "--format", "nope", "--out", out])
     err = capsys.readouterr().err
-    assert "invalid choice: 'nope'" in err and "'otlp'" in err and "'acme'" in err
+    assert "invalid choice: 'nope'" in err
+    choices = err.split("choose from", 1)[1].replace("'", "")  # newer Pythons list the choices unquoted
+    assert "otlp" in choices and "acme" in choices
 
 
 def test_a_source_may_ask_to_be_detected_first(acme, tmp_path):
