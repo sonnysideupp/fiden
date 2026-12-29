@@ -103,9 +103,10 @@ and the [CLI reference](https://github.com/sonnysideupp/fiden/blob/main/docs/ref
 
 ## Status
 
-Early (0.1). What has been measured is in the docs, including what did not work: on τ-bench retail,
-an agent's failures turned out to be chance or quirks of the answer key, and the gate rejected the
-only candidate change. Issues and reports of runs on real agents, good or bad, are the most useful
+Early (0.2; what changed is in the
+[changelog](https://github.com/sonnysideupp/fiden/blob/main/CHANGELOG.md)). What has been measured is
+in the docs, including what did not work: on τ-bench retail, an agent's failures turned out to be
+chance or quirks of the answer key, and the gate rejected the only candidate change. Issues and reports of runs on real agents, good or bad, are the most useful
 contribution.
 
 ## License

@@ -1,7 +1,7 @@
 """Check a built wheel before it is published: the files a user's install needs are in it, nothing that
 should not be is, and its metadata is what pyproject.toml says.
 
-    python scripts/check_wheel.py dist/fiden-0.1.0-py3-none-any.whl
+    python scripts/check_wheel.py dist/fiden-0.2.0-py3-none-any.whl
 
 Exit 1, listing every problem, when a check fails. Stdlib only, so it runs before anything is installed."""
 

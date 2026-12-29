@@ -1,0 +1,196 @@
+# Changelog
+
+All notable changes to fiden are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and fiden uses
+[semantic versioning](https://semver.org/) (before 1.0, a minor version can break things; each
+break is listed under "Breaking changes").
+
+## [0.2.0] - unreleased
+
+### Breaking changes
+
+- **Exit codes.** A usage or configuration error (a bad flag, a mistake in `fiden.toml`, a missing
+  input) now exits 64 instead of 2, so it no longer reads as INCONCLUSIVE. A crash exits 70 instead
+  of 1, so it no longer reads as REJECTED. Ctrl-C exits 130. CI that checks for exit code 2 should
+  also check that `gate.json` was written. See `docs/reference/exit-codes.md`.
+- **New verdict: INSUFFICIENT_EVIDENCE (exit 3).** `fiden gate` exits 3 when no change could have
+  been accepted on this test split. Before, it reported REJECTED (exit 1). `gate.json`'s `verdict`
+  can hold this new value. `fiden optimize` exits 4 when it stops before searching because no change
+  could pass the gate (`--anyway` searches anyway).
+- **Stricter gate decision.** The gate now needs both the bootstrap CI and the exact one-sided sign
+  test to clear the margin. Before, it used only the CI, which is lenient when there are few groups.
+  Replay fidelity must be at least 90% on both sides (`max_replay_miss_rate` 0.5 -> 0.1). Above
+  that, the verdict is INCONCLUSIVE. A local model fiden cannot verify makes the gate INCONCLUSIVE
+  unless you pass `--trust-unverified-model`. A gate that used to pass can now be INCONCLUSIVE.
+- **`fiden eval` and `fiden checks ci` default to `--split val`** (it was `all`). Running on the
+  test split now needs `--spend-test-look` (for `eval`) or `--allow-test` (for `checks ci` and
+  `blame`), because test-split runs count against the test set's alpha budget.
+- **Usage limits are waited out by default.** `eval`, `optimize` and `gate` wait for a usage limit
+  that says when it resets, for up to `--max-wait` (default 6h), then rerun what was left unscored.
+  Pass `--no-wait` to get the old behavior.
+- **`--max-runs` charges cached runs.** A run reused from the cache now counts once per
+  optimization, so optimizers compared head to head get equal budgets. With the same `--max-runs`,
+  an optimization may do less new work than before.
+- **Work-dir files moved into SQLite.** Cached runs, test-set looks, base results and gate records
+  now live in `.fiden/cache/runs.sqlite`. The old files (`cache/<key>.jsonl`, `test_ledger.json`,
+  `gate_base.json`, `gate_looks.json`, gate records in `history.jsonl`) are imported on first use
+  and left where they are. An older fiden does not read the new store.
+- **Splits can move once, then are recorded.** Cases from one session now share a group
+  (`meta["group"]`, set by the importers), and so share a split. Cases imported from multi-turn
+  sessions can therefore land in a different split than they did in 0.1. From then on, each case
+  keeps the split it was first assigned to.
+- **Scorers declare a scale.** A score outside the scale now raises an error. Before, it was
+  accepted.
+- **Console script.** `fiden.cli` is now a package, and the script entry point is `fiden.cli:run`
+  (it was `fiden.cli:main`). `fiden.cli.main` still exists but does not map errors to exit codes.
+
+### Gate
+
+- `fiden gate --base REF --head REF` certifies any change between two commits (code, prompts or
+  models). Both sides are scored with the base side's scorer and test set, and a head that edits
+  the scorer is refused.
+- A candidate file may hold only the changes. A bad value exits with a message instead of a
+  traceback.
+- One evidence store and one provenance hash cover the cache key, the test-set fingerprint and
+  certification. Each candidate has one alpha budget per test-set version, and every look at the
+  test split spends from it.
+- Only typed causes (provider errors, replay misses, an unavailable scorer) exclude a case. A
+  candidate-only exclusion counts as a loss.
+- Fast gates: every cached run is reused, agent runs and scoring are pipelined (`--concurrency`),
+  and the gate stops early once its verdict is certain. `--sequential` stops on a group-sequential
+  sign test and `--no-early-stop` runs every group.
+- `fiden compare DIR` compares a saved gate case by case (`--sort`, `--only`, `--html`, `--md`).
+  The same comparison appears in the terminal, `report.md`, the PR comment and `report.html`.
+- `gate.json` adds per-case results with trace ids, latency, model-call and token deltas with
+  paired CIs, early-stop coverage, timing, error classes and a `reason` for INCONCLUSIVE. Checks
+  can carry `status` (`unverified` or `trusted`).
+- `--trials` and `--run-anyway`. The fingerprint is checked before any run. The timing line says
+  why cached runs were not reused (for example, "code version v1, now v2").
+- New GitHub workflow templates in `templates/github/`: `fiden-certify.yml` certifies every pull
+  request; `fiden-gate.yml` and `fiden-checks.yml` were hardened (pinned fiden, a read-only token,
+  verdict text that cannot issue workflow commands).
+- [gate-v2: placeholder. `--design paired-v2`, an opt-in gate: relabelling test, BH/Holm
+  regressions, group-sequential stopping, drift sentinels, pooling off by default. Fill in when
+  the `gate-v2` branch is merged.]
+
+### Power and evidence
+
+- `fiden power` tells you, from earlier runs and without running anything, whether a gate could
+  decide at all (exit 3 if not). `--plan` lists the groups or trials needed for 80% power, with
+  each option's cost and the minimum detectable effect.
+- `fiden tests generate --to-power` writes held-out cases aimed at the base's failures into a new
+  test-set version. `fiden gate --continue DIR` continues an INCONCLUSIVE or INSUFFICIENT_EVIDENCE
+  gate on the added evidence under the same alpha.
+- A power preflight runs before spending: `optimize` estimates from train and val, and `gate` runs
+  the base first and skips the candidate when no change could pass.
+- A stratified bootstrap by design strata, reported in `gate.json`.
+- `fiden verify A B` recomputes an A/B test you already ran: paired CI, sign test and power.
+- Splits warn when val or test is tiny or lopsided. `fiden splits --list` lists them.
+
+### Optimizer
+
+- New proposers: GEPA (`gepa`) and few-shot demo selection in the style of MIPROv2 (`fewshot`).
+  Rule induction is `--rules`. The report counts runs per proposer.
+- `fiden simplify` reverts the parts of a candidate it doesn't need, on validation only.
+- Component-level optimization: `optimize --component NAME --component-traces T.jsonl` replays the
+  upstream steps and gates the result with an end-to-end guard.
+- `fiden improve` optimizes one component at a time, in blame order, and gates each step.
+- Reports list the specific claims a change adds to a prompt, for the reviewer to check.
+- Budgets: a candidate costs train plus val once, and the report says when no candidate was
+  evaluated and which `--max-runs` would evaluate one.
+- Post-training as a change: `fiden train export` (SFT or DPO rows from train-split runs only),
+  `train run` (MLX LoRA), and `train register`, `serve` and `models` for `local:NAME@DIGEST`
+  models served on 127.0.0.1. They are gated like any other change.
+
+### Tracing, system graph and blame
+
+- `fiden graph` builds the system graph from traces: components, call and data-flow edges, and
+  per-node stats. It outputs text, JSON or Mermaid, and `--diff` compares two configs.
+- `fiden blame` finds which component caused each failure, using counterfactual swaps. Swapped-in
+  outputs bring the recorded sub-steps of the known-good call.
+- Error attribution: each run's error is attributed to `tool`, `tool_args`, `model`, `harness`,
+  `infra` or `quality`. Infra failures are left out of pass rates (`fiden show --error-class`).
+- Every span records a component and an attempt. `fiden show` nests spans under their parents and
+  no longer calls unscored runs FAIL.
+- Replay coverage of recorded tool calls, and a `fiden.toolcall` text tool-calling protocol that
+  works without a framework.
+- `fiden rescore` re-scores recorded outputs with the current scorer. Outcomes record the scorer's
+  version.
+- Re-importing traces refreshes ones already stored with late feedback and scores.
+- Python integrations: OpenAI Agents SDK, pydantic-ai, smolagents and live OpenTelemetry spans.
+
+### Integrations
+
+- **LangGraph** (`fiden[langgraph]`): graph nodes become components, tool I/O is recorded, and
+  per-node tests are forked from checkpoints. Also `fiden init --from-langgraph`.
+- **LangSmith:** `fiden import langsmith` reads the v2 runs API and groups runs by thread.
+  `fiden push langsmith` writes results back.
+- **Langfuse:** imports v4 observation rows and v3 scores, and `fiden import langfuse` fetches
+  them from the API. `fiden push langfuse` and `fiden gate --push langfuse` write results back.
+  A re-push repairs earlier writes and never moves a fiden-certified prompt back.
+- **Phoenix / OpenInference:** every OpenInference span kind and session is supported.
+  `fiden import phoenix` reads spans, annotations, datasets and experiments over the REST API.
+  `fiden push phoenix` writes results back and completes a half-written experiment.
+- **Braintrust:** `fiden import braintrust`, `fiden push braintrust`, and a Braintrust platform for
+  `fiden start`, `doctor` and `verify`.
+- **DeepEval** (`fiden[deepeval]`): DeepEval metrics work as scorers and are checked like any judge.
+- **pytest plugin:** `assert_gate`, the `fiden_project` and `fiden_gate` fixtures, marks, the
+  `--fiden-*` options and a gate summary at the end of the run.
+- **MCP server and skill:** `fiden mcp` (`fiden[mcp]`) serves fiden's tools to Claude Code, Cursor
+  and other MCP hosts over stdio or streamable HTTP. It loads only the project's own code, needs
+  confirmation first, and requires a bearer token away from loopback. A fiden skill for coding
+  agents is in `skills/fiden/`.
+- **Plugins:** one registry for platforms, trace sources, sinks, trainers and model providers,
+  through entry points (`fiden.platforms`, `fiden.sources`, `fiden.sinks`, `fiden.trainers`,
+  `fiden.llm`). `fiden plugins [--check]` lists them.
+
+### Monitoring and the loop
+
+- `fiden monitor` scores a sample of new traces online, within a daily budget. It tests for drift
+  against a frozen reference window with an anytime-valid confidence sequence, flags failure types
+  the test set misses, and keeps the annotation queue filled. `--improve` turns drift into an
+  `improve` run.
+- `fiden loop` runs the improvement loop next to a production agent: it grades new traces, groups
+  failures into types, drafts tests, searches, and ships accepted changes as pull requests.
+- `fiden worker` runs loop jobs for a control plane inside your infrastructure. Only summaries leave
+  it, filtered for privacy (see `docs/worker-protocol.md`).
+
+### Sinks and write-back
+
+- `fiden push langfuse | langsmith | phoenix | braintrust --run DIR | --scores T.jsonl`, with
+  `--dry-run`. All sinks share one rule for certified prompts.
+- Run text stays local unless you pass `--include-content`. Every rendered field is scrubbed by the
+  `[privacy]` filter before it is escaped. A pushed gate never changes the gate's exit code.
+
+### Judges and labels
+
+- `fd.llm_judge`, an LLM judge scorer, measured on planted errors. `BEHAVIOR.md` is one
+  intended-behavior file shared by the judge, labeler, drafter and proposer.
+- `fiden judge plan | reference | agreement | audit | queue`: a stratified label plan, a reference
+  judge, weighted agreement, a label-free audit of whether the judge sees what the agent saw, and
+  the annotation queue.
+- `fiden review` renders markdown answers and serves label plans whole. It samples the label queue
+  quickly on large trace stores.
+
+### CLI and onboarding
+
+- `fiden start [PLATFORM | --traces FILE | --demo]` gives a first verdict from traces you already
+  have, without agent code. `fiden doctor` checks the environment, keys, project, replay coverage,
+  ledger and cache.
+- `fiden init --template function|http|openai-agents|langgraph|claude-agent-sdk`, plus `--auto` to
+  set up from the repository. Hosted `fiden:<name>` models use `$FIDEN_API_KEY`.
+- `fiden --version`. A mistake in `fiden.toml` is a one-line error. A damaged `verdicts.sqlite` or
+  `runs.sqlite` is a clear error, not a crash. Ctrl-C cancels queued runs.
+- `fiden import` gains `phoenix` and `braintrust`, `--since` and `--until`, `--save-raw` and
+  per-source limits.
+- Model calls: `stop` sequences and `max_tokens` on `ChatModel`, an adaptive limit on concurrent
+  calls per provider, and local model calls that follow no redirects.
+- Docs: a `docs/` site with the README as its front page, a generated CLI reference
+  (`docs/reference/cli.md`), an exit-code reference and `llms.txt`.
+- Packaging is ready for PyPI. The core stays stdlib-only, and the extras are `yaml`, `langchain`,
+  `otlp`, `mcp`, `deepeval`, `langgraph` and `all`.
+
+## [0.1.0]
+
+First version: replayed-trace evaluation, the held-out gate, the sweep and reflect optimizer,
+deterministic checks, ground-truth drafting and review, and OTLP, LangSmith and Langfuse imports.

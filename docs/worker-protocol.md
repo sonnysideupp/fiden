@@ -16,7 +16,7 @@ Errors are `{"error": "..."}` with a 4xx/5xx status; 401 means the token is unkn
 Sent at start-up and again after any 401/5xx recovery.
 
 ```json
-{"name": "prod-worker-1", "fiden_version": "0.1.0", "protocol": 1,
+{"name": "prod-worker-1", "fiden_version": "0.2.0", "protocol": 1,
  "projects": [{"name": "support-agent", "spec": "app/fiden_project.py:project"}],
  "kinds": ["tick", "optimize", "monitor", "improve"]}
 ```

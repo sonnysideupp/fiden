@@ -52,7 +52,7 @@ this way (`fiden.onboard.braintrust`), so the path is exercised by fiden's own i
 ## fiden doctor
 
 ```
-PASS  python: Python 3.13.1, fiden 0.1.0 at .../site-packages/fiden
+PASS  python: Python 3.13.1, fiden 0.2.0 at .../site-packages/fiden
 PASS  platform langfuse: configured (LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY set; https://cloud.langfuse.com)
 FAIL  models: usable: none (keys checked for presence only); fiden.toml's [draft] llm is anthropic:claude-x
       fix: export ANTHROPIC_API_KEY=...
