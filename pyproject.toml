@@ -37,7 +37,7 @@ all = ["fiden[yaml,langchain,otlp,mcp,langgraph]"]  # every extra but deepeval, 
 [project.urls]
 Homepage = "https://fiden.ai"
 Documentation = "https://github.com/sonnysideupp/fiden/tree/main/docs"
-Changelog = "https://github.com/sonnysideupp/fiden/releases"
+Changelog = "https://github.com/sonnysideupp/fiden/blob/main/CHANGELOG.md"
 Repository = "https://github.com/sonnysideupp/fiden"
 Issues = "https://github.com/sonnysideupp/fiden/issues"
 
@@ -62,8 +62,8 @@ packages = ["src/fiden"]
 exclude = ["__pycache__", "*.pyc"]
 
 [tool.hatch.build.targets.sdist]  # what a source build needs, its tests and docs; no caches, no CI files
-include = ["src/fiden", "tests", "docs", "examples", "scripts", "mkdocs.yml", "llms.txt", "README.md",
-           "RELEASING.md", "LICENSE", "pyproject.toml"]
+include = ["src/fiden", "tests", "docs", "examples", "scripts", "templates", "skills", "mkdocs.yml", "llms.txt",
+           "README.md", "CHANGELOG.md", "RELEASING.md", "LICENSE", "pyproject.toml"]
 exclude = ["__pycache__", "*.pyc", ".fiden"]
 
 [dependency-groups]
