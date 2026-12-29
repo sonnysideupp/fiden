@@ -326,16 +326,18 @@ class EvalRuntime:
             pool.shutdown()
         wall = time.monotonic() - started
         out: dict[str, RunResult] = {}
+        charged = False  # the arms share one pool: its wall time goes to the timing once, not once per arm
         for arm, st in side.items():
             suite, config = st["suite"], st["config"]
             by_job = {**st["hits"], **st["made"]}
             mine = [(c, k) for a, c, k in jobs if a == arm]
             result = RunResult(config, [by_job[(c.id, k)] for c, k in mine if (c.id, k) in by_job])
             made = list(st["made"].values())
-            stats = {"wall_s": wall if made else 0.0, "peak_runs": limit.peak,
+            stats = {"wall_s": wall if made and not charged else 0.0, "peak_runs": limit.peak,
                      **{f: sum(x.get(f, 0.0) for x in st["stats"]) for f in ("agent_s", "score_s", "waited_s")}}  # fmt: skip
             result.stats = stats
             self.timing.add(made, len(st["hits"]), stats)
+            charged = charged or bool(made)
             fresh = [t for t in made if _evidence(t)]
             seen = {j for j, t in st["hits"].items() if _evidence(t)} | {_job(t) for t in fresh}
             self._record_look(suite, config, st["keys"], seen, fresh)
