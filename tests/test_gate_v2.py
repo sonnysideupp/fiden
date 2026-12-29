@@ -596,3 +596,23 @@ def test_by_default_nothing_is_pooled_and_the_plan_fits_the_default_designs_runs
     assert a.budget == 20 * 3 * 2 and a.fresh_runs <= a.budget
     assert allocate(cases, history, stored, V2(), trials=3).fresh_runs > a.budget
     assert allocate(cases, history, {}, PairedV2(budget=500), trials=3).budget == 500
+
+
+def test_the_interleaved_schedule_counts_its_wall_time_once_not_per_arm(tmp_path, monkeypatch):
+    # both arms share one pool of workers: the wall time is the pool's, so concurrency = agent seconds / wall
+    import time as _time
+
+    from fiden.evals import runtime
+
+    real = runtime.EvalRuntime._evaluate
+
+    def slow(self, suite, config, cases, name, jobs=None, **kw):
+        _time.sleep(0.05)
+        return real(self, suite, config, cases, name, jobs=jobs, **kw)
+
+    monkeypatch.setattr(runtime.EvalRuntime, "_evaluate", slow)
+    p = make_project(tmp_path, n=16, workers=4)
+    r = run_gate(p, {"good": True}, early_stop="off", design="paired-v2", paired=V2(draws=1000))
+    phase = next(ph for ph in r.timing["phases"] if ph["name"] == "gate: base and candidate, interleaved")
+    assert phase["eval_s"] <= phase["wall_s"] + 0.05, phase  # never more than the phase's own wall time
+    assert phase["peak_runs"] >= 2
