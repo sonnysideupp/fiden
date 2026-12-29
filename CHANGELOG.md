@@ -106,6 +106,20 @@ break is listed under "Breaking changes").
 - Post-training as a change: `fiden train export` (SFT or DPO rows from train-split runs only),
   `train run` (MLX LoRA), and `train register`, `serve` and `models` for `local:NAME@DIGEST`
   models served on 127.0.0.1. They are gated like any other change.
+- Code changes as candidates: `--proposers code` has a coding agent (the Claude Code CLI on the
+  signed-in plan, file tools only) change the agent's source in a fresh git worktree, from the
+  training failures, the agent's source and `[optimize.code]` in fiden.toml (`editable`, `read`,
+  `model`, `max_proposals`, `timeout`, `copy_ignored`). A proposal that edits a file outside
+  `editable`, hard-codes a case id, input or expected output, or changes the test set is dropped.
+  The rest are committed (`refs/fiden/code/<sha>`), run from their own checkout and scored by the
+  base project's scorer, as `fiden gate --base/--head` does, then raced, validated, simplified and
+  gated like configs. `--out` writes `code.patch` and `code.json`, and the loop's branch carries the
+  commit.
+- The failure context: `reflect` (and `code`) now see each failure type through a few runs with the
+  implicated spans in full (unrecovered errors, outputs the contrast with passing runs singles out,
+  including any step's output, and with `--blame` the blamed component), the scorer's reason and
+  a span outline, within per-span and total budgets. Before, each run was a 1,500-character summary.
+- `fiden gate --base REF --head REF --candidate config.json` runs that config on the head's code.
 
 ### Tracing, system graph and blame
 

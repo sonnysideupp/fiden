@@ -14,6 +14,7 @@ from fiden.cli._common import (
     _private,
     _project,
     _sanity,
+    _settings,
     _speed_flags,
     _timing_lines,
     _usage_wait,
@@ -25,20 +26,28 @@ from fiden.optimize.fewshot import FewShotProposer
 from fiden.optimize.gepa import GEPAProposer
 from fiden.optimize.proposers import ReflectiveProposer, SweepProposer
 
-PROPOSERS = ("sweep", "reflect", "gepa", "fewshot")
+PROPOSERS = ("sweep", "reflect", "gepa", "fewshot", "code")
 
 
-def make_proposers(names: str, llm, rules: bool = False, seed: int = 0) -> list:
-    """Proposers by name, in order: sweep, reflect, gepa (these two need a model) and fewshot (demos
-    alone without one; instruction variants too with one)."""
+def make_proposers(names: str, llm, rules: bool = False, seed: int = 0, code=None, blame=None) -> list:
+    """Proposers by name, in order: sweep, reflect, gepa (these two need a model), fewshot (demos
+    alone without one; instruction variants too with one) and code (`code`: a zero-argument factory
+    of the CodeProposer, which needs the project and its checkouts). `blame` (a fiden.blame.Blame)
+    goes to reflect."""
     out = []
     for name in [n.strip() for n in names.split(",") if n.strip()]:
         if name in ("reflect", "gepa") and llm is None:
             raise SystemExit(f"the {name} proposer needs --llm")
         if name == "sweep":
             out.append(SweepProposer())
+        elif name == "code":
+            if code is None:
+                raise SystemExit(
+                    "the code proposer runs in `fiden optimize` (with [optimize.code] in fiden.toml)"
+                )
+            out.append(code())
         elif name == "reflect":
-            out.append(ReflectiveProposer(llm, rules=rules))
+            out.append(ReflectiveProposer(llm, rules=rules, blame=blame))
         elif name == "gepa":
             out.append(GEPAProposer(llm, rules=rules, seed=seed))
         elif name == "fewshot":
@@ -52,10 +61,53 @@ def make_proposers(names: str, llm, rules: bool = False, seed: int = 0) -> list:
     return out
 
 
+def _blame(a):
+    """The blame result --blame names (fiden blame's blame.json), or None."""
+    if not getattr(a, "blame", None):
+        return None
+    from fiden.blame import Blame
+
+    try:
+        return Blame.load(a.blame)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f"fiden: --blame {a.blame}: {exc}") from None
+
+
+def _code_proposer(a, project, blame):
+    """The CodeProposer `[optimize.code]` in fiden.toml describes, on the project's repository."""
+    import shutil
+
+    from fiden.certify import ChangeError, Checkouts
+    from fiden.optimize.code import CodeProposer
+
+    st = _settings(a)
+    cs = st.optimize.get("code")
+    if cs is None:
+        raise SystemExit("fiden: the code proposer needs [optimize.code] in fiden.toml, at least "
+                         'editable = ["path/to/file.py"]: the files the coding agent may change')  # fmt: skip
+    if getattr(a, "component", None):
+        raise SystemExit("fiden: --proposers code does not take --component: it changes the agent's code")
+    if cs.model.startswith("claude-code:") and shutil.which("claude") is None:
+        raise SystemExit("fiden: the code proposer runs the Claude Code CLI (`claude`), which is not on PATH: "
+                         "install it and sign in (`claude auth login`)")  # fmt: skip
+    from_settings = st.path is not None and a.project is None
+    try:
+        checkouts = Checkouts(a.project or st.project, st.root if from_settings else None,
+                              copy_ignored=cs.copy_ignored, limits=st.concurrency)  # fmt: skip
+        checkouts.base()  # a dirty checkout fails now, not after the base config's runs
+        return CodeProposer(project, checkouts, cs.editable, cs.read, agent=cs.model,
+                            max_proposals=cs.max_proposals, timeout=cs.timeout, blame=blame,
+                            root=st.root if st.path is not None else None)  # fmt: skip
+    except (ChangeError, ValueError, TypeError, ImportError, AttributeError) as exc:
+        raise SystemExit(f"fiden: [optimize.code]: {exc}") from None
+
+
 def cmd_optimize(a) -> int:
     project, recorded = _component_project(a, _project(a))
     llm = _private(make_llm(a.llm), a)
-    proposers = make_proposers(a.proposers, llm, rules=a.rules, seed=a.seed)
+    blame = _blame(a)
+    proposers = make_proposers(a.proposers, llm, rules=a.rules, seed=a.seed, blame=blame,
+                               code=lambda: _code_proposer(a, project, blame))  # fmt: skip
     opt = Optimizer(
         project,
         proposers,
@@ -117,12 +169,20 @@ def cmd_optimize(a) -> int:
         delta=g.primary.delta if g else None,
         ci=[g.primary.ci_low, g.primary.ci_high] if g else None,
         change={k: v for k, v in report.best_config.items() if report.base_config.get(k) != v},
+        code_change={k: report.best_code.get(k) for k in ("commit", "ref", "base", "files")}
+        if report.best_code
+        else None,
         cost=report.cost,
         report=str(paths["report"]),
     )
     for line in _timing_lines(report.cost.get("timing") or {}):
         print(f"[fiden] time: {line}")
     print(f"report: {paths['report']}\nconfig: {paths['config']}")
+    if report.best_code:
+        from fiden.ship import gate_command
+
+        print(f"code: {paths['patch']} ({report.best_code.get('ref') or report.best_code['commit']})")
+        print(f"gate it again: {gate_command(report.best_code, str(paths['config']))}")
     return 4 if report.stopped else 0
 
 
@@ -179,7 +239,10 @@ def register(sub) -> None:
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--max-candidates", type=int, default=8)
     p.add_argument("--proposers", default="sweep",
-                   help="comma-separated, from: sweep, reflect, gepa, fewshot (reflect and gepa need --llm)")  # fmt: skip
+                   help="comma-separated, from: sweep, reflect, gepa, fewshot, code (reflect and gepa need --llm; "
+                        "code needs [optimize.code] in fiden.toml)")  # fmt: skip
+    p.add_argument("--blame", metavar="BLAME_JSON",
+                   help="a `fiden blame` result: reflect and code also show each failure type's blamed component")  # fmt: skip
     p.add_argument("--rules", action="store_true",
                    help="reflect and gepa: write failure types as numbered rules into an instruction")  # fmt: skip
     p.add_argument("--seed", type=int, default=0, help="gepa and fewshot: random seed for sampling")

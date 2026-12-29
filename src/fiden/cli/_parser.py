@@ -8,7 +8,7 @@
   fiden eval      PROJECT [--config c.json] [--split val|train|test|all [--spend-test-look]] [--traces out.jsonl]
                              [--repeat-failures K]   (re-run failures: which repeat, which were chance)
   fiden splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
-  fiden optimize  PROJECT [--rounds N] [--proposers sweep,reflect,gepa,fewshot] [--llm SPEC] [--out DIR]
+  fiden optimize  PROJECT [--rounds N] [--proposers sweep,reflect,gepa,fewshot,code] [--llm SPEC] [--out DIR]
   fiden simplify  PROJECT --candidate c.json [--max-runs N] [--out DIR]
                                     (revert what a candidate doesn't need, on validation only)
   fiden gate      PROJECT --candidate c.json [--out DIR]     (exit 1 rejected, 2 inconclusive,

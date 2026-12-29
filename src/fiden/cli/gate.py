@@ -162,9 +162,8 @@ def _gate_change(a) -> int:
 
     if getattr(a, "design", None) == "paired-v2":
         raise SystemExit("fiden gate: --design paired-v2 does not judge a code change (--base/--head) yet")
-    if a.candidate:
-        raise SystemExit("fiden gate: --candidate and --base/--head are two ways to name the change: pass one. "
-                         "With --base/--head the candidate is the head's own config.")  # fmt: skip
+    # with --base/--head the candidate is the head's own config, or --candidate run on the head's code
+    candidate = json.loads(Path(a.candidate).read_text()) if a.candidate else None
     if getattr(a, "component", None):
         raise SystemExit("fiden gate: --component does not take --base/--head yet")
     if not a.base:
@@ -182,7 +181,7 @@ def _gate_change(a) -> int:
                       run_anyway=a.run_anyway, policy=policy, trials=a.trials, max_runs=a.max_runs,
                       usage_wait=_usage_wait(a), progress=not a.quiet, early_stop=_early_stop(a),
                       concurrency=a.concurrency or int((st.concurrency or {}).get("runs") or 0) or None,
-                      limits=st.concurrency, copy_ignored=a.copy_ignored or ())  # fmt: skip
+                      limits=st.concurrency, copy_ignored=a.copy_ignored or (), candidate=candidate)  # fmt: skip
     except (ChangeError, ValueError) as exc:
         raise SystemExit(f"fiden: {exc}") from None
     for line in change_lines(run.diff):
@@ -338,7 +337,9 @@ def register(sub) -> None:
         help="accept or reject a candidate config or a code change (exit 1 rejected, 2 inconclusive, 3 insufficient evidence)",
     )
     p.add_argument("project", nargs="?")
-    p.add_argument("--candidate", help="a config change: config.json (only the changed keys, or all of them)")
+    p.add_argument("--candidate",
+                   help="a config change: config.json (only the changed keys, or all of them); with --base/--head, "
+                        "the config the head's code runs (default: the head's own)")  # fmt: skip
     p.add_argument("--base", metavar="REF",
                    help="certify any change: the commit (or a checkout's directory) it is judged against")  # fmt: skip
     p.add_argument("--head", metavar="REF",

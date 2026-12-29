@@ -136,7 +136,8 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--max-runs MAX_RUNS` | agent runs for the whole optimization (gate runs reserved) |
 | `--rounds ROUNDS` |  |
 | `--max-candidates MAX_CANDIDATES` |  |
-| `--proposers PROPOSERS` | comma-separated, from: sweep, reflect, gepa, fewshot (reflect and gepa need --llm) |
+| `--proposers PROPOSERS` | comma-separated, from: sweep, reflect, gepa, fewshot, code (reflect and gepa need --llm; code needs [optimize.code] in fiden.toml) |
+| `--blame BLAME_JSON` | a `fiden blame` result: reflect and code also show each failure type's blamed component |
 | `--rules` | reflect and gepa: write failure types as numbered rules into an instruction |
 | `--seed SEED` | gepa and fewshot: random seed for sampling |
 | `--llm LLM` |  |
@@ -175,7 +176,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | Argument | |
 | --- | --- |
 | `project` (optional) |  |
-| `--candidate CANDIDATE` | a config change: config.json (only the changed keys, or all of them) |
+| `--candidate CANDIDATE` | a config change: config.json (only the changed keys, or all of them); with --base/--head, the config the head's code runs (default: the head's own) |
 | `--base REF` | certify any change: the commit (or a checkout's directory) it is judged against |
 | `--head REF` | with --base: the change, as a commit or a checkout's directory (default HEAD) |
 | `--copy-ignored PATH` | with --base: a git-ignored file or directory both sides need (.env, a local database), copied from this checkout into each worktree; repeat for more |

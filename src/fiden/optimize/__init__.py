@@ -1,3 +1,5 @@
+from fiden.optimize.code import ClaudeCodeAgent, CodeProposer, CodeSettings
+from fiden.optimize.context import failure_context
 from fiden.optimize.engine import (
     Evaluated,
     OptimizationReport,
@@ -14,6 +16,9 @@ from fiden.optimize.space import Param, SearchSpace, config_key, diff
 
 __all__ = [
     "Candidate",
+    "ClaudeCodeAgent",
+    "CodeProposer",
+    "CodeSettings",
     "Evaluated",
     "FewShotProposer",
     "GEPAProposer",
@@ -29,5 +34,6 @@ __all__ = [
     "TrainAccess",
     "config_key",
     "diff",
+    "failure_context",
     "optimize",
 ]

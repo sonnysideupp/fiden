@@ -107,32 +107,55 @@ def resolve(repo: Path, ref: str) -> str | None:
     return (out.stdout.strip() or None) if out.returncode == 0 else None
 
 
-@contextlib.contextmanager
-def worktrees() -> Iterator[Callable[[Path, str, str], Path]]:
-    """Yields add(repo, commit, name) -> the new worktree's path, each in one temporary directory;
-    on exit, every worktree added is removed with `git worktree remove` and the directory with it.
-    Nothing else is deleted: a worktree git refuses to remove is left in place with a warning."""
-    parent = Path(tempfile.mkdtemp(prefix="fiden-change-"))
-    added: list[tuple[Path, Path]] = []
+class Worktrees:
+    """Temporary `git worktree`s, each in one temporary directory: `add(repo, commit, name)` makes one
+    (detached at `commit`), `remove(path)` removes it early, and `close()` removes every one left
+    (`git worktree remove`, then the directory when it is empty). Nothing else is deleted: a worktree
+    git refuses to remove is left in place with a warning."""
 
-    def add(repo: Path, commit: str, name: str) -> Path:
-        path = parent / name
+    def __init__(self, prefix: str = "fiden-change-"):
+        self.parent = Path(tempfile.mkdtemp(prefix=prefix))
+        self.added: list[tuple[Path, Path]] = []
+
+    def add(self, repo: Path, commit: str, name: str) -> Path:
+        path = self.parent / name
         _git(repo, "worktree", "add", "--detach", "--quiet", str(path), commit)
-        added.append((repo, path))
+        self.added.append((repo, path))
         return path
 
-    try:
-        yield add
-    finally:
+    def remove(self, path: Path) -> None:
+        for repo, p in list(self.added):
+            if p == path:
+                self.added.remove((repo, p))
+                self._remove(repo, p)
+                _git(repo, "worktree", "prune", check=False)
+
+    @staticmethod
+    def _remove(repo: Path, path: Path) -> None:
+        # --force: the runs leave untracked files (bytecode, caches) in a checkout made for them
+        out = _git(repo, "worktree", "remove", "--force", str(path), check=False)
+        if out.returncode != 0:
+            print(f"[fiden] could not remove the worktree {path}: {out.stderr.strip()}", file=sys.stderr)
+
+    def close(self) -> None:
+        added, self.added = self.added, []
         for repo, path in reversed(added):
-            # --force: the runs leave untracked files (bytecode, caches) in a checkout made for them
-            out = _git(repo, "worktree", "remove", "--force", str(path), check=False)
-            if out.returncode != 0:
-                print(f"[fiden] could not remove the worktree {path}: {out.stderr.strip()}", file=sys.stderr)
+            self._remove(repo, path)
         for repo in {r for r, _ in added}:
             _git(repo, "worktree", "prune", check=False)
         with contextlib.suppress(OSError):
-            parent.rmdir()  # only when empty: never a recursive delete
+            self.parent.rmdir()  # only when empty: never a recursive delete
+
+
+@contextlib.contextmanager
+def worktrees() -> Iterator[Callable[[Path, str, str], Path]]:
+    """Yields add(repo, commit, name) -> the new worktree's path (`Worktrees.add`); on exit, every
+    worktree added is removed (`Worktrees.close`)."""
+    trees = Worktrees()
+    try:
+        yield trees.add
+    finally:
+        trees.close()
 
 
 def _top(path: Path) -> Path | None:
@@ -236,7 +259,9 @@ def use_workdir(project: Project, workdir: str | Path) -> None:
             bind(project.workdir)
 
 
-def load_side(side: Side, spec: str, caller: Path | None) -> Project:
+def load_side(side: Side, spec: str, caller: Path | None, workdir: str | Path | None = None) -> Project:
+    """The project as `side` has it. `workdir`: the work dir it uses from the start (before its split
+    is taken, so the split is read with the assignments that work dir's evidence store recorded)."""
     if not side.dir.is_dir():
         raise ChangeError(f"--{side.name} {side.ref}: there is no {side.dir.relative_to(side.top)} in it")
     with inside(side.dir, side.top, caller):
@@ -248,6 +273,8 @@ def load_side(side: Side, spec: str, caller: Path | None) -> Project:
             ) from exc
         if project.runner is not None:
             raise ChangeError(f"--{side.name} {side.ref}: the project sets its own runner")
+        if workdir is not None:
+            use_workdir(project, workdir)
         # computed here, while this side's modules are importable: splitting may embed case text
         project.splits()
         project.code()  # the checkout's content, taken once
@@ -684,6 +711,7 @@ def certify(
     workdir: str | Path | None = None,
     copy_ignored: list[str] | tuple[str, ...] = (),
     limits: dict[str, int] | None = None,
+    candidate: dict | None = None,
     **gate: Any,
 ):
     """The held-out gate for the change from `base` to `head` (git refs, or directories holding a
@@ -692,14 +720,17 @@ def certify(
     directory); `workdir` is where the result cache, gate ledger and history live (default: the
     project's own, outside any temporary checkout). `copy_ignored` names git-ignored files or
     directories (relative to `start`) to copy into each worktree; `limits` is fiden.toml's
-    [concurrency] for the subprocesses. The rest goes to `fiden.actions.run_gate`; its `concurrency`
-    (agent runs at once) applies inside each side's subprocess too. Returns its GateRun, with `diff` set."""
+    [concurrency] for the subprocesses. `candidate` is the config the head's code runs (all of it or
+    only its changes to the head's own config; default: the head's own config), for a candidate that
+    is both a commit and a config (`fiden optimize --proposers code`); the base side always runs its
+    own. The rest goes to `fiden.actions.run_gate`; its `concurrency` (agent runs at once) applies
+    inside each side's subprocess too. Returns its GateRun, with `diff` set."""
     from fiden.actions import run_gate
 
     if not spec:
         raise ValueError("no project: pass PROJECT (module:attr) or set `project` in fiden.toml")
-    if "candidate" in gate or "head" in gate:
-        raise TypeError("certify gates the head's own config: no candidate or head argument")
+    if "head" in gate:
+        raise TypeError("certify takes the head as a ref or directory: no head argument")
     start = Path(start or Path.cwd()).resolve()
     caller = _top(start)
     rel = start.relative_to(caller) if caller is not None else Path()
@@ -732,9 +763,123 @@ def certify(
                                                  workers=gate.get("concurrency"), limits=limits,
                                                  scratch=side is h)  # fmt: skip
         diff = {"project": b.project.name, **describe_change(b, h)}
-        run = run_gate(b.project, h.project.base_config, head=h.project, **gate)
+        config = h.project.base_config if candidate is None else candidate
+        run = run_gate(b.project, config, head=h.project, **gate)
         run.diff = diff
         return run
+
+
+class Checkouts:
+    """Checkouts of the project's repository at given commits, for an optimizer whose candidates are
+    code changes (`fiden.optimize.code`): each commit in a fresh `git worktree` (with the git-ignored
+    files `copy_ignored` names copied in), its project loaded from there as `fiden gate --base/--head`
+    loads a head (`load_side`), and its runs made there in a subprocess (`WorktreeRunner`, with a
+    scratch work dir of its own), so a candidate is evaluated exactly as a later
+    `fiden gate --base BASE --head COMMIT` would run it.
+
+    `spec` names the project as in the caller's checkout and `start` is where in it the project is
+    loaded from (default: the working directory), as for `certify`. Use it as a context manager (the
+    optimizer opens it for its run): on exit every worktree is removed. Commits made in them stay in
+    the repository; `keep` gives one a ref (`refs/fiden/code/<sha>`) so git never collects it."""
+
+    REFS = "refs/fiden/code"
+
+    def __init__(self, spec: str, start: str | Path | None = None, *, copy_ignored: list[str] | tuple[str, ...] = (),
+                 limits: dict[str, int] | None = None, workers: int | None = None):  # fmt: skip
+        if not spec:
+            raise ValueError("no project: code changes need the project's spec (module:attr or file.py:attr)")
+        self.spec = spec
+        self.start = Path(start or Path.cwd()).resolve()
+        top = _top(self.start)
+        if top is None:
+            raise ChangeError(f"{self.start} is not in a git repository: code changes are commits in one")
+        self.repo, self.rel = top, self.start.relative_to(top)
+        self.copies = _ignored_files(list(copy_ignored), self.start, top)
+        self.limits, self.workers = dict(limits or {}), workers
+        self._trees: Worktrees | None = None
+        self._projects: dict[str, Project] = {}
+        self._base: str | None = None
+
+    def __enter__(self) -> Checkouts:
+        self.open()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def open(self) -> Worktrees:
+        if self._trees is None:
+            self._trees = Worktrees(prefix="fiden-code-")
+        return self._trees
+
+    def close(self) -> None:
+        if self._trees is not None:
+            self._trees.close()
+        self._trees = None
+        self._projects.clear()
+
+    def base(self) -> str:
+        """The commit code changes start from: HEAD when first asked. Refused when tracked files have
+        uncommitted changes: the base config runs on the working tree, the candidates on commits, so
+        the two would differ by more than the candidate's own change."""
+        if self._base is None:
+            commit = resolve(self.repo, "HEAD")
+            if commit is None:
+                raise ChangeError(f"{self.repo} has no commit yet: commit the agent first")
+            dirty = [
+                x
+                for x in _git(self.repo, "status", "--porcelain", "--untracked-files=no").stdout.splitlines()
+                if x
+            ]
+            if dirty:
+                files = ", ".join(line[3:] for line in dirty[:5])
+                raise ChangeError(f"{self.repo} has uncommitted changes to tracked files ({files}): commit or "
+                                  "stash them first, so code candidates (commits on HEAD) differ from the base "
+                                  "only by their own change")  # fmt: skip
+            self._base = commit
+        return self._base
+
+    def checkout(self, commit: str, name: str) -> Path:
+        """A fresh worktree at `commit` (its top directory), with the `copy_ignored` files in it."""
+        top = self.open().add(self.repo, commit, name).resolve()
+        _copy_into(self.copies, self.repo, top)
+        return top
+
+    def remove(self, top: Path) -> None:
+        if self._trees is not None:
+            self._trees.remove(top)
+
+    def keep(self, commit: str) -> str:
+        """A ref for `commit` (`refs/fiden/code/<sha>`), so it outlives the run: gate it with
+        `fiden gate --base BASE --head REF`."""
+        ref = f"{self.REFS}/{commit[:12]}"
+        _git(self.repo, "update-ref", ref, commit)
+        return ref
+
+    def drop(self, ref: str) -> None:
+        if ref.startswith(self.REFS + "/"):
+            _git(self.repo, "update-ref", "-d", ref, check=False)
+
+    def project(self, commit: str, base: Project) -> Project:
+        """The project as `commit` has it, loaded from a fresh worktree, its runs made there (taken once
+        per commit). `base` is the project the optimizer runs: its work dir is shared (the result cache,
+        the split's record), and when it declares the same code version the commit's is made its own."""
+        if commit in self._projects:
+            return self._projects[commit]
+        top = self.checkout(commit, f"code-{commit[:12]}")
+        side = Side("head", commit, top, top / self.rel, commit=commit, worktree=True)
+        workdir = Path(base.workdir).resolve()
+        spec = side_spec(self.spec, self.repo, side)
+        project = load_side(side, spec, self.repo, workdir=workdir)
+        if project.errors is None and base.errors is not None:
+            project.errors = base.errors  # fiden.toml's [errors] apply to every checkout of the project
+        project.workers = base.workers  # as many runs at once on both sides
+        if project.code() == base.code():  # a declared code version: the cache must not mix them
+            project.code_version = f"{project.code_version}@{commit[:12]}"
+        project.runner = WorktreeRunner(side, spec, workdir, self.repo, workers=self.workers or base.workers,
+                                        limits=self.limits, scratch=True)  # fmt: skip
+        self._projects[commit] = project
+        return project
 
 
 def _ignored_files(paths, start: Path, caller: Path | None) -> list[Path]:

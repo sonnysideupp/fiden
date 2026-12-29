@@ -34,10 +34,19 @@ on training cases (and only those) charged to the run budget. A proposer that on
 reflect) ignores it; one that searches on its own (GEPA's candidate pool, the few-shot search) runs
 minibatches through it and returns its finalists. A finalist it ran on every training case skips the
 race (its result is reused) and goes straight to the same validation selection and the same gate as
-any other candidate. Runs are attributed to whoever caused them (`cost["by_proposer"]`)."""
+any other candidate. Runs are attributed to whoever caused them (`cost["by_proposer"]`).
+
+Code candidates. A candidate with `code` set (`fiden.optimize.code`) is a commit: its runs are made
+from that commit's own checkout (`fiden.certify.Checkouts`: a worktree, the project loaded there, each
+run in a subprocess inside it) and every output is scored by this project's scorer, as
+`fiden gate --base/--head` does. Racing, validation, simplification (which can also try the winner's
+config without its code) and the gate treat it like any other candidate, and its runs count against
+the same budget. The optimizer opens the checkouts for its run and removes every worktree at the end;
+the commits stay, each under `refs/fiden/code/<sha>`."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import itertools
@@ -54,7 +63,7 @@ from fiden.evals.scoring import scale_of
 from fiden.evals.stats import paired_compare, sequential_decision
 from fiden.limits import UsageWait
 from fiden.optimize.cache import ResultCache  # noqa: F401 - exported (__all__)
-from fiden.optimize.proposers import Candidate, Proposer
+from fiden.optimize.proposers import Candidate, Proposer, candidate_key
 from fiden.optimize.space import SearchSpace, config_key
 from fiden.optimize.text import EXAMPLES, block, with_block
 from fiden.project import Project
@@ -134,8 +143,9 @@ class TrainAccess:
         self._reserve = reserve
         self.val_runs = val_runs  # runs one candidate's validation takes (a count, nothing about val)
         self.trials = opt.project.primary.trials or opt.project.trials
-        self._traces: dict[str, dict[str, list[Trace]]] = {}  # config key -> case id -> traces
+        self._traces: dict[str, dict[str, list[Trace]]] = {}  # candidate key -> case id -> traces
         self.used = 0  # agent runs charged through this access (made, or reused from the cache)
+        self.code: str | None = None  # the commit the current best runs on: configs are run there too
 
     @property
     def space(self) -> SearchSpace:
@@ -160,18 +170,19 @@ class TrainAccess:
         if outside:
             raise ValueError(f"not training cases: {outside[:5]}")
         self.space.validate(config, self._opt.project.base_config)
-        have = self._traces.setdefault(config_key(config), {})
+        key = candidate_key(config, self.code)
+        have = self._traces.setdefault(key, {})
         missing = [self._by_id[i] for i in dict.fromkeys(ids) if i not in have]
         if missing:
             before = self._opt.charged
-            fresh = self._opt.run_suite(self._opt.project.primary, config, missing)
+            fresh = self._opt.run_candidate(Candidate(config, "search", code=self.code), missing)
             self.used += self._opt.charged - before
             for t in fresh.traces:
                 have.setdefault(t.case_id, []).append(t)
         traces = [t for i in dict.fromkeys(ids) for t in have.get(i, [])]
         result = RunResult(config, traces)
         if set(ids) == self.ids:
-            self._opt._full_train[config_key(config)] = result
+            self._opt._full_train[key] = result
         return result
 
     def full(self, config: dict) -> RunResult:
@@ -180,7 +191,7 @@ class TrainAccess:
 
     def seed(self, result: RunResult) -> None:
         """Results the optimizer already has for a config on training cases (the current best's)."""
-        have = self._traces.setdefault(config_key(result.config), {})
+        have = self._traces.setdefault(candidate_key(result.config, self.code), {})
         for t in result.traces:
             if t.case_id in self.ids and t.case_id not in have:
                 have.setdefault(t.case_id, []).append(t)
@@ -207,10 +218,22 @@ class OptimizationReport:
     power: Power | None = None  # before the search: could the gate accept anything on this test split?
     stopped: str | None = None  # why the search stopped without a verdict (no runs possible, no power)
     proposers: dict = field(default_factory=dict)  # what each searching proposer did (its summary())
+    # the best candidate's code change, when it is one (`Candidate.meta["code"]`: commit, ref, base,
+    # files, ..., plus "patch", its diff from the base commit); None: the project's own code
+    best_code: dict | None = None
 
     @property
     def improved(self) -> bool:
-        return self.best_config != self.base_config
+        return self.best_config != self.base_config or self.best_code is not None
+
+    @property
+    def best_key(self) -> str:
+        """The best candidate's key in `history` (its config, and its commit for a code change)."""
+        return candidate_key(self.best_config, (self.best_code or {}).get("commit"))
+
+    def best(self) -> Evaluated | None:
+        """The best candidate's entry in `history`."""
+        return next((e for e in self.history if e.key == self.best_key), None)
 
 
 class Optimizer(EvalRuntime):
@@ -235,6 +258,7 @@ class Optimizer(EvalRuntime):
         score_workers: int | None = None,  # scorer calls at once (default: project.workers)
         early_stop: str = "exact",  # how the final gate may stop early (fiden.evals.sequential)
         seed: int = 0,  # the final gate's random order of test groups
+        checkouts=None,  # fiden.certify.Checkouts, for code candidates (default: a proposer's `checkouts`)
     ):
         super().__init__(
             project,
@@ -263,7 +287,11 @@ class Optimizer(EvalRuntime):
             raise ValueError(f"preflight must be 'warn', 'stop' or 'off', not {preflight!r}")
         self.preflight = preflight
         self.early_stop, self.seed = early_stop, seed
-        self._full_train: dict[str, RunResult] = {}  # config key -> result on every training case
+        self._full_train: dict[str, RunResult] = {}  # candidate key -> result on every training case
+        self.checkouts = checkouts or next(
+            (c for c in (getattr(prop, "checkouts", None) for prop in proposers) if c is not None), None
+        )
+        self._heads: dict[str, EvalRuntime] = {}  # commit -> the runtime of a code candidate's checkout
 
     def _cost(self, state: OptState, train, val, test, gated: bool) -> dict:
         """What this search ran, against an exhaustive search that runs every candidate on every
@@ -289,9 +317,67 @@ class Optimizer(EvalRuntime):
             "timing": self.timing.to_dict(),  # per phase: wall time, runs made/reused, judge calls, concurrency
         }
 
+    # -- code candidates ---------------------------------------------------------------------------
+    def head(self, cand: Candidate):
+        """The project as a code candidate's commit has it (loaded from its own checkout)."""
+        if self.checkouts is None:
+            raise ValueError("a code candidate runs from its commit's checkout: pass Optimizer(checkouts=...) "
+                             "(fiden.certify.Checkouts)")  # fmt: skip
+        return self.checkouts.project(cand.code, self.project)
+
+    def runtime(self, cand: Candidate) -> EvalRuntime:
+        """Where `cand` runs: this optimizer, or for a code candidate a runtime on its checkout that
+        scores with this project's scorer and shares this one's cache, timing and charges."""
+        if cand.code is None:
+            return self
+        rt = self._heads.get(cand.code)
+        if rt is None:
+            rt = EvalRuntime(self.head(cand), cache=self.cache is not None, progress=self.progress,
+                             usage_wait=self.usage_wait, score_workers=self.score_workers, on_trace=self.on_trace,
+                             race_chunk=self.race_chunk, scorers=self.project, base_code=self.project.code())  # fmt: skip
+            rt.timing, rt.by_proposer, rt.cached_by_proposer = (
+                self.timing,
+                self.by_proposer,
+                self.cached_by_proposer,
+            )
+            rt._charged_keys = self._charged_keys
+            self._heads[cand.code] = rt
+        return rt
+
+    def run_candidate(self, cand: Candidate, cases: list[Case], name: str | None = None) -> RunResult:
+        """`cand` on these cases of the primary suite, where it runs (`runtime`), charged here."""
+        rt = self.runtime(cand)
+        if rt is self:
+            return self.run_suite(self.project.primary, cand.config, cases, name)
+        rt._charge = self._charge
+        before = (rt.evaluations, rt.reused, rt.judged, rt.verdict_hits)
+        try:
+            result = rt.run_suite(rt.project.primary, cand.config, cases, name)
+        finally:
+            with self._count:
+                self.evaluations += rt.evaluations - before[0]
+                self.reused += rt.reused - before[1]
+                self.judged += rt.judged - before[2]
+                self.verdict_hits += rt.verdict_hits - before[3]
+        self._observe(result, cand.key)
+        return result
+
+    @staticmethod
+    def _on_best_code(cand: Candidate, best: Candidate) -> None:
+        """A config proposer's candidate is a change to the current best: once a code change won, it
+        runs on that commit too (a code proposer's candidates name their own)."""
+        if cand.code is None and best.code is not None and cand.origin != "code":
+            cand.code = best.code
+            if "code" in best.meta:
+                cand.meta.setdefault("code", best.meta["code"])
+
+    def _all_cached(self, cand: Candidate, cases: list[Case]) -> bool:
+        rt = self.runtime(cand)
+        return rt.all_cached(rt.project.primary, cand.config, cases)
+
     # -- spending less ---------------------------------------------------------------------------
-    def _observe(self, result: RunResult) -> None:
-        key = config_key(result.config)
+    def _observe(self, result: RunResult, key: str | None = None) -> None:
+        key = key or config_key(result.config)
         for cid, v in result.scores().items():
             self.observed.setdefault(cid, {})[key] = v
 
@@ -347,7 +433,7 @@ class Optimizer(EvalRuntime):
         for i in range(0, len(order), self.race_chunk):
             chunk_groups = order[i : i + self.race_chunk]
             chunk = [c for g in chunk_groups for c in by_group[g]]
-            done.extend(self.run_suite(suite, cand.config, chunk, name).traces)
+            done.extend(self.run_candidate(cand, chunk, name).traces)
             for g in chunk_groups:
                 done_groups[g] = [c.id for c in by_group[g]]
             if i + self.race_chunk >= len(order):
@@ -371,8 +457,8 @@ class Optimizer(EvalRuntime):
         run_cases = [c for c in cases if settled[c.id] is None or self._audit(cand, c.id)]
         imputed = {c.id: settled[c.id] for c in cases if c not in run_cases}
         self.skipped += len(imputed) * (suite.trials or self.project.trials)
-        if self.all_cached(suite, cand.config, run_cases):  # all of it ran before: reuse it, whole
-            hit = self.run_suite(suite, cand.config, run_cases, "race")
+        if self._all_cached(cand, run_cases):  # all of it ran before: reuse it, whole
+            hit = self.run_candidate(cand, run_cases, "race")
             hit.imputed = imputed
             return hit, False
         result, decision = self.sequential(cand, run_cases, incumbent, "race", stop_on_win=False)
@@ -383,9 +469,8 @@ class Optimizer(EvalRuntime):
         self, cand: Candidate, val: list[Case], incumbent: RunResult
     ) -> tuple[RunResult, str | None]:
         """Score `cand` on validation, stopping early once the outcome is clear either way."""
-        suite = self.project.primary
-        if self.all_cached(suite, cand.config, val):
-            return self.run_suite(suite, cand.config, val, "val"), None
+        if self._all_cached(cand, val):
+            return self.run_candidate(cand, val, "val"), None
         return self.sequential(cand, val, incumbent, "val", stop_on_win=True)
 
     def complete(self, cand: Evaluated, val: list[Case]) -> None:
@@ -395,9 +480,7 @@ class Optimizer(EvalRuntime):
             return
         have = {t.case_id for t in cand.val.traces}
         rest = [c for c in val if c.id not in have]
-        extra = (
-            self.run_suite(self.project.primary, cand.config, rest, "val") if rest else RunResult(cand.config)
-        )
+        extra = self.run_candidate(cand.candidate, rest, "val") if rest else RunResult(cand.config)
         cand.val = RunResult(cand.config, cand.val.traces + extra.traces)
 
     def _new_demos(self, config: dict, name: str) -> bool:
@@ -432,9 +515,12 @@ class Optimizer(EvalRuntime):
                 )  # fmt: skip
         return {**config, **{k: out.get(k) for k in self.project.space.names}}
 
-    def _simplify_steps(self, best: dict) -> list[tuple[str, Callable[[dict], dict]]]:
-        """What simplification tries, in order (each applied to the best so far)."""
-        base = self.project.base_config
+    def _simplify_steps(
+        self, best: dict, base: dict | None = None
+    ) -> list[tuple[str, Callable[[dict], dict]]]:
+        """What simplification tries, in order (each applied to the best so far). `base`: the config a
+        reverted parameter goes back to (default: the base config; a code candidate's own commit's)."""
+        base = self.project.base_config if base is None else base
         space = self.project.space
         steps: list[tuple[str, Callable[[dict], dict]]] = []
         demos = [k for k in space.names if self._new_demos(best, k)]
@@ -449,21 +535,44 @@ class Optimizer(EvalRuntime):
             steps.append((f"revert {name} to the base value", lambda cfg, n=name: {**cfg, n: base.get(n)}))
         return steps
 
+    def _without_code(self, cand: Candidate) -> dict:
+        """A code candidate's config changes (from its commit's own config) on the base config."""
+        own = self.head(cand).base_config
+        return {**self.project.base_config,
+                **{k: v for k, v in cand.config.items() if k in self.project.space.names and own.get(k) != v}}  # fmt: skip
+
     def _simplify(self, state: OptState, val, vgroups, reserve: int) -> None:
         """Ablate the best on validation one step at a time (see the module doc) and keep each step that
         scores no lower than the best so far. A step whose config is the best already or the base config
-        (that would undo the whole change, which the search already measured) is skipped."""
+        (that would undo the whole change, which the search already measured) is skipped. A code
+        candidate that also changed the config first tries its config without the code."""
         base = self.project.base_config
+        base_key = candidate_key(base)
         trials = self.project.primary.trials or self.project.trials
         cost = trials * len(val)  # at most: validation stops early once a step is clearly worse
-        steps = self._simplify_steps(state.best.config)
+        first = state.best.candidate
+        reference = self.head(first).base_config if first.code else base
+
+        def config_step(f):
+            return lambda c: (f(c.config), c.code)
+
+        steps: list[tuple[str, Callable[[Candidate], tuple[dict, str | None]]]] = [
+            (what, config_step(f)) for what, f in self._simplify_steps(first.config, reference)
+        ]
+        if first.code:
+            steps.insert(0, ("revert the code change (keep the config change)",
+                             lambda c: (self._without_code(c), None) if c.code else (c.config, c.code)))  # fmt: skip
         for n, (what, apply) in enumerate(steps):
             best = state.best
-            cfg = apply(best.config)
-            if cfg == best.config or cfg == base:
+            cfg, code = apply(best.candidate)
+            if candidate_key(cfg, code) in (best.key, base_key):
                 continue
             try:
-                self.project.space.validate(cfg, base)
+                if code is None:
+                    self.project.space.validate(cfg, base)
+                else:
+                    head = self.head(best.candidate)
+                    head.space.validate(cfg, head.base_config)
             except ValueError as exc:
                 state.log(f"simplify: {what} -> not a legal config ({exc}); skipped")
                 continue
@@ -475,7 +584,8 @@ class Optimizer(EvalRuntime):
                     "--candidate CONFIG --max-runs N` runs them on their own"
                 )
                 return
-            cand = Candidate(cfg, "simplify", what, best.key)
+            meta = {"code": best.candidate.meta["code"]} if code and "code" in best.candidate.meta else {}
+            cand = Candidate(cfg, "simplify", what, best.key, meta, code=code)
             ev = Evaluated(cand, RunResult(cfg))  # validation only: no training runs
             state.history.append(ev)
             ev.val, decision = self.validate(cand, val, best.val)
@@ -543,6 +653,15 @@ class Optimizer(EvalRuntime):
 
     # -- the loop ---------------------------------------------------------------------------------
     def run(self) -> OptimizationReport:
+        with contextlib.ExitStack() as stack:
+            if self.checkouts is not None:  # every worktree a code candidate made is removed at the end
+                stack.enter_context(self.checkouts)
+            try:
+                return self._run()
+            finally:
+                self._heads.clear()
+
+    def _run(self) -> OptimizationReport:
         started = time.time()
         p = self.project
         p.space.validate(p.base_config, p.base_config)
@@ -614,6 +733,7 @@ class Optimizer(EvalRuntime):
         self.timing.switch("search (train + val)")
         for rnd in range(1, self.rounds + 1):
             # Interleave proposers before capping, so a prolific one (a sweep) can't starve the others.
+            access.code = state.best.candidate.code  # after a code change won, configs run on its commit
             access.seed(state.best.result)
             view = state.for_proposers(access)
             queues = []
@@ -622,6 +742,7 @@ class Optimizer(EvalRuntime):
                 queues.append(list(prop.propose(view)))
             cands: list[Candidate] = []
             for c in (c for group in itertools.zip_longest(*queues) for c in group if c is not None):
+                self._on_best_code(c, state.best.candidate)
                 if (
                     len(cands) < self.max_candidates
                     and not state.seen(c.key)
@@ -646,7 +767,7 @@ class Optimizer(EvalRuntime):
                     break
                 self._charge = (c.origin, "race")
                 res, pruned = self.race(c, train, state.best.result)
-                self._observe(res)
+                self._observe(res, c.key)
                 cmp = paired_compare(state.best.result.scores(), res.scores(), tgroups)
                 ev = Evaluated(c, res, pruned, cmp.to_dict())
                 state.history.append(ev)
@@ -682,21 +803,34 @@ class Optimizer(EvalRuntime):
 
         self._charge = ("simplify", "simplify")
         self.timing.switch("simplify (val)")
-        if self.simplify and state.best.config != p.base_config:
+        if self.simplify and state.best.key != base.key:
             self._simplify(state, val, vgroups, reserve)
         self.timing.switch(None)
 
         best_cfg = state.best.config
+        best_code = self._code_record(state.best.candidate)
         base_test = best_test = gate_result = None
         guard_runs: dict[str, tuple[RunResult, RunResult]] = {}
         self._charge = ("gate", "gate")
-        if best_cfg != p.base_config:
+        if state.best.key != base.key:
             from fiden.actions import run_gate  # the one gate: `fiden gate`, MCP and assert_gate run it too
 
             # run_anyway: a search that got here gates its result even on a split with no room, so the
-            # report shows the candidate's test runs; the fingerprint is re-taken against `fp`
+            # report shows the candidate's test runs; the fingerprint is re-taken against `fp`. A code
+            # change is gated as `fiden gate --base/--head` gates one: its runs on its own checkout
+            code = state.best.candidate.code is not None
+            rt = self.runtime(state.best.candidate)
+            if code:
+                rt._charge = self._charge
+            counts = (rt.evaluations, rt.reused, rt.judged, rt.verdict_hits)
             g = run_gate(p, best_cfg, expected_fingerprint=fp, run_anyway=True, policy=self.policy,
-                         early_stop=self.early_stop, seed=self.seed, optimizer=self, record=False)  # fmt: skip
+                         early_stop=self.early_stop, seed=self.seed, optimizer=self, record=False,
+                         head=rt.project if code else None, head_runtime=rt if code else None)  # fmt: skip
+            if code:  # the head's gate runs were made in its runtime: charge them here too
+                self.evaluations += rt.evaluations - counts[0]
+                self.reused += rt.reused - counts[1]
+                self.judged += rt.judged - counts[2]
+                self.verdict_hits += rt.verdict_hits - counts[3]
             self.gate_run = g
             base_test, best_test, gate_result = g.base_run, g.candidate_run, g.result
             guard_runs = dict(g.guard_runs)
@@ -732,7 +866,28 @@ class Optimizer(EvalRuntime):
             self._cost(state, train, val, test, gated=gate_result is not None),
             power,
             proposers=self._summaries(),
+            best_code=best_code,
         )
+
+    def _code_record(self, cand: Candidate) -> dict | None:
+        """What the report says about a code winner: its `meta["code"]`, and its diff from the base
+        commit (`patch`, `stat`)."""
+        if cand.code is None:
+            return None
+        from fiden.certify import _git
+
+        rec = {
+            k: v for k, v in (cand.meta.get("code") or {}).items() if k != "config"
+        }  # the config is best_config
+        rec["commit"] = cand.code
+        if self.checkouts is not None:
+            base = rec.get("base") or self.checkouts.base()
+            rec["base"] = base
+            repo = self.checkouts.repo
+            rec["patch"] = _git(repo, "diff", "--no-color", "--no-ext-diff", base, cand.code).stdout
+            rec["stat"] = _git(repo, "diff", "--stat", "--no-color", base, cand.code).stdout.rstrip()
+            rec["files"] = _git(repo, "diff", "--name-only", base, cand.code).stdout.split()
+        return rec
 
     def _summaries(self) -> dict:
         return {
