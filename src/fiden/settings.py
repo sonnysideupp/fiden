@@ -38,9 +38,9 @@
     claude-code = 2                    # model calls per provider
 
     [gate]                             # the gate's design (fiden.evals.design); default: "default"
-    design = "paired-v2"               # plan trials from stored runs, pool the base, interleave, permutation test
+    design = "paired-v2"               # plan trials from stored runs, interleave, permutation test
     must_pass = ["category:adversarial"]   # tags whose significant regressions reject on their own
-    max_trials = 5                     # and min_trials, budget, sentinels, regression_q, looks, seed, ...
+    max_trials = 5                     # and min_trials, budget, pool, sentinels, regression_q, looks, seed, ...
 
     [errors]                           # what counts as a tool error (fiden.attribution.ErrorRules)
     error_patterns = ["no data recorded"]   # tool outputs matching these are error results

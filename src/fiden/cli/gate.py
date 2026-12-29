@@ -359,7 +359,7 @@ def register(sub) -> None:
     p.add_argument("--trials", type=int, help="runs per test case (default: the project's trials)")
     p.add_argument("--design", choices=["default", "paired-v2"],
                    help="the gate's design (default: [gate] design in fiden.toml, else default). paired-v2 plans "
-                        "each case's trials from stored runs, pools stored base runs behind a drift check, "
+                        "each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), "
                         "interleaves the two arms and decides with a stratified permutation test; see "
                         "docs/guides/fast-gates.md")  # fmt: skip
     p.add_argument("--run-anyway", action="store_true",

@@ -368,6 +368,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", help="the scenarios whose name contains this")
     ap.add_argument("--processes", type=int, default=1)
     ap.add_argument(
+        "--no-pool",
+        action="store_true",
+        help="paired-v2's default: pool no stored base runs "
+        "(the tables pool them, to measure pooling and its drift check)",
+    )
+    ap.add_argument("--budget", type=int, default=10**9, help="paired-v2's fresh-run budget (default: none; "
+                    "paired-v2's own default is the default design's runs)")  # fmt: skip
+    ap.add_argument(
         "--sentinels", type=int, default=30, help="cases whose extra fresh base run checks for drift"
     )
     ap.add_argument("--alpha", type=float, default=0.05)
@@ -378,7 +386,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         prof, extra = synthetic(), None
     must = ("category:adversarial",) if any("category:adversarial" in c.tags for c in prof.cases) else ()
-    design = PairedV2(draws=a.draws, must_pass=must, sentinels=a.sentinels)
+    design = PairedV2(draws=a.draws, must_pass=must, sentinels=a.sentinels, pool=not a.no_pool,
+                      budget=a.budget)  # fmt: skip
     rates = list(prof.base.values())
     print(f"profile: {prof.source}: {len(prof.cases)} cases, {len({c.group for c in prof.cases})} groups, base "
           f"mean {sum(rates) / len(rates):.3f}, candidate mean {sum(prof.cand.values()) / len(rates):.3f}; "

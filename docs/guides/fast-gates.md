@@ -102,7 +102,8 @@ design = "paired-v2"
 must_pass = ["category:adversarial"]   # tags whose significant regressions reject on their own
 min_trials = 2                         # per arm, for a steady case
 max_trials = 5                         # per arm, for the most variable case and every must-pass case
-# budget = 400                         # fresh runs, both arms; mixed cases are cut first
+# budget = 400                         # fresh runs, both arms (default: the default design's)
+# pool = true                          # pool stored base runs behind the drift check (default: off)
 # sentinels = 30, regression_q = 0.10, max_regressions = 1, looks = 3, seed = 0, draws = 20000
 ```
 
@@ -114,9 +115,16 @@ max_trials = 5                         # per arm, for the most variable case and
   simulation below that raised false accepts to 8% at alpha 5%. A *steady* case (posterior
   p(1 - p) < 0.1) gets `min_trials` per arm, a *mixed* one Neyman allocation up to `max_trials`, a
   must-pass case `max_trials`, and a case nothing classifies the project's trials (at least
-  `min_trials`). Every case gets at least one candidate run.
-- **Stored base runs are pooled, behind a drift check.** Stored runs under exactly this gate's run
-  key are more trials of the same base; each such case still gets one fresh base run. Drift is a
+  `min_trials`). Every case gets at least one candidate run. The plan fits a `budget` of fresh runs,
+  both arms, by default what the default design would make (cases x trials x 2): mixed cases are cut
+  back first, then every case down to one candidate run. So paired-v2 never plans more runs than the
+  default design unless you set a budget.
+- **Stored base runs can be pooled, behind a drift check (opt-in, `pool = true`).** Pooling is off
+  by default because the drift check is weak: in the simulation below, when the stored runs came
+  from a base 0.15 worse on every case, 30 sentinels caught it about a quarter of the time and 73 to
+  80% of A/A gates were falsely accepted. Turn it on only when the base's environment cannot have
+  moved since the stored runs were made. Stored runs under exactly this gate's run key are more
+  trials of the same base; each such case still gets one fresh base run. Drift is a
   property of the config's environment (a provider's model update, live data), so it is checked on
   a sample: `sentinels` cases (30, seeded) get one extra fresh base run, the sentinel, compared with
   their stored runs by a within-case permutation test (directional and omnibus, Bonferroni at 5%).
@@ -146,7 +154,9 @@ paired-v2 does not judge a code change (`--base/--head`) yet, `--continue` re-de
 default design, and `fiden optimize` keeps the default.
 
 Simulated with `scripts/gate_v2_sim.py` (1,000 relabellings per test; accept rates with 95% Wilson
-intervals; "runs" are the fresh runs a gate makes, both arms, on average). Each case has 3 stored base
+intervals; "runs" are the fresh runs a gate makes, both arms, on average). The tables measure
+pooling and the uncapped rule, so they run with `pool = true` and no budget (the script's defaults;
+`--no-pool` and `--budget` give paired-v2's own). Each case has 3 stored base
 runs of an earlier code version, which classify it, and 3 under the gate's run key, which are pooled;
 the default design's columns run 1 or 3 fresh trials per arm. On the HOF eval's own per-case rates
 (`--hof`, the 101 test cases of `gate-luna-t3`, rates from every stored run of its base and
@@ -183,12 +193,12 @@ On the synthetic profile (`python scripts/gate_v2_sim.py`):
   on every case, 30 sentinels catch it about a quarter of the time and the pooled base makes 73 to
   77% of A/A gates accept. With every case a sentinel (`sentinels = 101`) the fixed design catches it
   84% of the time and falsely accepts 19%; with `--sequential` the check runs after the first look,
-  on a third of them, and false accepts stay at 77%. Set `pool = false` when the base's environment
-  may have moved since the stored runs were made.
+  on a third of them, and false accepts stay at 77%. This is why pooling is off by default.
 - **The real luna gate** (101 cases, 3 trials, 606 runs, REJECTED): from the 202 base runs stored
   before it (another code version, so they classify but are not pooled), paired-v2 would have planned
   656 fresh runs (40 mixed cases at up to 5 trials, 59 steady at 2, 2 must-pass at 5), 543 had they
   been under the gate's run key, and about 400 with `--sequential` (the simulated mean on its rates).
+  With the default budget (606, the default design's) the fixed plan is cut back to 606.
   On the gate's own runs its statistic gives +0.041, p = 0.073: rejected at 5%, like the default.
 
 Each mode counts as one look in the test-set ledger. `max_runs` replays the deterministic stop on

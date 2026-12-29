@@ -14,10 +14,14 @@ What paired-v2 changes, in the order the gate does it:
    case whose posterior p(1 - p) is below `steady_variance` is *steady* and gets `min_trials` per arm;
    a *mixed* case gets more, in proportion to its standard deviation (Neyman allocation, the most
    variable case `max_trials`), and cases in a must-pass stratum get `max_trials`. A case with no
-   stored run gets the project's trials (at least `min_trials`). With a `budget` (fresh runs, both
-   arms), mixed cases are cut back first, largest first, then every case down to one candidate run.
-   Every case gets at least one candidate run.
-2. **Reuse of stored base runs, with a drift check** (`drift_check`). Stored runs of the base config
+   stored run gets the project's trials (at least `min_trials`). The plan fits a `budget` of fresh
+   runs, both arms: by default what the default design would make (cases x trials x 2), so
+   paired-v2 never plans more runs than it unless the budget is set. Mixed cases are cut back
+   first, largest first, then every case down to one candidate run. Every case gets at least one
+   candidate run.
+2. **Reuse of stored base runs, with a drift check** (`drift_check`; opt-in, `pool = true`: off by
+   default, since 30 sentinels caught a drift of 0.15 only about a quarter of the time and the pooled
+   base then made 73 to 80% of A/A gates accept in scripts/gate_v2_sim.py). Stored runs of the base config
    with exactly this gate's run key (config, case, code version, suite, scorer, error rules, fiden)
    are more trials of the same base, whatever trial number they had. Each case that has some still
    gets at least one fresh base run in this gate. Drift (a provider's silent model update, live data
@@ -68,7 +72,9 @@ class PairedV2:
     min_trials: int = 2  # per arm, for a steady case
     max_trials: int = 5  # per arm, for the most variable case and every must-pass case
     steady_variance: float = 0.1  # posterior p(1 - p) below which a case is steady
-    budget: int | None = None  # fresh runs a gate may plan, both arms (None: what the rule gives)
+    budget: int | None = (
+        None  # fresh runs a gate may plan, both arms (None: the default design's, cases x trials x 2)
+    )
     must_pass: tuple[str, ...] = ()  # case tags whose significant regressions reject on their own
     looks: int = 3  # with --sequential: looks at equal shares of the groups
     # z bounds at the interim looks (default: fiden.evals.paired.default_futility)
@@ -78,7 +84,7 @@ class PairedV2:
     regression_q: float = 0.10  # Benjamini-Hochberg false discovery rate over every case
     max_regressions: int = 1  # flagged cases allowed (default: two or more reject)
     max_regression_share: float | None = None  # ... or this share of the cases compared
-    pool: bool = True  # reuse stored base runs (with the drift check)
+    pool: bool = False  # reuse stored base runs, behind the drift check (opt-in: see the module doc)
     draws: int = 20_000  # sign vectors per Monte Carlo test
     seed: int = 0  # the group order, the arm order and every Monte Carlo draw
 
@@ -235,9 +241,10 @@ def allocate(
     ):
         out[cid].sampled = True
     _fill_base(out)
-    if design.budget is not None and _total(out) > design.budget:
-        _cut(out, design, notes)
-    return Allocation(out, k, pooled, design.budget, notes)
+    budget = design.budget if design.budget is not None else len(cases) * max(1, trials) * 2
+    if _total(out) > budget:
+        _cut(out, design, budget, notes)
+    return Allocation(out, k, pooled, budget, notes)
 
 
 def _fill_base(plans: dict[str, CasePlan]) -> None:
@@ -254,10 +261,9 @@ def _total(plans: dict[str, CasePlan]) -> int:
     return sum(c.runs for c in plans.values())
 
 
-def _cut(plans: dict[str, CasePlan], design: PairedV2, notes: list[str]) -> None:
+def _cut(plans: dict[str, CasePlan], design: PairedV2, budget: int, notes: list[str]) -> None:
     """Fit the plan into the budget: mixed (and unknown) cases first, the largest first, down to
     `min_trials`; then every case down to one candidate trial (must-pass cases last)."""
-    budget = design.budget
     order = [("mixed", "unknown"), ("steady", "mixed", "unknown"), ("must-pass",)]
     for stage, classes in enumerate(order):
         floor = design.min_trials if stage == 0 else 1

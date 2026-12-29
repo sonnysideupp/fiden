@@ -36,6 +36,12 @@ from fiden.evals.paired import (
 )
 
 
+def V2(**kw):
+    """paired-v2 settings for the tests of pooling and of the uncapped rule: pooling on (it is off by
+    default) and no budget to speak of (the default is the default design's runs)."""
+    return PairedV2(**{"pool": True, "budget": 10**6, **kw})
+
+
 @pytest.fixture(autouse=True)
 def _clear():
     concurrency.reset()
@@ -179,7 +185,7 @@ def test_must_pass_strata_reject_on_a_significant_regression_the_whole_family_wo
     cand["c0"] = [0.0] * 5  # p = 1/252: significant alone, not among 30 cases (0.05 / 30 = 0.0017)
     groups = {c.id: c.group for c in cases}
     tags = {c.id: c.tags for c in cases}
-    d = PairedV2(must_pass=("category:adversarial",))
+    d = V2(must_pass=("category:adversarial",))
     out = compare(base, cand, groups, tags, d, alpha=0.05)
     assert out.must_pass_failed == ["c0"]
     assert out.strata["category:adversarial"]["cases"] == 1
@@ -192,7 +198,7 @@ def test_one_flagged_regression_is_allowed_two_reject():
     groups = {c.id: c.group for c in cases}
     one = {**{c.id: [1.0] * 5 for c in cases}, "c0": [0.0] * 5}
     two = {**one, "c1": [0.0] * 5}
-    d = PairedV2()
+    d = V2()
     a = compare(base, one, groups, {}, d, alpha=0.05)
     b = compare(base, two, groups, {}, d, alpha=0.05)
     assert a.regressions == ["c0"] and not a.too_many_regressions
@@ -211,7 +217,7 @@ def test_allocation_reads_stored_runs_only_steady_gets_the_minimum_mixed_more():
         "c3": [1, 1, 1, 1, 0],
         "c5": [1.0] * 5,
     }
-    d = PairedV2(must_pass=("category:adversarial",))
+    d = V2(must_pass=("category:adversarial",))
     a = allocate(cases, history, {}, d, trials=3)
     k = {c: a.cases[c].klass for c in a.cases}
     assert k == {
@@ -233,8 +239,8 @@ def test_allocation_never_reads_the_gates_own_outcomes():
     cases = _cases(8)
     history = {f"c{i}": [float(i % 2)] * 3 + [1.0] * (i % 3) for i in range(8)}
     stored = {f"c{i}": list(range(3)) for i in range(8)}
-    one = allocate(cases, history, stored, PairedV2(), trials=2).to_dict()
-    two = allocate(cases, json.loads(json.dumps(history)), stored, PairedV2(), trials=2).to_dict()
+    one = allocate(cases, history, stored, V2(), trials=2).to_dict()
+    two = allocate(cases, json.loads(json.dumps(history)), stored, V2(), trials=2).to_dict()
     assert one == two
     import inspect
 
@@ -248,13 +254,13 @@ def test_stored_runs_pool_with_one_fresh_base_run_and_sampled_cases_get_a_sentin
     cases = _cases(3)
     history = {"c0": [1.0] * 5, "c1": [1, 0, 1, 0, 1], "c2": []}
     stored = {"c0": [0, 1, 2, 3, 4], "c1": [0, 2]}
-    a = allocate(cases, history, stored, PairedV2(), trials=2)
+    a = allocate(cases, history, stored, V2(), trials=2)
     c0, c1, c2 = (a.cases[c] for c in ("c0", "c1", "c2"))
     assert c0.sampled and c1.sampled and not c2.sampled  # fewer than 30 with stored runs: all of them
     assert c0.fresh == [5, 6] and c0.sentinel == 5  # one fresh run plus the sentinel, above every stored one
     assert c1.fresh == [3, 4, 5, 6] and c1.sentinel == 3  # target 5, 2 stored: 3 fresh, plus the sentinel
     assert c2.fresh == [0, 1] and c2.sentinel is None  # nothing stored: nothing to check
-    unsampled = allocate(cases, history, stored, PairedV2(sentinels=1, seed=0), trials=2)
+    unsampled = allocate(cases, history, stored, V2(sentinels=1, seed=0), trials=2)
     assert sum(c.sampled for c in unsampled.cases.values()) == 1
     plain = next(c for c in unsampled.cases.values() if c.stored and not c.sampled)
     assert plain.sentinel is None and len(plain.fresh) == max(1, plain.candidate - len(plain.stored))
@@ -271,22 +277,22 @@ def test_the_sentinel_sample_is_seeded_and_capped():
     cases = _cases(100)
     stored = {f"c{i}": [0, 1] for i in range(100)}
     history = {f"c{i}": [1.0, 1.0] for i in range(100)}
-    a = allocate(cases, history, stored, PairedV2(seed=3), trials=1)
-    b = allocate(cases, history, stored, PairedV2(seed=3), trials=1)
+    a = allocate(cases, history, stored, V2(seed=3), trials=1)
+    b = allocate(cases, history, stored, V2(seed=3), trials=1)
     picked = a.to_dict()["sentinel_cases"]
     assert len(picked) == 30 and picked == b.to_dict()["sentinel_cases"]
-    assert picked != allocate(cases, history, stored, PairedV2(seed=4), trials=1).to_dict()["sentinel_cases"]
+    assert picked != allocate(cases, history, stored, V2(seed=4), trials=1).to_dict()["sentinel_cases"]
     assert a.base_runs == 100 + 30
 
 
 def test_a_budget_cuts_mixed_cases_first_then_every_case_to_one_candidate_run():
     cases = _cases(10)
     history = {f"c{i}": ([1, 0] * 3 if i < 4 else [1.0] * 6) for i in range(10)}
-    full = allocate(cases, history, {}, PairedV2(), trials=1)
+    full = allocate(cases, history, {}, V2(), trials=1)
     assert full.fresh_runs == 4 * 10 + 6 * 4
-    cut = allocate(cases, history, {}, PairedV2(budget=48), trials=1)
+    cut = allocate(cases, history, {}, V2(budget=48), trials=1)
     assert cut.fresh_runs <= 48 and all(cut.cases[f"c{i}"].candidate == 2 for i in range(4, 10))
-    floor = allocate(cases, history, {}, PairedV2(budget=5), trials=1)
+    floor = allocate(cases, history, {}, V2(budget=5), trials=1)
     assert all(c.candidate == 1 for c in floor.cases.values()) and "below the floor" in floor.notes[-1]
 
 
@@ -294,7 +300,7 @@ def test_a_budget_cuts_mixed_cases_first_then_every_case_to_one_candidate_run():
 def test_each_cases_runs_are_interleaved_and_the_first_arm_alternates():
     cases = _cases(4)
     history = {"c0": [1.0] * 4, "c1": [1, 0, 1, 0], "c2": [1.0] * 4, "c3": [0.0] * 4}
-    a = allocate(cases, history, {}, PairedV2(), trials=1)
+    a = allocate(cases, history, {}, V2(), trials=1)
     order = [c.group for c in cases]
     jobs = schedule(a, order, cases)
     by_case = {}
@@ -314,7 +320,7 @@ def test_each_cases_runs_are_interleaved_and_the_first_arm_alternates():
 
 def test_the_group_order_is_seeded_and_puts_must_pass_groups_first():
     cases = _cases(20, tags={13: ["category:adversarial"]})
-    d = PairedV2(must_pass=("category:adversarial",), seed=4)
+    d = V2(must_pass=("category:adversarial",), seed=4)
     order = group_order(cases, d)
     assert order[0] == "g13" and sorted(order) == sorted(c.group for c in cases)
     assert order == group_order(cases, d) and order != group_order(cases, dataclasses.replace(d, seed=5))
@@ -425,7 +431,7 @@ def test_a_paired_v2_gate_records_its_design_and_accepts_a_clear_win(tmp_path):
     first = run_gate(p, {"good": True}, early_stop="off")  # the default design stores base runs
     assert "design" not in first.report()
     r = run_gate(p, {"good": True}, early_stop="off", design="paired-v2",
-                 paired=PairedV2(must_pass=("category:adversarial",), draws=2000))  # fmt: skip
+                 paired=V2(must_pass=("category:adversarial",), draws=2000))  # fmt: skip
     names = [c.name for c in r.checks]
     assert {"test improvement", "case regressions", "must-pass: category:adversarial"} <= set(names)
     assert "few regressions" not in names
@@ -449,7 +455,7 @@ def test_a_paired_v2_gate_records_its_design_and_accepts_a_clear_win(tmp_path):
 
 def test_a_paired_v2_gate_on_no_stored_runs_makes_every_base_run_fresh(tmp_path):
     p = make_project(tmp_path, n=20)
-    r = run_gate(p, {"good": True}, early_stop="off", design="paired-v2", paired=PairedV2(draws=1000))
+    r = run_gate(p, {"good": True}, early_stop="off", design="paired-v2", paired=V2(draws=1000))
     assert r.design["base"]["stored"] == 0 and not r.design["drift"]["tested"]
     assert {c["klass"] for c in r.design["allocation"]["cases"].values()} == {"unknown"}
     assert r.runs == r.design["allocation"]["fresh_runs"] == 20 * 2 * 2
@@ -465,7 +471,7 @@ def test_a_drifted_base_falls_back_to_fresh_runs_without_the_sentinels(tmp_path,
     monkeypatch.setattr(
         design, "drift_check", lambda *a, **k: dataclasses.replace(real(*a, **k), p_directional=0.0)
     )
-    r = run_gate(p, {"good": True}, early_stop="off", design="paired-v2", paired=PairedV2(draws=1000))
+    r = run_gate(p, {"good": True}, early_stop="off", design="paired-v2", paired=V2(draws=1000))
     assert r.design["drift"]["drifted"] and not r.design["base"]["pooled"]
     sentinels = {cid: c["sentinel"] for cid, c in r.design["allocation"]["cases"].items()}
     compared = [(t.case_id, int(t.meta["trial"])) for t in r.base_run.traces]
@@ -476,7 +482,7 @@ def test_a_drifted_base_falls_back_to_fresh_runs_without_the_sentinels(tmp_path,
 def test_a_sequential_paired_v2_gate_stops_early_on_a_clear_win(tmp_path):
     p = make_project(tmp_path, n=60)
     run_gate(p, {"good": True}, early_stop="off", trials=3)
-    r = run_gate(p, {"good": True}, early_stop="sequential", design="paired-v2", paired=PairedV2(draws=2000))
+    r = run_gate(p, {"good": True}, early_stop="sequential", design="paired-v2", paired=V2(draws=2000))
     seq = r.design["sequential"]
     assert seq["looks"] == 3 and seq["planned_groups"] == [20, 40, 60]
     assert r.early is not None and r.early.mode == "paired-v2 sequential"
@@ -518,7 +524,7 @@ def test_rate_limited_runs_back_off_and_are_made_again_never_scored_as_failures(
     monkeypatch.setattr(runtime.EvalRuntime, "_evaluate", flaky)
     monkeypatch.setattr(runtime.time, "sleep", lambda s: None)
     p = make_project(tmp_path, n=12)
-    r = run_gate(p, {"good": True}, early_stop="off", design="paired-v2", paired=PairedV2(draws=1000))
+    r = run_gate(p, {"good": True}, early_stop="off", design="paired-v2", paired=V2(draws=1000))
     assert r.design["pool"]["throttled"] == 2 and r.design["pool"]["gave_up"] == 0
     assert r.checks[0].name == "all test cases scored" and r.checks[0].passed
     assert r.runs == r.design["allocation"]["fresh_runs"]  # the two spoiled runs were made again, and kept
@@ -558,7 +564,7 @@ def test_the_cli_takes_the_design_from_fiden_toml_and_records_it_everywhere(tmp_
     code = cli.main(["gate", "--candidate", "cand.json", "--quiet", "--out", "g2"])
     out = capsys.readouterr().out
     assert code == 0, out
-    assert "DESIGN paired-v2: planned before any run" in out and "DESIGN no drift" in out
+    assert "DESIGN paired-v2: planned before any run" in out and "DESIGN no stored base runs to pool" in out
     assert "PASS  must-pass: category:adversarial" in out and "PASS  case regressions" in out
     saved = json.loads((tmp_path / "g2" / "gate.json").read_text())
     runs = json.loads((tmp_path / "g2" / "gate_run.json").read_text())
@@ -577,3 +583,16 @@ def test_a_bad_gate_table_in_fiden_toml_is_refused(tmp_path):
     (tmp_path / "fiden.toml").write_text("[gate]\nmax_trial = 3\n")
     with pytest.raises(ValueError, match="unknown \\[gate\\] keys"):
         settings.load(tmp_path)
+
+
+def test_by_default_nothing_is_pooled_and_the_plan_fits_the_default_designs_runs():
+    d = PairedV2()
+    assert d.pool is False and d.budget is None
+    cases = _cases(20)
+    history = {c.id: [1, 0] for c in cases}  # every case mixed: up to 5 trials per arm uncapped
+    stored = {c.id: [0, 1] for c in cases}
+    a = allocate(cases, history, stored, d, trials=3)
+    assert all(not c.stored and c.sentinel is None for c in a.cases.values())
+    assert a.budget == 20 * 3 * 2 and a.fresh_runs <= a.budget
+    assert allocate(cases, history, stored, V2(), trials=3).fresh_runs > a.budget
+    assert allocate(cases, history, {}, PairedV2(budget=500), trials=3).budget == 500
