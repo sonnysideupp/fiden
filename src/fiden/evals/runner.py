@@ -21,6 +21,7 @@ from fiden.evals import exclusion
 from fiden.evals.cases import Case
 from fiden.evals.scoring import Score, Scorer, as_score
 from fiden.limits import UsageWait
+from fiden.text import clip
 from fiden.tracing.codec import encode
 from fiden.tracing.recorder import Cassette, new_id, set_output, trace
 from fiden.tracing.span import Trace
@@ -171,8 +172,7 @@ def unscored_reason(t: Trace, width: int = 100) -> str:
     """Why a run has no score, on one short line: its outcome's detail, else its error."""
     o = t.outcome or {}
     why = str(o.get("detail") or t.error or "").strip().splitlines()
-    text = why[0] if why else ""
-    return text if len(text) <= width else text[: width - 1] + "…"
+    return clip(why[0] if why else "", width)
 
 
 def _not_run(case: Case, detail: str, resets_at: float | None = None) -> dict:
