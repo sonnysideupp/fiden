@@ -324,6 +324,8 @@ class GateResult:
     variance: dict = field(default_factory=dict)
     # a continuation look (fiden gate --continue): the e-process decision and every look so far
     evidence: dict = field(default_factory=dict)
+    # the gate's design when it is not the default (fiden.evals.design): its plan and its statistics
+    design: dict = field(default_factory=dict)
 
     @property
     def insufficient(self) -> bool:
@@ -369,6 +371,7 @@ class GateResult:
             **({"errors": self.errors} if self.errors else {}),
             **({"variance_reduction": self.variance} if self.variance else {}),
             **({"continuation": self.evidence} if self.evidence else {}),
+            **({"design": self.design} if self.design else {}),
             "cases": self.cases,
         }
 
@@ -517,6 +520,7 @@ def gate(
     extra_checks: list[Check] | None = None,
     guard_scales: dict[str, tuple[float, float]] | None = None,
     level: float | None = None,
+    paired: dict | None = None,
 ) -> GateResult:
     """`trials` is the runs each case should have: a case with fewer scored runs is unscored. `scale`
     is the scorer's declared (lowest, highest) score (default [0, 1]); a score outside it raises
@@ -545,7 +549,15 @@ def gate(
 
     `level`: the one-sided alpha this look is decided at (default the policy's, 1 - confidence): what
     the candidate's alpha budget has left after its earlier looks (`fiden.evals.continuation`). The
-    improvement check, its interval and the power check use it; guards keep the policy's."""
+    improvement check, its interval and the power check use it; guards keep the policy's.
+
+    `paired`: the paired-v2 design (`fiden.evals.design`): {"design": PairedV2, "plan": dict (what
+    was planned, recorded as is), "tags": case -> tags, "sequential": PermSequential or None,
+    "decision": its decision, "ran": the case ids the candidate ran (an early stop) or None}. Each
+    case's trials are compared as runs (the base's as the drift check pooled them): the stratified
+    permutation test replaces the sign test and the CI as the improvement check (the bootstrap CI is
+    still reported), per-case exact tests with Benjamini-Hochberg's correction replace "few
+    regressions", and each must-pass stratum (Holm) is a check of its own."""
     from fiden.evals.testsets import design_strata
 
     policy = policy or GatePolicy()
@@ -556,6 +568,8 @@ def gate(
     for side, run in (("base", baseline), ("candidate", candidate)):
         check_scale(run.traces, scale, f"the {side} config's test runs")
     ran = None
+    if paired is not None and paired.get("ran") is not None:
+        ran = set(paired["ran"])
     if early is not None and early.stopped:
         ran_groups = set(early.order[: early.groups_run])
         ran = {c.id for c in cases if c.group in ran_groups}
@@ -630,6 +644,9 @@ def gate(
             f"{primary.losses} of {primary.n} groups got worse, {primary.wins} got better",
         ),
     ]
+    design: dict = {}
+    if paired is not None:
+        checks, design = _paired_checks(paired, baseline, candidate, test, cases, policy, primary, scale)
     guard_results = {}
     empty = []
     for name, (_, _, g_cases) in (guards or {}).items():
@@ -714,7 +731,71 @@ def gate(
         },
         variance=variance,
         evidence=evidence,
+        design=design,
     )
+
+
+def _trial_scores(traces, ids) -> dict[str, list[float]]:
+    out: dict[str, list[float]] = {}
+    for t in traces:
+        if t.case_id in ids and exclusion.has_score(t):
+            out.setdefault(t.case_id, []).append(float(t.outcome["score"]))
+    return out
+
+
+def _paired_checks(
+    paired: dict, baseline, candidate, test, cases, policy, primary, scale
+) -> tuple[list, dict]:
+    """paired-v2's test checks (see `gate`'s `paired`), and what gate.json records of them."""
+    from fiden.evals.design import compare
+
+    design = paired["design"]
+    base = _trial_scores(baseline.traces, set(test.base))
+    cand = _trial_scores(candidate.traces, set(test.candidate))
+    for cid in test.as_losses:  # kept out on the candidate's side only: each planned run at the bottom
+        n = sum(1 for t in candidate.traces if t.case_id == cid)
+        cand[cid] = [scale[0]] * max(1, n)
+    tags = paired.get("tags") or {c.id: list(c.tags) for c in cases}
+    out = compare(base, cand, _groups(cases), tags, design, policy.alpha, policy.min_delta, scale)
+    ft = out.test
+    how = f"{ft.draws} relabellings, seed {ft.seed}"
+    detail = (f"Δ {ft.mean:+.3f} over {ft.n} groups, one-sided {1 - policy.alpha:.0%} bounds [{ft.low:+.3f}, "
+              f"{ft.high:+.3f}]; stratified permutation p={ft.p:.3g} (must be <= {policy.alpha:.3g}; {how}); "
+              f"bootstrap {policy.confidence:.0%} CI [{primary.ci_low:+.3f}, {primary.ci_high:+.3f}] "
+              f"(reported, not decided on)")  # fmt: skip
+    improved = out.improved
+    seq = paired.get("sequential")
+    if seq is not None and seq.history:
+        last = seq.history[-1]
+        improved = paired.get("decision") == "accept"
+        bound = "unreachable" if last.boundary is None else f"{last.boundary:+.3f}"
+        detail += (f"; group-sequential: look {last.look} of {seq.looks} ({last.groups} groups), sum of "
+                   f"differences {last.stat:+.3f} against boundary {bound} (z {last.z:+.2f}): "
+                   f"{paired.get('decision') or 'no decision'}")  # fmt: skip
+    regs = out.regressions
+    compared = len(out.pvalues)
+    reg_detail = (f"{len(regs)} of {compared} cases flagged worse (per-case exact permutation test, Fisher's on "
+                  f"pass/fail; Benjamini-Hochberg at q={design.regression_q:g}; at most {out.limit} allowed)")  # fmt: skip
+    if regs:
+        reg_detail += ": " + ", ".join(regs[:5]) + (" ..." if len(regs) > 5 else "")
+    reg_detail += f"; on the means {primary.losses} of {primary.n} groups got worse, {primary.wins} better"
+    checks = [Check("test improvement", improved, detail),
+              Check("case regressions", not out.too_many_regressions, reg_detail)]  # fmt: skip
+    for tag, st in out.strata.items():
+        bad = st["regressions"]
+        if not st["cases"]:
+            d = "no test case has this tag: nothing to protect (check the tag)"
+        else:
+            d = (f"{len(bad)} of {st['cases']} cases significantly worse (Holm at {policy.alpha:.3g} within the "
+                 f"stratum; any rejects)")  # fmt: skip
+            if bad:
+                d += ": " + ", ".join(bad[:5])
+        checks.append(Check(f"must-pass: {tag}", not bad, d))
+    record = {**(paired.get("plan") or {}), "statistics": out.to_dict()}
+    if seq is not None:
+        record["sequential"] = seq.to_dict()
+        record["decision"] = paired.get("decision")
+    return checks, record
 
 
 def _variance(b_scores: dict, c_scores: dict, cases, policy, strata, primary: PairedResult) -> dict:

@@ -73,12 +73,12 @@ def cmd_gate(a) -> int:
         expected = fingerprint_beside(a.candidate)
     policy = GatePolicy()
     sink = gate_sink(a, _settings(a))  # --push: missing keys fail before anything runs
-    extra = {}
+    extra = _design(a)
     if getattr(a, "test_set", None):  # a test-set version (fiden tests generate --to-power)
         from fiden.evals.testsets import test_cases
 
         try:
-            extra = {"test": test_cases(project, a.test_set), "test_version": a.test_set}
+            extra.update(test=test_cases(project, a.test_set), test_version=a.test_set)
         except ValueError as exc:
             raise SystemExit(f"fiden: {exc}") from None
     try:
@@ -94,6 +94,20 @@ def cmd_gate(a) -> int:
     )  # --out: gate_run.json; --push: the run and verdict, written back
     _print_next(a, run)
     return code
+
+
+def _design(a) -> dict:
+    """run_gate's design arguments: --design, else [gate] design in fiden.toml, else the default."""
+    from fiden.evals.design import PairedV2
+
+    table = dict(getattr(_settings(a), "gate", None) or {})
+    name = getattr(a, "design", None) or table.get("design") or "default"
+    if name == "default":
+        return {}
+    try:
+        return {"design": name, "paired": PairedV2.from_dict(table)}
+    except (TypeError, ValueError) as exc:
+        raise SystemExit(f"fiden: [gate]: {exc}") from None
 
 
 def _print_next(a, run, gate_dir: str | None = None) -> None:
@@ -146,6 +160,8 @@ def _gate_change(a) -> int:
     from fiden.evals.gate import GatePolicy
     from fiden.sinks.cli import gate_sink, gate_writeback
 
+    if getattr(a, "design", None) == "paired-v2":
+        raise SystemExit("fiden gate: --design paired-v2 does not judge a code change (--base/--head) yet")
     if a.candidate:
         raise SystemExit("fiden gate: --candidate and --base/--head are two ways to name the change: pass one. "
                          "With --base/--head the candidate is the head's own config.")  # fmt: skip
@@ -232,6 +248,10 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
     print(render(comp, sort=a.sort, only=a.only, limit=a.limit, color=wants_color(), more_hint=hint))
     for w in run.warnings:
         print(f"WARN  {w}")
+    from fiden.evals.design import design_lines
+
+    for line in design_lines(getattr(run, "design", None) or {}):
+        print(f"DESIGN {line}")
     if run.early is not None:
         print(f"STOP  {run.early.summary()} (order seed {run.early.seed}, {run.early.batch} groups per look)")
     for line in _timing_lines(run.timing):
@@ -337,6 +357,11 @@ def register(sub) -> None:
         "(default: the fingerprint in run.json next to the candidate, if any)",
     )
     p.add_argument("--trials", type=int, help="runs per test case (default: the project's trials)")
+    p.add_argument("--design", choices=["default", "paired-v2"],
+                   help="the gate's design (default: [gate] design in fiden.toml, else default). paired-v2 plans "
+                        "each case's trials from stored runs, pools stored base runs behind a drift check, "
+                        "interleaves the two arms and decides with a stratified permutation test; see "
+                        "docs/guides/fast-gates.md")  # fmt: skip
     p.add_argument("--run-anyway", action="store_true",
                    help="run every test case even when the verdict is decided before (changed tests, no power)")  # fmt: skip
     p.add_argument("--trust-unverified-model", action="store_true",
