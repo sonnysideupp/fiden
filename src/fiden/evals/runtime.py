@@ -27,7 +27,10 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import threading
+import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 from fiden.evals.cases import Case
 from fiden.evals.evidence import EvidenceStore
@@ -96,6 +99,7 @@ class EvalRuntime:
         self._extra: list[tuple[str, frozenset[str]]] = []  # inside looking(): its own test sets
         self._source = "eval"
         self._test: tuple[str, frozenset[str]] | None = None
+        self._count = threading.Lock()  # run counts, when runs are made from several threads (run_schedule)
 
     # -- looks ----------------------------------------------------------------------------------
     @contextlib.contextmanager
@@ -230,6 +234,117 @@ class EvalRuntime:
         self._observe(result)
         return result
 
+    def run_schedule(
+        self,
+        arms: dict[str, tuple[Suite, dict]],
+        jobs: list[tuple[str, Case, int]],
+        *,
+        name: str = "gate",
+        progress: Progress | None = None,
+        retries: int = 4,
+        backoff: float = 2.0,
+    ) -> tuple[dict[str, RunResult], dict]:
+        """Make `jobs`, (arm, case, trial) triples, in exactly this order through one pool of the
+        project's workers, whichever arm (name -> (suite, config)) each belongs to: the interleaved
+        schedule of `fiden.evals.design`. Runs the result cache has are reused, as in `run_suite`, and
+        each run is cached as it finishes; each arm's runs on test cases are recorded as its look.
+
+        Rate limits: a run that a rate limit or an overload left unscored halves the runs in flight
+        (`fiden.concurrency.AdaptiveLimit`: it grows back by one after as many successes as the
+        limit) and is made again after `backoff` seconds (doubling), up to `retries` times; a run
+        still spoiled after that stays unscored, never a failure. (Each run also gets the error rules'
+        own in-place retries first.) Returns (arm -> its runs in job order, what the pool did)."""
+        from fiden.concurrency import AdaptiveLimit
+
+        workers = max(1, self.project.workers or 1)
+        limit = AdaptiveLimit("runs", workers)
+        side: dict[str, dict] = {}
+        for arm, (suite, config) in arms.items():
+            mine = [(c, k) for a, c, k in jobs if a == arm]
+            scoring = self.scoring_suite(suite)
+            store = self.cache is not None and self.cache.cacheable(config)
+            keying = self.cache if store else self._keying
+            keys = keying.job_keys(self.project, scoring, config, mine) if mine else {}
+            hits: dict = {}
+            if store and keys:
+                found = self.cache.get_many(list(keys.values()))
+                hits = {j: found[k] for j, k in keys.items() if k in found}
+            self._reuse([keys[j] for j in hits])
+            todo = [(c, k) for c, k in mine if (c.id, k) not in hits]
+            if store and todo:
+                self.timing.stale(self.cache.superseded([keys[(c.id, k)] for c, k in todo]))
+            side[arm] = {"suite": suite, "config": config, "keys": keys, "hits": hits, "store": store,
+                         "made": {}, "stats": [], "build": _once(suite.build or self.project.build)}  # fmt: skip
+        todo = [(a, c, k) for a, c, k in jobs if (c.id, k) not in side[a]["hits"]]
+        if progress is not None:
+            progress.skip(len(jobs) - len(todo))
+        counts = {"throttled": 0, "gave_up": 0}
+        lock = threading.Lock()
+
+        def one(arm: str, case: Case, k: int) -> None:
+            st = side[arm]
+            key = {(case.id, k): st["keys"][(case.id, k)]} if st["keys"] else {}
+            t = None
+            for attempt in range(retries + 1):
+                with limit:
+                    part = self._evaluate(st["suite"], st["config"], [case], f"{name}:{arm}", jobs=[(case, k)],
+                                          keys=key, progress=_QUIET, store=st["store"], build=st["build"])  # fmt: skip
+                t = part.traces[0] if part.traces else None
+                if t is None or not _throttled(t):
+                    limit.succeeded()
+                    break
+                limit.throttled()
+                with lock:
+                    counts["throttled"] += 1
+                    if attempt == retries:
+                        counts["gave_up"] += 1
+                if attempt == retries:
+                    break
+                time.sleep(backoff * 2**attempt)
+            with lock:
+                st["stats"].append(part.stats or {})
+                if t is not None:
+                    st["made"][(case.id, k)] = t
+            if t is not None and progress is not None:
+                progress.tick(t)
+
+        started = time.monotonic()
+        if todo:
+            self.project.keep_splits()
+        if workers == 1 or len(todo) <= 1:
+            for job in todo:
+                one(*job)
+        else:
+            pool = ThreadPoolExecutor(workers, thread_name_prefix="fiden-schedule")
+            try:
+                futures = [pool.submit(one, *job) for job in todo]
+                for f in futures:
+                    f.result()
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+            pool.shutdown()
+        wall = time.monotonic() - started
+        out: dict[str, RunResult] = {}
+        for arm, st in side.items():
+            suite, config = st["suite"], st["config"]
+            by_job = {**st["hits"], **st["made"]}
+            mine = [(c, k) for a, c, k in jobs if a == arm]
+            result = RunResult(config, [by_job[(c.id, k)] for c, k in mine if (c.id, k) in by_job])
+            made = list(st["made"].values())
+            stats = {"wall_s": wall if made else 0.0, "peak_runs": limit.peak,
+                     **{f: sum(x.get(f, 0.0) for x in st["stats"]) for f in ("agent_s", "score_s", "waited_s")}}  # fmt: skip
+            result.stats = stats
+            self.timing.add(made, len(st["hits"]), stats)
+            fresh = [t for t in made if _evidence(t)]
+            seen = {j for j, t in st["hits"].items() if _evidence(t)} | {_job(t) for t in fresh}
+            self._record_look(suite, config, st["keys"], seen, fresh)
+            self._observe(result)
+            out[arm] = result
+        made_n = sum(len(st["made"]) for st in side.values())
+        return out, {"jobs": len(jobs), "made": made_n, "reused": len(jobs) - len(todo), "workers": workers,
+                     "peak": limit.peak, "limit_at_end": limit.limit, **counts}  # fmt: skip
+
     def _observe(self, result: RunResult) -> None:
         """Called with every suite result (the optimizer learns which cases are settled)."""
 
@@ -277,9 +392,11 @@ class EvalRuntime:
         keys: dict | None = None,
         progress: Progress | None = None,
         store: bool = True,
+        build: Callable | None = None,
     ) -> RunResult:
         """Make these runs (all of `cases`' trials, or `jobs`), never from the cache; with `keys` (and
-        `store`), each run is stored in the result cache as it finishes."""
+        `store`), each run is stored in the result cache as it finishes. `build` replaces the suite's
+        (or project's) build: `run_schedule` builds each arm's agent once for all its runs."""
         trials = suite.trials or self.project.trials
         total = len(jobs) if jobs is not None else len(cases) * trials
         own = progress is None and self.progress and total
@@ -319,7 +436,7 @@ class EvalRuntime:
                           jobs=jobs, score_workers=self.score_workers)  # fmt: skip
         else:
             part = evaluate(
-                suite.build or self.project.build,
+                build or suite.build or self.project.build,
                 config,
                 cases,
                 scoring.scorer,
@@ -337,14 +454,15 @@ class EvalRuntime:
             )
         if own:
             progress.done()
-        if keys:  # made now: charged as they were made, never again as a reuse
-            self._charged_keys.update(keys.values())
-        self.evaluations += len(part.traces)
-        who, phase = self._charge
-        spent = self.by_proposer.setdefault(who, {})
-        spent[phase] = spent.get(phase, 0) + len(part.traces)
-        self.judged += sum(t.meta.get("verdict") == "judged" for t in part.traces)
-        self.verdict_hits += sum(t.meta.get("verdict") == "cached" for t in part.traces)
+        with self._count:
+            if keys:  # made now: charged as they were made, never again as a reuse
+                self._charged_keys.update(keys.values())
+            self.evaluations += len(part.traces)
+            who, phase = self._charge
+            spent = self.by_proposer.setdefault(who, {})
+            spent[phase] = spent.get(phase, 0) + len(part.traces)
+            self.judged += sum(t.meta.get("verdict") == "judged" for t in part.traces)
+            self.verdict_hits += sum(t.meta.get("verdict") == "cached" for t in part.traces)
         return part
 
     @property
@@ -370,3 +488,41 @@ def _evidence(t: Trace) -> bool:
     from fiden.evals import exclusion
 
     return exclusion.evidence(t)
+
+
+_RATE = frozenset({"rate_limit", "overloaded"})
+
+
+def _throttled(t: Trace) -> bool:
+    """A run a rate limit or an overload left unscored: the provider asked for fewer calls."""
+    from fiden.attribution import rerun_worthy
+
+    kind = (t.outcome or {}).get("infra") or t.meta.get("infra_hint")
+    return kind in _RATE and rerun_worthy(t)
+
+
+class _Quiet:
+    """A progress line that prints nothing: `run_schedule` counts its runs on its own line."""
+
+    def ran(self) -> None: ...
+    def skip(self, n: int) -> None: ...
+    def tick(self, t: Trace) -> None: ...
+    def done(self) -> None: ...
+
+
+_QUIET = _Quiet()
+
+
+def _once(build: Callable) -> Callable:
+    """`build`, called once per config: every run of an arm uses one agent, as `evaluate` does."""
+    made: dict[str, object] = {}
+    lock = threading.Lock()
+
+    def get(config: dict):
+        key = config_text(config)
+        with lock:
+            if key not in made:
+                made[key] = build(config)
+            return made[key]
+
+    return get
