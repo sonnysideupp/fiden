@@ -17,8 +17,9 @@ locally without publishing anything.
 The version lives in one place, `src/fiden/__init__.py` (`pyproject.toml` reads it from there).
 
 ```bash
-# 1. bump the version, then check everything the release job checks
+# 1. bump the version, date its CHANGELOG.md section, then check everything the release job checks
 $EDITOR src/fiden/__init__.py                       # __version__ = "0.2.0"
+$EDITOR CHANGELOG.md                                # "## [0.2.0] - unreleased" -> "## [0.2.0] - YYYY-MM-DD"
 uv sync && uv run ruff check . && uv run ruff format --check . && uv run pytest -q
 uv run python scripts/gen_cli_reference.py          # if a command changed (tests fail otherwise)
 
@@ -40,12 +41,14 @@ git tag -a v0.2.0 -m "fiden 0.2.0"
 git push origin main v0.2.0
 ```
 
-The release workflow then checks that the tag matches `__version__`, runs the tests, builds, runs
-`twine check` and the fresh-install smoke test, and uploads (after the `pypi` environment's approval).
+The release workflow then checks that the tag matches `__version__`, runs ruff and the tests, builds,
+runs `twine check`, `scripts/check_wheel.py` and the fresh-install smoke test, and uploads (after the
+`pypi` environment's approval).
 Then:
 
-- Create the GitHub release for the tag (`gh release create v0.2.0 --generate-notes`), which the
-  `Changelog` URL in the package metadata points at.
+- Create the GitHub release for the tag, with the version's `CHANGELOG.md` section as its notes
+  (`gh release create v0.2.0 --title "fiden 0.2.0" --notes-file notes.md`, notes.md holding that
+  section). The `Changelog` URL in the package metadata points at `CHANGELOG.md`.
 - Replace `pip install git+https://github.com/sonnysideupp/fiden` with `pip install fiden` in
   `README.md` and `docs/` after the first release (`grep -rn "git+https" README.md docs`).
 

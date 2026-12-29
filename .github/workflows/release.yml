@@ -15,9 +15,10 @@ jobs:
         run: |
           version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/fiden/__init__.py)
           test "v$version" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != v$version"; exit 1; }
-      - run: uv sync && uv run ruff check . && uv run pytest -q
+      - run: uv sync && uv run ruff check . && uv run ruff format --check . && uv run pytest -q
       - run: uv build
       - run: uvx twine check --strict dist/*
+      - run: uv run --no-project python scripts/check_wheel.py dist/*.whl
       - name: The wheel installs and runs, with nothing else
         run: |
           uv venv /tmp/wheel-check && VIRTUAL_ENV=/tmp/wheel-check uv pip install dist/*.whl
