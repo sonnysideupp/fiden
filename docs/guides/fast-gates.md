@@ -150,8 +150,23 @@ max_trials = 5                         # per arm, for the most variable case and
   spending on the same relabellings at every look, and a non-binding futility bound (z at or below
   -0.5 at the first look, 0 at the second). Without `--sequential` every group runs.
 
-paired-v2 does not judge a code change (`--base/--head`) yet, `--continue` re-decides with the
-default design, and `fiden optimize` keeps the default.
+**A code change** (`fiden gate --base REF --head REF --design paired-v2`, or `[gate]`): the base
+arm runs in the base commit's checkout and the candidate arm in the head's, one interleaved schedule
+run for run, each side through one subprocess kept up in its checkout for the whole schedule (it
+loads the project and builds each config's agent once). The plan reads the base side's stored runs
+only; every output, the head's included, is scored by the base side's scorer; the head spends one
+look; the result cache keys each side's runs on its own code. `--candidate config.json` sets the
+config the head's code runs.
+
+**In `fiden optimize`** the final gate uses `[gate]` too (or `--design`), on a config winner and on a
+code winner (`--proposers code`) alike, and `--estimate` counts the gate's runs as the design plans
+them. `--continue` re-decides with the default design.
+
+**Must-pass under the default budget.** The budget is the default design's runs unless you set it,
+and cutting to it takes must-pass cases down too, last, to one candidate run. With `trials = 1` that
+is where they end: one base and one candidate run of a must-pass case cannot make one regression
+significant, so a change that breaks it can still be ACCEPTED. When `must_pass` matters, set `budget`
+to at least what the plan asks for (the DESIGN lines say when the plan was cut).
 
 Simulated with `scripts/gate_v2_sim.py` (1,000 relabellings per test; accept rates with 95% Wilson
 intervals; "runs" are the fresh runs a gate makes, both arms, on average). The tables measure

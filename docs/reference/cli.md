@@ -157,6 +157,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--concurrency N` | agent runs (and scorer calls) at once; the agent must be thread-safe above 1 (default: [concurrency] runs in fiden.toml, else the project's workers). Model calls are also limited per provider: [concurrency] in fiden.toml, $FIDEN_CLAUDE_CODE_WORKERS |
 | `--sequential` | stop the gate as soon as the evidence is clear either way (group-sequential sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the fixed gate's verdict is already certain |
 | `--no-early-stop` | run the candidate on every test group, even once the verdict is certain |
+| `--design {default,paired-v2}` | the gate's design (default: [gate] design in fiden.toml, else default). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; see docs/guides/fast-gates.md |
 
 ## fiden simplify
 

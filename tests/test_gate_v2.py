@@ -498,12 +498,10 @@ def test_max_runs_counts_the_paired_plan(tmp_path):
     assert r.not_run == r.design["allocation"]["fresh_runs"]
 
 
-def test_paired_v2_refuses_a_code_change_and_an_unknown_design(tmp_path):
+def test_an_unknown_design_is_refused(tmp_path):
     p = make_project(tmp_path, n=10)
     with pytest.raises(ValueError, match="design is one of"):
         run_gate(p, {"good": True}, design="bayes")
-    with pytest.raises(ValueError, match="code change"):
-        run_gate(p, {"good": True}, design="paired-v2", head=p)
 
 
 def test_rate_limited_runs_back_off_and_are_made_again_never_scored_as_failures(tmp_path, monkeypatch):

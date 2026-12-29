@@ -77,6 +77,11 @@ break is listed under "Breaking changes").
   (`pool = true` opts in, behind a drift check). In simulation on a real agent's pass rates it holds
   the nominal 5% false-accept rate and accepts a change fixing 20% of failing runs 76% of the time,
   against 6% for the default design at 3 trials. See docs/guides/fast-gates.md.
+- paired-v2 judges a code change: `fiden gate --base REF --head REF --design paired-v2` runs the
+  base arm in the base commit's checkout and the candidate arm in the head's, interleaved run for
+  run, with the plan from the base side's stored runs and every output scored by the base side's
+  scorer. Each side keeps one subprocess up for the schedule instead of one per run.
+  `EvalRuntime.run_schedule` takes `Arm`s, each of which may carry its own runtime.
 
 ### Power and evidence
 
@@ -94,6 +99,9 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- `fiden optimize` uses the `[gate]` design for its final gate, and takes `--design` as `fiden gate`
+  does; a code winner is gated with paired-v2 too. `--estimate` and the runs set aside for the gate
+  follow the design's plan, and `--out` writes the gate's `gate.json`.
 - New proposers: GEPA (`gepa`) and few-shot demo selection in the style of MIPROv2 (`fewshot`).
   Rule induction is `--rules`. The report counts runs per proposer.
 - `fiden simplify` reverts the parts of a candidate it doesn't need, on validation only.

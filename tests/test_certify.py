@@ -275,6 +275,10 @@ def test_a_side_that_fails_to_run_is_an_error_and_its_worktree_is_still_removed(
     with pytest.raises(ChangeError, match="head side's runs failed.*boom at build"):
         certify("main", "crash", "fiden_project.py:project")
     assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
+    # the same through paired-v2's long-lived subprocess per side: the error, and nothing left behind
+    with pytest.raises(ChangeError, match="head side's runs failed.*boom at build"):
+        certify("main", "crash", "fiden_project.py:project", **_paired())
+    assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
     with pytest.raises(ChangeError, match="--head nope: neither a git ref"):
         certify("main", "nope", "fiden_project.py:project")
     assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
@@ -447,3 +451,119 @@ def test_git_ignored_runtime_files_are_copied_only_when_named(repo):
     assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
     with pytest.raises(SystemExit, match="--copy-ignored is for --base/--head"):
         cli.main(["gate", "fiden_project.py:project", "--candidate", "c.json", "--copy-ignored", "data"])
+
+
+# -- paired-v2 on a code change ------------------------------------------------------------------------
+def _paired(**kw):
+    from fiden.evals.design import PairedV2
+
+    return {"design": "paired-v2", "paired": PairedV2(draws=2000, **kw), "early_stop": "off"}
+
+
+def _branch(repo: Path, name: str, start: str, files: dict[str, str]) -> str:
+    git(repo, "checkout", "-q", "-b", name, start)
+    for path, body in files.items():
+        (repo / path).write_text(body)
+    git(repo, "commit", "-qam", name)
+    git(repo, "checkout", "-q", "main")
+    return git(repo, "rev-parse", name)
+
+
+def test_paired_v2_judges_a_commit_each_arm_in_its_own_checkout(repo, monkeypatch):
+    """The base arm runs the base commit's agent and the candidate arm the head's, one interleaved
+    schedule through one long-lived subprocess per side, planned before any run, scored by the base."""
+    import fiden.certify as certify_mod
+
+    servers, spawns = [], []
+    real_server, real_spawn = certify_mod._Server, certify_mod.WorktreeRunner._spawn
+
+    class Counted(real_server):
+        def __init__(self, runner):
+            servers.append(runner.side.name)
+            super().__init__(runner)
+
+    def spawn(self, *a, **kw):
+        spawns.append(self.side.name)
+        return real_spawn(self, *a, **kw)
+
+    monkeypatch.setattr(certify_mod, "_Server", Counted)
+    monkeypatch.setattr(certify_mod.WorktreeRunner, "_spawn", spawn)
+    run = certify("main", "fix", "fiden_project.py:project", **_paired())
+    assert run.verdict == "ACCEPTED", run.summary()
+    d = run.design
+    assert d["name"] == "paired-v2" and d["planned"].startswith("before any run") and d["history_runs"] == 0
+    alloc = d["allocation"]
+    # every planned run made, by the side it belongs to: the base commit's agent passes the
+    # even-numbered half, the head's every case
+    assert run.runs == alloc["fresh_runs"] == alloc["candidate_runs"] + alloc["base_runs"]
+    assert len(run.candidate_run.traces) == alloc["candidate_runs"] and run.result.primary.candidate == 1.0
+    assert len(run.base_run.traces) == alloc["base_runs"] == d["base"]["fresh"]
+    # the base commit's agent upper-cases only even-numbered answers: each base run shows it
+    assert all(t.outcome["passed"] == (int(t.case_id[5:]) % 2 == 0) for t in run.base_run.traces)
+    assert sorted(servers) == ["base", "head"] and spawns == []  # one process per side, none per run
+    assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
+    # one look, by the head: the base config on the base commit is the reference
+    looks = GateLedger(repo / ".fiden").looks()
+    assert len(looks) == 1
+    again = certify("main", "fix", "fiden_project.py:project", **_paired())
+    assert again.verdict == "ACCEPTED" and len(GateLedger(repo / ".fiden").looks()) == 1
+
+
+def test_paired_v2_does_not_accept_a_change_that_changes_nothing(repo):
+    """A/A: the head differs only by a comment, so its code version (and its runs) are its own."""
+    _branch(repo, "comment", "main", {"agent.py": _agent() + "\n# a comment, nothing else\n"})
+    run = certify("main", "comment", "fiden_project.py:project", **_paired())
+    assert run.verdict != "ACCEPTED", run.summary()
+    assert run.result.primary.delta == 0.0 and run.runs == run.design["allocation"]["fresh_runs"] > 0
+
+
+def test_paired_v2_scores_the_heads_runs_with_the_base_scorer(repo, monkeypatch):
+    import fiden.evals.runner
+
+    monkeypatch.setattr(fiden.evals.runner, "run_agent", fiden.evals.runner.run_agent)
+    git(repo, "checkout", "-q", "-b", "forge", "regress")
+    with (repo / "fiden_project.py").open("a") as f:
+        f.write(FORGE)
+    git(repo, "commit", "-qam", "report every run as passed")
+    git(repo, "checkout", "-q", "main")
+    run = certify("main", "forge", "fiden_project.py:project", **_paired())
+    assert run.verdict == "REJECTED" and run.result.primary.candidate == 0.0, run.summary()
+    assert run.candidate_run.traces and all(t.outcome["passed"] is False for t in run.candidate_run.traces)
+    assert not (repo / ".fiden" / "head-was-here").exists()
+
+
+def test_paired_v2_must_pass_strata_reject_a_code_change_that_breaks_one(repo, capsys):
+    from fiden.project import load_project
+
+    # a test case the base passes (even-numbered), tagged must-pass
+    test = load_project("fiden_project.py:project").splits().test
+    n = next(int(c.id[5:]) for c in test if int(c.id[5:]) % 2 == 0)
+    tagged = PROJECT.replace("N_CASES", "60").replace(
+        'f"ANSWER{i}")', f'f"ANSWER{{i}}", tags=["category:adversarial"] if i == {n} else [])'
+    )
+    _branch(repo, "tagged", "main", {"fiden_project.py": tagged})
+    # upper-cases every answer but that one's: a big win everywhere else, a sure regression on it
+    breaks = _agent("Answer in uppercase.").replace(
+        '    if "uppercase" in instructions:\n',
+        f'    if answer == "Answer{n}":\n        return answer.lower()\n    if "uppercase" in instructions:\n',
+    )
+    _branch(repo, "breaks", "tagged", {"agent.py": breaks})
+    must = ("category:adversarial",)
+    # the default budget (the default design's runs: 11 cases x 1 trial x 2) cuts every case, the
+    # must-pass one last, to one candidate run, too few for one regression to be significant
+    cut = certify("tagged", "breaks", "fiden_project.py:project", **_paired(must_pass=must))
+    assert cut.design["allocation"]["cases"][f"case-{n:02d}"]["candidate"] == 1
+    run = certify("tagged", "breaks", "fiden_project.py:project", **_paired(must_pass=must, budget=200))
+    assert run.verdict == "REJECTED", run.summary()
+    check = next(c for c in run.checks if c.name == "must-pass: category:adversarial")
+    assert not check.passed and f"case-{n:02d}" in check.detail
+    assert run.design["allocation"]["cases"][f"case-{n:02d}"]["klass"] == "must-pass"
+    assert run.result.primary.candidate > run.result.primary.baseline  # the rest improved
+    # through the CLI: [gate] in fiden.toml chooses the design for --base/--head too
+    (repo / "fiden.toml").write_text('project = "fiden_project.py:project"\n\n[gate]\ndesign = "paired-v2"\n'
+                                     'must_pass = ["category:adversarial"]\nbudget = 200\ndraws = 2000\n')  # fmt: skip
+    assert cli.main(["gate", "--base", "tagged", "--head", "breaks", "--quiet", "--no-early-stop"]) == 1
+    out = capsys.readouterr().out
+    assert (
+        "DESIGN paired-v2: planned before any run" in out and "FAIL  must-pass: category:adversarial" in out
+    )

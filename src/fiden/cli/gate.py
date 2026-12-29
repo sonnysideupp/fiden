@@ -8,6 +8,8 @@ from pathlib import Path
 from fiden.cli._common import (
     _component_flags,
     _component_project,
+    _design,
+    _design_flag,
     _early_stop,
     _project,
     _settings,
@@ -96,20 +98,6 @@ def cmd_gate(a) -> int:
     return code
 
 
-def _design(a) -> dict:
-    """run_gate's design arguments: --design, else [gate] design in fiden.toml, else the default."""
-    from fiden.evals.design import PairedV2
-
-    table = dict(getattr(_settings(a), "gate", None) or {})
-    name = getattr(a, "design", None) or table.get("design") or "default"
-    if name == "default":
-        return {}
-    try:
-        return {"design": name, "paired": PairedV2.from_dict(table)}
-    except (TypeError, ValueError) as exc:
-        raise SystemExit(f"fiden: [gate]: {exc}") from None
-
-
 def _print_next(a, run, gate_dir: str | None = None) -> None:
     """The last line of a gate without a verdict: the single cheapest next step and its cost."""
     step = getattr(run, "next_step", None)
@@ -160,8 +148,6 @@ def _gate_change(a) -> int:
     from fiden.evals.gate import GatePolicy
     from fiden.sinks.cli import gate_sink, gate_writeback
 
-    if getattr(a, "design", None) == "paired-v2":
-        raise SystemExit("fiden gate: --design paired-v2 does not judge a code change (--base/--head) yet")
     # with --base/--head the candidate is the head's own config, or --candidate run on the head's code
     candidate = json.loads(Path(a.candidate).read_text()) if a.candidate else None
     if getattr(a, "component", None):
@@ -181,7 +167,8 @@ def _gate_change(a) -> int:
                       run_anyway=a.run_anyway, policy=policy, trials=a.trials, max_runs=a.max_runs,
                       usage_wait=_usage_wait(a), progress=not a.quiet, early_stop=_early_stop(a),
                       concurrency=a.concurrency or int((st.concurrency or {}).get("runs") or 0) or None,
-                      limits=st.concurrency, copy_ignored=a.copy_ignored or (), candidate=candidate)  # fmt: skip
+                      limits=st.concurrency, copy_ignored=a.copy_ignored or (), candidate=candidate,
+                      **_design(a))  # fmt: skip
     except (ChangeError, ValueError) as exc:
         raise SystemExit(f"fiden: {exc}") from None
     for line in change_lines(run.diff):
@@ -358,11 +345,7 @@ def register(sub) -> None:
         "(default: the fingerprint in run.json next to the candidate, if any)",
     )
     p.add_argument("--trials", type=int, help="runs per test case (default: the project's trials)")
-    p.add_argument("--design", choices=["default", "paired-v2"],
-                   help="the gate's design (default: [gate] design in fiden.toml, else default). paired-v2 plans "
-                        "each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), "
-                        "interleaves the two arms and decides with a stratified permutation test; see "
-                        "docs/guides/fast-gates.md")  # fmt: skip
+    _design_flag(p)
     p.add_argument("--run-anyway", action="store_true",
                    help="run every test case even when the verdict is decided before (changed tests, no power)")  # fmt: skip
     p.add_argument("--trust-unverified-model", action="store_true",
