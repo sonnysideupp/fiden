@@ -105,6 +105,7 @@ class Progress:
         self.label, self.total, self.every = label, total, every
         self.stream = stream if stream is not None else sys.stderr
         self.n = self.failed = self.unscored = self.reused = self.finished_runs = 0
+        self.why_unscored = ""  # the latest unscored run's reason, so a run of them is not a mystery
         self.started = self._last = time.monotonic()
         self._lock = threading.Lock()
         self._wait = wait  # time spent waiting out a usage limit is left out of the time-left estimate
@@ -130,6 +131,7 @@ class Progress:
             self.n += 1
             if not exclusion.has_score(t):
                 self.unscored += 1
+                self.why_unscored = unscored_reason(t)
             elif t.error or t.passed is False:
                 self.failed += 1
             now = time.monotonic()
@@ -146,6 +148,8 @@ class Progress:
         line = f"[fiden] {self.label} {self.n}/{self.total} runs, {self.failed} failed"
         if self.unscored:
             line += f", {self.unscored} unscored"
+            if self.why_unscored:
+                line += f" (latest: {self.why_unscored})"
         if self.reused:
             line += f", {self.reused} from the cache"
         scoring = self.finished_runs - self.n
@@ -161,6 +165,14 @@ class Progress:
             if waited:
                 line += f" ({waited / 60:.0f} min of it waiting for a usage limit)"
         print(line, file=self.stream, flush=True)
+
+
+def unscored_reason(t: Trace, width: int = 100) -> str:
+    """Why a run has no score, on one short line: its outcome's detail, else its error."""
+    o = t.outcome or {}
+    why = str(o.get("detail") or t.error or "").strip().splitlines()
+    text = why[0] if why else ""
+    return text if len(text) <= width else text[: width - 1] + "…"
 
 
 def _not_run(case: Case, detail: str, resets_at: float | None = None) -> dict:
