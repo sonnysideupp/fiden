@@ -343,6 +343,18 @@ simply wrong); leave those alone. If you find no code-level cause, change nothin
 {editable}
 - You may read everything in this directory{read}
 
+## How to work
+1. Trace each failure type to the code that makes the wrong decision: follow the spans below into \
+the source, and read the docs, product notes and comments near that code in this checkout and in \
+the read-only roots.
+2. State the rule the product intends (in its own words where it writes it down), then implement \
+that rule. Not a pattern in the wording of the failing inputs: a fix keyed on phrases from the runs \
+below is the narrow kind that loses on unseen cases.
+3. Before you finish, walk your change through at least three inputs unlike the ones below (other \
+phrasings, other entities, the edge cases the rule names) and through one input where the old \
+behavior was right and must stay. Fix the change if any of them goes wrong, and list them in the \
+rationale.
+
 ## Rules (a proposal that breaks one is rejected automatically)
 1. Change only the editable paths above. Any other file you add, change or delete rejects the whole \
 proposal.
@@ -354,8 +366,9 @@ input), it keeps the behavior that was there before instead of crashing or refus
 4. Do not touch the test cases, the scorer or the fiden project file: the change is judged by them.
 5. Optional: if a configuration parameter (listed below) should change along with the code, write \
 `.fiden-proposal/config.json` as {{"<parameter>": <new value>}}.
-6. When done, write `.fiden-proposal/rationale.md`: what was wrong, where, and why your change fixes it, \
-in at most eight sentences. (It is read and removed before your change is checked; it is not part of \
+6. When done, write `.fiden-proposal/rationale.md`: what was wrong, where, the rule you implemented \
+and where the product states it, why your change fixes it, and the inputs you checked it against, \
+in at most twelve sentences. (It is read and removed before your change is checked; it is not part of \
 the change.) You cannot run code or tests: reason from the source and the runs.
 
 {behavior}## Configuration parameters (the optimizer may also change these)
