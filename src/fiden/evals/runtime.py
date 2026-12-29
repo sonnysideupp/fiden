@@ -210,6 +210,8 @@ class EvalRuntime:
             keys = self._keying.keys(self.project, scoring, config, cases, trials)
         self._reuse([keys[j] for j in hits])
         todo = [(c, k) for c, k in jobs if (c.id, k) not in hits]
+        if store and todo:  # runs made before, but with something else: say what moved
+            self.timing.stale(self.cache.superseded([keys[(c.id, k)] for c, k in todo]))
         made = RunResult(config)
         if todo:
             self.project.keep_splits()  # the cases runs are made on keep their split, --no-cache or not

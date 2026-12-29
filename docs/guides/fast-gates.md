@@ -12,7 +12,12 @@ A gate on a cached base and an early stop takes seconds of fiden's time; the res
   of them; installed packages and environment variables are not, so pin them in the config or a
   declared `code_version`. A gate's base side reuses the base runs any earlier gate, `eval` or
   optimizer made, and a test set with one new case runs only that case. Runs that did not happen (a
-  usage limit, a scorer error) are never cached. Within `fiden optimize`, a reused run is still
+  usage limit, a scorer error) are never cached. Raising `--trials` reuses the trials already made
+  and makes only the new ones; the project's name is not part of any key. When a run of the same
+  config, case and trial was cached but something it is keyed on moved since, the timing line says
+  so: `303 runs made before were not reused: code version 918887a…, now 2355bbd…`. A declared
+  `code_version` built from `git_head()` moves with every commit, a docs edit included; declare
+  one from the agent's own source if commits elsewhere in the repository should keep its runs. Within `fiden optimize`, a reused run is still
   charged to `--max-runs`, once per run, so a search's reach does not depend on what the cache held.
   Cache files from earlier fiden versions are read and copied in on first use.
 - **Runs and scoring overlap.** Agent runs go to `runs` workers (`--concurrency N`, or the project's

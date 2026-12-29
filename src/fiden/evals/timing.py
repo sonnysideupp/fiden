@@ -25,6 +25,8 @@ class Phase:
     waited_s: float = 0.0  # of those, waiting for a usage limit to reset
     peak_runs: int = 0
     peak_scoring: int = 0
+    # runs made again although a run of the same config, case and trial was cached, by what changed
+    stale: dict[str, int] = field(default_factory=dict)
 
     @property
     def concurrency(self) -> float | None:
@@ -40,6 +42,8 @@ class Phase:
         runs = self.runs_made + self.runs_reused
         if runs:
             parts.append(f"{runs} runs ({self.runs_made} made, {self.runs_reused} reused)")
+        for why, n in self.stale.items():
+            parts.append(f"{n} runs made before were not reused: {why}")
         if self.judge_made or self.judge_cached:
             parts.append(f"judge calls {self.judge_made} made, {self.judge_cached} cached")
         if self.concurrency is not None:
@@ -103,6 +107,12 @@ class Timing:
         p.peak_runs = max(p.peak_runs, st.get("peak_runs", 0))
         p.peak_scoring = max(p.peak_scoring, st.get("peak_scoring", 0))
 
+    def stale(self, reasons: dict[str, int]) -> None:
+        """Runs about to be made again, by why the cached ones were not reused, into the current phase."""
+        p = self.get(self.current or "other")
+        for why, n in reasons.items():
+            p.stale[why] = p.stale.get(why, 0) + n
+
     def select(self, prefix: str) -> Timing:
         return Timing({k: v for k, v in self.phases.items() if k.startswith(prefix)})
 
@@ -114,6 +124,8 @@ class Timing:
                       "eval_s", "waited_s"):  # fmt: skip
                 setattr(t, k, getattr(t, k) + getattr(p, k))
             t.peak_runs, t.peak_scoring = max(t.peak_runs, p.peak_runs), max(t.peak_scoring, p.peak_scoring)
+            for why, n in p.stale.items():
+                t.stale[why] = t.stale.get(why, 0) + n
         return t
 
     def to_dict(self) -> dict:

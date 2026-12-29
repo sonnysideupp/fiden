@@ -15,6 +15,7 @@ from fiden import concurrency
 from fiden.actions import run_gate
 from fiden.evals.gate import GateLedger, project_fingerprint
 from fiden.evals.runner import evaluate
+from fiden.evals.timing import lines
 from fiden.llm import ScriptedChat
 from fiden.optimize import Optimizer, ResultCache
 from fiden.tracing.span import Trace
@@ -353,3 +354,32 @@ def test_cli_gate_prints_where_the_time_went(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         cli.main([*args, "--sequential", "--no-early-stop"])
     assert GateLedger(tmp_path / ".fiden").base_results()  # the base results were kept for preflight
+
+
+def test_raising_trials_reuses_the_trials_already_made_whatever_the_project_is_called(tmp_path):
+    p = make_project(tmp_path)
+    first = run_gate(p, {"good": True}, early_stop="off")
+    assert first.runs == 60 and first.cached == 0
+    CALLS.clear()
+    more = run_gate(p, {"good": True}, early_stop="off", trials=3)
+    assert more.cached == 60 and more.runs == 120  # trial 0 of both sides reused; trials 1-2 made
+    assert len(CALLS) == 120
+    renamed = dataclasses.replace(make_project(tmp_path, trials=3), name="fast-stratified")
+    CALLS.clear()
+    again = run_gate(renamed, {"good": True}, early_stop="off")  # the name is not the config or the cases
+    assert again.cached == 180 and again.runs == 0 and CALLS == []
+
+
+def test_a_gate_says_why_earlier_runs_of_the_same_configs_were_not_reused(tmp_path):
+    p = make_project(tmp_path)
+    run_gate(p, {"good": True}, early_stop="off")
+    moved = dataclasses.replace(p, code_version="v2")
+    again = run_gate(moved, {"good": True}, early_stop="off", trials=2)
+    total = again.timing["total"]
+    assert total["runs_made"] == 120 and total["runs_reused"] == 0
+    assert total["stale"] == {"code version v1, now v2": 60}
+    line = next(x for x in lines(again.timing) if x.startswith("gate: base"))
+    assert "30 runs made before were not reused: code version v1, now v2" in line
+    CALLS.clear()
+    third = run_gate(moved, {"good": True}, early_stop="off", trials=2)
+    assert third.cached == 120 and not third.timing["total"]["stale"]
