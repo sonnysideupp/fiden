@@ -30,6 +30,7 @@ from fiden import history
 from fiden.attribution import breakdown, history_errors, not_scored
 from fiden.cluster import Cluster, cluster_failures, failure_rates
 from fiden.evals import exclusion
+from fiden.evals.cases import Case
 from fiden.evals.continuation import (
     GateLooks,
     Look,
@@ -754,9 +755,7 @@ def _next_step(project, policy, base_run, test, looks: GateLooks, result, contin
     if base_run is None or not base_run.scores():
         return None
     groups = {c.id: c.group for c in test}
-    runs: dict[str, list[float]] = {}
-    for t in base_run.scored:
-        runs.setdefault(t.case_id, []).append(float(t.outcome.get("score") or 0.0))
+    runs = _base_repeats(project, test, _per_run_scores(base_run))
     prof = profile(base_run.scores(), groups, project.trials, runs)
     observed = (result.primary.wins, result.primary.losses) if result is not None else None
     target = (continuation or {}).get("target_effect")
@@ -1159,8 +1158,10 @@ def plan_power(
             return plan_power(project, policy, fix=fix, effect=effect)
         from fiden.evals import testsets
 
-        groups = {c.id: c.group for c in testsets.test_cases(project, ev.get("test_version"))}
-        prof = profile(scores, groups, project.trials, source=f"gate {ev['gate']}")
+        cases = testsets.test_cases(project, ev.get("test_version"))
+        groups = {c.id: c.group for c in cases}
+        runs = _base_repeats(project, [c for c in cases if c.id in scores])
+        prof = profile(scores, groups, project.trials, runs, source=f"gate {ev['gate']}")
         prim = data.get("primary")
         observed = (prim["wins"], prim["losses"]) if prim and looks.candidate_ran else None
         g = str(gate_dir)
@@ -1179,13 +1180,13 @@ def plan_power(
            "trials": "fiden gate --candidate C --trials N"}  # fmt: skip
     known = GateLedger(project.workdir).base_results(fp, project.base_config).get("scores") or {}
     if test and {c.id for c in test} <= set(known):
-        prof = profile(
-            {c.id: float(known[c.id]) for c in test}, groups, project.trials, source="earlier gate"
-        )
+        prof = profile({c.id: float(known[c.id]) for c in test}, groups, project.trials,
+                       _base_repeats(project, test), source="earlier gate")  # fmt: skip
         return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd)
     run = opt.cached(project.primary, project.base_config, test) if test else None
     if run is not None:
-        prof = profile(run.scores(), groups, project.trials, _per_run_scores(run), source="cached test runs")
+        runs = _base_repeats(project, test, _per_run_scores(run))
+        prof = profile(run.scores(), groups, project.trials, runs, source="cached test runs")
         return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd)
     seen = [
         r
@@ -1197,9 +1198,35 @@ def plan_power(
                          "train and validation")  # fmt: skip
     scores = {k: v for r in seen for k, v in r.scores().items()}
     runs = {k: v for r in seen for k, v in _per_run_scores(r).items()}
+    runs = _base_repeats(project, [c for c in splits.train + splits.val if c.id in scores], runs)
     prof = profile(scores, groups, project.trials, runs, source="train + validation (test not run yet)")
+    cmd["measure"] = "fiden eval --split train --trials 2 && fiden eval --trials 2"
     return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd,
                      groups_now=len({c.group for c in test}))  # fmt: skip
+
+
+def _base_repeats(
+    project: Project, cases: list[Case], runs: dict[str, list[float]] | None = None
+) -> dict[str, list[float]]:
+    """Per case, every scored run of the base config the result cache holds (its trials here, and the
+    runs of earlier gates and evals: `ResultCache.repeats`), or the runs in `runs` where those are
+    more: what the power plan measures how flaky the cases are from."""
+    import sqlite3
+
+    from fiden.optimize import ResultCache
+
+    out = {k: list(v) for k, v in (runs or {}).items()}
+    cache = ResultCache(project.workdir)
+    try:
+        stored = cache.repeats(project, project.primary, project.base_config, cases)
+    except (sqlite3.Error, OSError):  # a cache it cannot read: plan from the runs at hand
+        stored = {}
+    finally:
+        cache.close()
+    for cid, v in stored.items():
+        if len(v) > len(out.get(cid, [])):
+            out[cid] = v
+    return out
 
 
 def _per_run_scores(run: RunResult) -> dict[str, list[float]]:

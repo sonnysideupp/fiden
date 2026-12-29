@@ -11,8 +11,12 @@ that costs in agent runs, for each way of adding evidence:
   add room to improve that the groups do not have).
 
 The model. Every test group is a set of cases, each with the base config's per-run pass probability:
-estimated from its observed passes over trials, shrunk a little toward the pooled rate so a case seen
-0 of 2 times is not treated as impossible to pass by chance. The target change fixes a share `fix` of
+estimated from its observed passes over every stored run of the base config on it (its trials, and
+the runs of earlier gates and evals: `fiden.optimize.cache.ResultCache.repeats`), shrunk toward the
+pooled rate so a case seen 0 of 2 times is not treated as impossible to pass by chance. How far is
+how flaky the cases are, measured from the cases that ran more than once; when none did, it is not
+known: the plan assumes steady cases and says so, its power an upper bound, with the power were the
+cases as flaky as a real agent's, and what a second run of the base would cost to measure it. The target change fixes a share `fix` of
 the base's failing runs on every case (a candidate's pass probability is p + fix * (1 - p)): a
 property of the change, so it carries over from the current groups to targeted ones, whose base
 failure rate is higher. From the exact distribution of each group's paired difference (the
@@ -40,7 +44,14 @@ from fiden.evals.continuation import log_mixture_evalue
 from fiden.evals.stats import sign_alpha
 
 TARGET_POWER = 0.8
-ONE_TRIAL_PRIOR = 0.25  # the beta prior's strength when each case ran once (see `profile`)
+# The beta prior's strength k when how flaky the cases are is not measured (each case ran once; see
+# `profile`): cases that mostly behave the same way run to run. Power planned with it is an upper bound.
+STEADY_PRIOR = 0.25
+# ... and the flakiness the plan also reports then: a real agent's base config, two single-trial gates
+# on 101 test cases at a 71% pass rate, 23 cases flipped (k = 1.2 by `_prior_strength`; 0.7 from five
+# runs a case). At k = 1, half as many cases flip between two runs as if each were a coin of the pooled
+# bias; the steady plan said 86% power there, the measured one 64%.
+FLAKY_PRIOR = 1.0
 MAX_GROUPS = 1024
 
 
@@ -319,6 +330,21 @@ class Profile:
     source: str = "test"
     observed: dict[str, float] = field(default_factory=dict)  # group -> observed mean score
     prior_strength: float = 1.0  # the beta prior's weight, in runs (see `profile`)
+    measured: bool = True  # whether the prior's strength (how flaky cases are) was measured
+    repeated: int = 0  # cases with 2+ runs, which measure it
+    most_runs: int = 0  # the most runs any case had
+    data: tuple = field(default=(), repr=False, compare=False)  # profile()'s inputs, for `with_prior`
+
+    def with_prior(self, k: float) -> Profile:
+        """This profile as if the cases were exactly this flaky (the beta prior's strength `k`)."""
+        if not self.data:
+            return self
+        scores, groups, runs = self.data
+        return profile(scores, groups, self.trials, runs, self.source, prior=k)
+
+    @property
+    def cases(self) -> int:
+        return sum(len(r) for r in self.groups.values())
 
     @property
     def failing(self) -> dict[str, tuple[float, ...]]:
@@ -344,16 +370,20 @@ class Profile:
             "per_run_variance": self.per_run_var,
             "flaky_share": self.flaky_share,
             "prior_strength": self.prior_strength,
+            "flakiness_measured": self.measured,
+            "cases_run_more_than_once": self.repeated,
+            "most_runs_per_case": self.most_runs,
         }
 
 
-def _prior_strength(counts: list[tuple[float, int]], mean: float, default: float) -> float:
+def _prior_strength(counts: list[tuple[float, int]], mean: float) -> float | None:
     """The beta prior's strength k = (1 - rho) / rho from the overdispersion rho of the per-case pass
     counts (method of moments on the beta-binomial): small k when cases are either reliable or
-    hopeless, large when every case is a coin of the same bias. Needs 2+ runs per case."""
+    hopeless, large when every case is a coin of the same bias. None when it is not measured: fewer
+    than 3 cases ran 2+ times (or every run passed, or every run failed)."""
     multi = [(x, t) for x, t in counts if t >= 2]
     if len(multi) < 3 or not 0 < mean < 1:
-        return default
+        return None
     t = sum(t for _, t in multi) / len(multi)
     v = sum((x / t_ - mean) ** 2 for x, t_ in multi) / (len(multi) - 1)
     rho = (t * v / (mean * (1 - mean)) - 1) / (t - 1)
@@ -369,27 +399,34 @@ def profile(
     source: str = "test",
     prior: float | None = None,
 ) -> Profile:
-    """The base config's profile from its per-case mean scores (or, with `runs`, per-run scores).
+    """The base config's profile from its per-case mean scores (or, with `runs`, per-run scores: any
+    number per case, from any gate or eval of the base config). `trials` is the trials per case the
+    planned gate runs.
 
     Each case's pass probability is its posterior mean under a beta prior centred on the pooled rate:
-    (passes + k * pooled) / (runs + k). With 2+ trials, k is estimated from how much the cases differ
-    (`_prior_strength`); with one trial it is not identifiable and k = ONE_TRIAL_PRIOR is assumed:
-    cases that mostly behave the same way run to run (k = 1 would treat a case seen failing once as
-    passing 40% of the time, and almost every change as breaking groups by chance). `prior` fixes k."""
-    runs = runs or {cid: [v] * max(1, trials) for cid, v in scores.items()}
-    pooled = sum(scores.values()) / len(scores) if scores else 0.0
-    counts = [(sum(runs.get(c) or [scores[c]]), len(runs.get(c) or [scores[c]])) for c in scores]
-    k = prior if prior is not None else _prior_strength(counts, pooled, ONE_TRIAL_PRIOR)
+    (passes + k * pooled) / (runs + k). When 3+ cases ran 2+ times, k is estimated from how much the
+    cases differ (`_prior_strength`). Otherwise it is not identifiable and k = STEADY_PRIOR: cases that
+    mostly behave the same way run to run (k = 1 would treat a case seen failing once as passing 40%
+    of the time), with `measured` False so the plan says its power is an upper bound. `prior` fixes k."""
+    runs = {c: list(runs[c]) for c in scores if runs and runs.get(c)} if runs else {}
+    per = {c: runs.get(c) or [scores[c]] * max(1, trials) for c in scores}  # a mean over `trials` runs
+    mean = {c: sum(v) / len(v) for c, v in per.items()}
+    pooled = sum(mean.values()) / len(mean) if mean else 0.0
+    counts = [(sum(v), len(v)) for v in per.values()]
+    measured = _prior_strength(counts, pooled)
+    k = prior if prior is not None else (STEADY_PRIOR if measured is None else measured)
     by: dict[str, list[float]] = {}
     seen: dict[str, list[float]] = {}
-    flaky, var = 0, 0.0
+    flaky, repeated, var = 0, 0, 0.0
     for cid in sorted(scores):
-        rs = runs.get(cid) or [scores[cid]] * max(1, trials)
+        rs = per[cid]
         p = (sum(rs) + k * pooled) / (len(rs) + k)
         g = groups.get(cid, cid)
         by.setdefault(g, []).append(p)
-        seen.setdefault(g, []).append(scores[cid])
-        flaky += 0 < sum(rs) < len(rs)
+        seen.setdefault(g, []).append(mean[cid])
+        if len(rs) > 1:
+            repeated += 1
+            flaky += 0 < sum(rs) < len(rs)
         var += p * (1 - p)
     n = len(scores)
     return Profile(
@@ -397,10 +434,14 @@ def profile(
         max(1, trials),
         pooled,
         var / n if n else 0.0,
-        (flaky / n if n else 0.0) if trials > 1 else None,
+        flaky / repeated if repeated else None,
         source,
         {g: sum(v) / len(v) for g, v in seen.items()},
         k,
+        measured is not None or prior is not None,
+        repeated,
+        max((len(v) for v in per.values()), default=0),
+        (dict(scores), dict(groups), runs),
     )
 
 
@@ -417,6 +458,8 @@ class Option:
     def line(self) -> str:
         if self.amount is None:
             return f"{self.kind}: no amount reaches the target (at most {self.power:.0%} power){self.note}"
+        if self.amount == 0:
+            return f"{self.kind}: none needed ({self.power:.0%} power as it is)"
         what = {"trials": f"{self.amount} trials per case"}.get(self.kind, f"add {self.amount} {self.kind}")
         return f"{what} (~{self.runs} runs): {self.power:.0%} power{self.note}"
 
@@ -439,6 +482,14 @@ class Plan:
     target: float = TARGET_POWER
     observed: tuple[int, int] | None = None  # better / worse groups the candidate already showed
     assumptions: list[str] = field(default_factory=list)
+    # with flakiness not measured (power_now then assumes steady cases, an upper bound): the power now if
+    # the cases are as flaky as a real agent's (FLAKY_PRIOR)
+    power_if_flaky: float | None = None
+
+    @property
+    def upper_bound(self) -> bool:
+        """power_now is an upper bound: it assumes steady cases, and flakier ones would lower it."""
+        return self.power_if_flaky is not None and self.power_if_flaky < self.power_now - 0.005
 
     @property
     def cheapest(self) -> Option | None:
@@ -456,7 +507,7 @@ class Plan:
             f"base config on {len(p.groups)} test groups ({p.source}): pass rate "
             f"{p.pass_rate:.1%}, per-run variance {p.per_run_var:.3f}"
             + (
-                f", {p.flaky_share:.0%} of cases flaky across {p.trials} trials"
+                f", {p.flaky_share:.0%} of the {p.repeated} cases run more than once flipped between runs"
                 if p.flaky_share is not None
                 else ""
             )
@@ -464,7 +515,14 @@ class Plan:
             f"target: a change that fixes {self.fix:.0%} of the base's failing runs (+{self.effect * 100:.1f} "
             f"points here); rule: {'fresh gate (sign test + CI)' if self.rule == 'fixed' else 'continuation (e-process + CI)'}"
             f" at alpha {self.alpha:.3g}",
-            f"power now: {self.power_now:.0%} on {self.groups} groups; minimum detectable effect at "
+            f"power now: {'at most ' if self.upper_bound else ''}{self.power_now:.0%} on "
+            f"{self.groups} groups"
+            + (
+                f" ({self.power_if_flaky:.0%} if the cases are as flaky as a real agent's; not measured)"
+                if self.power_if_flaky is not None
+                else ""
+            )
+            + f"; minimum detectable effect at "
             f"{self.target:.0%} power: "
             + (
                 f"+{self.mde * 100:.1f} points (fixes {self.mde_fix:.0%} of failures)"
@@ -474,7 +532,9 @@ class Plan:
         ]
         lines += [f"  option: {o.line()}" for o in self.options]
         best = self.cheapest
-        if best is not None:
+        if best is not None and best.amount == 0:
+            lines.append(f"cheapest: nothing to add; the test set has {best.power:.0%} power as it is")
+        elif best is not None:
             lines.append(f"cheapest: {best.line()}" + (f": {best.command}" if best.command else ""))
         lines += [f"  assumes: {a}" for a in self.assumptions]
         return lines
@@ -497,6 +557,7 @@ class Plan:
             "fix": self.fix,
             "effect": self.effect,
             "power_now": self.power_now,
+            "power_if_flaky": self.power_if_flaky,
             "target_power": self.target,
             "mde": self.mde,
             "mde_fix": self.mde_fix,
@@ -597,7 +658,21 @@ def make_plan(
     if prof.failing:
         assumptions.append("new targeted cases fail on the base config about as often as the test groups it "
                            "fails now; check the base pass rate on them after they run")  # fmt: skip
-    if prof.trials == 1:
-        assumptions.append("one run per case: how flaky the cases are is not known; they are assumed to behave "
-                           "mostly the same way run to run (a second trial would measure it)")  # fmt: skip
+    if not prof.measured and prof.repeated < 3:  # not measured for want of repeats (not: all passed)
+        flaky = prof.with_prior(FLAKY_PRIOR)
+        plan.power_if_flaky = power(r, flaky.outcome(fix), n, observed=observed)
+        flips = 2 * prof.pass_rate * (1 - prof.pass_rate) * FLAKY_PRIOR / (FLAKY_PRIOR + 1)
+        measure = commands.get("measure", "fiden eval --split test --spend-test-look --trials 2")
+        few = "one run per case" if not prof.repeated else f"only {prof.repeated} cases ran more than once"
+        bound = ", so its power is an upper bound and its amounts a lower bound" if plan.upper_bound else ""
+        assumptions.append(
+            f"{few}: how flaky the cases are is not measured. The plan assumes they mostly behave "
+            f"the same way run to run{bound}; were they "
+            f"as flaky as a real agent's (about {flips:.0%} of cases flipping between two runs at this pass "
+            f"rate), power now would be {plan.power_if_flaky:.0%}. A second run of the base on these cases "
+            f"measures it (~{prof.cases} runs): {measure}"
+        )
+    elif prof.repeated and prof.most_runs > prof.trials:
+        assumptions.append(f"how flaky the cases are is measured from {prof.repeated} cases run more than once "
+                           "(this gate's trials and the base config's runs in earlier gates and evals)")  # fmt: skip
     return plan

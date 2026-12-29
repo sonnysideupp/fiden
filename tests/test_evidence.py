@@ -162,6 +162,111 @@ def test_the_continuation_plan_needs_more_groups_than_a_fresh_gate():
     assert k(cont) > k(fixed)
 
 
+def _flips(n=60, flipped=14):
+    """One base config's runs on n cases in two single-trial gates: a 70% pass rate, and `flipped`
+    cases passing in one gate and failing in the other (23 of 101 flipped on a real agent)."""
+    first = {f"c{i}": (1.0 if i < round(0.7 * n) else 0.0) for i in range(n)}
+    second = dict(first)
+    for i in range(flipped):
+        cid = f"c{i * 2 if i % 2 == 0 else n - 1 - i}"
+        second[cid] = 1.0 - second[cid]
+    return first, second
+
+
+def test_a_plan_from_one_run_per_case_says_its_power_is_an_upper_bound_and_how_to_measure():
+    first, _ = _flips()
+    plan = make_plan(profile(first, {}, 1), GatePolicy())
+    assert not plan.profile.measured and plan.profile.flaky_share is None
+    assert plan.power_if_flaky is not None and plan.power_if_flaky < plan.power_now - 0.1
+    text = "\n".join(plan.summary())
+    assert f"power now: at most {plan.power_now:.0%}" in text
+    assert f"{plan.power_if_flaky:.0%} if the cases are as flaky as a real agent's" in text
+    assert "its power is an upper bound" in text and "(~60 runs): fiden eval --split test" in text
+    assert json.loads(json.dumps(plan.to_dict()))["profile"]["flakiness_measured"] is False
+
+
+def test_two_single_trial_runs_of_each_case_measure_how_flaky_the_cases_are():
+    first, second = _flips()
+    runs = {c: [first[c], second[c]] for c in first}
+    steady = make_plan(profile(first, {}, 1), GatePolicy())
+    measured = make_plan(profile(first, {}, 1, runs), GatePolicy())
+    p = measured.profile
+    assert p.measured and p.repeated == 60 and p.most_runs == 2 and p.flaky_share == pytest.approx(14 / 60)
+    assert p.prior_strength > 0.25  # flakier than the steady assumption
+    assert measured.power_if_flaky is None and measured.power_now < steady.power_now - 0.1
+    text = "\n".join(measured.summary())
+    assert "power now: at most" not in text and "not measured" not in text
+    assert "23% of the 60 cases run more than once flipped between runs" in text
+    assert "measured from 60 cases run more than once" in text
+    never = make_plan(profile(first, {}, 1, {c: [first[c]] * 2 for c in first}), GatePolicy())
+    assert never.profile.measured and never.profile.prior_strength < 0.25  # steady, and shown to be
+
+
+def test_a_plan_that_needs_nothing_more_says_so():
+    plan = make_plan(profile({f"c{i}": (0.0 if i < 30 else 1.0) for i in range(40)}, {}, 1), GatePolicy())
+    assert plan.power_now >= 0.8
+    text = "\n".join(plan.summary())
+    assert "add 0" not in text and "none needed" in text
+    assert "cheapest: nothing to add; the test set has" in text
+
+
+def _flaky_project(tmp_path, code_version, n=24):
+    """A base config whose cases 0-5 pass on alternate runs; a different code version each gate, so
+    each gate's base runs are made again (and stored next to the earlier gate's)."""
+    calls: dict[int, int] = {}
+
+    def build(config):
+        def agent(q: str, i: int) -> str:
+            if config.get("good"):
+                return "right"
+            calls[i] = calls.get(i, 0) + 1
+            if i < 6:
+                return "right" if calls[i] % 2 else "wrong"
+            return "right" if i % 3 else "wrong"
+
+        return agent
+
+    cases = [fd.Case(f"c{i}", {"q": f"flaky question {i} about {i * 17}", "i": i}) for i in range(n)]
+    return fd.Project("flaky", build, {"good": False}, cases, lambda c, o, t=None: o == "right",
+                      fd.SearchSpace([fd.Param("good", [False, True])]), fractions=(0.0, 0.0, 1.0),
+                      workdir=str(tmp_path / ".fiden"), code_version=code_version)  # fmt: skip
+
+
+def test_the_power_plan_measures_flakiness_from_earlier_gates_of_the_base_config(tmp_path):
+    from fiden.actions import plan_power
+
+    p1 = _flaky_project(tmp_path, "v1")
+    run_gate(p1, {"good": True}, early_stop="off")
+    alone = plan_power(p1)
+    assert not alone.profile.measured and alone.power_if_flaky is not None
+    p2 = _flaky_project(tmp_path, "v2")
+    p2.build = p1.build  # the same agent, its call counts carried on: cases 0-5 flip
+    run_gate(p2, {"good": True}, early_stop="off")
+    plan = plan_power(p2)
+    prof = plan.profile
+    assert prof.measured and prof.repeated == 24 and prof.most_runs == 2
+    assert prof.flaky_share == pytest.approx(6 / 24)
+    assert plan.power_if_flaky is None
+    # from runs an earlier fiden stored, without their environment: matched by case and config
+    import sqlite3
+    from pathlib import Path
+
+    ResultCache(p2.workdir).close()
+    with sqlite3.connect(Path(p2.workdir) / "cache" / "runs.sqlite") as db:
+        db.execute("DELETE FROM run_env")
+    assert plan_power(p2).profile.repeated == 24
+    # a different scorer's runs are not repeats of these
+    rescored = _flaky_project(tmp_path, "v3")
+    rescored.scorer = lambda c, o, t=None: o != "wrong"
+    with sqlite3.connect(Path(p2.workdir) / "cache" / "runs.sqlite") as db:
+        db.execute("DELETE FROM runs")
+    run_gate(p2, {"good": True}, early_stop="off")
+    cache = ResultCache(p2.workdir)
+    assert cache.repeats(rescored, rescored.primary, rescored.base_config, rescored.cases) == {}
+    assert len(cache.repeats(p2, p2.primary, p2.base_config, p2.cases)) == 24
+    cache.close()
+
+
 # -- the stratified bootstrap ----------------------------------------------------------------------
 def test_the_stratified_bootstrap_is_narrower_across_strata_and_still_monotone():
     diffs = [1.0] * 10 + [0.0] * 10 + [1.0, 0.0] * 5

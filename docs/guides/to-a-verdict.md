@@ -14,8 +14,15 @@ Three commands follow that path. Each one is safe to run by itself:
   the minimum detectable effect at 80% power, and for each way to add evidence the amount needed for
   80% power and its cost in runs: *targeted groups* (new cases like the ones the base fails),
   *groups like these* (the current mix), and *trials* (only before the candidate has run). Each case's
-  base pass rate is a beta-binomial empirical-Bayes estimate. How flaky cases are is measured from
-  repeat trials when there are any, and assumed low when each case ran once. Power is an exact sum
+  base pass rate is a beta-binomial empirical-Bayes estimate over every stored run of the base config
+  on that case: its trials, and the runs of earlier gates and evals (two single-trial gates are two
+  runs of each case), scored by the same scorer. How flaky cases are is measured from the cases that
+  ran more than once. When each case ran once it is not known: the plan assumes they mostly behave
+  the same way run to run and says so. It prints its power as *at most* that, next to the power if
+  the cases were as flaky as a real agent's (23 of 101 cases flipped between two of its gates; the
+  steady plan said 86% power, the measured one 64%). It also names the cheap measurement: a second
+  run of the base on the test cases (`fiden eval --split test --spend-test-look --trials 2`, which
+  reuses the first run and spends no look). Power is an exact sum
   over the counts of better and worse groups, using the gate's own rule (sign test, CI and the
   few-regressions limit). A plan whose expected share of groups made worse by chance is near the
   gate's 10% limit is flagged *fragile*.
