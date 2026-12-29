@@ -253,8 +253,8 @@ class ClaudeCodeChat(_Usage):
 
         self.model, self.max_calls, self.timeout, self.binary = model, max_calls, timeout, binary
         self.max_tokens = max_tokens
-        if not shutil.which(binary):
-            raise RuntimeError(f"{binary!r} not found: install Claude Code and sign in (`claude auth login`)")
+        self._found = bool(shutil.which(binary))  # checked again at the first call, not here: a project that
+        # names this judge must still load (fiden splits, fingerprint, doctor) where the CLI is not installed
         self.calls = 0
         self.cost_usd = 0.0  # list-price equivalent Claude Code reports; not billed on a plan
         self._lock = threading.Lock()
@@ -285,8 +285,15 @@ class ClaudeCodeChat(_Usage):
     def complete(
         self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
     ) -> str:
+        import shutil
         import subprocess
 
+        if not self._found:
+            self._found = bool(shutil.which(self.binary))
+            if not self._found:
+                raise RuntimeError(
+                    f"{self.binary!r} not found: install Claude Code and sign in (`claude auth login`)"
+                )
         with self._lock:
             if self.calls >= self.max_calls:
                 raise Unavailable(f"ClaudeCodeChat: max_calls={self.max_calls} reached")

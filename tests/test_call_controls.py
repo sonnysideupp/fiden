@@ -112,3 +112,12 @@ def test_claude_code_instances_share_one_process_wide_limit(fake_claude, monkeyp
     own = ClaudeCodeChat("haiku", binary=fake_claude, workers=3)
     assert own._slots is not a._slots
     assert a._slots._value == 2
+
+
+def test_a_claude_code_model_builds_without_the_cli_and_says_so_at_the_first_call(tmp_path):
+    # a project that names a claude-code judge must still load where Claude Code is not installed
+    from fiden.llm import ClaudeCodeChat
+
+    chat = ClaudeCodeChat("haiku", binary=str(tmp_path / "no-such-claude"))
+    with pytest.raises(RuntimeError, match="not found: install Claude Code"):
+        chat.complete([{"role": "user", "content": "q"}])
