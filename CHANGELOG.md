@@ -69,9 +69,14 @@ break is listed under "Breaking changes").
 - New GitHub workflow templates in `templates/github/`: `fiden-certify.yml` certifies every pull
   request; `fiden-gate.yml` and `fiden-checks.yml` were hardened (pinned fiden, a read-only token,
   verdict text that cannot issue workflow commands).
-- [gate-v2: placeholder. `--design paired-v2`, an opt-in gate: relabelling test, BH/Holm
-  regressions, group-sequential stopping, drift sentinels, pooling off by default. Fill in when
-  the `gate-v2` branch is merged.]
+- `fiden gate --design paired-v2` (or `[gate] design = "paired-v2"` in fiden.toml), an opt-in gate
+  design: trials per case planned from stored runs (2 for steady cases, up to 5 for mixed and
+  must-pass cases, never more runs than the default design), a within-case relabelling test,
+  Benjamini-Hochberg over per-case regressions plus Holm within `must_pass` tags, and optional
+  group-sequential stopping (`--sequential`). Pooling stored base runs is off by default
+  (`pool = true` opts in, behind a drift check). In simulation on a real agent's pass rates it holds
+  the nominal 5% false-accept rate and accepts a change fixing 20% of failing runs 76% of the time,
+  against 6% for the default design at 3 trials. See docs/guides/fast-gates.md.
 
 ### Power and evidence
 
