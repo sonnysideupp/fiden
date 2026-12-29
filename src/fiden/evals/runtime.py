@@ -215,7 +215,7 @@ class EvalRuntime:
         self._reuse([keys[j] for j in hits])
         todo = [(c, k) for c, k in jobs if (c.id, k) not in hits]
         if store and todo:  # runs made before, but with something else: say what moved
-            self.timing.stale(self.cache.superseded([keys[(c.id, k)] for c, k in todo]))
+            self._stale([keys[(c.id, k)] for c, k in todo])
         made = RunResult(config)
         if todo:
             self.project.keep_splits()  # the cases runs are made on keep their split, --no-cache or not
@@ -272,7 +272,7 @@ class EvalRuntime:
             self._reuse([keys[j] for j in hits])
             todo = [(c, k) for c, k in mine if (c.id, k) not in hits]
             if store and todo:
-                self.timing.stale(self.cache.superseded([keys[(c.id, k)] for c, k in todo]))
+                self._stale([keys[(c.id, k)] for c, k in todo])
             side[arm] = {"suite": suite, "config": config, "keys": keys, "hits": hits, "store": store,
                          "made": {}, "stats": [], "build": _once(suite.build or self.project.build)}  # fmt: skip
         todo = [(a, c, k) for a, c, k in jobs if (c.id, k) not in side[a]["hits"]]
@@ -346,6 +346,15 @@ class EvalRuntime:
         made_n = sum(len(st["made"]) for st in side.values())
         return out, {"jobs": len(jobs), "made": made_n, "reused": len(jobs) - len(todo), "workers": workers,
                      "peak": limit.peak, "limit_at_end": limit.limit, **counts}  # fmt: skip
+
+    def _stale(self, keys: list[str]) -> None:
+        """Count the runs about to be made again by why their cached runs were not reused. A runtime on
+        a code change (`base_code` is another code version) does not count the reference's own runs
+        of the same cases: those are the other side of the comparison, not stale runs of this one."""
+        reasons = self.cache.superseded(keys)
+        if self.base_code is not None and self.base_code != self.project.code():
+            reasons.pop(f"code version {self.base_code}, now {self.project.code()}", None)
+        self.timing.stale(reasons)
 
     def _observe(self, result: RunResult) -> None:
         """Called with every suite result (the optimizer learns which cases are settled)."""

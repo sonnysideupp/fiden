@@ -221,7 +221,7 @@ class Trace:
             detail = self.outcome.get("detail")
             lines.append(f"verdict: {verdict}" + (f" ({detail})" if detail else ""))
         lines.extend(notes)
-        for s, depth in _tree_order(self.spans):
+        for s, depth in tree_order(self.spans):
             out = f"ERROR {s.error}" if s.error else _short(plain(s.output), 300)
             if not s.error and s.status in ("cancelled", "interrupted", "pending"):
                 out = s.status.upper() + ("" if s.output is None else f" {out}")  # did not finish
@@ -286,7 +286,7 @@ def _expand(value: Any, blobs: dict[str, Any]) -> Any:
     return value
 
 
-def _tree_order(spans: list[Span]) -> list[tuple[Span, int]]:
+def tree_order(spans: list[Span]) -> list[tuple[Span, int]]:
     """Spans depth first, each followed by its children, with their depth; siblings keep the list's
     order (start time). A span whose parent is not in the list is a top-level one."""
     ids = {s.span_id for s in spans}
@@ -308,17 +308,17 @@ def _tree_order(spans: list[Span]) -> list[tuple[Span, int]]:
     return out
 
 
-def _brief(value: Any) -> Any:
+def without_bulk(value: Any) -> Any:
     """Drop bulk that says nothing to a reader: long numeric arrays (logprobs, embeddings)."""
     if isinstance(value, list):
         if len(value) > 10 and all(isinstance(v, int | float) and not isinstance(v, bool) for v in value):
             return f"<{len(value)} numbers>"
-        return [_brief(v) for v in value]
+        return [without_bulk(v) for v in value]
     if isinstance(value, dict):
-        return {k: _brief(v) for k, v in value.items()}
+        return {k: without_bulk(v) for k, v in value.items()}
     return value
 
 
 def _short(value: Any, n: int) -> str:
-    value = _brief(value)
+    value = without_bulk(value)
     return clip(value if isinstance(value, str) else repr(value), n)

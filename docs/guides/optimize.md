@@ -39,7 +39,9 @@ Proposers:
 - **`sweep`** is coordinate search over discrete parameters: retrieval depth, retry budgets, and which
   model each component uses.
 - **`reflect`** shows an LLM the failing *training* traces, grouped by failure type, and asks for
-  targeted edits to text and knobs: one reflective mutation of the current best per round.
+  targeted edits to text and knobs: one reflective mutation of the current best per round. Each
+  type is shown through the failure context (below): a few of its runs with the spans the evidence
+  implicates in full.
   Proposals outside the search space are dropped. A text parameter is edited, not retyped: the
   model returns `{"append": ...}` or `{"replace": <exact span>, "with": ...}` and fiden applies the
   edits to the current text, so a 15k-char prompt stays intact around a one-line change. An edit
@@ -47,6 +49,8 @@ Proposers:
   out in full.
 - **`gepa`** is full GEPA (below): a pool of prompts evolved on training minibatches.
 - **`fewshot`** is MIPROv2's demos plus instruction proposal (below), searched together.
+- **`code`** has a coding agent (Claude Code, on your plan) change the agent's source in a git
+  worktree; the candidate is the commit, run from its own checkout (below).
 
 Every proposed text (reflect and its rules, GEPA rewrites, few-shot instruction variants) is checked
 before it is raced. It is rejected, with the reason in the log, when it holds a placeholder instead of
@@ -64,6 +68,92 @@ same validation selection and the same gate as any other candidate; a finalist a
 training case is not raced again. `report.md` and `run.json` record which proposer produced each
 candidate (`origin`, with its `meta`) and the runs each proposer used, by phase
 (`cost.by_proposer`: `search`, `race`, `val`).
+
+## The failure context
+
+`reflect` and `code` see each failure type (`fiden clusters`, read against the passing runs)
+through a few of its training runs, and in each run the spans the evidence points at are shown
+whole, not as one-line summaries:
+
+- a span error the run did not recover from, unless passing runs show it about as often;
+- a span showing a pattern the contrast singles out: a tool output much more common in failures, or
+  any other step's output (`component needs_clarification returned 'true': in 20/20 failing runs,
+  0/23 passing`), which is how a code path that fails without erroring shows up;
+- with `--blame blame.json` (from `fiden blame`), the calls to the component whose swap fixed the
+  largest share of these failures above its chance floor (re-running it as is);
+- when nothing stands out, the span that gave the run its answer.
+
+Each run also shows its input, output, expected value, the scorer's verdict with its reason (an LLM
+judge's reasoning) and failure label, and a one-line-per-span outline with the shown spans starred.
+Budgets: `span_chars` per span (6,000 for reflect, 8,000 for code), `total_chars` for the whole
+context (30,000 and 60,000), as `ReflectiveProposer(span_chars=, total_chars=)` and
+`CodeProposer(span_chars=, total_chars=)`. Runs are picked round-robin over the failure types, so one
+type's large spans cannot crowd out the others. The context is a pure function of the traces: the
+same failures give the same text (`fiden.optimize.context.failure_context`).
+
+## Code changes
+
+Some failures no prompt can fix: a gate function that asks a needless clarifying question, a parser
+that drops a field, a retry loop that gives up early. `--proposers code` has a coding agent read the
+failing runs and the agent's source and write a patch, and judges the patch like any other
+candidate.
+
+```toml
+# fiden.toml
+[optimize.code]
+editable = ["agent/gates.py", "agent/prompts/"]   # the only paths it may change (files, "dir/", globs)
+read = ["../shared/src"]                          # read-only roots, e.g. a library outside the repo
+model = "claude-code:sonnet"                      # or claude-code:opus
+max_proposals = 1                                 # coding-agent sessions per round
+timeout = 1800                                    # seconds per session
+copy_ignored = [".env"]                           # git-ignored files each worktree needs
+```
+
+```bash
+fiden optimize --proposers code            # or sweep,reflect,code with --llm
+fiden gate --base <base sha> --head refs/fiden/code/<sha> --candidate .fiden/latest/config.json
+```
+
+Paths are relative to fiden.toml. Each round, for the current best (the commit HEAD was at when the
+search started, until a code candidate wins), fiden:
+
+1. makes a fresh `git worktree` at that commit (with the `copy_ignored` files);
+2. writes a brief: the failure context of the training runs (never validation or test), BEHAVIOR.md,
+   the current config and search space, the editable and read-only paths, the earlier code proposals
+   of this search and how they did, and the rules: change only editable paths; small, general
+   changes (no case ids, no copied test inputs or expected outputs); fail open; explain the change in
+   `.fiden-proposal/rationale.md`;
+3. runs Claude Code in the worktree, non-interactively: `claude -p --model M --tools
+   Read,Grep,Glob,Edit,Write --permission-mode acceptEdits --add-dir <read roots>`, with edits to the
+   read roots denied, no shell, no web tools, no MCP servers or user settings, and
+   `ANTHROPIC_API_KEY` removed so it runs on your signed-in plan;
+4. polices the result. A proposal is dropped, with the reason in the log, when it adds, changes or
+   deletes any file outside `editable` (git-ignored files included); when an added line names a case
+   id or holds a case's input or expected output (any split; strings of 16 characters or more, ids
+   with a digit or separator); when the commit changes the test set (the same check `fiden gate
+   --base/--head` refuses to run past: cases, scorer and what it imports, guard suites, error rules)
+   or any case at all; or when the project no longer loads at the commit;
+5. commits the change in the worktree (no hooks run) and keeps it as `refs/fiden/code/<sha>`.
+
+The candidate is that commit plus a config: the commit's own config, the changes the search had made
+so far, and an optional config delta the agent may write to `.fiden-proposal/config.json`
+(`{"<param>": <value>}`; declared parameters only, checked against the commit's search space). The
+`.fiden-proposal/` directory is read and removed before the diff check, never committed.
+
+A code candidate runs from its own checkout: a fresh worktree of the commit, the project loaded
+there, every run made in a subprocess inside it, every output scored by the base project's scorer,
+exactly as `fiden gate --base/--head` runs a head. It is raced on train, chosen on validation and
+gated on test like a config, and its runs count against the same `--max-runs`. Simplification also
+tries the winner's config change without its code. The report's Change section shows the commit and
+its diff, `--out` writes `code.patch` and `code.json` (commit, ref, base, files, the gate command),
+and `fiden gate --base <base> --head <ref> --candidate config.json` judges it again. The `fiden loop`
+shippers make their branch on top of the commit, so the pull request carries the code diff.
+
+Each session's brief, reply and patch are kept in `.fiden/code/<time>-<n>/`. The base runs on your
+working tree and candidates on commits, so tracked files must have no uncommitted changes (fiden
+refuses to start otherwise). In Python, `CodeProposer(project, Checkouts(spec, start), editable=[...])`
+takes any `CodingAgent` (an object with `run(brief, cwd=, read=, timeout=) -> AgentReply`) in place
+of Claude Code.
 
 ## GEPA
 

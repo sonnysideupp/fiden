@@ -2,6 +2,7 @@
 
 Both write the new config into the file your project reads its base config from (`config_file`,
 e.g. `agent_config.json`), on a new branch, with the optimizer's report as the commit message body.
+A code change's branch starts from its commit (`report.best_code`), so it carries the code diff too.
 Merging is always a person's decision; the loop only notices when it happened."""
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
 def _title(report) -> str:
     g = report.gate
     changed = sorted(k for k, v in report.best_config.items() if report.base_config.get(k) != v)
+    if getattr(report, "best_code", None):
+        changed = [*(report.best_code.get("files") or ["code"]), *changed]
     what = ", ".join(changed[:3]) + (" and more" if len(changed) > 3 else "")
     gain = f" ({g.primary.baseline:.0%} -> {g.primary.candidate:.0%} on unseen cases)" if g else ""
     return f"fiden: change {what}{gain}"
@@ -41,7 +44,8 @@ class BranchShipper:
         branch = self._branch()
         body = Path(paths["report"]).read_text()
         files = {self.config_file: json.dumps(report.best_config, indent=2) + "\n"}
-        commit_branch(self.repo, branch, files, f"{_title(report)}\n\n{body}")
+        code = getattr(report, "best_code", None) or {}
+        commit_branch(self.repo, branch, files, f"{_title(report)}\n\n{body}", parent=code.get("commit"))
         return branch
 
     def ship(self, report, paths) -> dict:

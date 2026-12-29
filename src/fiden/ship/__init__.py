@@ -1,6 +1,8 @@
 """Turn an optimization run into something a reviewer can merge: a config file and an evidence report
 (markdown, for a PR description), committed on a local branch. Nothing is pushed: opening the PR is
-left to the user or their CI."""
+left to the user or their CI. A code change (`fiden optimize --proposers code`) also carries its
+commit: the report shows its diff, `--out` writes it as `code.patch` (and `code.json`), and the
+branch is made on top of that commit."""
 
 from __future__ import annotations
 
@@ -65,7 +67,7 @@ def lineage(r: OptimizationReport) -> list:
     by_key = {}
     for e in r.history:
         by_key.setdefault(e.key, e)
-    best = next((e for e in r.history if e.config == r.best_config), None)
+    best = r.best()
     steps = []
     while best is not None and best.candidate.origin != "base":
         steps.append(best)
@@ -81,7 +83,7 @@ def _mean_or_dash(run) -> str:
 def _split_table(r: OptimizationReport) -> list[str]:
     """Base vs best on all three splits: a train gain that val and test don't show is overfitting."""
     base = r.history[0]
-    best = next((e for e in r.history if e.config == r.best_config), None)
+    best = r.best()
     if best is None or best.val is None or base.val is None:
         return []
 
@@ -196,6 +198,33 @@ def _claims(r: OptimizationReport, limit: int = 40) -> list[str]:
     return out
 
 
+def gate_command(code: dict, config_file: str = "config.json") -> str:
+    """The `fiden gate` command that judges a code winner again, from its base commit."""
+    ref = code.get("ref") or code.get("commit", "")
+    return f"fiden gate --base {code.get('base', 'BASE')[:12]} --head {ref} --candidate {config_file}"
+
+
+def _code_change(code: dict | None, limit: int = 60_000) -> list[str]:
+    """The code part of a change: its commit, the files it changes and its diff (collapsed)."""
+    if not code:
+        return []
+    ref = code.get("ref") or code["commit"]
+    lines = [f"Code: commit `{code['commit'][:12]}` (`{md_text(ref, 80)}`) on base `{str(code.get('base', ''))[:12]}`, "
+             f"changing {', '.join(md_code(f, 80) for f in code.get('files') or []) or 'no file'}.", ""]  # fmt: skip
+    if code.get("stat"):
+        lines += md_fence(code["stat"], "") + [""]
+    patch = code.get("patch") or ""
+    if patch:
+        cut = (
+            patch
+            if len(patch) <= limit
+            else patch[:limit] + f"\n... [{len(patch) - limit} more characters in code.patch]"
+        )
+        lines += ["<details><summary>code diff</summary>", "", *md_fence(cut, "diff"), "", "</details>", ""]
+    lines.append(f"Gate it again (with this report's `config.json`): `{gate_command(code)}`")
+    return lines
+
+
 def render_report(r: OptimizationReport) -> str:
     out = [f"# fiden: {r.project}", ""]
     if r.stopped:
@@ -237,11 +266,13 @@ def render_report(r: OptimizationReport) -> str:
             *_split_table(r),
             "## Change",
             "",
-            "| parameter | before | after |",
-            "|---|---|---|",
         ]
+        out += _code_change(r.best_code)
+        changed = diff(r.base_config, r.best_config)
+        if changed or not r.best_code:
+            out += [""] * bool(r.best_code) + ["| parameter | before | after |", "|---|---|---|"]
         diffs = []
-        for k, (a, b) in diff(r.base_config, r.best_config).items():
+        for k, (a, b) in changed.items():
             out.append(f"| {md_code(k, 80)} | {_fmt(a)} | {_fmt(b)} |")
             diffs += _text_diff(a, b, k)
         out += diffs
@@ -333,10 +364,14 @@ def render_report(r: OptimizationReport) -> str:
             "|---|---|---|---|---|---|",
         ]
     for i, e in enumerate(r.history):
-        change = ", ".join(f"{k}" for k in diff(r.base_config, e.config)) or "(base)"
+        change = ", ".join(f"{k}" for k in diff(r.base_config, e.config))
+        if e.candidate.code:
+            files = (e.candidate.meta.get("code") or {}).get("files") or []
+            change = ", ".join(x for x in (f"code {e.candidate.code[:12]} ({', '.join(files)})", change) if x)
+        change = change or "(base)"
         if e.candidate.origin == "simplify":  # what the step tried, not what is left
             change = e.candidate.rationale
-        status = "pruned" if e.pruned else ("**best**" if e.config == r.best_config else "")
+        status = "pruned" if e.pruned else ("**best**" if e.key == r.best_key else "")
         if not status and e.candidate.meta.get("simplify"):
             status = e.candidate.meta["simplify"]  # "needed" (kept the change) or "not needed"
         elif not status and e.vs_parent_val and e.vs_parent_val["delta"] <= 0:
@@ -427,6 +462,13 @@ def write_outputs(r: OptimizationReport, outdir: str | Path, gate_run=None) -> d
         paths["html"] = outdir / "report.html"
         paths["html"].write_text(render(comp))
     paths["config"].write_text(json.dumps(r.best_config, indent=2) + "\n")
+    if r.best_code:  # the code winner's diff from its base commit, and how to gate it again
+        paths["patch"] = outdir / "code.patch"
+        paths["patch"].write_text(r.best_code.get("patch") or "")
+        paths["code"] = outdir / "code.json"
+        code = {k: v for k, v in r.best_code.items() if k != "patch"}
+        paths["code"].write_text(json.dumps({**code, "gate": gate_command(code, str(paths["config"]))},
+                                            indent=2, default=str) + "\n")  # fmt: skip
     paths["run"].write_text(
         json.dumps(
             {
@@ -435,6 +477,8 @@ def write_outputs(r: OptimizationReport, outdir: str | Path, gate_run=None) -> d
                 "gate": r.gate.to_dict() if r.gate else None,
                 "base_config": r.base_config,
                 "best_config": r.best_config,
+                # a code winner: its commit, ref, base commit and files (the diff is code.patch)
+                "best_code": {k: v for k, v in r.best_code.items() if k != "patch"} if r.best_code else None,
                 "train_ids": r.train_ids,
                 "val_ids": r.val_ids,
                 "test_ids": r.test_ids,
@@ -456,6 +500,7 @@ def write_outputs(r: OptimizationReport, outdir: str | Path, gate_run=None) -> d
                         "rationale": e.candidate.rationale,
                         "meta": e.candidate.meta,
                         "config": e.config,
+                        "code": e.candidate.code,
                         "train_score": e.result.mean,
                         "val_score": e.val.mean if e.val is not None else None,
                         "pruned": e.pruned,
@@ -472,9 +517,10 @@ def write_outputs(r: OptimizationReport, outdir: str | Path, gate_run=None) -> d
     return paths
 
 
-def commit_branch(repo: str | Path, branch: str, files: dict[str, str], message: str) -> str:
-    """Commit `files` (repo-relative path -> content) on top of HEAD as a new local branch, and
-    return the commit. Never pushes.
+def commit_branch(repo: str | Path, branch: str, files: dict[str, str], message: str,
+                  parent: str | None = None) -> str:  # fmt: skip
+    """Commit `files` (repo-relative path -> content) on top of HEAD (or `parent`: a code change's
+    commit) as a new local branch, and return the commit. Never pushes.
 
     The working tree, the index and HEAD are never touched: the commit is built with git plumbing
     (`hash-object`, a temporary index, `write-tree`, `commit-tree`) and the branch is created last,
@@ -499,7 +545,7 @@ def commit_branch(repo: str | Path, branch: str, files: dict[str, str], message:
     probe = ["git", "rev-parse", "--verify", "--quiet", ref]
     if subprocess.run(probe, cwd=repo, capture_output=True).returncode == 0:  # noqa: S603 - no shell
         raise RuntimeError(f"branch {branch} already exists in {repo}")
-    head = git("rev-parse", "--verify", "HEAD^{commit}")
+    head = git("rev-parse", "--verify", f"{parent or 'HEAD'}^{{commit}}")
     top = Path(git("rev-parse", "--show-toplevel")).resolve()
     with tempfile.TemporaryDirectory(prefix="fiden-index-") as tmp:
         env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}

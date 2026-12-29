@@ -323,6 +323,20 @@ def gate_need(
     return need
 
 
+def test_set_change(base: Project, head: Project, test: list | None = None) -> tuple[str, str | None]:
+    """(the head's test-set fingerprint, what differs from the base's or None): the check a code
+    change's gate refuses to run past (cases, scorer with the code it imports, guard suites, error
+    rules). `test` is the base's test cases (default: its test split)."""
+    test = list(test) if test is not None else base.splits().test
+    actual = project_fingerprint(base, test)
+    head_fp = project_fingerprint(head, head.splits().test)
+    if head_fp == actual:
+        return head_fp, None
+    what = changed_parts(fingerprint_parts(base, test), fingerprint_parts(head, head.splits().test))
+    return head_fp, (f"the change's test set is {head_fp}, the base's is {actual}"
+                     + (f" (changed: {', '.join(what)})" if what else ""))  # fmt: skip
+
+
 def run_gate(
     project: Project,
     candidate: dict,
@@ -342,6 +356,7 @@ def run_gate(
     optimizer: EvalRuntime | None = None,
     record: bool = True,
     head: Project | None = None,
+    head_runtime: EvalRuntime | None = None,
     test: list | None = None,
     test_version: str | None = None,
     continuation: dict | None = None,
@@ -373,7 +388,9 @@ def run_gate(
     the same project as the change has it (its build, guards and code; `candidate` completes and is
     checked against the head's config). The test set is the base's: a head whose test cases, scorer
     (with everything it imports) or guards differ is REJECTED before anything runs, whatever
-    `run_anyway` says, and the head's outputs are scored by the base side's scorer.
+    `run_anyway` says, and the head's outputs are scored by the base side's scorer. `head_runtime` is
+    the runtime the head's runs are made in (an optimizer's, for a code candidate it searched with;
+    default: a new one on `head`, scoring with `project`'s scorers).
 
     `test` judges on these cases instead of the test split: a test-set version (`test_version`,
     `fiden.evals.testsets`). Every gate records its look (`fiden.evals.continuation`); a candidate
@@ -437,7 +454,7 @@ def run_gate(
         raise ValueError(
             "a code change (--base/--head) is judged on the base's own test split, not a version"
         )
-    head_fp = project_fingerprint(head, head.splits().test) if head is not None else actual
+    head_fp, edited = test_set_change(project, head, test) if head is not None else (actual, None)
     # who the candidate is and whose alpha budget this look spends (fiden.evals.identity): the change
     # from the base config and code, on this test set's generation (a test set as its cases change)
     generation = store.generation(actual, [c.id for c in test])
@@ -446,12 +463,8 @@ def run_gate(
     run.evidence = {"gate": gid, "candidate": candidate, "fingerprint": actual, "test_version": test_version,
                     "groups": len({c.group for c in test}), "generation": generation,
                     "identity": who.id, "code": who.code}  # fmt: skip
-    if head_fp != actual:  # the change edits the tests that would judge it: never run, never overridden
-        what = changed_parts(fingerprint_parts(project, test), fingerprint_parts(head, head.splits().test))
-        run.checks = [
-            Check("tests untouched", False, f"the change's test set is {head_fp}, the base's is {actual}"
-                  + (f" (changed: {', '.join(what)})" if what else ""))
-        ]  # fmt: skip
+    if edited is not None:  # the change edits the tests that would judge it: never run, never overridden
+        run.checks = [Check("tests untouched", False, edited)]
         run.not_run = gate_runs(project)
         run.stopped, run.headline = "fingerprint", "the change edits its own test set; no test case was run"
         run.note = ("the head changes the test cases, the scorer (or code it imports) or a guard suite, so "
@@ -509,8 +522,8 @@ def run_gate(
     opt = runtime or EvalRuntime(project, progress=progress, usage_wait=usage_wait)
     cand_opt = opt
     if head is not None:  # the head's code runs the candidate, the base's scorer scores it
-        cand_opt = EvalRuntime(head, progress=progress, usage_wait=usage_wait, race_chunk=opt.race_chunk,
-                               scorers=project, base_code=project.code())  # fmt: skip
+        cand_opt = head_runtime or EvalRuntime(head, progress=progress, usage_wait=usage_wait,
+                                               race_chunk=opt.race_chunk, scorers=project, base_code=project.code())  # fmt: skip
         cand_opt.timing = opt.timing
     # The alpha this look is decided at: what the candidate's budget has left, or, when it reads only
     # runs an earlier look saw (a re-gate answered by the cache), the level that look was decided at

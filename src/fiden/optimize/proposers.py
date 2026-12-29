@@ -3,7 +3,8 @@
 - SweepProposer: change one discrete knob of the current best (coordinate search). Cheap, and it covers
   retrieval settings, retry budgets and model choice per component.
 - ReflectiveProposer: show an LLM the failing training traces, grouped by failure type, plus the current
-  config, and ask for a targeted edit (GEPA-style reflective mutation). It edits text params (append,
+  config, and ask for a targeted edit (GEPA-style reflective mutation). Each type is shown through a
+  few of its runs with the spans its evidence implicates in full (`fiden.optimize.context`). It edits text params (append,
   or replace one exact span; fiden applies the edits to the current text, so the model never has to
   copy a long prompt back out) or writes a short one in full, and changes knobs; its rationale is kept
   for the report. Every proposed text passes `fiden.optimize.text.vet_text` (no placeholder for the
@@ -11,6 +12,8 @@
   types into numbered rules appended to one instruction (`fiden.optimize.rules`).
 - GEPAProposer (`fiden.optimize.gepa`): full GEPA, a Pareto pool evolved on training minibatches.
 - FewShotProposer (`fiden.optimize.fewshot`): MIPROv2-style demos plus instruction variants.
+- CodeProposer (`fiden.optimize.code`): a coding agent edits the agent's source in a git worktree;
+  the candidate is the commit (`Candidate.code`), run from its own checkout.
 
 Proposers only ever see training-split traces."""
 
@@ -23,11 +26,18 @@ from typing import TYPE_CHECKING, Protocol
 from fiden.behavior import section
 from fiden.cluster import cluster_failures
 from fiden.llm import ChatModel, extract_json
+from fiden.optimize.context import failure_context
 from fiden.optimize.space import SearchSpace, config_key
 from fiden.optimize.text import apply_edits, vet_config
 
 if TYPE_CHECKING:
     from fiden.optimize.engine import OptState
+
+
+def candidate_key(config: dict, code: str | None = None) -> str:
+    """A candidate's identity in the search: its config, and the commit it runs on when that is not
+    the base checkout."""
+    return config_key(config) + (f"@{code[:12]}" if code else "")
 
 
 @dataclass
@@ -37,10 +47,13 @@ class Candidate:
     rationale: str = ""
     parent: str | None = None
     meta: dict = field(default_factory=dict)
+    # the commit whose checkout runs this candidate (a code change, `fiden.optimize.code`); None: the
+    # project as loaded. Its config is the config run there.
+    code: str | None = None
 
     @property
     def key(self) -> str:
-        return config_key(self.config)
+        return candidate_key(self.config, self.code)
 
 
 class Proposer(Protocol):
@@ -112,7 +125,12 @@ class ReflectiveProposer:
         max_clusters: int = 6,
         params: list[str] | None = None,
         rules: bool = False,
+        span_chars: int = 6000,
+        total_chars: int = 30_000,
+        blame=None,
     ):
+        """`span_chars`, `total_chars`: the failure context's budgets (`fiden.optimize.context`);
+        `blame`: a `fiden.blame.Blame`, so each failure type also shows the component it blames."""
         self.llm, self.n, self.examples, self.max_clusters, self.params = (
             llm,
             n,
@@ -121,6 +139,7 @@ class ReflectiveProposer:
             params,
         )
         self.rules = rules
+        self.span_chars, self.total_chars, self.blame = span_chars, total_chars, blame
 
     def _space(self, space: SearchSpace) -> SearchSpace:
         if self.params is None:
@@ -133,13 +152,11 @@ class ReflectiveProposer:
             return []
         space = self._space(state.space)
         # all runs, not only failures: patterns passing runs share are not offered as causes
-        clusters = cluster_failures(state.best.result.traces)[: self.max_clusters]
+        traces = state.best.result.traces
+        clusters = cluster_failures(traces, blame=self.blame)[: self.max_clusters]
         behavior = getattr(state, "behavior", None)
-        blocks = []
-        for c in clusters:
-            shown = "\n\n".join(t.summary(1500) for t in c.traces[: self.examples])
-            seen = "".join(f"\nseen: {e}" for e in c.evidence)
-            blocks.append(f"### {c.label} ({c.size} failures){seen}\n{shown}")
+        context = failure_context(traces, clusters=clusters, blame=self.blame, examples=self.examples,
+                                  span_chars=self.span_chars, total_chars=self.total_chars)  # fmt: skip
         visible = {k: v for k, v in state.best.config.items() if k in space.names}
         prompt = REFLECT_PROMPT.format(
             n=self.n,
@@ -147,7 +164,7 @@ class ReflectiveProposer:
             config=json.dumps(visible, indent=2),
             score=state.best.result.mean,
             failed=len(failures),
-            clusters="\n\n".join(blocks),
+            clusters=context,
             behavior=section(behavior),
         )
         out = self._rules(state, space, clusters) if self.rules else []

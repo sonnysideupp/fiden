@@ -281,8 +281,6 @@ def test_a_side_that_fails_to_run_is_an_error_and_its_worktree_is_still_removed(
 
 
 def test_cli_arguments(repo, capsys):
-    with pytest.raises(SystemExit, match="--candidate and --base/--head"):
-        cli.main(["gate", "fiden_project.py:project", "--base", "main", "--candidate", "c.json"])
     with pytest.raises(SystemExit, match="--head needs --base"):
         cli.main(["gate", "fiden_project.py:project", "--head", "fix"])
     with pytest.raises(SystemExit, match="pass --candidate CONFIG"):

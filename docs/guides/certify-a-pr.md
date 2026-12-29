@@ -32,8 +32,11 @@ fiden gate app.py:project --base main --head my-branch --out gate --comment gate
   changed, in the config, in prompt files, and in string and number constants in Python files
   (`SYSTEM_PROMPT = ...`, `model="..."`, `temperature=0.2`). A prompt built at run time is only a
   changed file. The terminal, `gate.json` (`diff`) and the pull-request comment all show it.
-- `--candidate` stays the way to gate a config-only change on the current checkout. `--max-runs N`
-  caps the agent runs either gate may make: a gate that needs more runs nothing and is INCONCLUSIVE.
+- `--candidate` stays the way to gate a config-only change on the current checkout. With
+  `--base/--head` it names the config the head's code runs (default: the head's own), for a change
+  that is both a commit and a config: `fiden optimize --proposers code` prints the command for its
+  winner. `--max-runs N` caps the agent runs either gate may make: a gate that needs more runs
+  nothing and is INCONCLUSIVE.
 
 Both sides run in the current Python environment, so a head that adds a dependency needs it
 installed. The agent code is imported from each side's checkout, including a `src/` layout

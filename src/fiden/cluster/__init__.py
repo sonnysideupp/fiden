@@ -66,18 +66,25 @@ def _text(value) -> str:
     return value if isinstance(value, str) else ("" if value is None else str(value))
 
 
+def span_feature(s: Span) -> tuple[str, str] | None:
+    """What one span shows, as (comparable key, raw example): its error (by component and error
+    class), or a tool or retriever's output (masked, cut to its start); None for anything else."""
+    if s.error:
+        return _error_key(s), f"{s.kind} {s.name} failed: {s.error[:160]}"
+    if s.kind in ("tool", "retriever"):
+        text = " ".join(_text(s.output).split())
+        if text:
+            return (f"output {s.kind}:{span_name(s.name)} {normalize(text)[:70]}",
+                    f"{s.kind} {s.name} returned {text[:160]!r}")  # fmt: skip
+    return None
+
+
 def _features(t: Trace) -> dict[str, str]:
-    """What a run's spans show, as comparable keys -> a raw example: each span error (by component
-    and error class) and each tool or retriever output (masked, cut to its start)."""
+    """What a run's spans show, as comparable keys -> a raw example (`span_feature`)."""
     out: dict[str, str] = {}
     for s in t.spans:
-        if s.error:
-            out.setdefault(_error_key(s), f"{s.kind} {s.name} failed: {s.error[:160]}")
-        elif s.kind in ("tool", "retriever"):
-            text = " ".join(_text(s.output).split())
-            if text:
-                out.setdefault(f"output {s.kind}:{span_name(s.name)} {normalize(text)[:70]}",
-                               f"{s.kind} {s.name} returned {text[:160]!r}")  # fmt: skip
+        if (f := span_feature(s)) is not None:
+            out.setdefault(*f)
     return out
 
 
@@ -148,8 +155,9 @@ class Contrasts:
         found = [c for c in found if c.distinctive]
         return max(found, key=lambda c: (c.failed, c.fail_share - c.pass_share), default=None)
 
-    def evidence(self, traces: list[Trace], top: int = 3) -> list[str]:
-        """The distinctive patterns most common in these failures, with their counts."""
+    def shared(self, traces: list[Trace], top: int = 3) -> list[tuple[Contrast, int]]:
+        """The distinctive patterns at least half of these failures show, most common first, each with
+        how many of them show it."""
         n = len(traces)
         counts: dict[str, int] = defaultdict(int)
         for t in traces:
@@ -159,7 +167,11 @@ class Contrasts:
             (c for k in counts if (c := self.by_feature[k]).distinctive and counts[k] * 2 >= n),
             key=lambda c: (-counts[c.feature], c.pass_share),
         )
-        return [c.line(counts[c.feature], n) for c in ranked[:top]]
+        return [(c, counts[c.feature]) for c in ranked[:top]]
+
+    def evidence(self, traces: list[Trace], top: int = 3) -> list[str]:
+        """The distinctive patterns most common in these failures, with their counts."""
+        return [c.line(k, len(traces)) for c, k in self.shared(traces, top)]
 
     def routine_lines(self, top: int = 4) -> list[str]:
         shared = sorted((c for c in self.by_feature.values() if c.routine and c.fail_share >= 0.3),
@@ -167,7 +179,7 @@ class Contrasts:
         return [c.line() for c in shared[:top]]
 
 
-def _recovered(t: Trace, s: Span) -> bool:
+def recovered(t: Trace, s: Span) -> bool:
     """The run went on past this error: a later span of the same kind, under the same parent or with
     the same (number-masked) name, ended without one."""
     later = t.spans[t.spans.index(s) + 1 :]
@@ -195,7 +207,7 @@ def signature(t: Trace, contrasts: Contrasts | None = None) -> str:
     if label:
         return f"labelled: {label}"
     errored = [s for s in t.errored_spans() if not (contrasts and contrasts.routine(_error_key(s)))]
-    if errored and not _recovered(t, errored[-1]):
+    if errored and not recovered(t, errored[-1]):
         s = errored[-1]
         err_class = s.error.split(":", 1)[0]
         return f"{s.kind}:{span_name(s.name)} {err_class}: {normalize(s.error.split(':', 1)[-1])[:80]}"

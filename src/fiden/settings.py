@@ -47,6 +47,13 @@
     expect_data = ["search_*"]         # tools whose empty result is an error
     fail_ungrounded = false            # fail judged passes that mask a tool error (default: report)
 
+    [optimize.code]                    # `fiden optimize --proposers code` (fiden.optimize.code)
+    editable = ["agent/gates.py"]      # what the coding agent may change: files, "dir/", globs
+    read = ["../shared/src"]           # read-only roots it may read (outside the repository)
+    model = "claude-code:sonnet"       # or claude-code:opus, or module:attr naming a CodingAgent
+    max_proposals = 1                  # coding-agent sessions per round
+    timeout = 1800                     # seconds per session
+
 Paths are relative to the file. Commands look for it in the current directory and its parents;
 explicit command-line arguments always win."""
 
@@ -144,6 +151,16 @@ by = "{by}"
 # retries = 2                  # reruns of a run a transient infra error stopped (rate limit, overload)
 # backoff = 2.0                # seconds before the first rerun; doubles each time
 
+[optimize.code]
+# fiden optimize --proposers code: a coding agent (Claude Code on your plan) edits these files in a
+# git worktree; each commit is raced, validated and gated like a config. Paths are relative to this file.
+# editable = ["agent/gates.py", "agent/prompts/"]   # the only files it may change
+# read = ["../shared/src"]                          # read-only roots outside the repository
+# model = "claude-code:sonnet"                      # or claude-code:opus
+# max_proposals = 1                                 # sessions per round
+# timeout = 1800                                    # seconds per session
+# copy_ignored = [".env"]                           # git-ignored files each worktree needs
+
 [budget]
 # Limits per command; reaching one stops cleanly and leaves unrun cases unscored.
 # llm_calls = 2000
@@ -206,6 +223,8 @@ class Settings:
         default_factory=dict
     )  # [gate]: the gate's design and its settings (fiden.evals.design)
     behavior: Path | None = None  # the intended-behavior file (default: BEHAVIOR.md beside this file)
+    # [optimize]: proposer settings; "code" is a fiden.optimize.code.CodeSettings ([optimize.code])
+    optimize: dict = field(default_factory=dict)
     path: Path | None = None  # the file these came from, if any
 
     @property
@@ -252,6 +271,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         "concurrency",
         "errors",
         "gate",
+        "optimize",
     }
     unknown = set(data) - known
     if unknown:
@@ -342,6 +362,18 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         PairedV2.from_dict(gate)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{file}: {exc}") from None
+    optimize = data.get("optimize", {})
+    if not isinstance(optimize, dict) or set(optimize) - {"code"}:
+        raise ValueError(f"{file}: [optimize] has one table, [optimize.code]")
+    optimize = dict(optimize)
+    if optimize.get("code") == {}:  # the template's commented-out table: not set up
+        del optimize["code"]
+    if "code" in optimize:
+        from fiden.optimize.code import CodeSettings
+
+        if not isinstance(optimize["code"], dict):
+            raise ValueError(f"{file}: [optimize.code] is a table")
+        optimize["code"] = CodeSettings.from_table(optimize["code"], f"{file}: [optimize.code]")
     errors = None
     if "errors" in data:
         try:
@@ -393,5 +425,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         concurrency=dict(conc),
         errors=errors,
         gate=dict(gate),
+        optimize=optimize,
         path=file,
     )
