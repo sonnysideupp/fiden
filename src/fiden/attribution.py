@@ -42,6 +42,7 @@ import hashlib
 import json
 import re
 import threading
+import weakref
 from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
@@ -768,19 +769,22 @@ _memo_lock = threading.Lock()
 
 
 def of(t: Trace, rules: ErrorRules | None = None) -> Attribution:
-    """`attribute(t, rules)`, remembered for this trace object (and its outcome) so statistics that
-    read it often stay cheap."""
+    """`attribute(t, rules)`, remembered for this trace object so statistics that read it often stay
+    cheap. A hit must be the same live object (an id() a freed trace left behind is reused by the next
+    trace of its size) with the same errors, span count and outcome: an edit to any of them is seen."""
     rules = rules or DEFAULT
-    key = (id(t), t.trace_id, len(t.spans), o.get("passed") if (o := t.outcome) else None,
-           bool(o and (o.get("unavailable") or o.get("scorer_error") or o.get("infra"))), rules)  # fmt: skip
+    o = t.outcome or {}
+    key = (rules, t.trace_id, t.error, len(t.spans), tuple(s.error for s in t.spans if s.error), o.get("passed"),
+           bool(o.get("unavailable") or o.get("scorer_error") or o.get("infra")))  # fmt: skip
     with _memo_lock:
-        hit = _memo.get(key)
-        if hit is not None:
-            _memo.move_to_end(key)
-            return hit
+        hit = _memo.get(id(t))
+        if hit is not None and hit[0]() is t and hit[1] == key:
+            _memo.move_to_end(id(t))
+            return hit[2]
     a = attribute(t, rules)
     with _memo_lock:
-        _memo[key] = a
+        _memo[id(t)] = (weakref.ref(t), key, a)
+        _memo.move_to_end(id(t))
         while len(_memo) > 50_000:
             _memo.popitem(last=False)
     return a
