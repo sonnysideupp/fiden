@@ -195,6 +195,15 @@ break is listed under "Breaking changes").
 - Packaging is ready for PyPI. The core stays stdlib-only, and the extras are `yaml`, `langchain`,
   `otlp`, `mcp`, `deepeval`, `langgraph` and `all`.
 
+### Fixed
+
+- Error classes no longer leak between traces. The attribution memo was keyed on `id()`, so a new
+  trace that took a freed trace's address (same id and span count) could get the old trace's error
+  class and land in the wrong failure type. An error edited in place on a span also went unseen.
+- The progress line says why runs were left unscored: "N unscored (latest: ...)".
+- paired-v2 gates count the interleaved schedule's wall time once, not once per arm, so "runs at
+  once on average" is no longer half the real figure.
+
 ## [0.1.0]
 
 First version: replayed-trace evaluation, the held-out gate, the sweep and reflect optimizer,
