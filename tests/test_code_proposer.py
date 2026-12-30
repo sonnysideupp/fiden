@@ -554,3 +554,57 @@ def test_optimize_gates_a_code_winner_with_the_gate_design_in_fiden_toml(git_env
                      "--design", "default"]) == 0  # fmt: skip
     assert "design paired-v2" not in capsys.readouterr().out
     assert "design" not in json.loads((again / "gate.json").read_text())
+
+
+PARTIAL_GATES = '''
+import re
+
+import fiden as fd
+
+
+@fd.component
+def needs_clarification(question: str) -> bool:
+    """Asks on "tonight" questions about games 1, 5, 9, ...: the other half are answered."""
+    found = re.search(r"game (\\d+)", question)
+    return "tonight" in question.lower() and bool(found) and int(found.group(1)) % 4 == 1
+'''
+
+
+def test_a_second_proposal_on_a_winner_whose_code_shapes_the_base_config_is_not_dropped(git_env, monkeypatch):
+    # HOF's base config lists the levers its code registers: a code winner changes that non-parameter
+    # key, and the next proposal must be judged against the winner's own config, not the first base's
+    repo = git_env / "r"
+    make_repo(repo, "claude-code:sonnet")
+    src = (
+        (repo / "fiden_project.py")
+        .read_text()
+        .replace(
+            '{"instructions": "Name the winning team."}',
+            '{"instructions": "Name the winning team.", '
+            '"levers": sorted(re.findall(r"^LEVER_(\\w+)", (HERE / "gates.py").read_text(), re.M))}',
+        )
+        .replace("from pathlib import Path\n", "import re\nfrom pathlib import Path\n", 1)
+    )
+    (repo / "fiden_project.py").write_text(src)
+    git(repo, "commit", "-qam", "levers in the base config")
+
+    class TwoTries(Scripted):
+        def run(self, brief, *, cwd, read, timeout):
+            n = len(self.briefs) + 1
+            gates = PARTIAL_GATES if n == 1 else FIXED_GATES  # the first try fixes half the failures
+            self.files = {"gates.py": gates + "".join(f"\nLEVER_{i} = 1\n" for i in range(n))}
+            return super().run(brief, cwd=cwd, read=read, timeout=timeout)
+
+    from fiden.certify import Checkouts
+    from fiden.project import load_project
+
+    monkeypatch.chdir(repo)
+    project = load_project(str(repo / "fiden_project.py") + ":project")
+    assert project.base_config["levers"] == []
+    agent = TwoTries({})
+    prop = CodeProposer(project, Checkouts(str(repo / "fiden_project.py") + ":project", repo), ["gates.py"],
+                        agent=agent)  # fmt: skip
+    report = Optimizer(project, [prop], rounds=2, verbose=False, preflight="off").run()
+    assert [r.get("result") for r in prop.sessions] == ["proposed", "proposed"]
+    assert len([e for e in report.history if e.candidate.origin == "code"]) == 2
+    assert report.best_config.get("levers", ["0", "1"]) == ["0", "1"] and report.best_code is not None
