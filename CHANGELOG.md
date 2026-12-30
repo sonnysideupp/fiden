@@ -105,6 +105,9 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- A round with no win no longer ends a search whose proposers learn from earlier rounds (the code
+  proposer reads its earlier proposals and how they did): every requested round runs. `--patience N`
+  sets the rounds in a row without a win before stopping; other proposers keep stopping after one.
 - `fiden optimize`, `fiden improve` and `fiden loop` use the `[gate]` design for their gates and
   take `--design` as `fiden gate` does; a code winner is gated with paired-v2 too. A `fiden worker`
   job runs the machine's design. `--estimate`, `improve --plan` and the runs set aside for the gate

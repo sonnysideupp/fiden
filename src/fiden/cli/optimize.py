@@ -115,6 +115,7 @@ def cmd_optimize(a) -> int:
         proposers,
         rounds=a.rounds,
         max_candidates=a.max_candidates,
+        patience=a.patience,
         max_runs=_budget(a).agent_runs,
         preflight="warn" if a.anyway else "stop",
         progress=not a.quiet,
@@ -241,6 +242,12 @@ def register(sub) -> None:
     p.add_argument("--max-runs", type=int, help="agent runs for the whole optimization (gate runs reserved)")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--max-candidates", type=int, default=8)
+    p.add_argument(
+        "--patience",
+        type=int,
+        help="rounds in a row without a win before the search stops (default: "
+        "1, or every round when a proposer learns from earlier rounds, as code does)",
+    )
     p.add_argument("--proposers", default="sweep",
                    help="comma-separated, from: sweep, reflect, gepa, fewshot, code (reflect and gepa need --llm; "
                         "code needs [optimize.code] in fiden.toml)")  # fmt: skip

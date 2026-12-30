@@ -243,6 +243,7 @@ class Optimizer(EvalRuntime):
         proposers: list[Proposer],
         rounds: int = 3,
         max_candidates: int = 8,
+        patience: int | None = None,  # rounds in a row without a win before stopping (see below)
         race_chunk: int | None = None,  # case groups per look; default max(4, workers)
         policy: GatePolicy | None = None,
         cache: bool = True,
@@ -274,6 +275,10 @@ class Optimizer(EvalRuntime):
         )
         self.proposers = proposers
         self.rounds = rounds
+        # A round with no win ends the search unless a proposer learns from earlier rounds (`learns`:
+        # the code proposer reads its earlier proposals and how they did): then every round runs.
+        learns = any(getattr(prop, "learns", False) for prop in proposers)
+        self.patience = max(1, patience if patience is not None else (rounds if learns else 1))
         self.max_candidates = max_candidates
         self.policy = policy or GatePolicy()
         self.verbose = verbose
@@ -745,6 +750,7 @@ class Optimizer(EvalRuntime):
         access.seed(state.best.result)
         self._full_train.setdefault(base.key, state.best.result)
         self.timing.switch("search (train + val)")
+        misses = 0  # rounds in a row without a win
         for rnd in range(1, self.rounds + 1):
             # Interleave proposers before capping, so a prolific one (a sweep) can't starve the others.
             access.code = state.best.candidate.code  # after a code change won, configs run on its commit
@@ -803,9 +809,16 @@ class Optimizer(EvalRuntime):
                 if better and (round_best is None or vcmp.delta > round_best.vs_parent_val["delta"]):
                     round_best = ev
             if round_best is None:
-                if not out_of_budget:
+                misses += 1
+                if out_of_budget:
+                    break
+                if misses >= self.patience:
                     state.log(f"round {rnd}: nothing beat the current best on validation; stopping")
-                break
+                    break
+                state.log(f"round {rnd}: nothing beat the current best on validation; trying again "
+                          f"({misses} of {self.patience} rounds without a win)")  # fmt: skip
+                continue
+            misses = 0
             self._charge = (round_best.candidate.origin, "val")
             self.complete(round_best, val)
             state.best = round_best

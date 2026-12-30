@@ -176,3 +176,28 @@ def test_reflect_logs_why_proposals_are_dropped(tiny):
     report = opt.run()
     log = "\n".join(report.messages)
     assert "no changes" in log and "non-parameters ['bogus']" in log and "0 usable of 2" in log
+
+
+def test_a_learning_proposer_gets_another_round_after_one_without_a_win(tiny):
+    # the code proposer reads its earlier tries: one losing proposal must not end the search
+    from fiden.optimize import Candidate
+
+    class Learner:
+        name = "learner"
+        learns = True
+
+        def __init__(self):
+            self.calls = 0
+
+        def propose(self, state):
+            self.calls += 1
+            text = "x" if self.calls == 1 else "x " + ACTIVE_RULE  # the second try is the fix
+            return [Candidate({**state.best.config, "instructions": text}, "learner", f"try {self.calls}")]
+
+    learner = Learner()
+    report = Optimizer(tiny, [learner], rounds=3, verbose=False).run()
+    assert learner.calls >= 2 and report.best_config["instructions"].endswith(ACTIVE_RULE)
+
+    once = Learner()
+    Optimizer(tiny, [once], rounds=3, patience=1, verbose=False).run()
+    assert once.calls == 1  # --patience 1: the old rule

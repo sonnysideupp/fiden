@@ -396,6 +396,7 @@ class CodeProposer:
     and patch are written (default: `<workdir>/code/`)."""
 
     name = "code"
+    learns = True  # each brief shows its earlier proposals and how they did: another round is a new try
 
     def __init__(
         self,
