@@ -134,7 +134,11 @@ search started, until a code candidate wins), fiden:
 3. runs Claude Code in the worktree, non-interactively: `claude -p --model M --tools
    Read,Grep,Glob,Edit,Write --permission-mode acceptEdits --add-dir <read roots>`, with edits to the
    read roots denied, no shell, no web tools, no MCP servers or user settings, and
-   `ANTHROPIC_API_KEY` removed so it runs on your signed-in plan. It may not read (Read, Grep or Glob)
+   `ANTHROPIC_API_KEY` removed so it runs on your signed-in plan. On macOS the session runs under
+   `caffeinate -i` (when it is on PATH), so the Mac does not sleep mid-session. A session that fails
+   transiently (the Mac slept mid-response, a rate or usage limit of the plan, an overloaded API, a
+   network error) runs again in a fresh worktree after a short wait (15 s, then 60 s), at most twice,
+   and the log says so; a timeout or any other error drops the proposal. It may not read (Read, Grep or Glob)
    the main checkout (it works in its worktree), the project's work dir (the result cache holds
    every validation and test run), fiden's scratch directories, or the `hidden` paths, both where
    they are and in its worktree. Name the files that hold your held-out cases in `hidden`: fiden

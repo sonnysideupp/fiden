@@ -105,6 +105,11 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- One transient failure no longer loses a code proposal. A coding-agent session that fails with "Your
+  computer went to sleep mid-response", a rate or usage limit of the signed-in plan, an overloaded API or
+  a network error runs again in a fresh worktree after a short wait, at most twice, with a log line saying
+  so. Timeouts and other errors are not retried. On macOS, `claude -p` now runs under `caffeinate -i`
+  (when it is on PATH), so the Mac does not sleep mid-session.
 - The code proposer's leak check no longer drops a proposal for naming the agent's own vocabulary. A
   string of 16+ characters from any case's expected output used to count as a leak, so a change that named
   a tool such as `get_order_details` (in every expected action list) was dropped. An expected value the

@@ -17,7 +17,11 @@ Each proposal:
 3. The coding agent works in the worktree: by default the Claude Code CLI, non-interactive, with the
    file tools only (Read, Grep, Glob, Edit, Write: no shell, no network), edits auto-accepted, the
    read-only roots added as directories it may read but not edit, and ANTHROPIC_API_KEY removed from
-   its environment so it runs on the signed-in plan (`ClaudeCodeAgent`). Any object with
+   its environment so it runs on the signed-in plan, under `caffeinate -i` on macOS so the Mac does
+   not sleep mid-session (`ClaudeCodeAgent`). A session that fails transiently (the Mac slept, a rate
+   or usage limit, an overloaded API, a network error: `transient`) runs again in a fresh worktree
+   after a short wait, at most twice (`RETRY_WAITS`); a timeout or any other error is not retried.
+   Any object with
    `run(brief, cwd=, read=, timeout=) -> AgentReply` can take its place (`CodingAgent`; the tests use
    a scripted one that edits files).
 4. The rules it is given: change only the editable paths; keep the change small and general (no case
@@ -63,6 +67,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterable
@@ -80,6 +85,7 @@ if TYPE_CHECKING:
     from fiden.optimize.engine import OptState
     from fiden.project import Project
 
+_RETRY = object()  # a session that failed transiently: run it again
 PROPOSAL_DIR = ".fiden-proposal"  # the agent's rationale and config delta: read, then removed
 TOOLS = ("Read", "Grep", "Glob", "Edit", "Write")
 
@@ -138,6 +144,34 @@ class AgentReply:
     cost_usd: float = 0.0  # list-price equivalent the CLI reports (not billed on a plan)
     turns: int | None = None
     seconds: float = 0.0
+    transient: bool | None = None  # whether `error` may pass on a retry; None: judged from its text
+
+
+#: Waits before each retry of a session that failed transiently (`transient`): two retries at most.
+RETRY_WAITS = (15.0, 60.0)
+
+_TRANSIENT = re.compile(
+    "|".join((
+        r"went to sleep", r"rate[ _-]?limit", r"usage limit", r"too many requests", r"overloaded",
+        r"\b(?:429|529|50[0234])\b", r"internal server error", r"service unavailable", r"bad gateway",
+        r"gateway time-?out", r"connection (?:error|refused|reset|closed|aborted)", r"network",
+        r"fetch failed", r"socket hang up", r"\bE(?:CONNRESET|CONNREFUSED|CONNABORTED|TIMEDOUT|PIPE|AI_AGAIN"
+        r"|NOTFOUND|NETUNREACH|HOSTUNREACH)\b", r"request timed out", r"stream (?:ended|closed|error)",
+        r"temporarily unavailable",
+    )),
+    re.IGNORECASE,
+)  # fmt: skip
+
+
+def transient(reply: AgentReply) -> bool:
+    """Whether a failed session may pass when run again: what the agent says (`reply.transient`), else
+    its error's text: the Mac slept mid-response, a rate or usage limit of the signed-in plan, an
+    overloaded or failing API, a network error. A session that ran out of its own time ("timed out
+    after ...") is not: it would only run out again."""
+    if reply.transient is not None:
+        return reply.transient
+    error = reply.error or ""
+    return bool(error) and not error.startswith("timed out after") and bool(_TRANSIENT.search(error))
 
 
 class CodingAgent(Protocol):
@@ -198,26 +232,54 @@ class ClaudeCodeAgent:
     ) -> AgentReply:
         if shutil.which(self.binary) is None:
             return AgentReply(
-                error=f"{self.binary!r} not found: install Claude Code and sign in (`claude auth login`)"
+                error=f"{self.binary!r} not found: install Claude Code and sign in (`claude auth login`)",
+                transient=False,
             )
         env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}  # the plan, not a key
         started = time.monotonic()
+        proc = subprocess.Popen(self.command(read, hidden), stdin=subprocess.PIPE, stdout=subprocess.PIPE,  # noqa: S603 - argument list, no shell; the program is fiden's own choice
+                                stderr=subprocess.PIPE, text=True, cwd=cwd, env=env)  # fmt: skip
+        awake = _caffeinate(proc.pid)
         try:
-            proc = subprocess.run(self.command(read, hidden), input=brief, capture_output=True, text=True,  # noqa: S603 - argument list, no shell; the program is fiden's own choice
-                                  timeout=timeout, cwd=cwd, env=env)  # fmt: skip
+            stdout, stderr = proc.communicate(brief, timeout=timeout)
         except subprocess.TimeoutExpired:
-            return AgentReply(error=f"timed out after {timeout:g}s", seconds=time.monotonic() - started)
+            proc.kill()
+            proc.communicate()
+            return AgentReply(
+                error=f"timed out after {timeout:g}s", seconds=time.monotonic() - started, transient=False
+            )
+        except BaseException:  # Ctrl-C: the session goes with fiden
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            if awake is not None:
+                awake.terminate()
+                awake.wait()
         seconds = time.monotonic() - started
         try:
-            out = json.loads(proc.stdout)
+            out = json.loads(stdout)
         except json.JSONDecodeError:
-            why = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+            why = (stderr or stdout or f"exit code {proc.returncode}").strip()
             return AgentReply(error=f"claude -p failed: {why[:500]}", seconds=seconds)
         message = str(out.get("result") or "")
         error = f"claude -p failed: {message[:500]}" if out.get("is_error") else None
         return AgentReply(
             message, error, float(out.get("total_cost_usd") or 0), out.get("num_turns"), seconds
         )
+
+
+def _caffeinate(pid: int) -> subprocess.Popen | None:
+    """On macOS, `caffeinate -i -w PID` beside process `pid`, so the Mac does not idle-sleep while it
+    runs (a sleep mid-response fails the session); it exits with the process. None elsewhere, or when
+    there is no `caffeinate` on PATH."""
+    if sys.platform != "darwin" or (exe := shutil.which("caffeinate")) is None:
+        return None
+    try:
+        return subprocess.Popen([exe, "-i", "-w", str(pid)], stdin=subprocess.DEVNULL,  # noqa: S603 - argument list, no shell
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+    except OSError:
+        return None
 
 
 def make_agent(spec: str | CodingAgent) -> CodingAgent:
@@ -620,14 +682,24 @@ class CodeProposer:
         out = []
         for _ in range(self.max_proposals):
             self._n += 1
-            top = self.checkouts.checkout(start, f"propose-{self._n}")
-            try:
-                cand = self._session(state, top, start, base, brief, self._n)
-            finally:
-                self.checkouts.remove(top)
+            cand = self._attempts(state, start, base, brief, self._n)
             if cand is not None:
                 out.append(cand)
         return out
+
+    def _attempts(self, state: OptState, start: str, base: str, brief: str, n: int) -> Candidate | None:
+        """Proposal `n`: a session in a fresh worktree, run again in another fresh worktree (after a
+        short wait, `RETRY_WAITS`) when it failed transiently (`transient`), at most twice."""
+        for attempt in range(len(RETRY_WAITS) + 1):
+            top = self.checkouts.checkout(start, f"propose-{n}" + (f"-retry{attempt}" if attempt else ""))
+            try:
+                cand = self._session(state, top, start, base, brief, n, attempt)
+            finally:
+                self.checkouts.remove(top)
+            if cand is not _RETRY:
+                return cand  # type: ignore[return-value]
+            time.sleep(RETRY_WAITS[attempt])
+        return None
 
     def brief(self, state: OptState) -> str:
         """The coding agent's brief for the current best (training runs only)."""
@@ -693,13 +765,21 @@ class CodeProposer:
         return "\n".join(lines) + "\n"
 
     def _session(
-        self, state: OptState, top: Path, start: str, base: str, brief: str, n: int
-    ) -> Candidate | None:
-        """One coding-agent session in `top`, policed; the candidate, or None (logged why)."""
-        log_dir = self.keep / f"{time.strftime('%Y%m%d-%H%M%S')}-{n}"
+        self, state: OptState, top: Path, start: str, base: str, brief: str, n: int, attempt: int = 0
+    ) -> Candidate | None | object:
+        """One coding-agent session in `top`, policed; the candidate, or None (logged why), or `_RETRY`
+        when it failed transiently and attempt `attempt` (0: the first) may be followed by another."""
+        log_dir = self.keep / (
+            f"{time.strftime('%Y%m%d-%H%M%S')}-{n}" + (f"-retry{attempt}" if attempt else "")
+        )
         log_dir.mkdir(parents=True, exist_ok=True)
         (log_dir / "brief.md").write_text(brief)
-        record: dict = {"n": n, "dir": str(log_dir), "start": start}
+        record: dict = {
+            "n": n,
+            "dir": str(log_dir),
+            "start": start,
+            **({"attempt": attempt} if attempt else {}),
+        }
         self.sessions.append(record)
 
         def drop(why: str) -> None:
@@ -712,7 +792,7 @@ class CodeProposer:
         kw = dict(cwd=top, read=[r for r in read if not _within(r, top)], timeout=self.timeout)
         if _takes(self.agent.run, "hidden"):
             kw["hidden"] = self.hidden_paths(top)
-        elif n == 1:
+        elif n == 1 and attempt == 0:
             state.log("code: warning: this coding agent's run() takes no hidden= argument, so it may read "
                       "the held-out cases and recorded runs (fiden's own agents keep them hidden)")  # fmt: skip
         reply = self.agent.run(brief, **kw)
@@ -721,6 +801,12 @@ class CodeProposer:
             reply.message + (f"\n\n[error] {reply.error}\n" if reply.error else "")
         )
         rationale, delta, bad = self._notes(top, reply)
+        if reply.error and attempt < len(RETRY_WAITS) and transient(reply):
+            record["result"] = f"retried: {reply.error}"
+            state.log(f"code: proposal {n}: the coding agent failed (transient): {clip(reply.error, 300)}; "
+                      f"retrying in a fresh worktree (retry {attempt + 1} of {len(RETRY_WAITS)}) "
+                      f"in {RETRY_WAITS[attempt]:g}s")  # fmt: skip
+            return _RETRY
         if reply.error:
             drop(f"the coding agent failed: {reply.error}")
             return None

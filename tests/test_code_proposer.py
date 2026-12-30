@@ -766,3 +766,99 @@ def test_domain_vocabulary_from_the_base_source_is_not_a_leak_but_a_case_specifi
     assert prop.sessions[0]["result"] == (
         "dropped: the change hard-codes the expected output of case 'case-11' ('game 11 goes to the home side')"
     )
+
+
+class Flaky(Scripted):
+    """Fails with `errors` (one per session, in order) before writing its fix."""
+
+    def __init__(self, errors: list[str], *a, **kw):
+        super().__init__(*a, **kw)
+        self.errors, self.cwds = list(errors), []
+
+    def run(self, brief, *, cwd, read, timeout):
+        self.cwds.append(cwd)
+        if self.errors:
+            self.briefs.append(brief)
+            (cwd / "gates.py").write_text("half an edit")  # a failed session may leave anything behind
+            return AgentReply(error=self.errors.pop(0))
+        return super().run(brief, cwd=cwd, read=read, timeout=timeout)
+
+
+def test_a_transient_coding_agent_failure_is_retried_in_a_fresh_worktree(git_env, monkeypatch):
+    # τ-bench: one "computer went to sleep" lost the round's only proposal
+    monkeypatch.setattr(sys.modules[CodeProposer.__module__], "RETRY_WAITS", (0.0, 0.0))
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    agent = Flaky(["claude -p failed: Your computer went to sleep mid-response"], {"gates.py": FIXED_GATES})
+    report, prop = _optimize(repo, agent, monkeypatch=monkeypatch)
+    assert len(agent.cwds) == 2 and agent.cwds[0] != agent.cwds[1]  # a fresh worktree for the retry
+    assert [r["result"] for r in prop.sessions][-1] == "proposed"
+    assert any(
+        m.startswith("code: proposal 1: the coding agent failed (transient): claude -p failed: Your computer")
+        and "retrying in a fresh worktree (retry 1 of 2)" in m
+        for m in report.messages
+    )
+    assert report.improved
+
+
+def test_timeouts_other_errors_and_a_third_transient_failure_are_not_retried(git_env, monkeypatch):
+    monkeypatch.setattr(sys.modules[CodeProposer.__module__], "RETRY_WAITS", (0.0, 0.0))
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    for error in ("timed out after 5s", "claude -p failed: Invalid model name"):
+        agent = Flaky([error], {"gates.py": FIXED_GATES})
+        _, prop = _optimize(repo, agent, monkeypatch=monkeypatch)
+        assert (
+            len(agent.cwds) == 1
+            and prop.sessions[-1]["result"] == f"dropped: the coding agent failed: {error}"
+        )
+    errors = ["claude -p failed: API Error: 529 overloaded", "claude -p failed: fetch failed (ECONNRESET)",
+              "claude -p failed: Claude AI usage limit reached|1767100000"]  # fmt: skip
+    agent = Flaky(errors, {"gates.py": FIXED_GATES})
+    _, prop = _optimize(repo, agent, monkeypatch=monkeypatch)
+    assert len(agent.cwds) == 3 and prop.sessions[-1]["result"].startswith("dropped: the coding agent failed")
+
+
+def test_transient_classifies_the_coding_agents_errors():
+    from fiden.optimize.code import transient
+
+    for error in ("Your computer went to sleep mid-response", "API Error: 529 overloaded_error",
+                  "Request timed out.", "fetch failed", "socket hang up", "ECONNRESET", "API Error: 500",
+                  "Claude AI usage limit reached|1767100000", "rate_limit_error", "Connection error."):  # fmt: skip
+        assert transient(AgentReply(error=f"claude -p failed: {error}")), error
+    for error in ("timed out after 1800s", "'claude' not found: install Claude Code", "Invalid model name",
+                  "claude -p failed: exit code 1"):  # fmt: skip
+        assert not transient(AgentReply(error=error)), error
+    assert not transient(AgentReply(error="claude -p failed: overloaded", transient=False))
+    assert transient(AgentReply(error="anything", transient=True))
+
+
+def test_the_claude_code_runner_keeps_the_mac_awake_with_caffeinate(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "caffeinate.log"
+    # the fake session waits until caffeinate has started beside it, so the test does not race it
+    claude = f"""import json, os, time
+for _ in range(400 if os.environ.get("WAIT_FOR_CAFFEINATE") else 0):
+    if os.path.exists({str(log)!r}):
+        break
+    time.sleep(0.025)
+print(json.dumps({{"result": str(os.getpid()), "is_error": False}}))
+"""
+    caffeinate = f"""import os, sys
+open({str(log)!r} + ".tmp", "w").write(" ".join(sys.argv[1:]))
+os.replace({str(log)!r} + ".tmp", {str(log)!r})
+"""
+    for name, body in {"claude": claude, "caffeinate": caffeinate}.items():
+        (bin_dir / name).write_text(f"#!{sys.executable}\n{body}")
+        (bin_dir / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("WAIT_FOR_CAFFEINATE", "1")
+    reply = ClaudeCodeAgent("sonnet").run("fix it", cwd=tmp_path, read=[], timeout=30)
+    assert reply.error is None
+    # caffeinate -i (no idle sleep) for as long as the session's own process runs (-w PID)
+    assert log.read_text().split() == ["-i", "-w", reply.message]
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("WAIT_FOR_CAFFEINATE")
+    log.unlink()
+    ClaudeCodeAgent("sonnet").run("fix it", cwd=tmp_path, read=[], timeout=30)
+    assert not log.exists()
