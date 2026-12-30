@@ -372,7 +372,10 @@ def score_outputs(
     reported is discarded and each run is judged here from what it shows. An exclusion is derived
     again from its spans (`fiden.evals.exclusion.run_cause`: one the other side made up can only
     count against it), a run with an error is a crash, and any other run is scored from its output,
-    whatever it claims: a run the other side reports as not made counts at the bottom of the scale."""
+    whatever it claims. A run the other side reports as not made, with an error to show (a usage limit,
+    a server it needs is down), is left unscored and never cached: it can't count for that side (a gate
+    with an unscored case has no verdict, and the optimizer stops rather than judge a candidate on part
+    of its runs), and scoring it as a crash would grade the infrastructure and keep that grade."""
     from fiden.tracing.codec import OpaqueValue, decode
 
     by_id = {c.id: c for c in cases}
@@ -405,6 +408,9 @@ def score_outputs(
             typed = exclusion.run_cause(t)
             if typed is not None:
                 t.outcome = _infra_not_run(case, attribution.attribute(t), typed)
+            elif t.error and (t.outcome or {}).get("unavailable"):
+                detail = str(t.outcome.get("detail") or f"not run: {t.error}")
+                t.outcome = _unavailable(case, detail[:500], t.error, None)
             elif t.error:
                 t.outcome = _bottom(case, f"crashed: {t.error}"[:500])
             else:
