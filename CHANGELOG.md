@@ -105,6 +105,10 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- **The code proposer can no longer read the held-out data.** Claude Code was denied only edits, so it
+  could Read, Grep or Glob any file, including the test cases and the result cache. It is now denied reads of
+  the main checkout, the work dir, fiden's scratch directories and the new `[optimize.code] hidden` paths
+  (checked end to end with the real CLI). Name your test-case files in `hidden`.
 - Ctrl-C and SIGTERM stop a code-change gate's side subprocesses first. An interrupted gate used to wait
   for every run in flight, and a gate stopped with SIGTERM left its sides (and their servers) running.
 - After a scorer change (a fixed judge rubric, a stricter check), stored runs are scored again instead of

@@ -108,6 +108,7 @@ max_proposals = 1                                 # coding-agent sessions per ro
 mode = "fix"                                      # or "architect": may add one new structure
 timeout = 1800                                    # seconds per session
 copy_ignored = [".env"]                           # git-ignored files each worktree needs
+hidden = ["data/eval/test_*.yaml"]                # what it may not read: your held-out cases
 ```
 
 `mode = "architect"` is for failures the model itself makes (a column it invents, a filter it forgets, a
@@ -133,7 +134,13 @@ search started, until a code candidate wins), fiden:
 3. runs Claude Code in the worktree, non-interactively: `claude -p --model M --tools
    Read,Grep,Glob,Edit,Write --permission-mode acceptEdits --add-dir <read roots>`, with edits to the
    read roots denied, no shell, no web tools, no MCP servers or user settings, and
-   `ANTHROPIC_API_KEY` removed so it runs on your signed-in plan;
+   `ANTHROPIC_API_KEY` removed so it runs on your signed-in plan. It may not read (Read, Grep or Glob)
+   the main checkout (it works in its worktree), the project's work dir (the result cache holds
+   every validation and test run), fiden's scratch directories, or the `hidden` paths, both where
+   they are and in its worktree. Name the files that hold your held-out cases in `hidden`: fiden
+   cannot tell which source files hold a test split, and a change tuned on test cases it has read
+   would pass the leak check without copying a single literal. A custom coding agent receives the
+   same list as `run(..., hidden=)`; one whose `run` takes no `hidden` argument runs with a warning;
 4. polices the result. A proposal is dropped, with the reason in the log, when it adds, changes or
    deletes any file outside `editable` (git-ignored files included); when an added line names a case
    id or holds a case's input or expected output (any split; strings of 16 characters or more, ids

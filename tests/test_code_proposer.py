@@ -658,3 +658,71 @@ def test_architect_mode_asks_for_one_new_structure_and_says_so_to_the_agent(git_
     assert CodeSettings.from_table({"editable": ["a.py"], "mode": "architect"}).mode == "architect"
     with pytest.raises(ValueError, match="mode is one of fix, architect"):
         CodeSettings.from_table({"editable": ["a.py"], "mode": "rewrite"})
+
+
+# -- what the coding agent may not read ----------------------------------------------------------------
+class Peeking(Scripted):
+    """A Scripted agent that takes `hidden=` and records it."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.hidden: list[list[str]] = []
+
+    def run(self, brief, *, cwd, read, timeout, hidden=()):
+        self.hidden.append(list(hidden))
+        self.cwd = cwd
+        return super().run(brief, cwd=cwd, read=read, timeout=timeout)
+
+
+def test_the_coding_agent_is_kept_away_from_the_main_checkout_the_work_dir_and_hidden_cases(
+    git_env, monkeypatch
+):
+    # a coding agent that could open the held-out cases or the result cache could tune a change to the
+    # test set without copying a literal, which the leak check would never see
+    import tempfile
+
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    (repo / "data").mkdir()
+    agent = Peeking({"gates.py": FIXED_GATES})
+    _, prop = _optimize(repo, agent, monkeypatch=monkeypatch, hidden=["data/test_*.yaml", "/elsewhere/keys"])
+    hidden, top = agent.hidden[0], agent.cwd
+    real = repo.resolve()
+    workdir = Path(os.path.abspath(prop.project.workdir))
+    tmp = Path(tempfile.gettempdir()).resolve()
+    for must in (f"{real}/**", f"{workdir.resolve()}/**", f"{real}/data/test_*.yaml",
+                 f"{top}/data/test_*.yaml", "/elsewhere/keys/**", f"{tmp}/fiden-run-*/**",
+                 f"{tmp}/fiden-serve-*/**", f"{tmp}/fiden-cc-*/**"):  # fmt: skip
+        assert must in hidden, must
+    assert not [h for h in hidden if Path(str(top)).is_relative_to(h.removesuffix("/**"))]  # its own worktree
+
+
+def test_the_claude_code_agent_denies_reads_of_the_hidden_paths():
+    cmd = ClaudeCodeAgent("opus").command([Path("/ro")], ["/r/.fiden/**", "/r/data/test_*.yaml"])
+    deny = cmd[cmd.index("--disallowedTools") + 1 :]
+    assert deny == ["Edit(//ro/**)", "Write(//ro/**)", "Read(//r/.fiden/**)", "Read(//r/data/test_*.yaml)"]
+    assert "--disallowedTools" not in ClaudeCodeAgent("opus").command([])
+
+
+def test_an_agent_that_cannot_hide_paths_still_runs_with_a_warning(git_env, monkeypatch):
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    report, _ = _optimize(repo, Scripted({"gates.py": FIXED_GATES}), monkeypatch=monkeypatch)
+    assert any("takes no hidden= argument" in m for m in report.messages)
+
+
+def test_hidden_is_read_from_fiden_toml_and_may_not_cover_a_read_only_root(git_env, monkeypatch):
+    from fiden.certify import Checkouts
+    from fiden.project import load_project
+
+    assert CodeSettings.from_table({"editable": ["a.py"], "hidden": ["data/test.yaml"]}).hidden == [
+        "data/test.yaml"
+    ]
+    with pytest.raises(ValueError, match="hidden is a list of paths"):
+        CodeSettings.from_table({"editable": ["a.py"], "hidden": "data"})
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    (repo / "docs").mkdir()
+    monkeypatch.chdir(repo)
+    spec = str(repo / "fiden_project.py") + ":project"
+    with pytest.raises(ValueError, match="hidden paths cover read-only paths"):
+        CodeProposer(
+            load_project(spec), Checkouts(spec, repo), ["gates.py"], read=["docs"], hidden=["."], root=repo
+        )

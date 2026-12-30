@@ -54,11 +54,13 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import inspect
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -93,15 +95,16 @@ class CodeSettings:
     mode: str = (
         "fix"  # "fix": a small change at the cause; "architect": may add one new structure (see MODES)
     )
+    hidden: list[str] = field(default_factory=list)  # paths or globs the coding agent may not read
 
-    KEYS = ("editable", "read", "model", "max_proposals", "timeout", "copy_ignored", "mode")
+    KEYS = ("editable", "read", "model", "max_proposals", "timeout", "copy_ignored", "mode", "hidden")
 
     @classmethod
     def from_table(cls, table: dict, where: str = "[optimize.code]") -> CodeSettings:
         unknown = sorted(set(table) - set(cls.KEYS))
         if unknown:
             raise ValueError(f"{where}: unknown keys {unknown} (it has {', '.join(cls.KEYS)})")
-        for key in ("editable", "read", "copy_ignored"):
+        for key in ("editable", "read", "copy_ignored", "hidden"):
             value = table.get(key, [])
             if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
                 raise ValueError(f"{where}: {key} is a list of paths")
@@ -121,7 +124,7 @@ class CodeSettings:
         if mode not in MODES:
             raise ValueError(f"{where}: mode is one of {', '.join(MODES)}")
         return cls(list(table["editable"]), list(table.get("read", [])), model.strip(), n, float(t),
-                   list(table.get("copy_ignored", [])), mode)  # fmt: skip
+                   list(table.get("copy_ignored", [])), mode, list(table.get("hidden", [])))  # fmt: skip
 
 
 # -- the coding agent -------------------------------------------------------------------------------
@@ -136,14 +139,18 @@ class AgentReply:
 
 class CodingAgent(Protocol):
     """Edits files in `cwd` following `brief`; may read `read` (directories outside it), never edit
-    them. Returns when done."""
+    them; may not read `hidden` (absolute paths and globs: held-out cases, recorded runs). Returns
+    when done. An agent whose `run` takes no `hidden` argument is run without it, with a warning."""
 
-    def run(self, brief: str, *, cwd: Path, read: list[Path], timeout: float) -> AgentReply: ...
+    def run(
+        self, brief: str, *, cwd: Path, read: list[Path], timeout: float, hidden: list[str] = ()
+    ) -> AgentReply: ...
 
 
 SYSTEM_RULES = """You are working for fiden's code proposer, non-interactively: no one will answer \
 questions. Edit only the files the brief says you may edit. Keep the change small and general: never \
-name a test case id or copy a case's input or expected output into the code. Fail open: when new \
+name a test case id or copy a case's input or expected output into the code. Held-out cases and \
+recorded runs are hidden from you: do not look for them. Fail open: when new \
 code cannot decide, keep the old behavior. You cannot run code. When done, write \
 .fiden-proposal/rationale.md with a short explanation of the change."""
 
@@ -158,8 +165,9 @@ class ClaudeCodeAgent:
     """The Claude Code CLI as the coding agent: `claude -p` in the worktree with the file tools only
     (Read, Grep, Glob, Edit, Write; no Bash, no web tools, no MCP servers, no user or project
     settings), edits auto-accepted (`--permission-mode acceptEdits`), each read-only root added with
-    `--add-dir` and its edits denied, and ANTHROPIC_API_KEY removed from the environment so the
-    session runs on the signed-in claude.ai plan (as `fiden.llm.ClaudeCodeChat` does)."""
+    `--add-dir` and its edits denied, each hidden path denied to Read (which covers Grep and Glob),
+    and ANTHROPIC_API_KEY removed from the environment so the session runs on the signed-in
+    claude.ai plan (as `fiden.llm.ClaudeCodeChat` does)."""
 
     def __init__(self, model: str = "sonnet", binary: str = "claude", rules: str = SYSTEM_RULES):
         self.model, self.binary, self.rules = model, binary, rules
@@ -168,18 +176,23 @@ class ClaudeCodeAgent:
     def name(self) -> str:
         return f"claude-code:{self.model}"
 
-    def command(self, read: list[Path]) -> list[str]:
+    def command(self, read: list[Path], hidden: list[str] = ()) -> list[str]:
         tools = ",".join(TOOLS)
         cmd = [self.binary, "-p", "--model", self.model, "--tools", tools, "--allowedTools", tools,
                "--permission-mode", "acceptEdits", "--strict-mcp-config", "--setting-sources", "",
                "--no-session-persistence", "--output-format", "json", "--append-system-prompt", self.rules]  # fmt: skip
         for root in read:
             cmd += ["--add-dir", str(root)]
-        if read:  # "//" starts an absolute path in a permission rule
-            cmd += ["--disallowedTools", *(f"{t}(/{root}/**)" for root in read for t in ("Edit", "Write"))]
+        # "//" starts an absolute path in a permission rule; a Read rule also covers Grep and Glob
+        deny = [f"{t}(/{root}/**)" for root in read for t in ("Edit", "Write")]
+        deny += [f"Read(/{p})" for p in hidden]
+        if deny:
+            cmd += ["--disallowedTools", *deny]
         return cmd
 
-    def run(self, brief: str, *, cwd: Path, read: list[Path], timeout: float) -> AgentReply:
+    def run(
+        self, brief: str, *, cwd: Path, read: list[Path], timeout: float, hidden: list[str] = ()
+    ) -> AgentReply:
         if shutil.which(self.binary) is None:
             return AgentReply(
                 error=f"{self.binary!r} not found: install Claude Code and sign in (`claude auth login`)"
@@ -187,7 +200,7 @@ class ClaudeCodeAgent:
         env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}  # the plan, not a key
         started = time.monotonic()
         try:
-            proc = subprocess.run(self.command(read), input=brief, capture_output=True, text=True,  # noqa: S603 - argument list, no shell; the program is fiden's own choice
+            proc = subprocess.run(self.command(read, hidden), input=brief, capture_output=True, text=True,  # noqa: S603 - argument list, no shell; the program is fiden's own choice
                                   timeout=timeout, cwd=cwd, env=env)  # fmt: skip
         except subprocess.TimeoutExpired:
             return AgentReply(error=f"timed out after {timeout:g}s", seconds=time.monotonic() - started)
@@ -466,6 +479,7 @@ class CodeProposer:
         keep: str | Path | None = None,
         root: str | Path | None = None,
         mode: str = "fix",
+        hidden: list[str] | tuple[str, ...] = (),
     ):
         if mode not in MODES:
             raise ValueError(f"the code proposer's mode is one of {', '.join(MODES)}, not {mode!r}")
@@ -478,6 +492,11 @@ class CodeProposer:
         missing = [str(r) for r in self.read if not r.exists()]
         if missing:
             raise ValueError(f"read-only paths that do not exist: {', '.join(missing)}")
+        self.hidden = [(root / h) if not Path(h).is_absolute() else Path(h) for h in hidden]
+        self.hidden = [Path(os.path.abspath(h)) for h in self.hidden]  # globs stay globs
+        shown = [str(h) for h in self.hidden for r in self.read if _within(r, h) or r == h]
+        if shown:
+            raise ValueError(f"hidden paths cover read-only paths: {', '.join(sorted(set(shown)))}")
         self.agent = make_agent(agent)
         self.mode = mode
         if mode == "architect" and isinstance(self.agent, ClaudeCodeAgent):
@@ -604,9 +623,13 @@ class CodeProposer:
         before = _ignored(top)
         read = [self._mirror(r, top) for r in self.read]
         state.log(f"code: proposal {n}: {getattr(self.agent, 'name', 'coding agent')} at {start[:12]} ...")
-        reply = self.agent.run(
-            brief, cwd=top, read=[r for r in read if not _within(r, top)], timeout=self.timeout
-        )
+        kw = dict(cwd=top, read=[r for r in read if not _within(r, top)], timeout=self.timeout)
+        if _takes(self.agent.run, "hidden"):
+            kw["hidden"] = self.hidden_paths(top)
+        elif n == 1:
+            state.log("code: warning: this coding agent's run() takes no hidden= argument, so it may read "
+                      "the held-out cases and recorded runs (fiden's own agents keep them hidden)")  # fmt: skip
+        reply = self.agent.run(brief, **kw)
         record.update(seconds=round(reply.seconds, 1), cost_usd=reply.cost_usd, turns=reply.turns)
         (log_dir / "reply.md").write_text(
             reply.message + (f"\n\n[error] {reply.error}\n" if reply.error else "")
@@ -643,6 +666,33 @@ class CodeProposer:
             record["result"] = "proposed"
             state.log(f"code: proposal {n}: {ref} changes {', '.join(changed)}: {clip(rationale, 160)}")
         return cand
+
+    def hidden_paths(self, top: Path) -> list[str]:
+        """What the coding agent in worktree `top` may not read, as absolute paths and globs: the main
+        checkout (the agent works in its worktree; read-only roots inside the repository are read
+        there), the project's work dir (its result cache holds every validation and test run),
+        fiden's scratch directories (run, serve and judge sessions), and `hidden` (the held-out
+        cases' sources), both as given and as they are in the worktree."""
+        out: list[Path] = []
+        repo = self.checkouts.repo
+        if not _within(top, repo):
+            out.append(repo)
+        out.append(Path(os.path.abspath(self.project.workdir)))
+        for h in self.hidden:
+            out.append(h)
+            if _within(h, repo):
+                out.append(top / h.relative_to(repo))
+        rules = []
+        for p in out:
+            for form in dict.fromkeys((str(p), str(_real(p)))):  # macOS: /var is /private/var
+                rules += [form] if any(c in form for c in "*?[") else [form, f"{form}/**"]
+        tmp = Path(tempfile.gettempdir())
+        for form in dict.fromkeys((str(tmp), str(tmp.resolve()))):
+            rules += [f"{form}/{prefix}*/**" for prefix in ("fiden-run-", "fiden-serve-", "fiden-cc-")]
+        inside = {str(top), str(_real(top))}  # never hide the worktree the agent works in
+        rules = [r for r in rules
+                 if not any(_within(Path(t), Path(r.removesuffix("/**"))) for t in inside)]  # fmt: skip
+        return list(dict.fromkeys(rules))
 
     def _mirror(self, root: Path, top: Path) -> Path:
         """A read-only root inside the caller's repository is read in the worktree (its version there)."""
@@ -720,6 +770,25 @@ class CodeProposer:
                          **({"config": delta} if delta else {}), "dir": record["dir"]}}  # fmt: skip
         record.update(commit=commit, ref=ref)
         return Candidate(config, self.name, rationale, state.best.key, meta, code=commit)
+
+
+def _takes(fn, name: str) -> bool:
+    """Whether callable `fn` accepts keyword argument `name`."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def _real(path: Path) -> Path:
+    """`path` with symlinks resolved as far as it exists (a glob's literal prefix, at least)."""
+    parts = path.parts
+    for i in range(len(parts), 0, -1):
+        head = Path(*parts[:i])
+        if not any(c in str(head) for c in "*?[") and head.exists():
+            return head.resolve().joinpath(*parts[i:])
+    return path
 
 
 def _within(path: Path, root: Path) -> bool:
