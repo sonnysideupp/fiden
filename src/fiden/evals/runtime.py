@@ -224,8 +224,11 @@ class EvalRuntime:
             hits, keys = self.cache.lookup(self.project, scoring, config, cases, trials)
         elif jobs and any(c.id in ids for _, ids in self.test_sets(suite) for c in cases):
             keys = self._keying.keys(self.project, scoring, config, cases, trials)
-        self._reuse([keys[j] for j in hits])
         todo = [(c, k) for c, k in jobs if (c.id, k) not in hits]
+        if store and todo:  # made before with another scorer only: score the stored output again
+            hits.update(self._rescore(scoring, keys, todo))
+            todo = [(c, k) for c, k in jobs if (c.id, k) not in hits]
+        self._reuse([keys[j] for j in hits])
         if store and todo:  # runs made before, but with something else: say what moved
             self._stale([keys[(c.id, k)] for c, k in todo])
         made = RunResult(config)
@@ -285,8 +288,11 @@ class EvalRuntime:
             if store and keys:
                 found = rt.cache.get_many(list(keys.values()))
                 hits = {j: found[k] for j, k in keys.items() if k in found}
-            rt._reuse([keys[j] for j in hits])
             todo = [(c, k) for c, k in mine if (c.id, k) not in hits]
+            if store and todo:  # made before with another scorer only: score the stored output again
+                hits.update(rt._rescore(scoring, keys, todo))
+                todo = [(c, k) for c, k in mine if (c.id, k) not in hits]
+            rt._reuse([keys[j] for j in hits])
             if store and todo:
                 rt._stale([keys[(c.id, k)] for c, k in todo])
             side[arm] = {"rt": rt, "suite": suite, "config": config, "keys": keys, "hits": hits, "store": store,
@@ -406,6 +412,44 @@ class EvalRuntime:
 
     def _affordable(self, runs: int, reserve: int) -> bool:
         return self.max_runs is None or self.charged + runs + reserve <= self.max_runs
+
+    def _rescore(self, scoring: Suite, keys: dict, todo: list[tuple[Case, int]]) -> dict:
+        """The runs among `todo` the cache holds under another scorer only, scored again with this one and
+        stored under their own keys: {job: run}. No agent run is made. A run the scorer could not score
+        (a usage limit, an outage) is left out, and made as any missing run is."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from fiden.evals.runner import score_run, scorer_version
+        from fiden.tracing.codec import OpaqueValue, decode, encode
+        from fiden.tracing.span import Trace
+
+        want = {keys[(c.id, k)]: (c, k) for c, k in todo if (c.id, k) in keys}
+        old = self.cache.rescorable(list(want))
+        if not old:
+            return {}
+        version = scorer_version(scoring.scorer)
+
+        def one(key: str) -> tuple[str, Trace | None]:
+            case = want[key][0]
+            t = Trace.from_dict(old[key].to_dict())
+            try:
+                output = decode(t.output)
+            except (OpaqueValue, ImportError, AttributeError, TypeError):
+                return key, None
+            score_run(t, case, output, scoring.scorer)
+            t.output = encode(output)
+            if t.outcome.get("passed") is None or t.outcome.get("unavailable"):
+                return key, None
+            if version:
+                t.outcome["scorer"] = version
+            t.meta = {**t.meta, "rescored": True}
+            return key, t
+
+        with ThreadPoolExecutor(max(1, self.project.workers or 1)) as pool:
+            done = [(k, t) for k, t in pool.map(one, list(old)) if t is not None]
+        self.cache.put_many(done)
+        self.timing.rescored(len(done))
+        return {(want[k][0].id, want[k][1]): t for k, t in done}
 
     def _reuse(self, keys: list[str]) -> None:
         """Charge runs read from the cache, once per run."""

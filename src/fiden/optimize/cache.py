@@ -18,8 +18,10 @@ runs for the next gate; and runs of a crashed or interrupted command are kept as
 that could not be made (usage limit, outage) or could not be scored are never stored: they are made
 again next time.
 
-A run that misses only because one of these moved (a new code version, an edited scorer, a new fiden)
-is not reused, and says so: each stored run also records which config, case and trial it is a run of
+A run that misses only because the scorer moved (a fixed judge rubric, a stricter check) is not made
+again: its stored output is scored again with the new scorer and stored under the new key
+(`rescorable`; a run's output does not depend on what grades it). A run that misses because anything
+else moved (a new code version, a new fiden) is not reused, and says so: each stored run also records which config, case and trial it is a run of
 and the environment it was made in (`run_env`), so a command that makes runs again reports how many
 were made before and what changed since (`superseded`, shown on the timing line).
 
@@ -321,6 +323,42 @@ class ResultCache:
         for ident, (_, env) in latest.items():
             reason = _changed(json.loads(env), json.loads(mine[ident]))
             out[reason] = out.get(reason, 0) + 1
+        return out
+
+    def rescorable(self, keys: list[str]) -> dict[str, Trace]:
+        """Of these runs (keys from `keys`, not in the cache), the ones stored under an environment that
+        differs from theirs only in the scorer: {key: that stored run}, the latest when there are several.
+        A run's output does not depend on the scorer that grades it, so these can be scored again rather
+        than made again (as a code change's runs are: scored by the parent from the stored output). Only
+        scored runs that did not crash: a crash or an unscored run is made again."""
+        mine = {k: self._env_of[k] for k in keys if k in self._env_of}
+        if not mine or not self._exists():
+            return {}
+        want = {ident: (k, json.loads(env)) for k, (ident, env) in mine.items()}
+        best: dict[str, tuple[float, str]] = {}  # identity -> (at, stored key)
+        with self._lock, guard(self.root / "runs.sqlite"):
+            db = self._conn()
+            ids = list(want)
+            for i in range(0, len(ids), 500):
+                part = ids[i : i + 500]
+                sql = f"SELECT identity, key, env, at FROM run_env WHERE identity IN ({','.join('?' * len(part))})"  # noqa: S608 - only ? placeholders and fixed SQL are interpolated
+                for ident, key, env, at in db.execute(sql, part).fetchall():
+                    then, now = json.loads(env), want[ident][1]
+                    same = {k: v for k, v in then.items() if k != "scorer"} == {
+                        k: v for k, v in now.items() if k != "scorer"
+                    }
+                    if (
+                        same
+                        and then.get("scorer") != now.get("scorer")
+                        and at >= best.get(ident, (float("-inf"), ""))[0]
+                    ):
+                        best[ident] = (at, key)
+        stored = self.get_many([key for _, key in best.values()])
+        out = {}
+        for ident, (_, key) in best.items():
+            t = stored.get(key)
+            if t is not None and not t.error and (t.outcome or {}).get("passed") is not None:
+                out[want[ident][0]] = t
         return out
 
     def repeats(

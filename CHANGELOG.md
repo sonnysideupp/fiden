@@ -105,6 +105,8 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- After a scorer change (a fixed judge rubric, a stricter check), stored runs are scored again instead of
+  made again: the agent's output does not depend on what grades it. The timing line says how many.
 - `[optimize.code] mode = "architect"`: the code proposer may add one new structure per proposal (a check
   with exact feedback, a tool, a view, a retrieval step, a sub-agent) for failures the model itself makes,
   which no small fix moves. `fix` (the default) is unchanged.

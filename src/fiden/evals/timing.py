@@ -17,6 +17,7 @@ class Phase:
     wall_s: float = 0.0
     runs_made: int = 0
     runs_reused: int = 0
+    runs_rescored: int = 0  # of the reused: stored runs scored again because only the scorer changed
     judge_made: int = 0
     judge_cached: int = 0
     agent_s: float = 0.0  # seconds of agent runs, summed over concurrent runs
@@ -41,7 +42,12 @@ class Phase:
         parts = [f"{self.name}: {_secs(self.wall_s)}"]
         runs = self.runs_made + self.runs_reused
         if runs:
-            parts.append(f"{runs} runs ({self.runs_made} made, {self.runs_reused} reused)")
+            rescored = (
+                f", {self.runs_rescored} of them re-scored after a scorer change"
+                if self.runs_rescored
+                else ""
+            )
+            parts.append(f"{runs} runs ({self.runs_made} made, {self.runs_reused} reused{rescored})")
         for why, n in self.stale.items():
             parts.append(f"{n} runs made before were not reused: {why}")
         if self.judge_made or self.judge_cached:
@@ -113,6 +119,12 @@ class Timing:
         for why, n in reasons.items():
             p.stale[why] = p.stale.get(why, 0) + n
 
+    def rescored(self, n: int) -> None:
+        """Stored runs scored again instead of made again (only the scorer changed), into the current phase."""
+        if n:
+            p = self.get(self.current or "other")
+            p.runs_rescored += n
+
     def select(self, prefix: str) -> Timing:
         return Timing({k: v for k, v in self.phases.items() if k.startswith(prefix)})
 
@@ -120,7 +132,7 @@ class Timing:
     def total(self) -> Phase:
         t = Phase("total")
         for p in self.phases.values():
-            for k in ("wall_s", "runs_made", "runs_reused", "judge_made", "judge_cached", "agent_s", "score_s",
+            for k in ("wall_s", "runs_made", "runs_reused", "runs_rescored", "judge_made", "judge_cached", "agent_s", "score_s",
                       "eval_s", "waited_s"):  # fmt: skip
                 setattr(t, k, getattr(t, k) + getattr(p, k))
             t.peak_runs, t.peak_scoring = max(t.peak_runs, p.peak_runs), max(t.peak_scoring, p.peak_scoring)
