@@ -97,3 +97,21 @@ def test_cli_estimate_and_budget_settings(tmp_path, monkeypatch, capsys):
     assert cli.main(["optimize", "--estimate"]) == 0
     out = capsys.readouterr().out
     assert "at most" in out and "gate (test+guards)" in out
+
+
+def test_a_base_with_no_training_failures_says_so_instead_of_blaming_the_budget(tmp_path):
+    # τ-bench: with zero training failures and a large --max-runs, fiden said "the budget ran out
+    # before the first one (--max-runs 12 would evaluate one)"
+    from fiden.optimize.proposers import ReflectiveProposer
+
+    p = _project()
+    p.workdir = tmp_path
+    p.base_config = {"k": 2}  # passes every case
+    llm = ScriptedChat(lambda prompt: pytest.fail("nothing to reflect on: no model call"))
+    report = Optimizer(p, [ReflectiveProposer(llm)], cache=False, verbose=False, max_runs=10_000).run()
+    line = next(m for m in report.messages if "no candidate was evaluated" in m)
+    assert line == (
+        "no candidate was evaluated: the current best has no training failures for the proposers to learn "
+        "from, so nothing was proposed"
+    )
+    assert not any("budget" in m for m in report.messages)

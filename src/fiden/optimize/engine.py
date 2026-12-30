@@ -755,6 +755,7 @@ class Optimizer(EvalRuntime):
         self._full_train.setdefault(base.key, state.best.result)
         self.timing.switch("search (train + val)")
         misses = 0  # rounds in a row without a win
+        budget_stop = nothing_new = False  # why the search ended, when it did before the last round
         for rnd in range(1, self.rounds + 1):
             # Interleave proposers before capping, so a prolific one (a sweep) can't starve the others.
             access.code = state.best.candidate.code  # after a code change won, configs run on its commit
@@ -775,6 +776,7 @@ class Optimizer(EvalRuntime):
                     cands.append(c)
             if not cands:
                 state.log(f"round {rnd}: no new candidates")
+                nothing_new = True
                 break
             round_best: Evaluated | None = None
             out_of_budget = False
@@ -787,7 +789,7 @@ class Optimizer(EvalRuntime):
                         f"budget: stopping the search after {self.charged} of {self.max_runs} agent runs; "
                         f"{reserve} are kept for the gate, and the next candidate needs up to {need}"
                     )
-                    out_of_budget = True
+                    out_of_budget = budget_stop = True
                     break
                 self._charge = (c.origin, "race")
                 res, pruned = self.race(c, train, state.best.result)
@@ -883,11 +885,22 @@ class Optimizer(EvalRuntime):
             if gate_result.reason:
                 state.log(f"test gate: no verdict: {gate_result.reason}")
         elif not any(e.candidate.origin != "base" and e.result.traces for e in state.history):
-            short = est["per_candidate"] + reserve + self.charged
-            state.log(
-                "no candidate was evaluated: the budget ran out before the first one"
-                + (f" (--max-runs {short} would evaluate one)" if self.max_runs is not None else "")
-            )
+            if nothing_new and not budget_stop:
+                state.log(
+                    "no candidate was evaluated: "
+                    + (
+                        "the proposers proposed nothing new"
+                        if state.best.result.failures()
+                        else "the current best has no training failures for the proposers to learn from, "
+                        "so nothing was proposed"
+                    )
+                )
+            else:
+                short = est["per_candidate"] + reserve + self.charged
+                state.log(
+                    "no candidate was evaluated: the budget ran out before the first one"
+                    + (f" (--max-runs {short} would evaluate one)" if self.max_runs is not None else "")
+                )
         else:
             state.log("no candidate beat the base config on validation")
         return OptimizationReport(

@@ -105,6 +105,10 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- A search whose current best has no training failures now says so: "no candidate was evaluated: the
+  current best has no training failures for the proposers to learn from, so nothing was proposed". It used
+  to say the budget ran out before the first candidate and name a `--max-runs` that would evaluate one,
+  however large `--max-runs` was.
 - One transient failure no longer loses a code proposal. A coding-agent session that fails with "Your
   computer went to sleep mid-response", a rate or usage limit of the signed-in plan, an overloaded API or
   a network error runs again in a fresh worktree after a short wait, at most twice, with a log line saying
