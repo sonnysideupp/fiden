@@ -660,6 +660,11 @@ class CodeProposer:
         self._n = 0
         self._vocabulary: Vocabulary | None = None
 
+    @property
+    def per_round(self) -> int:
+        """The most candidates one round proposes: one per coding-agent session (`Optimizer.estimate`)."""
+        return self.max_proposals
+
     def summary(self) -> dict:
         return {"agent": getattr(self.agent, "name", type(self.agent).__name__), "mode": self.mode,
                 "sessions": self.sessions}  # fmt: skip

@@ -105,6 +105,10 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- `fiden optimize --estimate` respects `--max-runs` and each proposer's per-round cap. With the code
+  proposer at `max_proposals = 1` over 4 rounds it said "up to 32" candidates; it now says 4. With
+  `--max-runs`, it counts only the candidates the budget pays for once the base config and the gate are
+  paid, and the total never exceeds `--max-runs`.
 - A search whose current best has no training failures now says so: "no candidate was evaluated: the
   current best has no training failures for the proposers to learn from, so nothing was proposed". It used
   to say the budget ran out before the first candidate and name a `--max-runs` that would evaluate one,

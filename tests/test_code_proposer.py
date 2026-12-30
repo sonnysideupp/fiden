@@ -862,3 +862,29 @@ os.replace({str(log)!r} + ".tmp", {str(log)!r})
     log.unlink()
     ClaudeCodeAgent("sonnet").run("fix it", cwd=tmp_path, read=[], timeout=30)
     assert not log.exists()
+
+
+def test_the_estimate_counts_the_code_proposers_sessions_per_round_and_the_run_cap(git_env, monkeypatch):
+    # τ-bench: `--estimate` said "up to 32" candidates for 4 rounds of one code proposal each
+    from fiden.certify import Checkouts
+    from fiden.project import load_project
+
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    monkeypatch.chdir(repo)
+    spec = str(repo / "fiden_project.py") + ":project"
+    project = load_project(spec)
+    prop = CodeProposer(project, Checkouts(spec, repo), ["gates.py"], agent=Scripted({}), max_proposals=1)
+    est = Optimizer(project, [prop], rounds=4, verbose=False).estimate()
+    assert est["max_candidates"] == 4
+    assert est["max_total"] == est["base"] * 5 + est["simplify"] + est["gate"]
+    prop.max_proposals = 3
+    assert Optimizer(project, [prop], rounds=4, verbose=False).estimate()["max_candidates"] == 12
+    # and never more than --max-candidates a round
+    assert (
+        Optimizer(project, [prop], rounds=4, max_candidates=2, verbose=False).estimate()["max_candidates"]
+        == 8
+    )
+    # --max-runs pays for the base and the gate first; what is left buys whole candidates
+    cap = est["base"] + est["gate"] + 2 * est["per_candidate"] + 1
+    capped = Optimizer(project, [prop], rounds=4, verbose=False, max_runs=cap).estimate()
+    assert capped["max_candidates"] == 2 and capped["max_total"] <= cap

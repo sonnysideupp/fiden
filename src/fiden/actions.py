@@ -1358,10 +1358,11 @@ def optimize_estimate(
     """The most agent runs `fiden optimize` could take with these settings, the budget that would cap
     it, and per-run cost from cached base-config runs. Runs nothing and calls no model."""
     proposers = proposers or ["sweep"]
-    opt = Optimizer(project, [], rounds=rounds, max_candidates=max_candidates, verbose=False, progress=False)
+    cap = max_runs or (settings.budget_agent_runs if settings is not None else None)
+    opt = Optimizer(project, [], rounds=rounds, max_candidates=max_candidates, max_runs=cap, verbose=False,
+                    progress=False)  # fmt: skip
     est = opt.estimate()
     splits = project.splits()
-    cap = max_runs or (settings.budget_agent_runs if settings is not None else None)
     seen = [
         r
         for cases in (splits.train, splits.val)

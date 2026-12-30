@@ -652,16 +652,25 @@ class Optimizer(EvalRuntime):
 
             plan = _paired_plan(self, p, test, self.paired, self.early_stop, scale_of(p.scorer)[0])
             gate_runs = plan.alloc.fresh_runs + guards
-        cands = self.rounds * self.max_candidates
+        # a round evaluates at most max_candidates, and no more than its proposers can make: each one's
+        # `per_round` cap (the code proposer's max_proposals), when every proposer has one
+        per_round = self.max_candidates
+        caps = [getattr(prop, "per_round", None) for prop in self.proposers]
+        if caps and all(isinstance(c, int) and not isinstance(c, bool) for c in caps):
+            per_round = min(per_round, sum(caps))
+        cands = self.rounds * per_round
+        if self.max_runs is not None and per > 0:  # the base and the gate are paid first
+            cands = min(cands, max(0, (self.max_runs - per - gate_runs) // per))
         # validation runs per step: every param reverted, plus the two demo ablations
         simplify = t * len(val) * (len(p.space.params) + 2) if self.simplify else 0
+        total = per * (1 + cands) + simplify + gate_runs
         return {
             "base": per,
             "per_candidate": per,
             "max_candidates": cands,
             "simplify": simplify,
             "gate": gate_runs,
-            "max_total": per * (1 + cands) + simplify + gate_runs,
+            "max_total": total if self.max_runs is None else min(total, self.max_runs),
         }
 
     def check_budget(self) -> None:
