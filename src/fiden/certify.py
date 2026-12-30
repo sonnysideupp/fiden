@@ -63,6 +63,44 @@ class ChangeError(RuntimeError):
     """A side could not be materialized or loaded, or a run in it failed."""
 
 
+# -- the side subprocesses alive in this process -----------------------------------------------------------
+_LIVE: set[subprocess.Popen] = set()
+_LIVE_LOCK = threading.Lock()
+
+
+def _spawn(cmd: list[str], **kw) -> subprocess.Popen:
+    proc = subprocess.Popen(cmd, **kw)  # noqa: S603 - argument list, no shell; the program is fiden's own choice
+    with _LIVE_LOCK:
+        _LIVE.add(proc)
+    return proc
+
+
+def _done(proc: subprocess.Popen) -> None:
+    with _LIVE_LOCK:
+        _LIVE.discard(proc)
+
+
+def stop_children(timeout: float = 5.0) -> int:
+    """Stop every side subprocess this process started and that is still running: SIGTERM, then SIGKILL
+    after `timeout` seconds. Called on Ctrl-C and SIGTERM (`fiden.cli.run`): the runs are made in worker
+    threads, which wait for their subprocess, so without it an interrupted gate waits for its runs to
+    finish, and a gate stopped with SIGTERM leaves them running. Returns how many it stopped."""
+    with _LIVE_LOCK:
+        procs = [p for p in _LIVE if p.poll() is None]
+    for p in procs:
+        with contextlib.suppress(OSError):
+            p.terminate()
+    end = time.monotonic() + timeout
+    for p in procs:
+        try:
+            p.wait(timeout=max(0.0, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                p.kill()
+            p.wait()
+    return len(procs)
+
+
 def _git(cwd: str | Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
     out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)  # noqa: S603, S607 - argument list, no shell; the program is fiden's own choice; git/claude from PATH, as the user's shell finds them
     if check and out.returncode != 0:
@@ -388,8 +426,8 @@ class WorktreeRunner:
                     "".join(json.dumps(x.to_dict(), default=str) + "\n" for x in traces)
                 )
             (t / "request.json").write_text(json.dumps(request, default=str))
-            proc = subprocess.Popen([self.python, "-m", "fiden.certify", str(t / "request.json")],  # noqa: S603 - argument list, no shell; the program is fiden's own choice
-                                    cwd=self.side.dir, stdin=subprocess.DEVNULL)  # fmt: skip
+            proc = _spawn([self.python, "-m", "fiden.certify", str(t / "request.json")],
+                          cwd=self.side.dir, stdin=subprocess.DEVNULL)  # fmt: skip
             offset = 0
             try:
                 while True:
@@ -402,6 +440,7 @@ class WorktreeRunner:
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait()
+                _done(proc)
             if proc.returncode != 0:
                 err = Path(request["error"])
                 why = err.read_text().strip() if err.exists() else f"exit code {proc.returncode}"
@@ -443,7 +482,7 @@ class _Server:
         self._error_file = t / "error.txt"
         read, write = os.pipe()
         try:
-            self._proc = subprocess.Popen(  # noqa: S603 - argument list, no shell; the program is fiden's own choice
+            self._proc = _spawn(
                 [runner.python, "-m", "fiden.certify", "--serve", str(t / "request.json"), str(write)],
                 cwd=runner.side.dir, stdin=subprocess.PIPE, pass_fds=(write,),
             )  # fmt: skip
@@ -517,6 +556,7 @@ class _Server:
         except subprocess.TimeoutExpired:
             self._proc.kill()
             self._proc.wait()
+        _done(self._proc)
         self._reader.join(timeout=10)
         self._answers.close()
         self._tmp.cleanup()
@@ -1121,4 +1161,12 @@ def _outside(workdir: Path, side: Side, caller: Path | None) -> Path:
 
 
 if __name__ == "__main__":
+    import signal
+
+    # SIGTERM (the gate stopping its sides) runs this process's cleanup, as Ctrl-C does: a project that
+    # started servers of its own closes them instead of leaving them behind
+    def _exit(*_):
+        raise SystemExit(143)
+
+    signal.signal(signal.SIGTERM, _exit)
     sys.exit(_serve(sys.argv[2], sys.argv[3]) if sys.argv[1] == "--serve" else _child(sys.argv[1]))
