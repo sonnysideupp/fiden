@@ -747,7 +747,9 @@ class Optimizer(EvalRuntime):
             power = self.estimated_power(state.best.result, state.best.val, splits)
             if power.unlikely:
                 state.log(f"WARNING: the gate most likely can't accept any change: {power.summary()}")
-                state.log(f"WARNING: {power.advice(len({c.group for c in train + val + test}))}")
+                state.log(
+                    f"WARNING: {power.advice(len({c.group for c in train + val + test}), splits.pinned)}"
+                )
                 if self.preflight == "stop":
                     return self._stopped(
                         state, splits, fp, started,
@@ -960,12 +962,40 @@ class Optimizer(EvalRuntime):
         }
 
     def estimated_power(self, base_train: RunResult, base_val: RunResult, splits: Splits) -> Power:
-        """Before any test run: what the gate could certify, from the base config's train and
-        validation scores (the test outcomes are not read)."""
+        """Before any test run: what the gate could certify, from the base config's cached runs on the
+        test split when there are any (`cached_test_power`), else from its train and validation
+        scores (the test outcomes are not read)."""
+        cached = self.cached_test_power(splits.test)
+        if cached is not None:
+            return cached
         seen = {**base_train.scores(), **base_val.scores()}
         groups = {c.id: c.group for c in splits.train + splits.val}
         (_, top), _ = scale_of(self.project.scorer)
         return estimate(len({c.group for c in splits.test}), seen, groups, self.policy, top=top)
+
+    def cached_test_power(self, test: list[Case]) -> Power | None:
+        """What the gate could certify, from the base config's runs on the test split that the result
+        cache holds (an earlier eval or gate made them), or None when it holds none. Covering every
+        test case, they give the base config's real headroom (`best_case`); covering some, the share
+        of those test groups that fail predicts the rest (`estimate`), which train and validation
+        predict less well. Only the base config's outcomes are read; the gate runs it on them anyway."""
+        p = self.project
+        if self.cache is None or not test or not self.cache.cacheable(p.base_config):
+            return None
+        hits, _ = self.cache.lookup(p, self.scoring_suite(p.primary), p.base_config, test)
+        scores = RunResult(dict(p.base_config), list(hits.values())).scores()
+        if not scores:
+            return None
+        groups = {c.id: c.group for c in test}
+        (_, top), _ = scale_of(p.scorer)
+        if set(scores) >= set(groups):
+            power = best_case(scores, groups, self.policy, top=top)
+            power.basis = "its cached runs on the test split"
+            return power
+        covered = len({groups[cid] for cid in scores})
+        power = estimate(len(set(groups.values())), scores, groups, self.policy, top=top)
+        power.share_of = f"the {covered} test groups it has cached runs on"
+        return power
 
     def known_power(self, fp: str, test: list[Case]) -> Power | None:
         """What the gate could certify, from the base config's own test results in an earlier gate on

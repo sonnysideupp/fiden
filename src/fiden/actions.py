@@ -1246,12 +1246,13 @@ class HeldOutSplitError(ValueError):
 @dataclass
 class PowerCheck:
     power: Power
-    source: str  # "earlier gate", "cached base runs" or "split sizes"
+    source: str  # "earlier gate", "cached base test runs", "cached base runs" or "split sizes"
     test_groups: int
     total_groups: int
     splits: list[str]
     fingerprint: str
     note: str | None = None
+    pinned: bool = False  # the cases pin their splits: no fractions to suggest
 
     @property
     def can_decide(self) -> str:
@@ -1269,7 +1270,7 @@ class PowerCheck:
     @property
     def advice(self) -> str | None:
         if self.can_decide in ("no", "unlikely"):
-            return self.power.advice(self.total_groups)
+            return self.power.advice(self.total_groups, self.pinned)
         if self.can_decide == "unknown":
             return "run the base config on train and validation (an eval) to estimate the chance"
         return None
@@ -1302,10 +1303,14 @@ def power_check(project: Project, policy: GatePolicy | None = None) -> PowerChec
     fp = project_fingerprint(project, test)
     groups = len({c.group for c in test})
     total = len({c.group for c in splits.train + splits.val + test})
-    info = dict(test_groups=groups, total_groups=total, splits=splits.summary(), fingerprint=fp)
+    info = dict(test_groups=groups, total_groups=total, splits=splits.summary(), fingerprint=fp,
+                pinned=splits.pinned)  # fmt: skip
     known = opt.known_power(fp, test)
     if known is not None:
         return PowerCheck(known, "earlier gate", note=known.known_note, **info)
+    cached = opt.cached_test_power(test)
+    if cached is not None:
+        return PowerCheck(cached, "cached base test runs", **info)
     train = opt.cached(project.primary, project.base_config, splits.train)
     val = opt.cached(project.primary, project.base_config, splits.val)
     if train is not None and val is not None:

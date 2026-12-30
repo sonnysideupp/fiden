@@ -105,6 +105,12 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- The power line reads the base config's cached runs on the test split when the result cache has any,
+  and says so: "the base config fails 5 of them (its cached runs on the test split)". It used to predict
+  test failures from the train/val failure rate even then (18% predicted against 35.7% observed in one
+  τ-bench project). `fiden power` names the source "cached base test runs".
+- The small-split warnings no longer suggest fractions when the cases pin their splits (`meta["split"]`
+  on every case) or the project fixes them: no fraction would move a case.
 - `fiden optimize --estimate` respects `--max-runs` and each proposer's per-round cap. With the code
   proposer at `max_proposals = 1` over 4 rounds it said "up to 32" candidates; it now says 4. With
   `--max-runs`, it counts only the candidates the budget pays for once the base config and the gate are

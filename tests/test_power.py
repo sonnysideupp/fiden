@@ -425,3 +425,54 @@ def test_the_summary_says_the_smallest_gain_the_split_can_certify():
     assert 0.2 < lift < 0.3 and p.detectable == lift  # NFL's test split: only a ~+24-point change shows
     assert f"about +{lift * 100:.0f} points" in p.summary()
     assert "can certify" not in Power(groups=3, needed=None).summary()  # no number would do: said already
+
+
+def _cached_test_project(tmp_path, cached: str = "all"):
+    """The base config fails 1 in 10 train/val cases but every other test case: the train/val rate
+    predicts far fewer test failures than its cached runs on the test split show."""
+    fail: set[str] = set()
+    cases = [fd.Case(f"c{i}", {"i": i, "q": f"case {i} " + "w" * i}, expected=i) for i in range(80)]
+
+    def build(cfg):
+        return lambda i, q: -1 if (f"c{i}" in fail and cfg["mode"] != "fix") else i
+
+    p = fd.Project("cachedtest", build, {"mode": "base"}, cases, exact_match,
+                   SearchSpace([Param("mode", ["base", "fix"])]), code_version="t",
+                   workdir=str(tmp_path))  # fmt: skip
+    train, val, test = p.splits()
+    fail.update(c.id for c in (train + val)[::10])
+    fail.update(c.id for c in test[::2])
+    runtime = Optimizer(p, [], verbose=False)
+    runtime.run_suite(p.primary, p.base_config, test if cached == "all" else test[: len(test) // 2])
+    runtime.cache.close()
+    return p, test
+
+
+def test_the_power_line_reads_cached_base_runs_on_the_test_split(tmp_path):
+    # τ-bench: 18% of test groups predicted to fail from train/val, 35.7% observed in cached test runs
+    p, test = _cached_test_project(tmp_path)
+    opt = Optimizer(p, [], verbose=False, preflight="warn")
+    report = opt.run()
+    line = next(m for m in report.messages if "test groups to improve" in m)
+    failing = len(test[::2])
+    assert f"the base config fails {failing} of them (its cached runs on the test split)" in line, line
+    assert "train/val" not in line
+
+    p, test = _cached_test_project(tmp_path / "half", cached="half")
+    report = Optimizer(p, [], verbose=False, preflight="warn").run()
+    line = next(m for m in report.messages if "test groups to improve" in m)
+    assert f"of the {len(test) // 2} test groups it has cached runs on" in line, line
+
+
+def test_pinned_splits_get_no_fractions_suggestion():
+    cases = [fd.Case(f"c{i}", {"q": f"question number {i}"}, meta={"split": "train" if i < 30 else
+                     ("val" if i < 35 else "test")}) for i in range(40)]  # fmt: skip
+    s = split(cases, (0.6, 0.2, 0.2), salt="fiden", text=None)
+    (warning,) = s.warnings()
+    assert "val has 5 case groups" in warning and "fractions" not in warning.lower()
+    assert "The cases pin their splits" in warning
+    from fiden.evals.power import Power
+
+    power = Power(groups=5, needed=5, fail_share=0.1, chance=0.0)
+    assert "fractions" in power.advice(400) and "fractions" not in power.advice(400, pinned=True)
+    assert "the cases pin their splits" in power.advice(400, pinned=True)

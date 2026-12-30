@@ -57,7 +57,15 @@ checks this before runs are spent:
   outcomes are not read), `fiden optimize` estimates how many test groups will have room to improve
   and the chance that this reaches the gate's bar (5 improved groups at the default policy).
   When that chance is under 5% it stops and says what to change (more test cases, other
-  fractions); `--anyway` searches regardless.
+  fractions; no fractions when the cases pin their splits with `meta["split"]`, since fractions
+  move none of them); `--anyway` searches regardless.
+- **From cached base runs on the test split.** When the result cache holds the base config's runs
+  on test cases (an earlier eval on the test split or a gate made them), the power line uses them
+  instead of the train/val rate, which can predict the test split badly, and says so. Covering every
+  test case, they give the real headroom ("the base config fails 5 of them (its cached runs on the
+  test split)"); covering some, the share of those test groups that fail predicts the rest ("fails
+  36% of the 7 test groups it has cached runs on"). `fiden power` reports this source as "cached
+  base test runs".
 - **From an earlier gate on the same tests.** Every gate saves the base config's per-case test
   scores in the evidence store (`.fiden/cache/runs.sqlite`), keyed on the project fingerprint (test
   cases, scorer, guards) and a hash of the base config. When both match, `fiden optimize` uses those outcomes instead of
