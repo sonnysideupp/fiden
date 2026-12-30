@@ -105,9 +105,16 @@ editable = ["agent/gates.py", "agent/prompts/"]   # the only paths it may change
 read = ["../shared/src"]                          # read-only roots, e.g. a library outside the repo
 model = "claude-code:sonnet"                      # or claude-code:opus
 max_proposals = 1                                 # coding-agent sessions per round
+mode = "fix"                                      # or "architect": may add one new structure
 timeout = 1800                                    # seconds per session
 copy_ignored = [".env"]                           # git-ignored files each worktree needs
 ```
+
+`mode = "architect"` is for failures the model itself makes (a column it invents, a filter it forgets, a
+tool argument it misspells), which no small fix moves: the coding agent may add one new structure per
+proposal (a check that feeds back exactly what is wrong, a tool, a view or helper, a retrieval step, a
+verifier sub-agent) and is told to prefer the cheapest one. The gate reports latency and tokens per run
+next to quality, so a structure that costs more than it gains is visible before anyone merges it.
 
 ```bash
 fiden optimize --proposers code            # or sweep,reflect,code with --llm
