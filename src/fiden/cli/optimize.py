@@ -98,7 +98,7 @@ def _code_proposer(a, project, blame):
                               copy_ignored=cs.copy_ignored, limits=st.concurrency)  # fmt: skip
         checkouts.base()  # a dirty checkout fails now, not after the base config's runs
         return CodeProposer(project, checkouts, cs.editable, cs.read, agent=cs.model,
-                            max_proposals=cs.max_proposals, timeout=cs.timeout, blame=blame,
+                            max_proposals=cs.max_proposals, timeout=cs.timeout, blame=blame, mode=cs.mode,
                             root=st.root if st.path is not None else None)  # fmt: skip
     except (ChangeError, ValueError, TypeError, ImportError, AttributeError) as exc:
         raise SystemExit(f"fiden: [optimize.code]: {exc}") from None

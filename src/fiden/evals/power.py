@@ -101,6 +101,14 @@ class Power:
         return None
 
     @property
+    def detectable(self) -> float | None:
+        """The smallest gain this test split can certify: the share of its groups a change must fix, none
+        breaking, for the gate to accept it 80% of the time (`detectable_lift`). Noise makes it larger."""
+        if self.needed is None:
+            return None
+        return detectable_lift(self.groups, confidence=self.confidence, min_delta=self.min_delta)
+
+    @property
     def unlikely(self) -> bool:
         """Before the test runs: most likely no candidate could be accepted."""
         return self.possible is False or (self.chance is not None and self.chance < 0.05)
@@ -125,6 +133,9 @@ class Power:
                 f"{self.fail_share * self.groups:.1f} test groups are expected to fail "
                 f"(chance of {self.needed}+: {self.chance:.0%})"
             )
+        if self.possible is not False and (lift := self.detectable) is not None:
+            line += (f"; the smallest gain it can certify is about +{lift * 100:.0f} points ({lift:.0%} of the "
+                     f"groups fixed, none broken, 80% of the time; noise makes it larger)")  # fmt: skip
         return line
 
     def advice(self, total_groups: int | None = None) -> str:

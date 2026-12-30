@@ -636,3 +636,25 @@ def test_a_candidate_whose_runs_could_not_be_made_stops_the_search_and_is_neithe
     with sqlite3.connect(repo / ".fiden" / "cache" / "runs.sqlite") as db:
         kept = [r for (r,) in db.execute("select trace from runs") if "Connection refused" in r]
     assert kept == []
+
+
+def test_architect_mode_asks_for_one_new_structure_and_says_so_to_the_agent(git_env, monkeypatch, tmp_path):
+    # NFL: the failures are the model's own (invented columns, forgotten filters): no small fix moves them,
+    # a structure around the model (a check with exact feedback, a tool, a view) can
+    from fiden.optimize.code import ARCHITECT_RULES, SYSTEM_RULES, ClaudeCodeAgent, CodeSettings
+
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    agent = Scripted({"gates.py": FIXED_GATES})
+    _, prop = _optimize(repo, agent, monkeypatch=monkeypatch, mode="architect")
+    brief = agent.briefs[0]
+    assert "Add at most ONE new structure" in brief and "Keep the change small and general" not in brief
+    assert "a check that catches the error" in brief and prop.summary()["mode"] == "architect"
+    fix = Scripted({"gates.py": FIXED_GATES})
+    _optimize(make_repo(git_env / "r2", "claude-code:sonnet"), fix, monkeypatch=monkeypatch)
+    assert "Keep the change small and general" in fix.briefs[0]  # the default is unchanged
+
+    cc = ClaudeCodeAgent("opus")
+    assert SYSTEM_RULES in cc.command([]) and ARCHITECT_RULES != SYSTEM_RULES
+    assert CodeSettings.from_table({"editable": ["a.py"], "mode": "architect"}).mode == "architect"
+    with pytest.raises(ValueError, match="mode is one of fix, architect"):
+        CodeSettings.from_table({"editable": ["a.py"], "mode": "rewrite"})

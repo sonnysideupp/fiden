@@ -161,3 +161,54 @@ def test_claude_code_backend_drops_the_api_key_and_caps_calls(tmp_path, monkeypa
         raise AssertionError("budget not enforced")
     except RuntimeError as exc:
         assert "max_calls" in str(exc)
+
+
+def test_labeling_shows_runs_readably_hides_the_judges_verdict_and_keeps_labels_when_input_ends(
+    tmp_path, capsys
+):
+    # HOF's runs carry their own judge's verdict in the output, and their text is Spanish
+    from fiden.cli import cmd_judge_label
+    from fiden.tracing.codec import encode
+    from fiden.tracing.span import Trace
+    from fiden.tracing.store import TraceStore
+
+    store = TraceStore(tmp_path / "traces.jsonl")
+    for i in range(3):
+        store.save(Trace(trace_id=f"t{i}", name="run", case_id=f"c{i}",
+                         inputs=encode({"prompt": "¿Cuál es la mejor apuesta?"}),
+                         output=encode({"answer": f"Por supuesto {i}.\nDos preguntas.",
+                                        "judge": {"passed": True, "rationale": "JUDGE-SAYS-OK"},
+                                        "grade": {"template_strict": True}}),
+                         outcome={"passed": True, "score": 1.0, "detail": "pass (JUDGE-SAYS-OK)",
+                                  "expected": {"must": ["Replies in Spanish"]}}))  # fmt: skip
+    answers = iter(["p"])
+
+    def ask(_prompt):
+        try:
+            return next(answers)
+        except StopIteration:
+            raise EOFError from None  # stdin ends after one label
+
+    class A:
+        traces, labels, n, seed, by, show = (
+            str(tmp_path / "traces.jsonl"),
+            str(tmp_path / "l.jsonl"),
+            3,
+            0,
+            "me",
+            None,
+        )
+
+    assert cmd_judge_label(A, ask=ask) == 0
+    shown = capsys.readouterr().out
+    assert "JUDGE-SAYS-OK" not in shown and "template_strict" not in shown  # blind to the judge
+    assert "hidden, may carry the verdict: judge, grade" in shown
+    assert "¿Cuál es la mejor apuesta?" in shown and "__dict__" not in shown and "\\u00bf" not in shown
+    assert "Replies in Spanish" in shown  # the case's spec, which a person grades against
+    assert len(LabelStore(A.labels).load()) == 1 and "1 labelled this session" in shown
+
+    A.show, A.labels = "answer,grade", str(tmp_path / "l2.jsonl")
+    answers = iter(["q"])
+    cmd_judge_label(A, ask=ask)
+    shown = capsys.readouterr().out
+    assert "template_strict" in shown and "JUDGE-SAYS-OK" not in shown  # exactly the fields asked for

@@ -90,8 +90,11 @@ class CodeSettings:
     max_proposals: int = 1  # coding-agent sessions per round
     timeout: float = 1800.0  # seconds per session
     copy_ignored: list[str] = field(default_factory=list)
+    mode: str = (
+        "fix"  # "fix": a small change at the cause; "architect": may add one new structure (see MODES)
+    )
 
-    KEYS = ("editable", "read", "model", "max_proposals", "timeout", "copy_ignored")
+    KEYS = ("editable", "read", "model", "max_proposals", "timeout", "copy_ignored", "mode")
 
     @classmethod
     def from_table(cls, table: dict, where: str = "[optimize.code]") -> CodeSettings:
@@ -114,8 +117,11 @@ class CodeSettings:
         t = table.get("timeout", cls.timeout)
         if isinstance(t, bool) or not isinstance(t, int | float) or t <= 0:
             raise ValueError(f"{where}: timeout is a number of seconds")
+        mode = table.get("mode", cls.mode)
+        if mode not in MODES:
+            raise ValueError(f"{where}: mode is one of {', '.join(MODES)}")
         return cls(list(table["editable"]), list(table.get("read", [])), model.strip(), n, float(t),
-                   list(table.get("copy_ignored", [])))  # fmt: skip
+                   list(table.get("copy_ignored", [])), mode)  # fmt: skip
 
 
 # -- the coding agent -------------------------------------------------------------------------------
@@ -141,6 +147,12 @@ name a test case id or copy a case's input or expected output into the code. Fai
 code cannot decide, keep the old behavior. You cannot run code. When done, write \
 .fiden-proposal/rationale.md with a short explanation of the change."""
 
+ARCHITECT_RULES = SYSTEM_RULES.replace(
+    "Keep the change small and general:",
+    "Add at most one new structure (a module, tool, check, view, retrieval step or sub-agent), wired into the "
+    "agent and general for the whole class of inputs it serves:",
+)
+
 
 class ClaudeCodeAgent:
     """The Claude Code CLI as the coding agent: `claude -p` in the worktree with the file tools only
@@ -149,8 +161,8 @@ class ClaudeCodeAgent:
     `--add-dir` and its edits denied, and ANTHROPIC_API_KEY removed from the environment so the
     session runs on the signed-in claude.ai plan (as `fiden.llm.ClaudeCodeChat` does)."""
 
-    def __init__(self, model: str = "sonnet", binary: str = "claude"):
-        self.model, self.binary = model, binary
+    def __init__(self, model: str = "sonnet", binary: str = "claude", rules: str = SYSTEM_RULES):
+        self.model, self.binary, self.rules = model, binary, rules
 
     @property
     def name(self) -> str:
@@ -160,7 +172,7 @@ class ClaudeCodeAgent:
         tools = ",".join(TOOLS)
         cmd = [self.binary, "-p", "--model", self.model, "--tools", tools, "--allowedTools", tools,
                "--permission-mode", "acceptEdits", "--strict-mcp-config", "--setting-sources", "",
-               "--no-session-persistence", "--output-format", "json", "--append-system-prompt", SYSTEM_RULES]  # fmt: skip
+               "--no-session-persistence", "--output-format", "json", "--append-system-prompt", self.rules]  # fmt: skip
         for root in read:
             cmd += ["--add-dir", str(root)]
         if read:  # "//" starts an absolute path in a permission rule
@@ -384,6 +396,46 @@ the change.) You cannot run code or tests: reason from the source and the runs.
 """
 
 
+FIX_INTRO = """Find the cause in the agent's code and fix it.
+
+The fix you write will be tested on cases you have not seen, against the current version: a change \
+that only fits the cases below loses there. Some failures cannot be fixed in code (a model that is \
+simply wrong); leave those alone. If you find no code-level cause, change nothing and say so."""
+
+ARCHITECT_INTRO = """Find what the agent's structure lacks that lets these failures through, and build \
+it.
+
+Many failures come from the model itself being wrong: a name it invents, a filter it forgets, a \
+computation it keeps getting wrong, an argument it misspells. Rewording a prompt rarely fixes those; \
+structure around the model can. For example: a check that catches the error before it reaches the \
+user and feeds back exactly what is wrong and what is valid; a tool that does the tricky computation \
+the model keeps getting wrong; a view or helper that makes the right query or call the easy one; \
+retrieval that finds the examples or documentation this kind of input needs; a verifier step. Build \
+the one structure that removes the largest class of these failures, wired into the agent, and keep \
+everything else as it is. Every structure costs latency or tokens and the gate reports both: prefer \
+the cheapest one that removes the cause (a code check costs less than another model call).
+
+The change will be tested on cases you have not seen, against the current version: a structure that \
+only fits the cases below loses there. If no structure would help, change nothing and say so."""
+
+FIX_SCOPE = """2. Keep the change small and general: fix the cause for the whole class of inputs it affects. Never \
+write a case id, never copy a case's input or expected output into code or prompts, never \
+special-case a question you saw below."""
+
+ARCHITECT_SCOPE = """2. Add at most ONE new structure (a module, tool, check, view, retrieval step or sub-agent), general for \
+the whole class of inputs it serves, plus the wiring it needs. Never write a case id, never copy a \
+case's input or expected output into code, prompts or data, never special-case a question you saw \
+below."""
+
+#: The code proposer's modes: (the brief's task paragraphs, its scope rule, the coding agent's system rules).
+MODES = {"fix": (FIX_INTRO, FIX_SCOPE), "architect": (ARCHITECT_INTRO, ARCHITECT_SCOPE)}
+
+
+def brief_template(mode: str = "fix") -> str:
+    intro, scope = MODES[mode]
+    return BRIEF.replace(FIX_INTRO, intro, 1).replace(FIX_SCOPE, scope, 1)
+
+
 class CodeProposer:
     """Proposes code changes, written by a coding agent in a fresh worktree (see the module doc).
 
@@ -413,7 +465,10 @@ class CodeProposer:
         min_literal: int = 16,
         keep: str | Path | None = None,
         root: str | Path | None = None,
+        mode: str = "fix",
     ):
+        if mode not in MODES:
+            raise ValueError(f"the code proposer's mode is one of {', '.join(MODES)}, not {mode!r}")
         if not editable:
             raise ValueError("the code proposer needs editable paths: the files the coding agent may change")
         self.project, self.checkouts = project, checkouts
@@ -424,6 +479,9 @@ class CodeProposer:
         if missing:
             raise ValueError(f"read-only paths that do not exist: {', '.join(missing)}")
         self.agent = make_agent(agent)
+        self.mode = mode
+        if mode == "architect" and isinstance(self.agent, ClaudeCodeAgent):
+            self.agent.rules = ARCHITECT_RULES
         self.max_proposals, self.timeout = max_proposals, timeout
         self.span_chars, self.total_chars, self.blame, self.min_literal = (
             span_chars,
@@ -436,7 +494,8 @@ class CodeProposer:
         self._n = 0
 
     def summary(self) -> dict:
-        return {"agent": getattr(self.agent, "name", type(self.agent).__name__), "sessions": self.sessions}
+        return {"agent": getattr(self.agent, "name", type(self.agent).__name__), "mode": self.mode,
+                "sessions": self.sessions}  # fmt: skip
 
     # -- one round ---------------------------------------------------------------------------------
     def propose(self, state: OptState) -> list[Candidate]:
@@ -487,7 +546,7 @@ class CodeProposer:
         if outside:
             read += (", and these directories, read-only (the agent's owners point you at them: read them "
                      "before you decide on a fix): " + ", ".join(str(r) for r in outside))  # fmt: skip
-        return BRIEF.format(
+        return brief_template(self.mode).format(
             rel=f" (the project is in {rel}/)" if rel not in ("", ".") else "",
             spec=self._spec(),
             editable="\n".join(f"  - {e}" for e in self.editable.describe()),

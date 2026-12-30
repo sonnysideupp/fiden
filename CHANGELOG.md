@@ -105,6 +105,12 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- `[optimize.code] mode = "architect"`: the code proposer may add one new structure per proposal (a check
+  with exact feedback, a tool, a view, a retrieval step, a sub-agent) for failures the model itself makes,
+  which no small fix moves. `fix` (the default) is unchanged.
+- `fiden judge label` shows runs readably, hides output fields that may carry a verdict (`--show` picks
+  fields), shows the case's expected behavior, and keeps the labels made when input ends.
+- Every power summary says the smallest gain the test split can certify.
 - `fiden optimize --no-gate` searches without running a test case: the report and `config.json` (and a
   code winner's ref) are written, and `fiden gate` gives the verdict later, on other infrastructure or with
   a gate design the search can't run.

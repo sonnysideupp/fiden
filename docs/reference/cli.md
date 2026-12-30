@@ -300,6 +300,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `-n N` |  |
 | `--seed SEED` |  |
 | `--by BY` |  |
+| `--show FIELDS` | output fields to show, comma-separated (default: all but fields that may carry a verdict, such as judge or grade) |
 | `--component NAME` | judge one component's calls: its input and output |
 | `--call CALL` | with --component: which of its calls in a run (from 0) |
 

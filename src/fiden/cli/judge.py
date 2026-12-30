@@ -58,21 +58,64 @@ def cmd_judge_label(a, ask=input) -> int:
     else:
         todo = sample_for_labeling(_judge_traces(a, st), a.n, a.seed, store.load())
         print(f"{len(todo)} outputs to label (random sample). p = pass, f = fail, s = skip, q = quit")
+    made = 0
     for i, t in enumerate(todo, 1):
         why = how.get(t.trace_id, ("random", []))[1]
         print(
             f"\n[{i}/{len(todo)}] case {t.case_id or t.trace_id}" + (f"  ({'; '.join(why)})" if why else "")
         )
-        print(f"input: {json.dumps(t.inputs, default=str)[:1500]}")
-        print(f"output: {json.dumps(t.output, default=str)[:3000]}")
-        while (answer := ask("pass/fail/skip/quit? ").strip().lower()[:1]) not in ("p", "f", "s", "q"):
-            pass
+        print(_readable("input", t.inputs, 1500))
+        expected = (t.outcome or {}).get("expected")  # the case's spec, never the judge's verdict
+        if expected not in (None, "", {}, []):
+            print(_readable("expected", expected, 1500))
+        print(_readable("output", t.output, 4000, show=getattr(a, "show", None)))
+        try:
+            while (answer := ask("pass/fail/skip/quit? ").strip().lower()[:1]) not in ("p", "f", "s", "q"):
+                pass
+        except (EOFError, KeyboardInterrupt):  # end of input or Ctrl-C: the labels so far are kept
+            print()
+            answer = "q"
         if answer == "q":
             break
         if answer != "s":
             store.add(Label(t.case_id or t.trace_id, t.output, answer == "p", by=a.by or st.review_by,
                             sampled=how.get(t.trace_id, ("random", []))[0]))  # fmt: skip
+            made += 1
+    print(
+        f"\n{made} labelled this session, {len(store.load())} in {store.path}. Next: `fiden judge calibrate`"
+    )
     return 0
+
+
+#: Output fields that may carry a verdict (an agent that grades itself, a harness that returns its judge's
+#: result with the answer): hidden while labeling, which must be blind to the judge.
+VERDICT_FIELDS = ("judge", "grade", "grading", "score", "scores", "verdict", "passed", "eval", "evaluation",
+                  "feedback", "rationale")  # fmt: skip
+
+
+def _readable(name: str, value, limit: int, show: str | None = None) -> str:
+    """A run's input, expected behavior or output as a person reads it: decoded (no codec tags or escaped
+    characters), one field per line, long text cut with how much was cut. For an output, `show` (comma-
+    separated field names) picks the fields shown; without it, fields that may carry a verdict are hidden."""
+    from fiden.text import clip
+    from fiden.tracing.codec import plain
+
+    value = plain(value)
+    hidden: list[str] = []
+    if isinstance(value, dict) and name == "output":
+        keep = [f.strip() for f in show.split(",") if f.strip()] if show else None
+        hidden = [k for k in value if (k not in keep if keep else k.lower() in VERDICT_FIELDS)]
+        value = {k: v for k, v in value.items() if k not in hidden}
+    if isinstance(value, dict) and value:
+        lines = [f"{name}:" + (f" (hidden, may carry the verdict: {', '.join(hidden)}; --show picks fields)"
+                               if hidden and not show else "")]  # fmt: skip
+        for k, v in value.items():
+            text = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=str)
+            body = clip(text, limit, one_line=False, more=True)
+            lines.append(f"  {k}: " + body.replace("\n", "\n    "))
+        return "\n".join(lines)
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    return f"{name}: " + clip(text, limit, one_line=False, more=True).replace("\n", "\n  ")
 
 
 def cmd_judge_calibrate(a) -> int:
@@ -298,6 +341,9 @@ def register(sub) -> None:
     p.add_argument("-n", type=int, default=30)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--by")
+    p.add_argument("--show", metavar="FIELDS",
+                   help="output fields to show, comma-separated (default: all but fields that may carry a verdict, "
+                        "such as judge or grade)")  # fmt: skip
     p.add_argument("--component", metavar="NAME", help="judge one component's calls: its input and output")
     p.add_argument(
         "--call", type=int, default=0, help="with --component: which of its calls in a run (from 0)"

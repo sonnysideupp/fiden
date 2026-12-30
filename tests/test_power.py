@@ -415,3 +415,13 @@ def test_fiden_power_says_whether_a_gate_could_decide_from_earlier_runs_only(
     capsys.readouterr()
     assert main(["power"]) == 0
     assert "can the gate decide? yes (earlier gate)" in capsys.readouterr().out
+
+
+def test_the_summary_says_the_smallest_gain_the_split_can_certify():
+    from fiden.evals.power import Power, detectable_lift
+
+    p = Power(groups=27, needed=5, fail_share=0.32, chance=0.96)
+    lift = detectable_lift(27)
+    assert 0.2 < lift < 0.3 and p.detectable == lift  # NFL's test split: only a ~+24-point change shows
+    assert f"about +{lift * 100:.0f} points" in p.summary()
+    assert "can certify" not in Power(groups=3, needed=None).summary()  # no number would do: said already
