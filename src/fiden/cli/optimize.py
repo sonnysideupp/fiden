@@ -116,6 +116,7 @@ def cmd_optimize(a) -> int:
         rounds=a.rounds,
         max_candidates=a.max_candidates,
         patience=a.patience,
+        gate=not a.no_gate,
         max_runs=_budget(a).agent_runs,
         preflight="warn" if a.anyway else "stop",
         progress=not a.quiet,
@@ -186,7 +187,9 @@ def cmd_optimize(a) -> int:
         from fiden.ship import gate_command
 
         print(f"code: {paths['patch']} ({report.best_code.get('ref') or report.best_code['commit']})")
-        print(f"gate it again: {gate_command(report.best_code, str(paths['config']))}")
+        print(
+            f"{'gate it' if a.no_gate else 'gate it again'}: {gate_command(report.best_code, str(paths['config']))}"
+        )
     return 4 if report.stopped else 0
 
 
@@ -242,6 +245,12 @@ def register(sub) -> None:
     p.add_argument("--max-runs", type=int, help="agent runs for the whole optimization (gate runs reserved)")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--max-candidates", type=int, default=8)
+    p.add_argument(
+        "--no-gate",
+        action="store_true",
+        help="search only: run no test case, and gate the result later with `fiden gate` (on other "
+        "infrastructure, or with a gate design the search can't run)",
+    )
     p.add_argument(
         "--patience",
         type=int,

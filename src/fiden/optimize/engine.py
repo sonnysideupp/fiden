@@ -262,6 +262,7 @@ class Optimizer(EvalRuntime):
         checkouts=None,  # fiden.certify.Checkouts, for code candidates (default: a proposer's `checkouts`)
         design: str = "default",  # the final gate's design (fiden.evals.design): "default" or "paired-v2"
         paired=None,  # fiden.evals.design.PairedV2: paired-v2's settings (default: PairedV2())
+        gate: bool = True,  # False: search only; no test run is made, and `fiden gate` gives the verdict later
     ):
         super().__init__(
             project,
@@ -280,6 +281,7 @@ class Optimizer(EvalRuntime):
         learns = any(getattr(prop, "learns", False) for prop in proposers)
         self.patience = max(1, patience if patience is not None else (rounds if learns else 1))
         self.max_candidates = max_candidates
+        self.gate = gate
         self.policy = policy or GatePolicy()
         self.verbose = verbose
         self.gate_run = (
@@ -642,8 +644,10 @@ class Optimizer(EvalRuntime):
         t = p.trials
         per = t * (len(train) + len(val))
         guards = 2 * sum((g.trials or t) * len(g.cases) for g in p.guards)
-        gate_runs = 2 * t * len(test) + guards
-        if self.paired is not None and test:  # paired-v2 plans the gate's test runs from stored base runs
+        gate_runs = 2 * t * len(test) + guards if self.gate else 0
+        if (
+            self.gate and self.paired is not None and test
+        ):  # paired-v2 plans the gate's test runs from stored base runs
             from fiden.actions import _paired_plan
 
             plan = _paired_plan(self, p, test, self.paired, self.early_stop, scale_of(p.scorer)[0])
@@ -839,7 +843,9 @@ class Optimizer(EvalRuntime):
         base_test = best_test = gate_result = None
         guard_runs: dict[str, tuple[RunResult, RunResult]] = {}
         self._charge = ("gate", "gate")
-        if state.best.key != base.key:
+        if state.best.key != base.key and not self.gate:
+            state.log("test gate: not run (--no-gate): no test case was run; `fiden gate` gives the verdict")
+        elif state.best.key != base.key:
             from fiden.actions import run_gate  # the one gate: `fiden gate`, MCP and assert_gate run it too
 
             # run_anyway: a search that got here gates its result even on a split with no room, so the

@@ -225,6 +225,29 @@ def _code_change(code: dict | None, limit: int = 60_000) -> list[str]:
     return lines
 
 
+def _change_section(r: OptimizationReport) -> list[str]:
+    """The change (code and config), its new claims and how it was found."""
+    out = _code_change(r.best_code)
+    changed = diff(r.base_config, r.best_config)
+    if changed or not r.best_code:
+        out += [""] * bool(r.best_code) + ["| parameter | before | after |", "|---|---|---|"]
+    diffs = []
+    for k, (a, b) in changed.items():
+        out.append(f"| {md_code(k, 80)} | {_fmt(a)} | {_fmt(b)} |")
+        diffs += _text_diff(a, b, k)
+    out += diffs
+    out += _claims(r)
+    steps = lineage(r)
+    if steps:
+        out += ["", "How it was found:", ""]
+        for i, e in enumerate(steps, 1):
+            out.append(f"{i}. \\[{md_text(e.candidate.origin, 40)}\\] {md_text(e.candidate.rationale, 600)}")
+            inner = e.candidate.meta.get("lineage") or []  # a searching proposer's own steps (GEPA)
+            if len(inner) > 1:
+                out += [f"   - {_fmt(step, 300)}" for step in inner]
+    return out
+
+
 def render_report(r: OptimizationReport) -> str:
     out = [f"# fiden: {r.project}", ""]
     if r.stopped:
@@ -234,6 +257,13 @@ def render_report(r: OptimizationReport) -> str:
         out += [f"⚠️ **Low power**: {r.power.summary()}. {advice[:1].upper() + advice[1:]}.", ""]
     if r.stopped:
         pass
+    elif r.improved and r.gate is None:  # --no-gate: a validation winner, with no verdict yet
+        out += ["🔎 **Not gated**: a candidate beat the current config on the validation cases. No test case was "
+                "run (`--no-gate`); `fiden gate` gives the verdict.", "", *_split_table(r), "## Change", "",
+                *_change_section(r)]  # fmt: skip
+        if not r.best_code:
+            out += ["", "Gate it with this report's `config.json`: `fiden gate --candidate config.json`"]
+        out.append("")
     elif not r.improved or r.gate is None:
         out += ["No candidate beat the current config on the validation cases, so nothing is proposed.", ""]
     else:
@@ -267,26 +297,7 @@ def render_report(r: OptimizationReport) -> str:
             "## Change",
             "",
         ]
-        out += _code_change(r.best_code)
-        changed = diff(r.base_config, r.best_config)
-        if changed or not r.best_code:
-            out += [""] * bool(r.best_code) + ["| parameter | before | after |", "|---|---|---|"]
-        diffs = []
-        for k, (a, b) in changed.items():
-            out.append(f"| {md_code(k, 80)} | {_fmt(a)} | {_fmt(b)} |")
-            diffs += _text_diff(a, b, k)
-        out += diffs
-        out += _claims(r)
-        steps = lineage(r)
-        if steps:
-            out += ["", "How it was found:", ""]
-            for i, e in enumerate(steps, 1):
-                out.append(
-                    f"{i}. \\[{md_text(e.candidate.origin, 40)}\\] {md_text(e.candidate.rationale, 600)}"
-                )
-                inner = e.candidate.meta.get("lineage") or []  # a searching proposer's own steps (GEPA)
-                if len(inner) > 1:
-                    out += [f"   - {_fmt(step, 300)}" for step in inner]
+        out += _change_section(r)
         out += ["", "## Checks", "", "| check | result | detail |", "|---|---|---|"]
         for c in r.gate.checks:
             out.append(

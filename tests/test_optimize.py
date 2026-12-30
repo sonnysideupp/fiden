@@ -201,3 +201,14 @@ def test_a_learning_proposer_gets_another_round_after_one_without_a_win(tiny):
     once = Learner()
     Optimizer(tiny, [once], rounds=3, patience=1, verbose=False).run()
     assert once.calls == 1  # --patience 1: the old rule
+
+
+def test_no_gate_searches_without_running_a_test_case(tiny):
+    report = Optimizer(tiny, [SweepProposer()], rounds=4, verbose=False, gate=False).run()
+    assert report.gate is None and report.best_config["few_shot_k"] == 4  # found on validation, not gated
+    assert report.baseline_test is None and report.best_test is None
+    assert any("not run (--no-gate)" in m for m in report.messages)
+    md = render_report(report)
+    assert "**Not gated**" in md and "No candidate beat" not in md and "`few_shot_k` | 0 | 4" in md
+    gated = Optimizer(tiny, [SweepProposer()], rounds=4, verbose=False)
+    assert gated.estimate()["gate"] > 0 and Optimizer(tiny, [], gate=False).estimate()["gate"] == 0
