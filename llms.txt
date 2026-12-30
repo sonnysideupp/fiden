@@ -69,3 +69,4 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 ## Optional
 
 - [Example and development](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/development.md): examples/tiny_sql_agent is a text-to-SQL agent over SQLite with a deterministic stand-in LLM.
+- [Roadmap](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/roadmap.md): planned work, not yet built: linking graph nodes to source through OpenTelemetry's code-location attributes.

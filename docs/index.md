@@ -49,5 +49,6 @@ fiden verify A B          # recheck an A/B you already ran: is that +6 pts real?
 Early (0.2; what changed is in the
 [changelog](https://github.com/sonnysideupp/fiden/blob/main/CHANGELOG.md)). What has been measured is
 in these pages, including what did not work: on τ-bench retail, an agent's failures turned out to be
-chance or quirks of the answer key, and the gate rejected the only candidate change. Issues and reports of runs on real agents, good or bad, are the
-most useful contribution. Apache-2.0.
+chance or quirks of the answer key, and the gate rejected the only candidate change. Planned work is in
+the [roadmap](roadmap.md). Issues and reports of runs on real agents, good or bad, are the most useful
+contribution. Apache-2.0.

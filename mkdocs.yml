@@ -84,3 +84,4 @@ nav:
       - Exit codes: reference/exit-codes.md
       - Worker protocol: worker-protocol.md
   - Example and development: development.md
+  - Roadmap: roadmap.md
