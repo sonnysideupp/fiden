@@ -186,6 +186,10 @@ def test_leaks_finds_case_ids_inputs_and_expected_outputs_in_added_lines_only():
     assert leaks(copied, cases) == ["the input of case 'case-07' ('Which team wins game 7 tonight?')"]
     expected = "+++ b/g.py\n+    return 'team seven\n+wins big'\n"
     assert leaks(expected, cases) == ["the expected output of case 'case-07' ('TEAM SEVEN WINS BIG')"]
+    # an expected value the code already had is vocabulary, not a leak; ids and inputs stay leaks
+    assert leaks(expected, cases, known=lambda text: True) == []
+    assert leaks(patch, cases, known=lambda text: True) == ["case id 'case-07'"]
+    assert leaks(copied, cases, known=lambda text: True)[0].startswith("the input of case 'case-07'")
     # a plain-word id and short strings are not looked for: they would match ordinary code
     assert leaks("+++ b/g.py\n+def refund(): return 'ok'  # short\n", cases) == []
 
@@ -726,3 +730,39 @@ def test_hidden_is_read_from_fiden_toml_and_may_not_cover_a_read_only_root(git_e
         CodeProposer(
             load_project(spec), Checkouts(spec, repo), ["gates.py"], read=["docs"], hidden=["."], root=repo
         )
+
+
+TOOLS_MODULE = '''
+"""The agent's tools, as the model sees them."""
+
+TOOLS = [{"name": "lookup_game_winner", "description": "the winning team of a game"}]
+'''
+
+
+def test_domain_vocabulary_from_the_base_source_is_not_a_leak_but_a_case_specific_expected_value_is(
+    git_env, monkeypatch
+):
+    # τ-bench: a tool name in every case's expected actions is also in the agent's tool schemas; a
+    # proposal that names it is ordinary code, while one that copies a case's own expected value is not
+    repo = git_env / "r"
+    make_repo(repo, "claude-code:sonnet")
+    src = (repo / "fiden_project.py").read_text()
+    src = src.replace('f"TEAM{i}")', '{"answer": f"TEAM{i}", "actions": ["lookup_game_winner"], '
+                      '"note": f"game {i} goes to the home side"})')  # fmt: skip
+    src = src.replace("ok = output == case.expected", 'ok = output == case.expected["answer"]')
+    (repo / "fiden_project.py").write_text(src)
+    (repo / "tools.py").write_text(TOOLS_MODULE)
+    # case data outside the project file (it holds a case's input) is not vocabulary either
+    (repo / "notes.md").write_text("Which team wins game 11 tonight? game 11 goes to the home side\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "tools and structured expectations")
+    named = (
+        FIXED_GATES + "\n# the model looks winners up with lookup_game_winner\nTOOL = 'lookup_game_winner'\n"
+    )
+    _, prop = _optimize(repo, Scripted({"gates.py": named}), monkeypatch=monkeypatch)
+    assert prop.sessions[0]["result"] == "proposed"
+    copied = FIXED_GATES + "\nNOTE = 'game 11 goes to the home side'\n"
+    _, prop = _optimize(repo, Scripted({"gates.py": copied}), monkeypatch=monkeypatch)
+    assert prop.sessions[0]["result"] == (
+        "dropped: the change hard-codes the expected output of case 'case-11' ('game 11 goes to the home side')"
+    )

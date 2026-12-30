@@ -27,7 +27,10 @@ Each proposal:
 5. The change is policed before it becomes a candidate, and a proposal that breaks a rule is dropped
    with the reason in the log:
    - any file outside the editable paths added, changed or deleted, git-ignored ones included;
-   - an added line naming a case id or holding a case's input or expected output (any split's);
+   - an added line naming a case id or holding a case's input or expected output (any split's); an
+     expected value the repository already held at the base commit outside its case and test data
+     (a tool name in a case's expected actions that the tool schemas also name) is the agent's own
+     vocabulary, not a leak (`Vocabulary`);
    - a commit whose test set differs from the base's (the check `fiden gate --base/--head` refuses
      to run past: cases, scorer with the code it imports, guard suites, error rules), or whose cases
      differ at all (train and validation included);
@@ -62,7 +65,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -330,26 +333,108 @@ def _id_like(case_id: str) -> bool:
     return len(case_id) >= 4 and bool(re.search(r"[\d_:/.-]", case_id))
 
 
-def leaks(patch: str, cases: list, min_chars: int = 16) -> list[str]:
+def leaks(
+    patch: str, cases: list, min_chars: int = 16, known: Callable[[str], bool] | None = None
+) -> list[str]:
     """What the lines `patch` adds take from the cases: a case id (`_id_like` ones, as a whole token),
     or a case's input or expected value (every string in it of at least `min_chars` characters,
-    compared lowercased with whitespace collapsed, within one added line or across the added text)."""
+    compared lowercased with whitespace collapsed, within one added line or across the added text).
+
+    `known(text)` says whether a (lowercased, whitespace-collapsed) string was already in the code
+    before the change (`Vocabulary`): an expected value that is, such as a tool name a case's expected
+    actions list, is the agent's own vocabulary, not a leak. Case ids and inputs are always leaks."""
     added = [line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++")]
     raw = "\n".join(added)
     lines = [_squash(x) for x in added]
     joined = _squash(" ".join(added))
+
+    def copied(s: str, what: str) -> bool:
+        if len(s.strip()) < min_chars:
+            return False
+        q = _squash(s)
+        if q not in joined and not any(q in x for x in lines):
+            return False
+        return what == "input" or known is None or not known(q)
+
     found: list[str] = []
     for c in cases:
         if _id_like(c.id) and re.search(rf"(?<![\w-]){re.escape(c.id)}(?![\w-])", raw):
             found.append(f"case id {c.id!r}")
             continue
         for what, value in (("input", c.inputs), ("expected output", c.expected)):
-            hit = next((s for s in _strings(value) if len(s.strip()) >= min_chars
-                        and ((q := _squash(s)) in joined or any(q in x for x in lines))), None)  # fmt: skip
+            hit = next((s for s in _strings(value) if copied(s, what)), None)
             if hit is not None:
                 found.append(f"the {what} of case {c.id!r} ({clip(hit, 60)!r})")
                 break
     return found
+
+
+TEST_FILES = ("test_*", "*_test.*", "conftest.py")  # file names that hold tests, not the agent
+TEST_DIRS = frozenset({"test", "tests", "testing", "eval", "evals", "fixtures"})
+
+
+class Vocabulary:
+    """The text of the repository at `commit` outside its case and test data: what `leaks` treats as
+    the agent's own vocabulary (its source, tool schemas, prompts, docs). Tracked text files only
+    (none over `max_bytes`), lowercased with whitespace collapsed. Left out as case or test data: the
+    files `exclude` names (the project file, the hidden paths), files under a test or eval directory
+    or named like a test, and every file that holds a case's id (an `_id_like` one) or a case's input
+    (a string of at least `min_chars` characters). Read once, on first use."""
+
+    def __init__(self, repo: Path, commit: str, cases: list, exclude: Callable[[str], bool] = lambda _: False,
+                 min_chars: int = 16, max_bytes: int = 2_000_000):  # fmt: skip
+        self.repo, self.commit, self.cases, self.exclude = repo, commit, cases, exclude
+        self.min_chars, self.max_bytes = min_chars, max_bytes
+        self._texts: list[str] | None = None
+        self.files: list[str] = []  # the repository-relative paths read, once read
+
+    def __call__(self, text: str) -> bool:
+        return any(text in t for t in self.texts())
+
+    def texts(self) -> list[str]:
+        if self._texts is None:
+            self._texts = self._read()
+        return self._texts
+
+    def _test_path(self, path: str) -> bool:
+        *dirs, name = path.split("/")
+        return any(d.lower() in TEST_DIRS for d in dirs) or any(fnmatch.fnmatch(name, p) for p in TEST_FILES)
+
+    def _read(self) -> list[str]:
+        listing = _git(self.repo, "ls-tree", "-r", "-z", "--long", self.commit)
+        blobs: list[tuple[str, str]] = []  # (object id, path)
+        for entry in filter(None, listing.split("\0")):
+            meta, _, path = entry.partition("\t")
+            mode, kind, oid, size = meta.split()
+            if kind != "blob" or mode == "120000" or not size.isdigit() or int(size) > self.max_bytes:
+                continue
+            if self.exclude(path) or self._test_path(path):
+                continue
+            blobs.append((oid, path))
+        if not blobs:
+            return []
+        out = subprocess.run(["git", "cat-file", "--batch"], cwd=self.repo, capture_output=True, check=True,  # noqa: S603, S607 - argument list, no shell; git from PATH
+                             input="".join(f"{oid}\n" for oid, _ in blobs).encode())  # fmt: skip
+        data, at, texts = out.stdout, 0, []
+        ids = sorted({c.id for c in self.cases if _id_like(c.id)}, key=len, reverse=True)
+        named = re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, ids))})(?![\w-])") if ids else None
+        inputs = {
+            _squash(s) for c in self.cases for s in _strings(c.inputs) if len(s.strip()) >= self.min_chars
+        }
+        for _, path in blobs:
+            header_end = data.index(b"\n", at)
+            size = int(data[at:header_end].split()[2])
+            body = data[header_end + 1 : header_end + 1 + size]
+            at = header_end + 1 + size + 1  # the body, then a newline
+            if b"\0" in body[:8000]:  # binary
+                continue
+            raw = body.decode("utf-8", errors="replace")
+            text = _squash(raw)
+            if any(s in text for s in inputs) or (named is not None and named.search(raw)):
+                continue  # it holds case data
+            texts.append(text)
+            self.files.append(path)
+        return texts
 
 
 # -- the proposer -----------------------------------------------------------------------------------
@@ -511,6 +596,7 @@ class CodeProposer:
         self.keep = Path(keep) if keep is not None else Path(project.workdir) / "code"
         self.sessions: list[dict] = []  # one per coding-agent session: what it did and what became of it
         self._n = 0
+        self._vocabulary: Vocabulary | None = None
 
     def summary(self) -> dict:
         return {"agent": getattr(self.agent, "name", type(self.agent).__name__), "mode": self.mode,
@@ -653,7 +739,7 @@ class CodeProposer:
         _git(top, "add", "-A", "--", *changed)
         patch = _git(top, "diff", "--cached", "--no-color", "--no-ext-diff", "HEAD")
         (log_dir / "patch.diff").write_text(patch)
-        leaked = leaks(patch, self.project.cases, self.min_literal)
+        leaked = leaks(patch, self.project.cases, self.min_literal, known=self.vocabulary(base))
         if leaked:
             drop(f"the change hard-codes {'; '.join(leaked[:3])}")
             return None
@@ -666,6 +752,26 @@ class CodeProposer:
             record["result"] = "proposed"
             state.log(f"code: proposal {n}: {ref} changes {', '.join(changed)}: {clip(rationale, 160)}")
         return cand
+
+    def vocabulary(self, base: str) -> Vocabulary:
+        """The repository's text at the base commit outside the case and test data (`Vocabulary`): an
+        expected value already in it is not a leak. Left out besides: the project file and the hidden
+        paths."""
+        if self._vocabulary is None or self._vocabulary.commit != base:
+            repo = self.checkouts.repo
+            target = Path(self.checkouts.spec.partition(":")[0])
+            target = (target if target.is_absolute() else self.checkouts.start / target).resolve()
+            spec = target.relative_to(repo).as_posix() if _within(target, repo) else None
+            hidden = [h.relative_to(repo).as_posix() for h in self.hidden if _within(h, repo)]
+
+            def exclude(path: str) -> bool:
+                return path == spec or any(
+                    path == h or path.startswith(h.rstrip("/") + "/") or fnmatch.fnmatchcase(path, h)
+                    for h in hidden
+                )
+
+            self._vocabulary = Vocabulary(repo, base, self.project.cases, exclude, self.min_literal)
+        return self._vocabulary
 
     def hidden_paths(self, top: Path) -> list[str]:
         """What the coding agent in worktree `top` may not read, as absolute paths and globs: the main

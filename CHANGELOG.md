@@ -105,6 +105,11 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- The code proposer's leak check no longer drops a proposal for naming the agent's own vocabulary. A
+  string of 16+ characters from any case's expected output used to count as a leak, so a change that named
+  a tool such as `get_order_details` (in every expected action list) was dropped. An expected value the
+  repository already held at the base commit, outside its case and test data, now does not count; case
+  ids, case inputs and expected values new to the code still do.
 - **The code proposer can no longer read the held-out data.** Claude Code was denied only edits, so it
   could Read, Grep or Glob any file, including the test cases and the result cache. It is now denied reads of
   the main checkout, the work dir, fiden's scratch directories and the new `[optimize.code] hidden` paths
