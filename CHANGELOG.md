@@ -105,6 +105,9 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- `fiden optimize --no-gate` searches without running a test case: the report and `config.json` (and a
+  code winner's ref) are written, and `fiden gate` gives the verdict later, on other infrastructure or with
+  a gate design the search can't run.
 - After a code change wins, the code proposer's next proposal is no longer dropped as "not an optimizable
   parameter" when the project's base config holds a key its code computes (a list of registered levers).
 - A round with no win no longer ends a search whose proposers learn from earlier rounds (the code
