@@ -136,6 +136,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--max-runs MAX_RUNS` | agent runs for the whole optimization (gate runs reserved) |
 | `--rounds ROUNDS` |  |
 | `--max-candidates MAX_CANDIDATES` |  |
+| `--no-gate` | search only: run no test case, and gate the result later with `fiden gate` (on other infrastructure, or with a gate design the search can't run) |
 | `--patience PATIENCE` | rounds in a row without a win before the search stops (default: 1, or every round when a proposer learns from earlier rounds, as code does) |
 | `--proposers PROPOSERS` | comma-separated, from: sweep, reflect, gepa, fewshot, code (reflect and gepa need --llm; code needs [optimize.code] in fiden.toml) |
 | `--blame BLAME_JSON` | a `fiden blame` result: reflect and code also show each failure type's blamed component |
