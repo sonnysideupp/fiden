@@ -105,6 +105,8 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- After a code change wins, the code proposer's next proposal is no longer dropped as "not an optimizable
+  parameter" when the project's base config holds a key its code computes (a list of registered levers).
 - A round with no win no longer ends a search whose proposers learn from earlier rounds (the code
   proposer reads its earlier proposals and how they did): every requested round runs. `--patience N`
   sets the rounds in a row without a win before stopping; other proposers keep stopping after one.

@@ -642,7 +642,15 @@ class CodeProposer:
         if unknown:
             drop(f"{PROPOSAL_DIR}/config.json changes non-parameters {unknown}")
             return None
-        made = {k: v for k, v in state.best.config.items() if self.project.base_config.get(k) != v}
+        # The config changes the best carries: its parameters that differ from its own commit's base
+        # config. A key the code computes (a lever list) is not a change; it is the next commit's to set.
+        best = state.best.candidate
+        own = (
+            self.checkouts.project(best.code, self.project).base_config
+            if best.code
+            else self.project.base_config
+        )
+        made = {k: v for k, v in best.config.items() if k in head.space.names and own.get(k) != v}
         config = {**head.base_config, **made, **delta}
         try:
             head.space.validate(config, head.base_config)

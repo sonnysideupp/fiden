@@ -15,6 +15,7 @@ import itertools
 import json
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from spec_check import Spec
@@ -30,7 +31,9 @@ FIDEN_EXPERIMENT = "0e000000-0000-4000-8000-0000000000ff"
 DATASET = "0d000000-0000-4000-8000-000000000001"
 KEY = "bt-sk-test-SECRET-do-not-print"
 SPEC = Spec("braintrust", "openapi.json")
-T0 = 1_798_000_000.0  # 2026-12-23T04:26:40Z
+# Midnight UTC yesterday: recent, so `fiden start`'s default --since 7d sees the logs on any day (a fixed date
+# aged out of it), and whole seconds, so timestamps print the same way every run.
+T0 = float(int(time.time()) // 86400 * 86400 - 86400)
 
 
 def when(offset: float) -> str:
