@@ -383,3 +383,32 @@ def test_a_gate_says_why_earlier_runs_of_the_same_configs_were_not_reused(tmp_pa
     CALLS.clear()
     third = run_gate(moved, {"good": True}, early_stop="off", trials=2)
     assert third.cached == 120 and not third.timing["total"]["stale"]
+
+
+def strict(case, output, trace=None):  # a fixed judge: stricter on half the cases
+    return output == "right" and case.inputs["i"] % 2 == 0
+
+
+def test_after_a_scorer_change_the_stored_runs_are_scored_again_not_made_again(tmp_path):
+    # HOF: a judge that never saw the case's own musts was fixed; making every run again would cost
+    # hundreds of agent runs whose outputs do not depend on the judge at all
+    p = make_project(tmp_path)
+    run_gate(p, {"good": True}, early_stop="off")
+    CALLS.clear()
+    fixed = dataclasses.replace(p, scorer=strict)
+    again = run_gate(fixed, {"good": True}, early_stop="off")
+    total = again.timing["total"]
+    assert CALLS == [] and total["runs_made"] == 0 and total["runs_rescored"] == 60
+    assert not total["stale"]
+    line = next(x for x in lines(again.timing) if x.startswith("gate: base"))
+    assert "30 of them re-scored after a scorer change" in line
+    fresh = run_gate(dataclasses.replace(make_project(tmp_path / "fresh"), scorer=strict), {"good": True},
+                     early_stop="off")  # fmt: skip
+
+    def verdicts(g):
+        return sorted((t.case_id, t.passed) for r in (g.base_run, g.candidate_run) for t in r.traces)
+
+    assert verdicts(again) == verdicts(fresh) and again.verdict == fresh.verdict  # as if made with it
+    CALLS.clear()
+    third = run_gate(fixed, {"good": True}, early_stop="off")
+    assert CALLS == [] and third.cached == 60 and third.timing["total"]["runs_rescored"] == 0
