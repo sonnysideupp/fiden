@@ -255,6 +255,8 @@ def render_report(r: OptimizationReport) -> str:
     if r.power is not None and r.power.unlikely:
         advice = r.power.advice()
         out += [f"⚠️ **Low power**: {r.power.summary()}. {advice[:1].upper() + advice[1:]}.", ""]
+    elif r.power is not None and r.power.detectable is not None:
+        out += [f"Power: {r.power.summary()}.", ""]
     if r.stopped:
         pass
     elif r.improved and r.gate is None:  # --no-gate: a validation winner, with no verdict yet

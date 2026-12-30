@@ -81,7 +81,9 @@ def cmd_judge_label(a, ask=input) -> int:
             store.add(Label(t.case_id or t.trace_id, t.output, answer == "p", by=a.by or st.review_by,
                             sampled=how.get(t.trace_id, ("random", []))[0]))  # fmt: skip
             made += 1
-    print(f"\n{made} labelled this session, {len(store.load())} in {store.path}. Next: `fiden judge calibrate`")
+    print(
+        f"\n{made} labelled this session, {len(store.load())} in {store.path}. Next: `fiden judge calibrate`"
+    )
     return 0
 
 

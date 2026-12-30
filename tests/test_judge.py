@@ -163,7 +163,9 @@ def test_claude_code_backend_drops_the_api_key_and_caps_calls(tmp_path, monkeypa
         assert "max_calls" in str(exc)
 
 
-def test_labeling_shows_runs_readably_hides_the_judges_verdict_and_keeps_labels_when_input_ends(tmp_path, capsys):
+def test_labeling_shows_runs_readably_hides_the_judges_verdict_and_keeps_labels_when_input_ends(
+    tmp_path, capsys
+):
     # HOF's runs carry their own judge's verdict in the output, and their text is Spanish
     from fiden.cli import cmd_judge_label
     from fiden.tracing.codec import encode
@@ -188,7 +190,14 @@ def test_labeling_shows_runs_readably_hides_the_judges_verdict_and_keeps_labels_
             raise EOFError from None  # stdin ends after one label
 
     class A:
-        traces, labels, n, seed, by, show = str(tmp_path / "traces.jsonl"), str(tmp_path / "l.jsonl"), 3, 0, "me", None
+        traces, labels, n, seed, by, show = (
+            str(tmp_path / "traces.jsonl"),
+            str(tmp_path / "l.jsonl"),
+            3,
+            0,
+            "me",
+            None,
+        )
 
     assert cmd_judge_label(A, ask=ask) == 0
     shown = capsys.readouterr().out
