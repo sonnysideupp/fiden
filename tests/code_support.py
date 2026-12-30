@@ -109,6 +109,8 @@ def make_repo(root: Path, model: str, n_cases: int = 80, editable: str = '["gate
     """The toy project, committed in a new git repository at `root`; returns the repository."""
     root.mkdir(parents=True)
     git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.name", "fiden tests")  # CI runners have no git identity
+    git(root, "config", "user.email", "tests@fiden.invalid")
     (root / ".gitignore").write_text(".fiden/\n__pycache__/\n")
     (root / "fiden_project.py").write_text(PROJECT.replace("N_CASES", str(n_cases)))
     (root / "agent.py").write_text(AGENT)
