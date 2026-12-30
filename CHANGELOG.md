@@ -105,6 +105,8 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- Ctrl-C and SIGTERM stop a code-change gate's side subprocesses first. An interrupted gate used to wait
+  for every run in flight, and a gate stopped with SIGTERM left its sides (and their servers) running.
 - After a scorer change (a fixed judge rubric, a stricter check), stored runs are scored again instead of
   made again: the agent's output does not depend on what grades it. The timing line says how many.
 - `[optimize.code] mode = "architect"`: the code proposer may add one new structure per proposal (a check

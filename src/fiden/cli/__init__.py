@@ -43,6 +43,26 @@ def main(argv: list[str] | None = None) -> int:
             print(b.summary(), file=sys.stderr)
 
 
+def _stop_sides_on_signals() -> None:
+    """Ctrl-C and SIGTERM first stop the code-change sides' subprocesses (`fiden.certify.stop_children`),
+    then interrupt: the runs are made in worker threads, which wait for their subprocess, so an interrupt
+    alone would wait for every run in flight, and SIGTERM alone would leave them running."""
+    import signal
+    import threading
+
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def stop(signum, _frame):
+        from fiden.certify import stop_children
+
+        stop_children()
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, stop)
+
+
 def run(argv: list[str] | None = None) -> int:
     """The `fiden` command: `main`, with every way out mapped to an exit code that cannot be read as
     a verdict (`fiden.exit_codes`): a usage or configuration error is 64, a crash 70 (with its
@@ -50,6 +70,7 @@ def run(argv: list[str] | None = None) -> int:
     from fiden import exit_codes
     from fiden.errors import Refused
 
+    _stop_sides_on_signals()
     try:
         return main(argv)
     except SystemExit as exc:

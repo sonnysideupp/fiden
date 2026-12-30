@@ -568,3 +568,75 @@ def test_paired_v2_must_pass_strata_reject_a_code_change_that_breaks_one(repo, c
     assert (
         "DESIGN paired-v2: planned before any run" in out and "FAIL  must-pass: category:adversarial" in out
     )
+
+
+def test_stop_children_stops_every_side_subprocess_still_running():
+    import subprocess
+    import sys
+
+    from fiden import certify
+
+    slow = [certify._spawn([sys.executable, "-c", "import time; time.sleep(60)"]) for _ in range(2)]
+    assert certify.stop_children(timeout=5) == 2
+    assert all(p.poll() is not None for p in slow)
+    for p in slow:
+        certify._done(p)
+    assert not certify._LIVE and isinstance(slow[0], subprocess.Popen)
+
+
+def test_sigterm_stops_a_code_gate_and_its_sides_instead_of_leaving_them_running(tmp_path):
+    # HOF: a gate stopped with SIGTERM left its side runners and their servers behind, and an interrupted
+    # one waited for every run in flight (its runs are made in worker threads that wait on a subprocess)
+    import os
+    import shutil
+    import signal
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+
+    if shutil.which("pgrep") is None:
+        pytest.skip("needs pgrep")
+    (tmp_path / "agent.py").write_text(
+        'import time\n\nANSWER = "right"\n\n\ndef run(q):\n    time.sleep(60)\n    return ANSWER\n'
+    )
+    (tmp_path / "proj.py").write_text(
+        "import fiden as fd\n\nimport agent\n\n\ndef project():\n"
+        "    cases = [fd.Case(f'c{i}', {'q': f'question {i} about item {i * 7}'}) for i in range(4)]\n"
+        "    return fd.Project('stop', lambda config: agent.run, {}, cases, lambda c, o, t=None: o == 'right',\n"
+        "                      fractions=(0.0, 0.0, 1.0), workdir='.fiden', workers=2)\n"
+    )
+    (tmp_path / ".gitignore").write_text(".fiden/\n__pycache__/\n")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-qm", "base"], cwd=tmp_path, check=True)
+    (tmp_path / "agent.py").write_text(
+        (tmp_path / "agent.py").read_text().replace('"right"', '"right"  # head')
+    )
+    subprocess.run([*git, "commit", "-qam", "head"], cwd=tmp_path, check=True)
+    src = str(Path(__file__).resolve().parent.parent / "src")
+    env = {**os.environ, "PYTHONPATH": src}
+    gate = subprocess.Popen([sys.executable, "-c", "from fiden.cli import run; raise SystemExit(run())", "gate",
+                             "proj.py:project", "--base", "HEAD~1", "--head", "HEAD", "--run-anyway"],
+                            cwd=tmp_path, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)  # fmt: skip
+    children: list[int] = []
+    deadline = time.monotonic() + 60
+    while not children and time.monotonic() < deadline and gate.poll() is None:
+        out = subprocess.run(["pgrep", "-P", str(gate.pid)], capture_output=True, text=True).stdout
+        children = [int(x) for x in out.split()]
+        time.sleep(0.2)
+    assert children, "the gate never started a side subprocess"
+    time.sleep(1)
+    gate.send_signal(signal.SIGTERM)
+    assert gate.wait(timeout=30) == 130  # interrupted, never a verdict
+    time.sleep(0.5)
+
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    assert not [c for c in children if alive(c)]
