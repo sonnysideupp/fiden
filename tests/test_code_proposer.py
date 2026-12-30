@@ -608,3 +608,31 @@ def test_a_second_proposal_on_a_winner_whose_code_shapes_the_base_config_is_not_
     assert [r.get("result") for r in prop.sessions] == ["proposed", "proposed"]
     assert len([e for e in report.history if e.candidate.origin == "code"]) == 2
     assert report.best_config.get("levers", ["0", "1"]) == ["0", "1"] and report.best_code is not None
+
+
+DOWN_GATES = """
+import fiden as fd
+from fiden.errors import Unavailable
+
+
+@fd.component
+def needs_clarification(question: str) -> bool:
+    raise Unavailable("budget: frozen server (redis 13) did not start: Connection refused")
+"""
+
+
+def test_a_candidate_whose_runs_could_not_be_made_stops_the_search_and_is_neither_pruned_nor_cached(
+    git_env, monkeypatch
+):
+    # HOF: Redis went down mid-search; every run of five proposals crashed in the candidate's checkout
+    # and was scored 0, cached, and pruned. An outage is not a verdict on the change.
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    report, prop = _optimize(repo, Scripted({"gates.py": DOWN_GATES}), monkeypatch=monkeypatch)
+    assert report.stopped and "could not be made" in report.stopped and "Connection refused" in report.stopped
+    assert not [e for e in report.history if e.candidate.origin == "code" and e.pruned]
+    assert report.gate is None
+    import sqlite3  # nothing of the outage was kept: a re-run makes those runs
+
+    with sqlite3.connect(repo / ".fiden" / "cache" / "runs.sqlite") as db:
+        kept = [r for (r,) in db.execute("select trace from runs") if "Connection refused" in r]
+    assert kept == []

@@ -791,6 +791,8 @@ class Optimizer(EvalRuntime):
                     break
                 self._charge = (c.origin, "race")
                 res, pruned = self.race(c, train, state.best.result)
+                if (why := _unmade(res)) is not None:
+                    return self._stopped(state, splits, fp, started, why, power)
                 self._observe(res, c.key)
                 cmp = paired_compare(state.best.result.scores(), res.scores(), tgroups)
                 ev = Evaluated(c, res, pruned, cmp.to_dict())
@@ -801,6 +803,8 @@ class Optimizer(EvalRuntime):
                     continue
                 self._charge = (c.origin, "val")
                 ev.val, decision = self.validate(c, val, state.best.val)
+                if (why := _unmade(ev.val)) is not None:
+                    return self._stopped(state, splits, fp, started, why, power)
                 vcmp = paired_compare(state.best.val.scores(), ev.val.scores(), vgroups)
                 ev.vs_parent_val = {**vcmp.to_dict(), "decision": decision}
                 better = decision == "win" or (decision is None and vcmp.delta > 0)
@@ -981,6 +985,18 @@ class Optimizer(EvalRuntime):
             None, None, None, {}, fp, state.messages, time.time() - started, splits.summary(),
             self._cost(state, train, val, test, gated=False), power, why,
         )  # fmt: skip
+
+
+def _unmade(run: RunResult) -> str | None:
+    """Why a candidate's evaluation can't be judged: some of its runs could not be made (a usage limit, a
+    server the agent needs is down). Judged on the rest, an outage would prune it, or a candidate could
+    leave out its own failures; stopping keeps neither, and a re-run resumes (finished runs are cached)."""
+    missing = [t for t in run.traces if t.outcome.get("unavailable")]
+    if not missing:
+        return None
+    detail = str(missing[-1].outcome.get("detail", "")).removeprefix("not run: ")
+    return (f"{len(missing)} of {len(run.traces)} of a candidate's runs could not be made ({detail[:300]}); no "
+            "candidate is judged on part of its runs. Re-run to resume; finished runs are cached")  # fmt: skip
 
 
 def _pct(run: RunResult) -> str:

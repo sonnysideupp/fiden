@@ -234,6 +234,10 @@ break is listed under "Breaking changes").
 
 ### Fixed
 
+- A code candidate's runs that could not be made in its checkout (a server it needs is down, a usage
+  limit) are no longer scored as crashes and cached: they stay unscored, and the search stops instead of
+  judging, and pruning, a candidate on an outage. Re-running resumes.
+
 - Error classes no longer leak between traces. The attribution memo was keyed on `id()`, so a new
   trace that took a freed trace's address (same id and span count) could get the old trace's error
   class and land in the wrong failure type. An error edited in place on a span also went unseen.
