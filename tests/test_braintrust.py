@@ -27,6 +27,7 @@ from braintrust_fake import (
 from fiden import cli
 from fiden.tracing.braintrust_api import BraintrustAPI, BraintrustError, fetch
 from fiden.tracing.codec import plain
+from fiden.tracing.http_api import iso
 from fiden.tracing.importers import detect, from_braintrust, import_file
 from fiden.tracing.store import TraceStore
 
@@ -88,10 +89,7 @@ def test_fetch_reads_logs_experiments_and_datasets_through_every_page(bt):
     assert sorted({r["root_span_id"] for r in b["logs"]}) == ["sA", "sB", "sD"]
     queries = [r["body"]["query"] for r in bt.calls("POST", "/btql")]
     assert len(queries) == 2 and "OFFSET '2'" in queries[1] and "shape => 'traces'" in queries[0]
-    assert (
-        "created >= '2026-12-16T04:26:40.000Z'" in queries[0]
-        and "created < '2026-12-23T05:26:40.000Z'" in queries[0]
-    )
+    assert f"created >= '{iso(T0 - WEEK)}'" in queries[0] and f"created < '{iso(T0 + 3600)}'" in queries[0]
     # experiment and dataset rows: every /fetch page, older versions of a row dropped
     (exp,) = b["experiments"]
     assert exp["experiment"]["id"] == EXPERIMENT
