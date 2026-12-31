@@ -136,7 +136,9 @@ def test_guards_costs_and_checks_are_carried():
     gate, record = scenario()
     gate["guards"] = {"e2e": paired(10, -0.01, -0.05, 0.02, 1, 2, 0.9)}
     gate["checks"].append({"name": "guard: e2e", "passed": True, "detail": "Δ -0.010"})
-    gate["costs"] = {"latency_s": paired(6, -2.0, -3.0, -1.0, 5, 0, 0.03, base=10.0)}
+    gate["costs"] = {
+        "latency_s": paired(6, -4.0, -5.0, -3.0, 5, 0, 0.03, base=10.0)
+    }  # -40%: past ±25% and 50 ms
     comp = build(gate, record, component="router")
     assert comp.guards[0].name == "e2e" and comp.guards[0].passed is True
     assert comp.costs[0].unit == "s" and comp.costs[0].paired.excludes_zero == -1
@@ -464,7 +466,9 @@ def test_gate_writes_the_reports_and_compare_reads_them_back(tmp_path, monkeypat
             "--no-early-stop"]  # fmt: skip
     assert cli.main(args) == 0
     out = capsys.readouterr().out
-    assert "✓ ACCEPTED  cmp" in out and "sign test p<0.0001" in out and "fiden compare g" in out
+    # paired-v2, the default: the headline is its permutation test's, the statistic it decided on
+    assert "✓ ACCEPTED  cmp" in out and "permutation p<0.0001 (one-sided, better)" in out
+    assert "sign test" not in out.split("✓ ACCEPTED")[1]
     for name in ("gate.json", "gate_run.json", "report.md", "report.html"):
         assert (tmp_path / "g" / name).is_file(), name
     page = (tmp_path / "g" / "report.html").read_text()

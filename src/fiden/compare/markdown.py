@@ -111,7 +111,7 @@ def _case_cells(c: CaseRow, comp: Comparison, t: Text) -> list[str]:
              _side(c, "candidate", comp),
              _arrow(c.dims.get("score")) + fmt.score_delta(c.score_delta, comp.top) if c.score_delta is not None else "–"]  # fmt: skip
     if _has_latency(comp):
-        cells.append(_arrow(c.dims.get("latency")) + fmt.seconds(c.latency_delta, sign=True)
+        cells.append(_arrow(c.dims.get("latency")) + fmt.seconds(c.latency_delta, sign=True, digits=comp.latency_digits)
                      if c.latency_delta is not None else "–")  # fmt: skip
     if _has_cost(comp):
         cells.append(_arrow(c.dims.get("cost")) + fmt.metric(c.cost_delta, comp.cost_unit, sign=True)
@@ -197,25 +197,46 @@ def case_table(
 
 
 def stats_table(comp: Comparison, t: Text) -> list[str]:
-    """The test score, every guard and cost metric, each with its interval."""
+    """The test score, every guard and cost metric, each with its interval. Under paired-v2 the test
+    row shows what its verdict was decided on (the permutation test's one-sided bounds and p); guards
+    keep their CI and sign test, so each cell names its statistic."""
     pct = f"{comp.confidence:.0%}"
-    out = [f"| | base | this change | Δ ({pct} CI) | sign test (one-sided) | groups better / worse |",
+    v2 = comp.perm is not None
+    out = [f"| | base | this change | Δ ({pct} CI) | sign test (one-sided) | groups better / worse |"
+           if not v2 else "| | base | this change | Δ [interval] | one-sided p | groups better / worse |",
            "|---|---:|---:|---|---|---|"]  # fmt: skip
     p = comp.primary
     if p is not None and p.n:
         note = " (early stop)" if comp.coverage.stopped else ""
-        out.append(_paired_row(f"test {t(comp.measure, 40)}", p, comp, note))
+        if v2:
+            out.append(f"| test {t(comp.measure, 40)} | {fmt.score(p.baseline, comp.top)} | "
+                       f"{fmt.score(p.candidate, comp.top)} | **{fmt.score_delta(p.delta, comp.top)}** "
+                       f"{comp.score_bounds()} | {comp.test_stat()} | {p.wins} / {p.losses} of {p.n}{note} |")  # fmt: skip
+        else:
+            out.append(_paired_row(f"test {t(comp.measure, 40)}", p, comp, note))
     for g in comp.guards:
         state = " ✅" if g.passed else " ❌" if g.passed is False else ""
-        if g.paired is not None:
+        if g.paired is not None and v2:
+            q = g.paired
+            out.append(f"| guard: {t(g.name, 40)}{state} | {fmt.score(q.baseline, comp.top)} | "
+                       f"{fmt.score(q.candidate, comp.top)} | **{fmt.score_delta(q.delta, comp.top)}** "
+                       f"{fmt.interval(q.ci_low, q.ci_high, comp.top)} {pct} CI | sign test {fmt.pvalue(q.p_better)} | "
+                       f"{q.wins} / {q.losses} of {q.n} |")  # fmt: skip
+        elif g.paired is not None:
             out.append(_paired_row(f"guard: {t(g.name, 40)}{state}", g.paired, comp))
     for m in comp.costs:
         r = m.paired
-        mark = {-1: "▲ lower", 1: "▼ higher"}.get(r.excludes_zero, "CI includes 0")
+        side, words = comp.cost_state(m)
+        d = (
+            fmt.seconds_digits(r.baseline, r.candidate, r.delta, r.ci_low, r.ci_high)
+            if m.unit == "s"
+            else None
+        )
+        mark = {-1: "▲ lower", 1: "▼ higher"}.get(side, words)
         out.append(
-            f"| {t(m.label.replace(' (s)', ''), 60)} per run | {fmt.metric(r.baseline, m.unit)} | "
-            f"{fmt.metric(r.candidate, m.unit)} | {fmt.metric(r.delta, m.unit, sign=True)} "
-            f"{fmt.metric_interval(r.ci_low, r.ci_high, m.unit)} | {mark} | |"
+            f"| {t(m.label.replace(' (s)', ''), 60)} per run | {fmt.metric(r.baseline, m.unit, digits=d)} | "
+            f"{fmt.metric(r.candidate, m.unit, digits=d)} | {fmt.metric(r.delta, m.unit, sign=True, digits=d)} "
+            f"{fmt.metric_interval(r.ci_low, r.ci_high, m.unit, digits=d)} | {mark} | |"
         )
     return out if len(out) > 2 else []
 
@@ -449,7 +470,11 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
     if comp.timing:
         out += ["## Time", "", *[f"- {t(x, 400)}" for x in comp.timing], ""]
     if comp.fingerprint:
-        test = "stratified permutation test" if comp.design_name == "paired-v2" else "sign test"
+        test = (
+            "stratified permutation test"
+            if comp.perm is not None or comp.design_name == "paired-v2"
+            else "sign test"
+        )
         out += [f"Test fingerprint `{t(comp.fingerprint, 40)}` · {comp.confidence:.0%} confidence · {test} at "
                 f"alpha {comp.alpha:.3g}"]  # fmt: skip
     return "\n".join(out).rstrip() + "\n"

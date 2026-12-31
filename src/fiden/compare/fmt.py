@@ -59,26 +59,41 @@ def pvalue(p: float | None) -> str:
     return f"p={p:.4f}"  # pragma: no cover - the loop always returns
 
 
-def seconds(x: float | None, minus: str = "-", sign: bool = False) -> str:
-    """1.24 s, or 230 ms below a second."""
+def seconds(x: float | None, minus: str = "-", sign: bool = False, digits: int | None = None) -> str:
+    """1.24 s, or 230 ms below a second. `digits`: the ms digits a line or column shares
+    (`seconds_digits`), so "0.046 ms → 0.094 ms  Δ +0.048 ms" reads as arithmetic and a column never
+    mixes "0 ms" with "0.00 ms"."""
     if x is None:
         return "–"
     if abs(x) < 1.0:
-        return _num(x * 1000, _ms_digits(abs(x)), minus, sign) + " ms"
+        return _num(x * 1000, _ms_digits(abs(x)) if digits is None else digits, minus, sign) + " ms"
     return _num(x, 2, minus, sign) + " s"
 
 
 def _ms_digits(s: float) -> int:
-    """Digits after the point for a value in ms: 230 ms, 4.2 ms, 0.04 ms."""
-    return 0 if s >= 0.01 or s == 0 else 1 if s >= 0.001 else 2
+    """Digits after the point for a value in ms, from its size: 230 ms, 4.2 ms, 0.46 ms, 0.046 ms."""
+    ms = s * 1000
+    return 0 if ms >= 10 or ms == 0 else 1 if ms >= 1 else 2 if ms >= 0.1 else 3
 
 
-def metric(x: float | None, unit: str | None, minus: str = "-", sign: bool = False) -> str:
-    """A cost or latency value in its unit: "1.24 s", "$0.0123", "1,204 tokens", "3.5 calls"."""
+def seconds_digits(*xs: float | None) -> int | None:
+    """The ms digits values shown together share: the largest one's (`_ms_digits`), or None when one is
+    a second or more (each is then shown in its own unit)."""
+    vals = [abs(x) for x in xs if x is not None]
+    if not vals or max(vals) >= 1.0:
+        return None
+    return _ms_digits(max(vals))
+
+
+def metric(
+    x: float | None, unit: str | None, minus: str = "-", sign: bool = False, digits: int | None = None
+) -> str:
+    """A cost or latency value in its unit: "1.24 s", "$0.0123", "1,204 tokens", "3.5 calls".
+    `digits`: shared ms digits for latency (`seconds_digits`)."""
     if x is None:
         return "–"
     if unit == "s":
-        return seconds(x, minus, sign)
+        return seconds(x, minus, sign, digits)
     if unit == "usd":
         text = _num(x, 4 if abs(x) < 1 else 2, minus, sign)
         return text[0] + "$" + text[1:] if text[:1] in ("+", minus) else "$" + text
@@ -89,11 +104,15 @@ def metric(x: float | None, unit: str | None, minus: str = "-", sign: bool = Fal
     return _num(x, 2, minus, sign)
 
 
-def metric_interval(lo: float, hi: float, unit: str | None, minus: str = "-") -> str:
+def metric_interval(
+    lo: float, hi: float, unit: str | None, minus: str = "-", digits: int | None = None
+) -> str:
     """[-21.76, -12.06] s: both bounds in the unit of the larger one, the unit once."""
     if unit == "s":
         top = max(abs(lo), abs(hi))
-        k, u, d = (1000.0, " ms", _ms_digits(top)) if top < 1.0 else (1.0, " s", 2)
+        k, u, d = (
+            (1000.0, " ms", _ms_digits(top) if digits is None else digits) if top < 1.0 else (1.0, " s", 2)
+        )
     elif unit == "usd":
         k, u, d = 1.0, " USD", 4 if max(abs(lo), abs(hi)) < 1 else 2
     elif unit == "tokens":

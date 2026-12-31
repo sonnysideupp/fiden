@@ -100,6 +100,9 @@ h2 .count { color: var(--muted); font-weight: 500; }
 
 /* ---- case table ---- */
 .table-wrap { border: 1px solid var(--border); border-radius: 8px; }
+/* a scroll box is the containing block of what it holds: an absolutely placed screen-reader label in a
+   cell past the right edge must scroll with the table, not widen the page */
+.table-wrap, .scroll-x { position: relative; }
 table { border-collapse: separate; border-spacing: 0; width: 100%; }
 .cases th, .cases td { padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
 .cases tbody tr:last-child td { border-bottom: 0; }
@@ -110,6 +113,8 @@ table { border-collapse: separate; border-spacing: 0; width: 100%; }
 .sort { all: unset; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; border-radius: 3px; }
 .sort:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .sort .ind { color: var(--muted); font-size: 10px; width: 8px; display: inline-block; }
+/* a right-aligned column's sort mark goes before its label, so the label ends where the numbers do */
+.cases th.r .sort { flex-direction: row-reverse; }
 th[aria-sort="ascending"] .sort, th[aria-sort="descending"] .sort { color: var(--text); }
 .row:hover td { background: var(--bg-hover); }
 .row.open td { background: var(--bg-hover); border-bottom-color: transparent; }
@@ -184,6 +189,10 @@ details.input pre { margin-top: 6px; }
 .plain th { background: var(--bg-elev); font-size: 12px; color: var(--muted); font-weight: 600; }
 .plain td.r, .plain th.r { text-align: right; }
 .plain .val { max-width: 520px; overflow-wrap: anywhere; }
+/* a setting's value in its cell, its first line level with the setting's name and the column's label */
+.plain.change pre.text { padding: 0; border: 0; border-radius: 0; background: none; }
+code.cmd { font-size: 0.92em; }
+.nw { white-space: nowrap; }
 .checks { list-style: none; padding: 0; margin: 0; border: 1px solid var(--border); border-radius: 8px; }
 .checks li { padding: 8px 12px; border-bottom: 1px solid var(--border); display: grid; grid-template-columns: 22px minmax(140px, max-content) 1fr; gap: 8px; }
 .checks li:last-child { border-bottom: 0; }

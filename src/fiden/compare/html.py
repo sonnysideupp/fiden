@@ -11,7 +11,9 @@ the colors in `THEMES` meet WCAG AA contrast on the backgrounds they are used on
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import re
 from importlib import resources
 
 from fiden.compare import fmt
@@ -100,7 +102,9 @@ def _dcell(text: str, direction: int | None, word: str = "") -> str:
             f'{f"<span class=\"sr\"> ({sr}{word})</span>" if sr else ""}</td>')  # fmt: skip
 
 
-def glyph(p: Paired, scale: float = 100.0, unit: str = " pts", lower_better: bool = False) -> str:
+def glyph(
+    p: Paired, scale: float = 100.0, unit: str = " pts", lower_better: bool = False, side: int | None = None
+) -> str:
     """The interval as a bar around its point estimate, with 0 marked: an SVG with no text that
     matters (the numbers are beside it), labeled for screen readers."""
     lo, hi, d = p.ci_low * scale, p.ci_high * scale, p.delta * scale
@@ -111,7 +115,8 @@ def glyph(p: Paired, scale: float = 100.0, unit: str = " pts", lower_better: boo
     def x(v: float) -> float:
         return round(8 + 284 * (v - a) / (b - a), 2)
 
-    side = p.excludes_zero * (-1 if lower_better else 1)
+    # which way it moved, past what counts: the interval's side, or the caller's (`cost_state`)
+    side = (p.excludes_zero if side is None else side) * (-1 if lower_better else 1)
     tone = "t-good" if side > 0 else "t-bad" if side < 0 else "t-flat"
     label = f"Δ {d:+.1f}{unit}, interval {lo:.1f} to {hi:.1f}" + (
         ", entirely above 0" if p.ci_low > 0 else ", entirely below 0" if p.ci_high < 0 else ", includes 0"
@@ -144,14 +149,14 @@ def _header(c: Comparison) -> str:
         k, unit = fmt.score_scale(c.top)
         scope = (f'<span class="scope">Early stop: {len(c.coverage.ran)} of {c.coverage.total_groups}<span class="wide"> groups ran</span></span>'
                  if c.coverage.stopped else "")  # fmt: skip
-        tone = _tone(p.excludes_zero)
-        arrow = {1: "▲ ", -1: "▼ "}.get(p.excludes_zero, "")
+        tone = _tone(c.score_direction)
+        arrow = {1: "▲ ", -1: "▼ "}.get(c.score_direction, "")
         head = (
             f'<span class="what">Test {e(c.measure)}</span>'
             f'<span class="num wide">{e(fmt.score(p.baseline, c.top))} → {e(fmt.score(p.candidate, c.top))}</span>'
             f'<span class="big num {tone}">{arrow}{e(fmt.score_delta(p.delta, c.top, M))}</span>'
-            f'<span class="num muted">{e(fmt.interval(p.ci_low, p.ci_high, c.top, M))} {c.confidence:.0%} CI</span>'
-            f'<span class="num">sign test {e(fmt.pvalue(p.p_better))}</span>'
+            f'<span class="num muted">{e(c.score_bounds(M))}</span>'
+            f'<span class="num">{e(c.test_stat())}</span>'
             f'<span class="num">{p.wins} better / {p.losses} worse<span class="wide"> of {fmt.plural(p.n, "group")}</span></span>{scope}'
         )
     else:
@@ -168,6 +173,34 @@ def _header(c: Comparison) -> str:
         '<button class="theme" id="theme" type="button"><span class="wide">Theme: </span><span class="tv">Auto</span></button>'
         "</div></header>"
     )
+
+
+# `fiden` and its subcommand (one or two words), then its flags, placeholders (DIR, {gate}), files, numbers
+_COMMAND = re.compile(
+    r"\bfiden(?: [a-z][\w-]*){1,2}(?: (?:--?[A-Za-z][\w-]*|[A-Z][A-Z_]*\b|\{\w+\}|[\w./]+\.\w+|\d+\b))*"
+)
+_FLAG = re.compile(r"(?<![\w-])--[A-Za-z][\w-]*")
+
+
+def _words(cmd: str) -> str:
+    """A command's words, each kept whole: a line may break between them, never inside one (after the
+    hyphen of `--to-power`)."""
+    return " ".join(f'<span class="nw">{w}</span>' if "-" in w else w for w in cmd.split(" "))
+
+
+def rich(text: str) -> str:
+    """Escaped text with its fiden commands set as code and their flags never broken at a hyphen."""
+    out, last = [], 0
+    for m in _COMMAND.finditer(text):
+        out.append(_flags(text[last : m.start()]))
+        out.append(f'<code class="cmd">{_words(e(m.group(0)))}</code>')
+        last = m.end()
+    out.append(_flags(text[last:]))
+    return "".join(out)
+
+
+def _flags(text: str) -> str:
+    return _FLAG.sub(lambda m: f'<code class="cmd nw">{m.group(0)}</code>', e(text))
 
 
 def _notes(c: Comparison) -> str:
@@ -188,12 +221,12 @@ def _notes(c: Comparison) -> str:
             f'<div class="note n-warn" role="note"><strong>Partial.</strong>{e(_sentence(cov.sentence()))}</div>'
         )
     if c.settle_lines:
-        items = "".join(f"<li>{e(w)}</li>" for w in c.settle_lines)
+        items = "".join(f"<li>{rich(w)}</li>" for w in c.settle_lines)
         out.append(f'<div class="note n-warn" role="note"><strong>Can\'t tell: what would settle it</strong>'
                    f"<ul>{items}</ul></div>")  # fmt: skip
     if c.why:
         title = "Why there is no verdict" if c.inconclusive else "Why it was not accepted"
-        items = "".join(f"<li>{e(w)}</li>" for w in c.why)
+        items = "".join(f"<li>{rich(w)}</li>" for w in c.why)
         out.append(f'<div class="note {"n-warn" if c.inconclusive else "n-bad"}" role="note"><strong>{title}</strong>'
                    f"<ul>{items}</ul></div>")  # fmt: skip
     for w in c.warnings:
@@ -220,16 +253,22 @@ def _score_card(c: Comparison) -> str:
         if c.coverage.stopped
         else fmt.plural(p.n, "group")
     )
-    sig = p.p_better <= c.alpha + 1e-12
+    tone, words = c.score_state()
+    if c.perm is not None:  # paired-v2: its permutation test's bounds and p, the statistic it decided on
+        shown = dataclasses.replace(p, ci_low=c.perm.low, ci_high=c.perm.high)
+        stat = (f"permutation test (one-sided, {c.perm.side}) "
+                f'<span class="v num">{e(fmt.pvalue(c.perm.shown_p))}</span>')  # fmt: skip
+    else:
+        shown = p
+        stat = f'sign test (one-sided) <span class="v num">{e(fmt.pvalue(p.p_better))}</span>'
     return (
         f'<section class="card primary" aria-label="Test score"><h3><span>Test {e(c.measure)} · {e(scope)}</span>'
-        f'<span class="state {"good" if sig else "muted"}">{"✓ significant" if sig else "not significant"}</span></h3>'
-        f'<div><span class="delta num {_tone(p.excludes_zero)}">{e(fmt.score_delta(p.delta, c.top, M))}</span>'
-        f'<span class="ci num">{e(fmt.interval(p.ci_low, p.ci_high, c.top, M))} {c.confidence:.0%} CI</span></div>'
-        f"{glyph(p, k, unit)}"
+        f'<span class="state {tone}">{e(words)}</span></h3>'
+        f'<div><span class="delta num {_tone(c.score_direction)}">{e(fmt.score_delta(p.delta, c.top, M))}</span>'
+        f'<span class="ci num">{e(c.score_bounds(M))}</span></div>'
+        f"{glyph(shown, k, unit)}"
         f'<div class="line">Base <span class="v num">{e(fmt.score(p.baseline, c.top))}</span> → candidate '
-        f'<span class="v num">{e(fmt.score(p.candidate, c.top))}</span> · sign test (one-sided) '
-        f'<span class="v num">{e(fmt.pvalue(p.p_better))}</span> at α = {c.alpha:.3g}</div>'
+        f'<span class="v num">{e(fmt.score(p.candidate, c.top))}</span> · {stat} at α = {c.alpha:.3g}</div>'
         f"{_wlt(p)}</section>"
     )
 
@@ -259,17 +298,22 @@ def _cost_cards(c: Comparison) -> str:
         scale, unit = (
             (1000.0, " ms") if m.unit == "s" and max(abs(p.baseline), abs(p.candidate)) < 1 else (1.0, "")
         )
-        word = {-1: ("good", "▲ lower, CI excludes 0"), 1: ("bad", "▼ higher, CI excludes 0")}.get(
-            p.excludes_zero, ("muted", "CI includes 0"))  # fmt: skip
-        tone = {-1: "good", 1: "bad"}.get(p.excludes_zero, "")
+        side, words = c.cost_state(m)
+        d = (
+            fmt.seconds_digits(p.baseline, p.candidate, p.delta, p.ci_low, p.ci_high)
+            if m.unit == "s"
+            else None
+        )
+        word = ({-1: "good", 1: "bad"}.get(side, "muted"), words)
+        tone = {-1: "good", 1: "bad"}.get(side, "")
         out.append(
             f'<section class="card"><h3><span>{e(_cap(m.label.replace(" (s)", "")))} per run</span>'
             f'<span class="state {word[0]}">{e(word[1])}</span></h3>'
-            f'<div><span class="delta small num {tone}">{e(fmt.metric(p.delta, m.unit, M, sign=True))}</span>'
-            f'<span class="ci num">{e(fmt.metric_interval(p.ci_low, p.ci_high, m.unit, M))}</span></div>'
-            f"{glyph(p, scale, unit or ' ' + m.unit, lower_better=True)}"
-            f'<div class="line"><span class="v num">{e(fmt.metric(p.baseline, m.unit, M))}</span> → '
-            f'<span class="v num">{e(fmt.metric(p.candidate, m.unit, M))}</span> over {fmt.plural(p.n, "group")}</div></section>'
+            f'<div><span class="delta small num {tone}">{e(fmt.metric(p.delta, m.unit, M, sign=True, digits=d))}</span>'
+            f'<span class="ci num">{e(fmt.metric_interval(p.ci_low, p.ci_high, m.unit, M, digits=d))}</span></div>'
+            f"{glyph(p, scale, unit or ' ' + m.unit, lower_better=True, side=side)}"
+            f'<div class="line"><span class="v num">{e(fmt.metric(p.baseline, m.unit, M, digits=d))}</span> → '
+            f'<span class="v num">{e(fmt.metric(p.candidate, m.unit, M, digits=d))}</span> over {fmt.plural(p.n, "group")}</div></section>'
         )
     if any(r["hits"] + r["misses"] for r in c.replay.values()):
         parts = []
@@ -344,7 +388,7 @@ def _row(i: int, rank: int, x: CaseRow, c: Comparison, cols: list) -> str:
         else '<td class="r num muted">–</td>',
     ]  # fmt: skip
     if "latency" in keys:
-        cells.append(_dcell(fmt.seconds(x.latency_delta, M, sign=True), x.dims.get("latency")) if x.latency_delta
+        cells.append(_dcell(fmt.seconds(x.latency_delta, M, sign=True, digits=c.latency_digits), x.dims.get("latency")) if x.latency_delta
                      is not None else '<td class="r num muted">–</td>')  # fmt: skip
     if "cost" in keys:
         cells.append(_dcell(fmt.metric(x.cost_delta, c.cost_unit, M, sign=True), x.dims.get("cost")) if x.cost_delta
@@ -529,7 +573,7 @@ def _checks_section(c: Comparison) -> str:
     items = "".join(
         f'<li><span class="{_check_mark(x)[0]}" aria-hidden="true">{_check_mark(x)[1]}</span>'
         f'<span class="nm">{e(x.get("name"))}<span class="sr"> {_check_mark(x)[2]}</span></span>'
-        f'<span class="dt">{e(x.get("detail"))}</span></li>'
+        f'<span class="dt">{rich(str(x.get("detail") or ""))}</span></li>'
         for x in c.checks
     )
     open_ = sum(not x.get("passed") for x in c.checks)
@@ -564,7 +608,7 @@ def _change_section(c: Comparison) -> str:
 
     rows = "".join(f'<tr><td class="mono">{e(k)}</td><td class="val">{val(a)}</td><td class="val">{val(b)}</td></tr>'
                    for k, (a, b) in c.change.items())  # fmt: skip
-    body = ('<table class="plain"><thead><tr><th>Setting</th><th>Base</th><th>This change</th></tr></thead>'
+    body = ('<table class="plain change"><thead><tr><th>Setting</th><th>Base</th><th>This change</th></tr></thead>'
             f"<tbody>{rows}</tbody></table>")  # fmt: skip
     return _fold("What changed", fmt.plural(len(c.change), "setting"), body, True)
 
@@ -574,8 +618,13 @@ def _footer(c: Comparison) -> str:
 
     parts = []
     if c.fingerprint:
+        test = (
+            "stratified permutation test"
+            if c.perm is not None or c.design_name == "paired-v2"
+            else "sign test"
+        )
         parts.append(f"Test fingerprint <code>{e(c.fingerprint)}</code> · {c.confidence:.0%} confidence · "
-                     f"sign test at α = {c.alpha:.3g}")  # fmt: skip
+                     f"{test} at α = {c.alpha:.3g}")  # fmt: skip
     if c.run_id:
         parts.append(f"Gate run <code>{e(c.run_id)}</code>")
     parts += [e(x) for x in c.timing]

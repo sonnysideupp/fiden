@@ -30,6 +30,7 @@ every cost metric, and each tag's slice of the test groups."""
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import re
@@ -109,6 +110,45 @@ class Paired:
                    float(d.get("delta") or 0.0), float(d.get("ci_low") or 0.0), float(d.get("ci_high") or 0.0),
                    int(d.get("wins") or 0), int(d.get("losses") or 0), float(d.get("p_value", 1.0)),
                    float(d.get("p_better", 1.0)))  # fmt: skip
+
+
+@dataclass
+class Perm:
+    """paired-v2's stratified permutation test as the gate decided on it (`fiden.evals.paired.PermTest`):
+    the mean group difference, its one-sided (1 - alpha) bounds, and the one-sided p-values that the
+    candidate is better (the improvement test) and worse (the harm rule)."""
+
+    n: int
+    mean: float
+    low: float
+    high: float
+    p: float
+    alpha: float
+    p_worse: float | None = None  # None: a gate.json from before 0.2.0 recorded it
+
+    @classmethod
+    def from_design(cls, design: dict | None) -> Perm | None:
+        test = ((design or {}).get("statistics") or {}).get("test")
+        if not test or (design or {}).get("name") != "paired-v2":
+            return None
+        pw = test.get("p_worse")
+        return cls(int(test.get("groups") or 0), float(test.get("mean") or 0.0), float(test.get("ci_low") or 0.0),
+                   float(test.get("ci_high") or 0.0), float(test.get("p", 1.0)), float(test.get("alpha", 0.05)),
+                   None if pw is None else float(pw))  # fmt: skip
+
+    @property
+    def level(self) -> str:
+        """ "one-sided 95%": what each bound is."""
+        return f"one-sided {1 - self.alpha:.0%}"
+
+    @property
+    def shown_p(self) -> float:
+        """The p-value of the direction the mean moved: better's at or above 0, worse's below it."""
+        return self.p_worse if self.mean < 0 and self.p_worse is not None else self.p
+
+    @property
+    def side(self) -> str:
+        return "worse" if self.mean < 0 and self.p_worse is not None else "better"
 
 
 @dataclass
@@ -338,6 +378,79 @@ class Comparison:
     # gate.json's `inconclusive`: why there is no verdict and, for evidence that settles nothing, what
     # the test split could certify and what would settle it (`fiden.evals.gate.undecided_evidence`)
     settle: dict = field(default_factory=dict)
+    perm: Perm | None = None  # paired-v2's permutation test: the statistic its verdict was decided on
+    harm: list[str] = field(default_factory=list)  # what showed it worse (a REJECTED gate's harm rule)
+
+    @property
+    def improved(self) -> bool:
+        """The improvement check passed (the design's own test: paired-v2's permutation test, a
+        sequential look's decision, paired-v1's CI and sign test)."""
+        return any(c.get("name") == "test improvement" and c.get("passed") for c in self.checks)
+
+    @property
+    def shown_worse(self) -> bool:
+        """The harm rule fired on the test split: the design's improvement test mirrored."""
+        return self.verdict == "REJECTED" and any(h.startswith("worse on the test split") for h in self.harm)
+
+    def score_state(self) -> tuple[str, str]:
+        """(tone, words) for the test score's card. paired-v2: from the verdict's own rules, the
+        improvement test and the harm rule; paired-v1 (as it always was): the sign test at alpha."""
+        if self.perm is None:
+            p = self.primary
+            sig = p is not None and p.p_better <= self.alpha + 1e-12
+            return ("good", "✓ significant") if sig else ("muted", "not significant")
+        if self.improved:
+            return "good", "✓ shown better"
+        if self.shown_worse:
+            return "bad", "✗ shown worse"
+        return "muted", "not shown better or worse"
+
+    def test_name(self) -> str:
+        return "permutation test" if self.perm is not None else "sign test"
+
+    def test_stat(self) -> str:
+        """ "permutation p=0.0002 (one-sided, better)" under paired-v2, "sign test p=0.0002" under v1."""
+        if self.perm is not None:
+            return f"permutation {fmt.pvalue(self.perm.shown_p)} (one-sided, {self.perm.side})"
+        p = self.primary
+        return f"sign test {fmt.pvalue(p.p_better if p is not None else None)}"
+
+    def score_bounds(self, minus: str = "-") -> str:
+        """ "[18.2, 44.0] 95% CI", or paired-v2's "[20.1, 42.5] one-sided 95% bounds"."""
+        if self.perm is not None:
+            return f"{fmt.interval(self.perm.low, self.perm.high, self.top, minus)} {self.perm.level} bounds"
+        p = self.primary
+        return f"{fmt.interval(p.ci_low, p.ci_high, self.top, minus)} {self.confidence:.0%} CI"
+
+    @property
+    def score_direction(self) -> int:
+        """1 when the decided interval is above 0, -1 below, 0 across it (the delta's color)."""
+        if self.perm is not None:
+            return 1 if self.perm.low > 0 else -1 if self.perm.high < 0 else 0
+        return self.primary.excludes_zero if self.primary is not None else 0
+
+    @functools.cached_property
+    def latency_digits(self) -> int | None:
+        """The ms digits the per-case latency column shares (`fmt.seconds_digits`)."""
+        return fmt.seconds_digits(*(c.latency_delta for c in self.cases))
+
+    def cost_state(self, m: CostMetric) -> tuple[int, str]:
+        """(direction, words) for a latency or cost metric: -1 lower, 1 higher, 0 neither. Its interval
+        must exclude 0 AND the change must reach the practical threshold the legend states (latency
+        past ±25% of the base's and 50 ms, cost past ±10%): a 0.01 ms change the CI is sure of is not
+        a slowdown anyone would notice, so it is not marked worse."""
+        p, th = m.paired, self.thresholds
+        if p.excludes_zero == 0:
+            return 0, "CI includes 0"
+        base = abs(p.baseline)
+        if m.metric == "latency_s":
+            floor = max(th.latency_rel * base, th.latency_abs_s)
+            under = f"±{th.latency_rel:.0%} and {fmt.seconds(th.latency_abs_s)}"
+        else:
+            floor, under = th.cost_rel * base, f"±{th.cost_rel:.0%}"
+        if abs(p.delta) < floor:
+            return 0, f"under {under}"
+        return p.excludes_zero, "▲ lower, CI excludes 0" if p.excludes_zero < 0 else "▼ higher, CI excludes 0"
 
     @property
     def finding(self) -> str:
@@ -402,7 +515,7 @@ class Comparison:
         """`tool 3 → 1 · infra 1 → 0`: the tool outages and infra noise, base → candidate."""
         rows = self.error_rows
         parts = [f"{cls} {b} → {c}" for cls, b, c, _ in rows if cls in ("tool", "infra")]
-        return " · ".join(parts) or f"{len(rows)} kinds"
+        return " · ".join(parts) or fmt.plural(len(rows), "class", "classes")
 
     @property
     def has_replay(self) -> bool:
@@ -419,6 +532,9 @@ class Comparison:
         p = self.primary
         if p is None or p.n == 0:
             return "no test group was scored on both sides"
+        if self.perm is not None:  # paired-v2: the statistic its verdict was decided on
+            return (f"{fmt.score_delta(p.delta, self.top, minus)} {self.score_bounds(minus)}, {self.test_stat()}, "
+                    f"{p.wins} better / {p.losses} worse of {fmt.plural(p.n, 'group')}")  # fmt: skip
         return (
             f"{fmt.score_delta(p.delta, self.top, minus)} {fmt.interval(p.ci_low, p.ci_high, self.top, minus)} "
             f"{self.confidence:.0%} CI, sign test {fmt.pvalue(p.p_better)} (one-sided), "
@@ -741,6 +857,9 @@ def build(
         why += [f"{c['name']}: {c.get('detail', '')}" for c in checks if not c.get("passed")]
         if record.get("note"):
             why.append(record["note"])
+    if gate.get("verdict") == "REJECTED" and gate.get("harm"):
+        # the harm line says what the test split showed; the failed improvement test restates it the other way
+        why = [w for w in why if not w.startswith("test improvement:")]
     settle = gate.get("inconclusive") if isinstance(gate.get("inconclusive"), dict) else {}
     shown = set(settle.get("lines") or []) if settle.get("kind") == "evidence" else set()
     why = [w for w in why if w not in shown]  # what would settle it is shown on its own
@@ -805,6 +924,8 @@ def build(
         models=_models(gate),
         design=_design(gate.get("design") or record.get("design") or {}),
         design_name=design_name(gate.get("design") or record.get("design")),
+        perm=Perm.from_design(gate.get("design") or record.get("design")),
+        harm=[str(h) for h in gate.get("harm") or []],
     )
 
 

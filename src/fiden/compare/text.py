@@ -93,7 +93,7 @@ def case_cells(c: CaseRow, comp: Comparison) -> dict[str, tuple[str, str | None]
             _tone(c.dims.get("score")),
         ),
         "latency": (
-            f"{_mark(c.dims.get('latency'))} {fmt.seconds(c.latency_delta, sign=True)}"
+            f"{_mark(c.dims.get('latency'))} {fmt.seconds(c.latency_delta, sign=True, digits=comp.latency_digits)}"
             if c.latency_delta is not None else "–",
             _tone(c.dims.get("latency")),
         ),
@@ -168,15 +168,17 @@ def _paired_text(p, unit: str, top: float = 1.0) -> str:
     if unit == "score":
         return f"{fmt.score(p.baseline, top)} → {fmt.score(p.candidate, top)}  " \
                f"{fmt.score_delta(p.delta, top)} {fmt.interval(p.ci_low, p.ci_high, top)}"  # fmt: skip
-    return (f"{fmt.metric(p.baseline, unit)} → {fmt.metric(p.candidate, unit)}  "
-            f"Δ {fmt.metric(p.delta, unit, sign=True)} {fmt.metric_interval(p.ci_low, p.ci_high, unit)}")  # fmt: skip
+    d = fmt.seconds_digits(p.baseline, p.candidate, p.delta, p.ci_low, p.ci_high) if unit == "s" else None
+    return (f"{fmt.metric(p.baseline, unit, digits=d)} → {fmt.metric(p.candidate, unit, digits=d)}  "
+            f"Δ {fmt.metric(p.delta, unit, sign=True, digits=d)} "
+            f"{fmt.metric_interval(p.ci_low, p.ci_high, unit, digits=d)}")  # fmt: skip
 
 
-def cost_mark(p) -> tuple[str, str | None]:
-    """Lower is better for latency and cost: ▲ when the whole interval is below 0."""
-    return {-1: ("▲ lower, CI excludes 0", "good"), 1: ("▼ higher, CI excludes 0", "bad")}.get(
-        p.excludes_zero, ("CI includes 0", None)
-    )
+def cost_mark(comp: Comparison, m) -> tuple[str, str | None]:
+    """Lower is better for latency and cost: ▲ when the whole interval is below 0 and the change
+    reaches the practical threshold (`Comparison.cost_state`)."""
+    side, words = comp.cost_state(m)
+    return words, {-1: "good", 1: "bad"}.get(side)
 
 
 def summary(comp: Comparison, color: bool = False, width: int | None = None) -> list[str]:
@@ -199,7 +201,7 @@ def summary(comp: Comparison, color: bool = False, width: int | None = None) -> 
     p = comp.primary
     if p is not None and p.n:
         row(f"test {comp.measure}", f"{fmt.score(p.baseline, comp.top)} → {fmt.score(p.candidate, comp.top)}")
-        row("", comp.score_line(), _tone(p.excludes_zero))
+        row("", comp.score_line(), _tone(comp.score_direction))
     elif comp.headline:
         row("stopped", comp.headline, "warn")
     cov = comp.coverage
@@ -212,7 +214,7 @@ def summary(comp: Comparison, color: bool = False, width: int | None = None) -> 
         )
         row("not run", f"{fmt.plural(len(cov.not_run), 'group')}: {names}", "dim")
     for m in comp.costs:
-        mark, t = cost_mark(m.paired)
+        mark, t = cost_mark(comp, m)
         row(f"{m.label.replace(' (s)', '')} / run", f"{_paired_text(m.paired, m.unit)}  {mark}", t)
     for m in comp.models:  # a local model in the change: what it is, what it was trained on, what it cost
         row("model", m.summary)
