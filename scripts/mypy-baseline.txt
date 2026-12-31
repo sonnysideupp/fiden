@@ -130,8 +130,6 @@ src/fiden/evals/continuation.py: [arg-type] Argument 4 to "ContinuationDecision"
 src/fiden/evals/continuation.py: [arg-type] Argument 4 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "int"
 src/fiden/evals/continuation.py: [return-value] Incompatible return value type (got "float | None", expected "SupportsDunderLT[Any] | SupportsDunderGT[Any]")
 src/fiden/evals/continuation.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
-src/fiden/evals/design.py: [attr-defined] "object" has no attribute "rejects"
-src/fiden/evals/design.py: [attr-defined] "object" has no attribute "to_dict"
 src/fiden/evals/design.py: [operator] Unsupported operand types for * ("None" and "float")
 src/fiden/evals/design.py: [operator] Unsupported operand types for + ("int" and "None")
 src/fiden/evals/evidence.py: [arg-type] Argument 1 to "int" has incompatible type "int | None"; expected "str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc"
@@ -150,13 +148,6 @@ src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatibl
 src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatible type "**dict[str, object]"; expected "int"
 src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatible type "**dict[str, object]"; expected "str | None"
 src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatible type "**dict[str, object]"; expected "str | None"
-src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "draws"
-src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "high"
-src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "low"
-src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "mean"
-src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "n"
-src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "p"
-src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "seed"
 src/fiden/evals/gate.py: [union-attr] Item "MethodType" of "Any | FunctionType | MethodType" has no attribute "__globals__"
 src/fiden/evals/gate.py: [union-attr] Item "None" of "Check | None" has no attribute "passed"
 src/fiden/evals/gate.py: [union-attr] Item "None" of "Power | None" has no attribute "groups"
@@ -360,10 +351,7 @@ src/fiden/optimize/gepa.py: [union-attr] Item "None" of "EpochSampler | None" ha
 src/fiden/optimize/gepa.py: [union-attr] Item "None" of "EpochSampler | None" has no attribute "per_epoch"
 src/fiden/optimize/gepa.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
 src/fiden/plugins.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
-src/fiden/provenance.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "list[Any]")
-src/fiden/provenance.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "list[str]")
 src/fiden/provenance.py: [attr-defined] "FunctionType" has no attribute "__wrapped__"
-src/fiden/provenance.py: [var-annotated] Need type annotation for "parts" (hint: "parts: list[<type>] = ...")
 src/fiden/settings.py: [arg-type] Argument "checks" to "Settings" has incompatible type "Path | None"; expected "Path"
 src/fiden/settings.py: [arg-type] Argument "labels" to "Settings" has incompatible type "Path | None"; expected "Path"
 src/fiden/settings.py: [arg-type] Argument "tests" to "Settings" has incompatible type "Path | None"; expected "Path"

@@ -80,7 +80,7 @@ One PASS/WARN/FAIL line per check, each with a fix. Sends nothing and calls no m
 
 ## fiden verify
 
-Pair two experiments case by case and recompute the delta with fiden's gate statistics: a paired bootstrap CI, the exact sign test, better/worse counts, power and a verdict. Each side is langfuse:<experiment name or id>; langsmith:<experiment name or id>; phoenix:<dataset>/<experiment> or phoenix:<experiment id>; braintrust:<experiment> or braintrust:<project>/<experiment>, or a file of per-case scores (CSV, JSON, JSON Lines) or traces. Exit 0: shown to help; 1: shown to hurt; 2: not shown either way; 4: could not read.
+Pair two experiments case by case and recompute the delta with fiden's gate statistics: the default gate design's (paired-v2) one-sided permutation test, per-case regression checks, better/worse counts, the paired bootstrap CI, power and a verdict. Each side is langfuse:<experiment name or id>; langsmith:<experiment name or id>; phoenix:<dataset>/<experiment> or phoenix:<experiment id>; braintrust:<experiment> or braintrust:<project>/<experiment>, or a file of per-case scores (CSV, JSON, JSON Lines) or traces. Exit 0: shown to help; 1: shown to hurt; 2: not shown either way; 4: could not read.
 
 | Argument | |
 | --- | --- |
@@ -191,7 +191,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--design {paired-v2,paired-v1}` | the gate's design (default: [gate] design in fiden.toml, else paired-v2). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; paired-v1, fiden 0.1's default, decides with the bootstrap CI and sign test and stops early; see docs/guides/fast-gates.md |
 | `--run-anyway` | run every test case even when the verdict is decided before (changed tests, no power) |
 | `--trust-unverified-model` | pass the training-data check for a local model served at a URL (whose training data can't be checked) as trusted, not verified; without it such a gate is never ACCEPTED |
-| `--quiet` | no progress lines |
+| `--quiet` | no progress lines, and only the verdict, its summary and the checks that did not pass (no case table, DESIGN or TIME lines; --out keeps everything) |
 | `--continue DIR` | continue the INSUFFICIENT_EVIDENCE / INCONCLUSIVE gate in DIR on added evidence: its looks share one alpha (an e-process; see docs/guides/to-a-verdict.md) |
 | `--test-set VERSION` | judge on a test-set version from `fiden tests generate --to-power` |
 | `--effect EFFECT` | with --continue: the effect (0..1 points) the evidence was planned for; a CI below it rejects for futility |
