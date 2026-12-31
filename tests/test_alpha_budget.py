@@ -111,17 +111,15 @@ def test_editing_a_test_case_keeps_the_generation_and_its_spent_alpha(tmp_path):
     assert renewed.evidence["level"] == pytest.approx(0.05)
 
 
-def test_the_null_false_accept_rate_over_ten_re_gates_stays_under_alpha():
+def test_the_null_false_accept_rate_over_ten_re_gates_stays_under_alpha(tmp_path):
     """The reviewer's re-gate simulation in miniature: a null candidate gated again after each of nine
     unrelated commits accepts in at most alpha of the experiments (7.5% in the review, when each
     re-gate had the full alpha; 2% over 200 experiments now). The full run is the review's n02."""
-    import tempfile
-
     random.seed(3)
     accepted = 0
     sims = 40
-    for _ in range(sims):
-        tmp = tempfile.mkdtemp()
+    for sim in range(sims):
+        tmp = tmp_path / f"sim{sim}"  # one work dir per experiment, under pytest's tmp_path
         for k in range(10):
             if (
                 run_gate(project(tmp, code=f"commit-{k}"), {"label": 1}, early_stop="off").verdict
