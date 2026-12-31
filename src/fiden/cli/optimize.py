@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from fiden import history
 from fiden.cli._common import (
@@ -210,8 +209,9 @@ def cmd_simplify(a) -> int:
             state = opt.simplify_config(candidate)
     except ValueError as exc:
         raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
-    out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
+    from fiden.provenance import output_dir
+
+    out = output_dir(a.out)
     best = state.best.config
     (out / "config.json").write_text(json.dumps(best, indent=2) + "\n")
     steps = [

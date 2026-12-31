@@ -130,8 +130,9 @@ def gate_record(run: Any, project: str) -> dict:
 
 
 def save_gate_record(record: dict, outdir: str | Path) -> Path:
-    path = Path(outdir) / RECORD_FILE
-    path.parent.mkdir(parents=True, exist_ok=True)
+    from fiden.provenance import output_dir
+
+    path = output_dir(outdir) / RECORD_FILE
     path.write_text(json.dumps(record, indent=1, default=str))
     return path
 

@@ -135,7 +135,9 @@ def cmd_train_run(a) -> int:
         raise SystemExit(f"fiden: {exc}") from None
     print(f"[fiden] training {a.backend} LoRA on {a.base}: {manifest['rows']['train']} rows, {a.iters} steps "
           f"-> {out}", flush=True)  # fmt: skip
-    where.mkdir(parents=True, exist_ok=True)
+    from fiden.provenance import output_dir
+
+    output_dir(where)  # models: gigabytes that are not code, and must not be hashed as code
     free_gb = shutil.disk_usage(where).free / 1e9
     if free_gb < a.min_free_gb:  # training swaps a large model in and out: a full disk stops the machine
         raise SystemExit(f"fiden: only {free_gb:.1f} GB free on the disk of {where} (need --min-free-gb "

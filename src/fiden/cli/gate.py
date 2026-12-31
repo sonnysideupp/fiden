@@ -28,8 +28,9 @@ def _write_gate(a, payload: dict, comment: str | None = None, comp=None) -> None
     """gate.json, report.md and report.html with --out (the HTML holds case inputs and outputs: a
     local file only), and the pull-request comment with --comment."""
     if a.out:
-        out = Path(a.out)
-        out.mkdir(parents=True, exist_ok=True)
+        from fiden.provenance import output_dir
+
+        out = output_dir(a.out)
         (out / "gate.json").write_text(json.dumps(payload, indent=2, default=str))
         if comp is not None:
             from fiden.compare import html, markdown

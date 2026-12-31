@@ -10,7 +10,9 @@
   files that are not ignored (`git ls-files --cached --others --exclude-standard`), read by content:
   the path relative to the repository and a hash of the bytes. A file in no repository contributes
   the files of its directory, recursively (at most 5,000; beyond that the code is unversioned and
-  nothing is cached). Left out: git-ignored files, the project's work dir, and `.git`, `.fiden`,
+  nothing is cached). Left out: git-ignored files, the project's work dir, directories fiden wrote
+  as output (`fiden gate --out`, `optimize --out`, ...: they hold an `OUTPUT_MARKER` file, so
+  writing a gate's report next to the code does not change the code), and `.git`, `.fiden`,
   `__pycache__`, virtualenvs and tool caches. A project that sets `code_version` declares its code
   version instead, and that string is used as is.
   Not covered: installed dependencies, environment variables, git-ignored files the agent reads, and
@@ -61,6 +63,21 @@ if TYPE_CHECKING:
 SKIP_DIRS = frozenset({".git", ".fiden", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache",
                        ".ruff_cache", ".mypy_cache", ".tox", ".nox"})  # fmt: skip
 MAX_WALK_FILES = 5000
+OUTPUT_MARKER = ".fiden-output"  # in a directory fiden wrote as a command's output: not code
+
+
+def output_dir(path: str | Path) -> Path:
+    """Make `path` (and its parents) as a directory of a command's results, marked so that the code
+    digest leaves it out: `fiden gate --out out` inside an unversioned project, or an untracked one
+    in a repository, must not make the next gate see changed code (and spend a new look)."""
+    out = Path(path)
+    out.mkdir(parents=True, exist_ok=True)
+    marker = out / OUTPUT_MARKER
+    if not marker.exists():
+        marker.write_text("fiden wrote this directory as a command's output. Its files are not part of the\n"
+                          "project's code version (fiden.provenance). Delete this file to count them.\n")  # fmt: skip
+    return out
+
 
 _lock = threading.Lock()
 _file_hashes: dict[str, tuple[tuple[int, int, int], str]] = {}  # path -> ((size, mtime, inode), sha)
@@ -357,6 +374,8 @@ def tree_digest(root: Path, exclude: list[Path] | None = None) -> str | None:
     paths = repo_files(root) if _repo(root) == root else _walk(root)
     if paths is None:
         return None
+    outputs = [root / Path(rel).parent for rel in paths if Path(rel).name == OUTPUT_MARKER]
+    exclude += [o.resolve() for o in outputs]
     h = hashlib.sha256()
     for rel in paths:
         if _skipped(rel, root, exclude):

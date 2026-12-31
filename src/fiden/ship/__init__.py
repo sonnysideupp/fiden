@@ -460,9 +460,9 @@ def write_outputs(r: OptimizationReport, outdir: str | Path, gate_run=None) -> d
     (`Optimizer.gate_run`), gate.json as `fiden gate --out` writes it, so a gate without a verdict can
     be continued on added evidence (`fiden gate --continue DIR`)."""
     from fiden.graph import fingerprint_of
+    from fiden.provenance import output_dir
 
-    outdir = Path(outdir)
-    outdir.mkdir(parents=True, exist_ok=True)
+    outdir = output_dir(outdir)
     paths = {"report": outdir / "report.md", "config": outdir / "config.json", "run": outdir / "run.json"}
     if gate_run is not None:
         paths["gate"] = outdir / "gate.json"

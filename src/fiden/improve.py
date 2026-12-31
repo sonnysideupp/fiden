@@ -606,8 +606,9 @@ def record(result: ImproveResult, workdir: str | Path) -> dict | None:
 
 
 def write(result: ImproveResult, out: str | Path) -> dict[str, Path]:
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
+    from fiden.provenance import output_dir
+
+    out = output_dir(out)
     paths = {"json": out / "improve.json", "report": out / "report.md", "config": out / "config.json"}
     paths["json"].write_text(json.dumps(result.to_dict(), indent=1, default=str))
     paths["report"].write_text(result.markdown())

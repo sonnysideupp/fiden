@@ -263,8 +263,9 @@ def write(
     """Write `train.jsonl`, `valid.jsonl` and `manifest.json` into `out`; returns the manifest."""
     if fmt not in ("sft", "dpo"):
         raise ValueError(f"format must be sft or dpo, not {fmt!r}")
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
+    from fiden.provenance import output_dir
+
+    out = output_dir(out)
     if fmt == "sft":
         kept = sft(all_rows, per_case)
         records = [{"messages": [*r.messages, {"role": "assistant", "content": r.completion}]} for r in kept]

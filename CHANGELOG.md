@@ -376,6 +376,12 @@ break is listed under "Breaking changes").
 
 ### Fixed
 
+- `fiden gate --out DIR` with DIR inside the project (an unversioned directory, or an untracked one
+  in a repository) changed the project's code version, so the next gate on the same code re-ran
+  every case and spent another look of the test set's alpha (INSUFFICIENT_EVIDENCE on a re-gate).
+  Directories fiden writes as output (`gate`, `optimize`, `simplify`, `improve`, `train export`
+  `--out`, and the trained-models directory) hold a `.fiden-output` marker and are left out of the
+  code digest.
 - Common mistakes exit 64 with one line naming what is wrong, instead of 70 and a traceback: a
   missing `--candidate`, `--config`, `--blame`, traces or comment file; a file that is not valid
   JSON; a project file, module or attribute that does not exist, or an object that is not a
