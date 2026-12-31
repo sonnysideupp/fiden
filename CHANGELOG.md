@@ -44,8 +44,33 @@ break is listed under "Breaking changes").
 - **Console script.** `fiden.cli` is now a package, and the script entry point is `fiden.cli:run`
   (it was `fiden.cli:main`). `fiden.cli.main` still exists but does not map errors to exit codes.
 
+- **Three findings: better, worse, or can't tell.** REJECTED now means the change was shown worse
+  (the CI's upper bound is below 0 with a significant sign test, or early stopping's e-process showed
+  it worse) or is not safe (a guard, must-pass or case-regression check failed, the test set was
+  changed, used up or shared with training). A change shown neither better nor worse is INCONCLUSIVE
+  (exit 2), where it used to be REJECTED (exit 1): a small test split no longer reads as proof of
+  harm. Early stopping that finds the checks "could not pass" is INCONCLUSIVE too, unless the groups
+  run show harm. gate.json gains `finding` (`better`, `worse`, `inconclusive`), `harm` (for REJECTED)
+  and `inconclusive` (what kind, the smallest gain the test set could certify, about how many groups
+  would settle the observed or validation gain, and the next step: more cases with
+  `fiden gate --continue`, or a staged rollout). Every non-ACCEPTED verdict still exits non-zero. The
+  GitHub templates now default `FIDEN_UNDECIDED` to `fail`, and `assert_gate(allow_inconclusive=True)`
+  no longer passes a gate whose runs were made and settled nothing. `fiden gate --continue` reruns an
+  INCONCLUSIVE gate without new data only when some runs could not be used.
+- **Case classes are score-first.** A case whose score did not change is a tradeoff (latency or cost
+  moved) or a tie, never a regression; a case whose score dropped is a regression even if it got
+  faster or cheaper, and one whose score rose is an improvement. "N regressions" counts score drops
+  only, and the redundant "Score worse" filter is gone from report.html.
+
 ### Gate
 
+- `fiden gate --base/--head` scores, caches and counts each run as its side streams it back, so
+  both arms print steady progress with a working ETA (it was "1/162 runs ... ~19601 min left", then
+  nothing until the side finished), and an interrupted gate keeps every run it finished. The ETA
+  accounts for the runs in flight (`Progress(workers=)`).
+- Error counts in the report compare the cases both sides ran (an early-stopped gate read
+  "errors 73 → 40" over 162 base runs and 84 candidate runs), and say so; gate.json's
+  `errors.base.cases` is that number.
 - `fiden gate --base REF --head REF` certifies any change between two commits (code, prompts or
   models). Both sides are scored with the base side's scorer and test set, and a head that edits
   the scorer is refused.
@@ -271,6 +296,20 @@ break is listed under "Breaking changes").
   `otlp`, `mcp`, `deepeval`, `langgraph` and `all`.
 
 ### Fixed
+
+- `ClaudeCodeChat` has an inactivity watchdog (`idle_timeout`, default 120 s, `None` turns it off):
+  a `claude -p` call that writes nothing that long, or runs past `timeout`, is killed and tried once
+  more, and a second stall raises `fiden.errors.ModelTimeoutError`, a transient provider error, so
+  the run is rerun instead of failed. Every call now streams, so the watchdog sees each event. Before,
+  a hung call held its slot for the whole `timeout` and was retried as a plain failure, four times.
+- The optimizer checks the budget before it asks a proposer for candidates: a code-proposer session
+  the remaining runs could not evaluate is not started, and the log says why
+  ("budget: round 2: code proposer skipped: ..."). Before, a whole coding-agent session ran and its
+  candidate was dropped at once for the budget.
+- A simplification that does not run says why in the log (off, or no candidate beat the base),
+  instead of showing only "simplify (val): 0.0 s".
+- Runs not reused from the cache read as one count, by what changed ("104 runs made before were not
+  reused (code version changed 4 times)"), instead of one clause per pair of code versions.
 
 - A code candidate's runs that could not be made in its checkout (a server it needs is down, a usage
   limit) are no longer scored as crashes and cached: they stay unscored, and the search stops instead of
