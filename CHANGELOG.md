@@ -22,9 +22,10 @@ break is listed under "Breaking changes").
   been accepted on this test split. Before, it reported REJECTED (exit 1). `gate.json`'s `verdict`
   can hold this new value. `fiden optimize` exits 4 when it stops before searching because no change
   could pass the gate (`--anyway` searches anyway).
-- **Stricter gate decision.** The gate now needs both the bootstrap CI and the exact one-sided sign
-  test to clear the margin. Before, it used only the CI, which is lenient when there are few groups.
-  Replay fidelity must be at least 90% on both sides (`max_replay_miss_rate` 0.5 -> 0.1). Above
+- **Stricter gate decision.** The default design, paired-v2 (below), decides on a stratified
+  permutation test; the reproduction design, paired-v1, now needs both the bootstrap CI and the exact
+  one-sided sign test to clear the margin. Before, fiden 0.1 used only the CI, which is lenient when
+  there are few groups. Replay fidelity must be at least 90% on both sides (`max_replay_miss_rate` 0.5 -> 0.1). Above
   that, the verdict is INCONCLUSIVE. A local model fiden cannot verify makes the gate INCONCLUSIVE
   unless you pass `--trust-unverified-model`. A gate that used to pass can now be INCONCLUSIVE.
 - **`fiden eval` and `fiden checks ci` default to `--split val`** (it was `all`). Running on the
@@ -49,8 +50,9 @@ break is listed under "Breaking changes").
 - **Console script.** `fiden.cli` is now a package, and the script entry point is `fiden.cli:run`
   (it was `fiden.cli:main`). `fiden.cli.main` still exists but does not map errors to exit codes.
 - **Three findings: better, worse, or can't tell.** REJECTED now means the change was shown worse
-  (the CI's upper bound is below 0 with a significant sign test, or early stopping's e-process showed
-  it worse) or is not safe (a guard, must-pass or case-regression check failed, the test set was
+  (under paired-v2, the mirrored one-sided permutation test at the gate's level; under paired-v1, the
+  CI's upper bound below 0 with a significant sign test, or early stopping's e-process showing it
+  worse) or is not safe (a guard, must-pass or case-regression check failed, the test set was
   changed, used up or shared with training). A change shown neither better nor worse is INCONCLUSIVE
   (exit 2), where it used to be REJECTED (exit 1): a small test split no longer reads as proof of
   harm. Early stopping that finds the checks "could not pass" is INCONCLUSIVE too, unless the groups
@@ -73,8 +75,9 @@ break is listed under "Breaking changes").
   (paired-v1 ran the base first and skipped the candidate); exact early stopping is paired-v1's, so
   a default gate runs every group unless `--sequential`; gate.json's `test improvement` detail
   reports the permutation p. Its test spends the gate's whole alpha, so a re-gate of the same
-  candidate on fresh runs (after an unrelated commit, say) has none left: fiden says so and runs
-  nothing (INSUFFICIENT_EVIDENCE) instead of running every case. A look a model with unverified
+  candidate on fresh runs has none left: fiden says so and runs nothing (INSUFFICIENT_EVIDENCE)
+  instead of running every case. After a commit that moved nothing the accepted look's runs read (a
+  README fix, a CI edit), an ACCEPTED verdict is carried instead (below). A look a model with unverified
   training data blocked spends nothing, so the `--trust-unverified-model` re-run it recommends can
   still accept. The old design is `--design paired-v1` (or `[gate] design =
   "paired-v1"`), and `gate.json` now always has `design.name`. A gate.json written before 0.2 has no
@@ -129,6 +132,37 @@ break is listed under "Breaking changes").
 
 ### Gate
 
+- **An ACCEPTED verdict carries across a commit its runs never read.** Under paired-v2 a re-gate
+  of an accepted candidate has no alpha left, so a follow-up commit (a README fix, a CI edit) turned
+  an accepted pull request red (INSUFFICIENT_EVIDENCE, exit 3). fiden now records which project
+  files a gate's runs open, import or list (a Python audit hook the CLI starts before the project
+  loads). When the latest decided look of the same candidate was ACCEPTED on the same test set,
+  recordings and fiden version, and every file that changed since is one its runs did not read, the
+  gate is ACCEPTED without running anything and spends no alpha (rule `carried`; gate.json has
+  `carried`, the report a green note). A look that could not see everything carries nothing: a
+  subprocess, runs reused from the cache, a `project.runner`, or a gate started from Python. When
+  the agent's own files moved, the gate stays INSUFFICIENT_EVIDENCE, names the files, and lists the
+  options (take those edits out, a new test set, or a person's call with `FIDEN_UNDECIDED`). See
+  [Re-gating after a commit](docs/guides/fast-gates.md#re-gating-after-a-commit).
+- **paired-v2 rejects on its own test.** REJECTED under paired-v2 is the stratified permutation
+  test mirrored at the gate's level (its one-sided upper bound below 0), not paired-v1's bootstrap
+  CI and sign test; a REJECTED gate gives that one reason.
+- **Reports headline the test that decided.** Under paired-v2 the CLI, report.md, report.html, the
+  score card, the PR comment and the write-back summaries show the permutation p and its one-sided
+  bounds, and the card (shown better, shown worse, not shown better or worse) follows the verdict
+  and the harm rule. paired-v1 reports are unchanged.
+- **One plan for the gate and `fiden power`.** An undecided gate's "what would settle it" quotes
+  the plan `fiden power --plan` makes, not the noise-free floor. The DESIGN lines give the effective
+  budget and trials ("94 (the default: 47 cases x 1 trial x 2 arms)") and call cached base runs
+  reused.
+- **`fiden verify` decides as the default gate does**: paired-v2's permutation test, the per-case
+  regression check and the mirrored test for harm, where it used the sign test.
+- **Stray files no longer change the code version.** Untracked logs (`*.log`), editor and OS files
+  (`.DS_Store`, swap and backup files, `.idea/`, `.vscode/`) are left out of the code digest, so
+  they no longer drop the run cache; a committed file always counts. When the code version moved,
+  the TIME block names the file that moved, once.
+- The GitHub templates pin every action by commit SHA, with the version in a comment, and their
+  verdict step explains a spent gate.
 - **How accurate the gate is** ([Gate statistics](docs/concepts/gate-statistics.md#how-accurate-the-gate-is)):
   error rates measured on 194,800 gates resampled from seven real test sets. paired-v2 (the
   default) accepts 3.8% of A/A gates (5.8% at its own 20,000 relabellings on the flakiest set),
@@ -333,6 +367,9 @@ break is listed under "Breaking changes").
 
 ### Sinks and write-back
 
+- Under paired-v2 the write-back summary and metadata give the permutation p and bounds the
+  verdict was decided on (`decided_on`), not the sign test.
+- Stripe webhook signing secrets (`whsec_...`) are redacted with the other keys.
 - `fiden push langfuse | langsmith | phoenix | braintrust --run DIR | --scores T.jsonl`, with
   `--dry-run`. All sinks share one rule for certified prompts.
 - Run text stays local unless you pass `--include-content`. Every rendered field is scrubbed by the
@@ -350,6 +387,16 @@ break is listed under "Breaking changes").
 
 ### CLI and onboarding
 
+- `fiden gate --quiet` prints only the checks that did not pass, the notes and warnings, the
+  summary card and the verdict.
+- `fiden start --demo` counts failures so that they add up (the runs that crashed are named), calls
+  a failure with no reason "no reason given", and prints no `--judge-view` hint when nothing was
+  judged.
+- Claude Code calls on the Claude plan are not shown as dollars spent and do not count toward
+  `budget.llm_usd`.
+- The LangGraph quickstart runs as written: the snippet passes `store=`, the `langgraph` extra
+  brings `langgraph-checkpoint-sqlite`, and `fiden init --from-langgraph` names next steps that
+  work. The quickstarts are tested offline.
 - `fiden start [PLATFORM | --traces FILE | --demo]` gives a first verdict from traces you already
   have, without agent code. `fiden doctor` checks the environment, keys, project, replay coverage,
   ledger and cache.
@@ -376,6 +423,14 @@ break is listed under "Breaking changes").
 
 ### Fixed
 
+- A wrong-typed value in `fiden.toml` (`project = 5`, a table where a string goes) crashed with exit
+  70; it is a usage error naming every bad key (exit 64).
+- An unreachable platform's final message keeps the specific cause ("could not resolve the host").
+- The sdist ships SECURITY.md, CONTRIBUTING.md and CODE_OF_CONDUCT.md.
+- Latency and cost are marked only past the thresholds the legend states, and numbers share their
+  digits. In report.html, commands in notes no longer break inside a flag, numeric headers line up
+  with their values, "What changed" values sit level with their names, and a wide table no longer
+  widens a 500 px page.
 - `fiden gate --out DIR` with DIR inside the project (an unversioned directory, or an untracked one
   in a repository) changed the project's code version, so the next gate on the same code re-ran
   every case and spent another look of the test set's alpha (INSUFFICIENT_EVIDENCE on a re-gate).
