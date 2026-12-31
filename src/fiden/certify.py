@@ -221,11 +221,44 @@ def _top(path: Path) -> Path | None:
     return Path(out.stdout.strip()).resolve() if out.returncode == 0 else None
 
 
+def _directory(ref: str, commit: str | None) -> bool:
+    """Whether a side named `ref` (resolving to `commit` as a git ref, or None) is a directory: one
+    that is not also a ref, or one written as a path (`.`, `..`, `a/b`)."""
+    return Path(ref).expanduser().is_dir() and (commit is None or ref in (".", "..") or os.sep in ref)
+
+
+def _uncommitted(repo: Path) -> list[str]:
+    """Tracked files with uncommitted changes in `repo`'s working tree."""
+    out = _git(repo, "status", "--porcelain", "--untracked-files=no", check=False).stdout
+    return [line[3:] for line in out.splitlines() if line]
+
+
+def check_sides(base: str, head: str, repo: Path | None, progress: bool = True) -> None:
+    """Refuse a change that is no change (`--base` and `--head` the same commit: the gate would
+    certify a commit against itself), and say when uncommitted changes are left out of a head given
+    as a commit, before any worktree is made."""
+    if repo is None:
+        return
+    b, h = resolve(repo, base), resolve(repo, head)
+    head_is_commit = h is not None and not _directory(head, h)
+    dirty = _uncommitted(repo) if head_is_commit else []
+    shown = ", ".join(dirty[:5]) + (f" and {len(dirty) - 5} more" if len(dirty) > 5 else "")
+    if b is not None and head_is_commit and not _directory(base, b) and b == h:
+        raise ChangeError(
+            f"--base {base} and --head {head} are the same commit ({b[:12]}): there is no change to certify"
+            + (f". The uncommitted changes ({shown}) are not part of any commit: commit them, or pass "
+               "--head . to certify the working tree" if dirty else "")
+        )  # fmt: skip
+    if dirty and progress:
+        print(f"NOTE  uncommitted changes to {shown} are not part of --head {head}: the gate runs commit "
+              f"{h[:12]}. Commit them, or pass --head . to certify the working tree", file=sys.stderr)  # fmt: skip
+
+
 def open_side(name: str, ref: str, repo: Path | None, rel: Path, add) -> Side:
     """A git ref in `repo` (materialized with `add`), else an existing directory."""
     commit = resolve(repo, ref) if repo is not None else None
     path = Path(ref).expanduser()
-    if path.is_dir() and (commit is None or ref in (".", "..") or os.sep in ref):
+    if _directory(ref, commit):
         top = _top(path.resolve()) or path.resolve()
         return Side(name, ref, top, top / rel)
     if commit is None:
@@ -1028,6 +1061,7 @@ def certify(
     start = Path(start or Path.cwd()).resolve()
     caller = _top(start)
     rel = start.relative_to(caller) if caller is not None else Path()
+    check_sides(base, head, caller, progress=gate.get("progress", True))
     with worktrees() as add:
         sides = [open_side("base", base, caller, rel, add), open_side("head", head, caller, rel, add)]
         copies = _ignored_files(copy_ignored, start, caller)

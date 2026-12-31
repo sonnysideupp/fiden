@@ -718,3 +718,24 @@ def test_a_sides_runs_are_scored_cached_and_counted_as_each_finishes(repo, tmp_p
     waiter.join(timeout=5)
     assert (hold / "released").exists(), "the base side's runs were scored and cached only once it finished"
     assert run.verdict == "ACCEPTED", run.summary()
+
+
+# -- a change that is no change -------------------------------------------------------------------------
+def test_base_and_head_the_same_commit_is_refused_saying_what_the_dirty_tree_holds(repo, capsys):
+    # `fiden gate --base HEAD` on a dirty tree certified HEAD against itself and said nothing
+    (repo / "agent.py").write_text(_agent("Answer in uppercase."))  # uncommitted
+    code = cli.run(["gate", "fiden_project.py:project", "--base", "HEAD"])
+    err = capsys.readouterr().err
+    assert code == 64
+    assert "are the same commit" in err and "agent.py" in err and "--head ." in err
+    assert _worktrees(repo) == [f"worktree {repo.resolve()}"]  # refused before any worktree was made
+    git(repo, "checkout", "-q", "agent.py")
+    with pytest.raises(ChangeError, match="same commit"):
+        certify("main", "HEAD", "fiden_project.py:project")
+
+
+def test_uncommitted_changes_left_out_of_a_head_commit_are_named(repo, capsys):
+    (repo / "agent.py").write_text(_agent("Answer in uppercase."))  # uncommitted: not part of `fix`
+    certify("main", "fix", "fiden_project.py:project")
+    err = capsys.readouterr().err
+    assert "NOTE  uncommitted changes to agent.py are not part of --head fix" in err and "--head ." in err
