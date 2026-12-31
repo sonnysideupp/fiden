@@ -354,7 +354,6 @@ def test_cli_gate_prints_where_the_time_went(tmp_path, monkeypatch, capsys):
         "fast_proj.py:project",
         "--candidate",
         "cand.json",
-        "--quiet",
         "--out",
         "g",
         "--design",

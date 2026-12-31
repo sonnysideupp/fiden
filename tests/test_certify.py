@@ -568,7 +568,7 @@ def test_paired_v2_must_pass_strata_reject_a_code_change_that_breaks_one(repo, c
     # through the CLI: [gate] in fiden.toml chooses the design for --base/--head too
     (repo / "fiden.toml").write_text('project = "fiden_project.py:project"\n\n[gate]\ndesign = "paired-v2"\n'
                                      'must_pass = ["category:adversarial"]\ndraws = 2000\n')  # fmt: skip
-    assert cli.main(["gate", "--base", "tagged", "--head", "breaks", "--quiet", "--no-early-stop"]) == 1
+    assert cli.main(["gate", "--base", "tagged", "--head", "breaks", "--no-early-stop"]) == 1
     out = capsys.readouterr().out
     assert (
         "DESIGN paired-v2: planned before any run" in out and "FAIL  must-pass: category:adversarial" in out

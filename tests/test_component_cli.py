@@ -89,7 +89,7 @@ def test_optimize_one_component_from_the_cli(tmp_path, monkeypatch, capsys):
     # the gate on its own, same component project and the same rubric file
     cand = out_dir / "config.json"
     assert main(["gate", "proj.py:project", "--candidate", str(cand), "--component", "reviewer",
-                 "--component-traces", "runs.jsonl", "--judge", "judge.py:make", "--quiet"]) == 0  # fmt: skip
+                 "--component-traces", "runs.jsonl", "--judge", "judge.py:make"]) == 0  # fmt: skip
     out = capsys.readouterr().out
     assert "PASS  guard: end-to-end" in out and "ACCEPTED" in out
 

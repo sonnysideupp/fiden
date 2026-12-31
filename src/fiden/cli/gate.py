@@ -227,24 +227,33 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
             print(f"{run.verdict}: {run.note or run.headline}")
         _write_gate(a, run.report(), comment, comp)
         return run.exit_code
+    # --quiet: the verdict, its summary card, the checks that did not pass and the warnings; no
+    # progress, case table, DESIGN, STOP or TIME lines (gate.json and --out keep all of it)
+    quiet = bool(getattr(a, "quiet", False))
     for c in result.checks:
-        print(f"{c.label:<5} {c.name}: {c.detail}")
+        if not quiet or c.label != "PASS":
+            print(f"{c.label:<5} {c.name}: {c.detail}")
     if expected is None:
         print(
             f"NOTE  tests untouched: not checked (fingerprint {run.fingerprint}); pass --expect-fingerprint from the base branch"
         )
     print()
-    hint = f"fiden compare {a.out}" if a.out else "--out DIR keeps every case: fiden compare DIR"
-    print(render(comp, sort=a.sort, only=a.only, limit=a.limit, color=wants_color(), more_hint=hint))
+    if quiet:
+        from fiden.compare.text import summary, terminal_width
+
+        print("\n".join(summary(comp, wants_color(), terminal_width(None))))
+    else:
+        hint = f"fiden compare {a.out}" if a.out else "--out DIR keeps every case: fiden compare DIR"
+        print(render(comp, sort=a.sort, only=a.only, limit=a.limit, color=wants_color(), more_hint=hint))
     for w in run.warnings:
         print(f"WARN  {w}")
     from fiden.evals.design import design_lines
 
-    for line in design_lines(getattr(run, "design", None) or {}):
+    for line in [] if quiet else design_lines(getattr(run, "design", None) or {}):
         print(f"DESIGN {line}")
-    if run.early is not None:
+    if run.early is not None and not quiet:
         print(f"STOP  {run.early.summary()} (order seed {run.early.seed}, {run.early.batch} groups per look)")
-    for line in _timing_lines(run.timing):
+    for line in [] if quiet else _timing_lines(run.timing):
         print(f"TIME  {line}")
     print(f"{result.verdict}: {result.reason}" if result.reason else result.verdict)
     if a.out:
@@ -363,7 +372,9 @@ def register(sub) -> None:
     p.add_argument("--trust-unverified-model", action="store_true",
                    help="pass the training-data check for a local model served at a URL (whose training data "
                         "can't be checked) as trusted, not verified; without it such a gate is never ACCEPTED")  # fmt: skip
-    p.add_argument("--quiet", action="store_true", help="no progress lines")
+    p.add_argument("--quiet", action="store_true",
+                   help="no progress lines, and only the verdict, its summary and the checks that did not pass "
+                        "(no case table, DESIGN or TIME lines; --out keeps everything)")  # fmt: skip
     p.add_argument("--continue", dest="continue_dir", metavar="DIR", type=existing_dir,
                    help="continue the INSUFFICIENT_EVIDENCE / INCONCLUSIVE gate in DIR on added evidence: its "
                         "looks share one alpha (an e-process; see docs/guides/to-a-verdict.md)")  # fmt: skip

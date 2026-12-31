@@ -96,7 +96,7 @@ def test_gate_reports_error_classes_per_side_in_its_output_gate_json_and_history
     waits: list[float] = []  # the rate-limited runs' backoff, on a stand-in clock
     monkeypatch.setattr("fiden.concurrency.backoff_sleep", waits.append)
     (tmp_path / "cand.json").write_text('{"good": true}')
-    code = cli.main(["gate", "shop_proj.py:project", "--candidate", "cand.json", "--quiet", "--out", "g",
+    code = cli.main(["gate", "shop_proj.py:project", "--candidate", "cand.json", "--out", "g",
                      "--no-early-stop"])  # fmt: skip
     out = capsys.readouterr().out
     assert code == 0, out

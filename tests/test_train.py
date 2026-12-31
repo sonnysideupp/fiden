@@ -514,7 +514,7 @@ def test_a_fine_tuned_model_is_gated_like_any_change(crew, tmp_path, capsys):
     assert model.training["data"]["teacher"]["config"] == {"reviewer_model": "strong"}
     assert model.training["job"]["iters"] == 30 and model.training["metrics"]["peak_memory_gb"] == 9.5
     (tmp_path / "cand.json").write_text(json.dumps({"reviewer_model": spec}))
-    code = main(["gate", "proj.py:project", "--candidate", "cand.json", *COMPONENT, "--quiet",
+    code = main(["gate", "proj.py:project", "--candidate", "cand.json", *COMPONENT,
                  "--out", "gate"])  # fmt: skip
     out = capsys.readouterr().out
     assert code == 0 and "ACCEPTED" in out
@@ -571,7 +571,7 @@ def test_a_base_open_model_is_a_change_too(crew, tmp_path, capsys):
     assert main(["train", "register", "qwen", "--base", "mlx-community/Qwen3-8B-4bit"]) == 0
     spec = capsys.readouterr().out.split()[1]
     (tmp_path / "cand.json").write_text(json.dumps({"reviewer_model": spec}))
-    code = main(["gate", "proj.py:project", "--candidate", "cand.json", *COMPONENT, "--quiet"])
+    code = main(["gate", "proj.py:project", "--candidate", "cand.json", *COMPONENT])
     out = capsys.readouterr().out
     assert (
         code == 0 and "PASS  training data held out: " + spec + ": no training record (a base model)" in out
