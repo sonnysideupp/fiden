@@ -75,6 +75,8 @@ import math
 import random
 from dataclasses import asdict, dataclass, field
 
+from fiden.evals.paired import PermTest
+
 DESIGNS = ("paired-v2", "paired-v1")
 DEFAULT_DESIGN = "paired-v2"
 # design names fiden no longer takes, and what to say instead: `default` meant paired-v1 until 0.2
@@ -501,7 +503,7 @@ class Outcome:
     """paired-v2's test checks on one comparison: the stratified permutation test, the per-case regression tests
     (Benjamini-Hochberg over every case), and the must-pass strata (Holm within each)."""
 
-    test: object  # paired.PermTest over the groups compared
+    test: PermTest  # over the groups compared
     diffs: dict[str, float]  # group -> candidate - base (mean over its cases of the trial means)
     pvalues: dict[str, float]  # case -> one-sided p that the candidate is worse on it
     regressions: list[str]  # cases Benjamini-Hochberg flags at regression_q over every case compared

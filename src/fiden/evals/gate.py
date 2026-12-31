@@ -72,6 +72,7 @@ from fiden.attribution import ErrorRules
 from fiden.evals import exclusion
 from fiden.evals.cases import Case
 from fiden.evals.evidence import EvidenceStore, config_hash  # noqa: F401 - config_hash: its old home
+from fiden.evals.paired import PermTest
 from fiden.evals.power import Power, best_case
 from fiden.evals.runner import RunResult
 from fiden.evals.scoring import Scorer, check_scale
@@ -744,7 +745,9 @@ def gate(
         evidence = {**d.to_dict(), "looks": looks.to_dict()}
     checks = [Check("test improvement", improved, detail), regressions] if regressions is not None else []
     design: dict = {}
-    perm = None  # paired-v2's permutation test: what its improvement and harm rules decide on
+    perm: PermTest | None = (
+        None  # paired-v2's permutation test: what its improvement and harm rules decide on
+    )
     if paired is not None:
         checks, design, perm = _paired_checks(
             paired, baseline, candidate, test, cases, policy, primary, scale
@@ -872,7 +875,9 @@ def _paired_errors(baseline: RunResult, candidate: RunResult, rules: ErrorRules 
     return out
 
 
-def _harm(primary: PairedResult, policy: GatePolicy, early: EarlyStop | None, perm=None) -> list[str]:
+def _harm(
+    primary: PairedResult, policy: GatePolicy, early: EarlyStop | None, perm: PermTest | None = None
+) -> list[str]:
     """What shows the candidate worse on the test split, by the standard an acceptance needs the other
     way: the design's improvement test mirrored, at the same level. paired-v2 (`perm`, its
     `fiden.evals.paired.PermTest`): the stratified permutation test's one-sided upper bound below 0,
@@ -902,7 +907,7 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
                        groups: dict, policy: GatePolicy, scale: tuple[float, float],
                        effect: float | None = None, early: EarlyStop | None = None,
                        design: str = "paired-v1", notes: list[str] | None = None,
-                       spent: bool = False, perm=None, runs: dict[str, list[float]] | None = None,
+                       spent: bool = False, perm: PermTest | None = None, runs: dict[str, list[float]] | None = None,
                        trials: int = 1) -> dict:  # fmt: skip
     """For a candidate shown neither better nor worse, under the gate's `design`: the smallest gain a
     gate on this test split detects 80% of the time (`detectable_gain`: the plan `fiden power --plan`
@@ -1080,7 +1085,7 @@ def _regression_result(regs: list[str], pvalues: dict, limit: int, q: float, tri
 
 def _paired_checks(
     paired: dict, baseline, candidate, test, cases, policy, primary, scale
-) -> tuple[list, dict, object]:
+) -> tuple[list, dict, PermTest]:
     """paired-v2's test checks (see `gate`'s `paired`), what gate.json records of them, and the
     permutation test they decided on (`fiden.evals.paired.PermTest`)."""
     from fiden.evals.design import compare

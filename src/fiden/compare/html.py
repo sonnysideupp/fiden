@@ -317,10 +317,10 @@ def _cost_cards(c: Comparison) -> str:
         )
     if any(r["hits"] + r["misses"] for r in c.replay.values()):
         parts = []
-        for side, r in c.replay.items():
+        for arm, r in c.replay.items():
             total = r["hits"] + r["misses"]
             if total:
-                parts.append(f'<div class="line">{e(side.title())}: <span class="v num">{r["misses"]} of {total}</span> '
+                parts.append(f'<div class="line">{e(arm.title())}: <span class="v num">{r["misses"]} of {total}</span> '
                              f"replayable calls ran live ({r['misses'] / total:.0%})</div>")  # fmt: skip
         live = sum(r["misses"] for r in c.replay.values())
         out.append(f'<section class="card"><h3><span>Replay fidelity</span><span class="state {"warn" if live else "good"}">'

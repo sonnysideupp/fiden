@@ -420,6 +420,8 @@ class Comparison:
         if self.perm is not None:
             return f"{fmt.interval(self.perm.low, self.perm.high, self.top, minus)} {self.perm.level} bounds"
         p = self.primary
+        if p is None:
+            return ""
         return f"{fmt.interval(p.ci_low, p.ci_high, self.top, minus)} {self.confidence:.0%} CI"
 
     @property
