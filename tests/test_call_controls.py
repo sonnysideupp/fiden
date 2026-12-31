@@ -47,11 +47,22 @@ import json, os, sys, time
 sys.stdin.read()
 args = sys.argv[1:]
 mode = os.environ.get("FAKE_MODE", "stream")
-if "stream-json" not in args:
-    print(json.dumps({{"is_error": False, "result": "whole reply", "usage": {{"input_tokens": 3, "output_tokens": 2}}}}))
-    sys.exit(0)
 def ev(e):
     print(json.dumps({{"type": "stream_event", "event": e}}), flush=True)
+if mode == "hang_once":  # the first call hangs after it starts, the next ones answer
+    seen = os.environ["FAKE_CALLS"]
+    n = int(open(seen).read() or 0) if os.path.exists(seen) else 0
+    open(seen, "w").write(str(n + 1))
+    mode = "hang" if n == 0 else "whole"
+if mode == "hang":
+    ev({{"type": "message_start", "message": {{"usage": {{"input_tokens": 5}}}}}})
+    time.sleep(60)  # a stalled call: no output, never ends on its own
+if mode == "whole":
+    ev({{"type": "message_start", "message": {{"usage": {{"input_tokens": 3}}}}}})
+    ev({{"type": "content_block_delta", "delta": {{"type": "text_delta", "text": "whole reply"}}}})
+    ev({{"type": "message_delta", "usage": {{"output_tokens": 2}}}})
+    print(json.dumps({{"type": "result", "is_error": False, "result": "whole reply"}}))
+    sys.exit(0)
 if mode == "limit":
     print(json.dumps({{"type": "result", "is_error": True, "result": "usage limit reached, resets 8:50am"}}))
     sys.exit(1)
@@ -84,6 +95,7 @@ def test_claude_code_stops_the_process_at_the_first_stop_sequence(fake_claude, m
     assert out == "Thought: I will search.\nAction: {}\n"
     i, o, _ = chat.last_usage()
     assert i == 120 and o == len(out) // 4
+    monkeypatch.setenv("FAKE_MODE", "whole")
     assert chat.complete([{"role": "user", "content": "q"}]) == "whole reply"  # no controls: as before
 
 
@@ -121,3 +133,28 @@ def test_a_claude_code_model_builds_without_the_cli_and_says_so_at_the_first_cal
     chat = ClaudeCodeChat("haiku", binary=str(tmp_path / "no-such-claude"))
     with pytest.raises(RuntimeError, match="not found: install Claude Code"):
         chat.complete([{"role": "user", "content": "q"}])
+
+
+def test_a_stalled_claude_code_call_is_killed_retried_then_raised_as_transient(
+    fake_claude, monkeypatch, tmp_path
+):
+    """A `claude -p` call that went quiet held its slot until the 300 s timeout, then failed the run
+    like the agent's own mistake. Now the inactivity watchdog kills it after `idle_timeout`, tries it
+    once more, and a second stall raises a transient provider error: the run is rerun, not failed."""
+    from fiden.attribution import TRANSIENT, classify
+    from fiden.errors import ModelTimeoutError
+
+    monkeypatch.setenv("FAKE_MODE", "hang_once")
+    monkeypatch.setenv("FAKE_CALLS", str(tmp_path / "calls"))
+    chat = ClaudeCodeChat("haiku", binary=fake_claude, timeout=50, idle_timeout=1)
+    t0 = time.monotonic()
+    assert chat.complete([{"role": "user", "content": "q"}]) == "whole reply"  # stalled, killed, retried
+    assert time.monotonic() - t0 < 15 and (tmp_path / "calls").read_text() == "2"
+
+    monkeypatch.setenv("FAKE_MODE", "hang")
+    t0 = time.monotonic()
+    with pytest.raises(ModelTimeoutError, match=r"no output for 1s \(idle_timeout\)") as raised:
+        chat.complete([{"role": "user", "content": "q"}])
+    assert time.monotonic() - t0 < 15  # two stalls of ~1 s, not 2 x 60 s
+    cls, kind, *_ = classify(f"fiden.errors.ModelTimeoutError: {raised.value}", "llm")
+    assert (cls, kind in TRANSIENT) == ("infra", True)

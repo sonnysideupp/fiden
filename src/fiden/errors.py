@@ -68,6 +68,12 @@ class ProviderError(RuntimeError):
     can tell the provider's outage (left out, `fiden.evals.exclusion`) from the agent's failure."""
 
 
+class ModelTimeoutError(ProviderError):
+    """A model call that stalled (no output for longer than its inactivity limit) or ran past its time
+    limit, and was stopped. A provider's failure, and a transient one: the run it was part of is left
+    out and run again (`fiden.attribution`: network), never scored as the agent's failure."""
+
+
 class ScorerUnavailable(RuntimeError):
     """The scorer could not score this output, for a reason that is not the output: a judge model's
     provider is down, a database the scorer checks against is unreachable. Raise it from a scorer

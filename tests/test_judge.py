@@ -138,7 +138,7 @@ def test_claude_code_backend_drops_the_api_key_and_caps_calls(tmp_path, monkeypa
         "import json, os, sys\n"
         "prompt = sys.stdin.read()\n"
         "sp = sys.argv[sys.argv.index('--system-prompt') + 1]\n"
-        "print(json.dumps({'is_error': False, 'total_cost_usd': 0.001,\n"
+        "print(json.dumps({'type': 'result', 'is_error': False, 'total_cost_usd': 0.001,\n"
         "  'result': json.dumps({'key': 'ANTHROPIC_API_KEY' in os.environ, 'system': sp, 'prompt': prompt})}))\n"
     )
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)

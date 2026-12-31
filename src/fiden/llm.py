@@ -36,7 +36,7 @@ from collections.abc import Callable, Iterable
 from typing import Any, Protocol
 
 from fiden.concurrency import AdaptiveLimit, is_rate_limit, provider_limit
-from fiden.errors import ProviderError, Unavailable
+from fiden.errors import ModelTimeoutError, ProviderError, Unavailable
 from fiden.tracing.http_api import (
     RETRY_STATUSES,
     RetryAfterTooLong,
@@ -215,6 +215,9 @@ class AnthropicChat(_Usage):
         return cut_at_stop(text, stop)  # the API rejects whitespace-only stops: cut those here
 
 
+_STALLED = "stalled"  # how a ClaudeCodeChat call its watchdog stopped says so
+
+
 def _shared_slots(binary: str) -> AdaptiveLimit:
     """One limit on concurrent `claude -p` processes for the whole process, shared by every
     ClaudeCodeChat (the agent's models, the judge, the proposer): they all draw on one CLI and one
@@ -234,10 +237,16 @@ class ClaudeCodeChat(_Usage):
     halves when the CLI reports a rate or usage limit and grows back as calls succeed
     (`fiden.concurrency`).
 
-    `stop` and `max_tokens` (per call, or `max_tokens` for every call) stream the reply and end the
-    process at the first stop sequence or at the cap, so a ReAct model that would write its own
-    "Observation:" and play out an imagined run is cut off at once rather than paid for in full.
-    Output tokens of a call cut short are estimated (characters / 4): the CLI reports none."""
+    Every call streams the reply. `stop` and `max_tokens` (per call, or `max_tokens` for every call)
+    end the process at the first stop sequence or at the cap, so a ReAct model that would write its
+    own "Observation:" and play out an imagined run is cut off at once rather than paid for in full.
+    Output tokens of a call cut short are estimated (characters / 4): the CLI reports none.
+
+    Stalls: a call whose CLI writes nothing for `idle_timeout` seconds (its stream sends events as the
+    reply is written, so silence means it hung), or that runs past `timeout` seconds in all, is
+    killed and tried once more; a second stall raises `fiden.errors.ModelTimeoutError`, a transient
+    provider error, so the run it was part of is left out and run again rather than failed, and the
+    slot it held goes to the next call. `idle_timeout=None` turns the inactivity check off."""
 
     def __init__(
         self,
@@ -247,12 +256,13 @@ class ClaudeCodeChat(_Usage):
         workers: int | None = None,
         binary: str = "claude",
         max_tokens: int | None = None,
+        idle_timeout: float | None = 120,
     ):
         import shutil
         import tempfile
 
         self.model, self.max_calls, self.timeout, self.binary = model, max_calls, timeout, binary
-        self.max_tokens = max_tokens
+        self.max_tokens, self.idle_timeout = max_tokens, idle_timeout
         self._found = bool(shutil.which(binary))  # checked again at the first call, not here: a project that
         # names this judge must still load (fiden splits, fingerprint, doctor) where the CLI is not installed
         self.calls = 0
@@ -286,7 +296,6 @@ class ClaudeCodeChat(_Usage):
         self, messages: list[dict], *, stop: list[str] | None = None, max_tokens: int | None = None
     ) -> str:
         import shutil
-        import subprocess
 
         if not self._found:
             self._found = bool(shutil.which(self.binary))
@@ -301,46 +310,7 @@ class ClaudeCodeChat(_Usage):
         system, prompt = self._prompt(messages)
         env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}  # use the plan, not a key
         cap = max_tokens or self.max_tokens
-        stop = [x for x in stop or [] if x]
-        if stop or cap:
-            return self._complete_streamed(system, prompt, env, stop, cap)
-        cmd = self._cmd(system, "json")
-        for attempt in range(4):
-            with self._slots:
-                proc = subprocess.run(  # noqa: S603 - argument list, no shell; the program is fiden's own choice
-                    cmd,
-                    input=prompt,
-                    capture_output=True,
-                    text=True,
-                    timeout=self.timeout,
-                    cwd=self._cwd,
-                    env=env,
-                )
-            try:
-                out = json.loads(proc.stdout)
-            except json.JSONDecodeError:
-                out = {"is_error": True, "result": (proc.stderr or proc.stdout)[:500]}
-            if not out.get("is_error"):
-                self._slots.succeeded()
-                with self._lock:
-                    self.cost_usd += float(out.get("total_cost_usd") or 0)
-                u = out.get("usage") or {}
-                self._count(
-                    int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
-                    + int(u.get("cache_creation_input_tokens") or 0),
-                    u.get("output_tokens", 0),
-                    out.get("total_cost_usd") or 0,
-                )  # fmt: skip
-                return out.get("result") or ""
-            msg = str(out.get("result", ""))
-            if "limit" in msg.lower() and "reset" in msg.lower():
-                self._slots.throttled()
-                raise Unavailable(f"Claude plan usage limit reached: {msg[:300]}")
-            if is_rate_limit(msg):
-                self._slots.throttled()
-            if attempt < 3:
-                time.sleep(2 ** (attempt + 1))
-        raise RuntimeError(f"claude -p failed: {msg[:500]}")
+        return self._complete_streamed(system, prompt, env, [x for x in stop or [] if x], cap)
 
     def _complete_streamed(
         self, system: str, prompt: str, env: dict, stop: list[str], cap: int | None
@@ -348,10 +318,15 @@ class ClaudeCodeChat(_Usage):
         if cap:
             env = {**env, "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(cap)}
         cmd = self._cmd(system, "stream-json")
-        error = ""
+        error, stalls = "", 0
         for attempt in range(4):
             with self._slots:
                 text, usage, error = self._stream(cmd, prompt, env, stop)
+            if error is not None and error.startswith(_STALLED):
+                stalls += 1
+                if stalls >= 2:  # it hung twice: the provider's trouble, worth a rerun of the run
+                    raise ModelTimeoutError(f"claude -p {error}")
+                continue
             if error is None:
                 self._slots.succeeded()
                 self._count(usage[0], usage[1], usage[2])
@@ -366,6 +341,22 @@ class ClaudeCodeChat(_Usage):
             if attempt < 3:
                 time.sleep(2 ** (attempt + 1))
         raise RuntimeError(f"claude -p failed: {error[:500]}")
+
+    def _watch(self, proc, heard: list[float], stalled: list[str], done: threading.Event) -> None:
+        """Kill `proc` when it has written nothing for `idle_timeout` seconds or run past `timeout`,
+        saying why in `stalled`."""
+        started = time.monotonic()
+        while not done.wait(0.25):
+            now = time.monotonic()
+            if self.idle_timeout is not None and now - heard[0] > self.idle_timeout:
+                why = f"{_STALLED}: no output for {self.idle_timeout:g}s (idle_timeout)"
+            elif now - started > self.timeout:
+                why = f"{_STALLED}: still running after {self.timeout:g}s (timeout)"
+            else:
+                continue
+            stalled.append(why)
+            proc.kill()
+            return
 
     def _stream(
         self, cmd: list[str], prompt: str, env: dict, stop: list[str]
@@ -384,14 +375,18 @@ class ClaudeCodeChat(_Usage):
                 cwd=self._cwd,
                 env=env,
             )
-            timer = threading.Timer(self.timeout, proc.kill)
-            timer.start()
+            heard, stalled = [time.monotonic()], []
+            done = threading.Event()
+            watch = threading.Thread(target=self._watch, args=(proc, heard, stalled, done), daemon=True,
+                                     name="fiden-claude-watch")  # fmt: skip
+            watch.start()
             text, in_tok, out_tok, cost, stopped, error = "", 0, None, 0.0, False, None
             longest = max((len(x) for x in stop), default=0)
             try:
                 proc.stdin.write(prompt)
                 proc.stdin.close()
                 for line in proc.stdout:
+                    heard[0] = time.monotonic()
                     try:
                         ev = json.loads(line)
                     except json.JSONDecodeError:
@@ -424,12 +419,15 @@ class ClaudeCodeChat(_Usage):
                         elif not text:
                             text = ev.get("result") or ""
             finally:
-                timer.cancel()
+                done.set()
                 if proc.poll() is None:
                     proc.kill()
                 proc.wait()
+                watch.join(timeout=5)
                 err.seek(0)
                 stderr = err.read()
+        if stalled:  # killed by the watchdog: whatever it wrote before is not a reply
+            return "", (in_tok, out_tok or 0, cost), stalled[0]
         if stop and not stopped:
             text = cut_at_stop(text, stop)  # a reply that came whole (no partial messages)
         if not stopped and error is None and proc.returncode not in (0, None) and not text:
