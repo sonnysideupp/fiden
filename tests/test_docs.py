@@ -94,3 +94,51 @@ def test_the_version_has_one_source():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert "version" not in project and project["dynamic"] == ["version"]
     assert re.fullmatch(r"\d+\.\d+\.\d+([ab]\d+|rc\d+)?", fiden.__version__)
+
+
+# -- the quickstart runs as written ------------------------------------------------------------------
+def _quickstart_files(text: str) -> dict[str, str]:
+    """The files the quickstart has the reader write: a python block whose first line is `# NAME`, a
+    json block named by the last `file.json` mentioned just before it."""
+    files = {}
+    for m in re.finditer(r"```(\w+)\n(.*?)```", text, re.S):
+        lang, body = m.group(1), m.group(2)
+        if lang == "python" and body.startswith("# ") and body.split("\n", 1)[0].endswith(".py"):
+            name, rest = body.split("\n", 1)
+            files[name[2:]] = rest
+        elif lang == "json":
+            named = re.findall(r"`([\w.-]+\.json)`", text[: m.start()].rstrip().rsplit("\n\n", 1)[-1])
+            assert named, "a json block in the quickstart must say which file it is"
+            files[named[-1]] = body
+    return files
+
+
+def _quickstart_commands(text: str) -> list[list[str]]:
+    out = []
+    for body in re.findall(r"```bash\n(.*?)```", text, re.S):
+        for line in body.splitlines():
+            command = line.split("#", 1)[0].split()
+            if not command or command[0] == "pip":  # fiden is installed already
+                continue
+            program = [sys.executable] if command[0] == "python" else [sys.executable, "-m", "fiden.cli"]
+            out.append(program + command[1:])
+    return out
+
+
+def test_the_python_quickstart_runs_as_written(tmp_path):
+    # its project had no search space, so its last step failed ("'instructions' is not an optimizable
+    # parameter"), and its recording snippet used names it never defined
+    text = (DOCS / "quickstart" / "python.md").read_text()
+    files = _quickstart_files(text)
+    assert set(files) == {"agent.py", "record.py", "fiden_project.py", "my_change.json"}
+    for name, body in files.items():
+        (tmp_path / name).write_text(body)
+    commands = _quickstart_commands(text)
+    assert commands[-1][3] == "gate"  # [python, -m, fiden.cli, gate, ...]
+    env = {**__import__("os").environ, "PYTHONPATH": str(ROOT / "src")}
+    for command in commands:
+        out = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+        assert out.returncode == 0, (
+            f"{' '.join(command[1:])}: exit {out.returncode}\n{out.stdout}\n{out.stderr}"
+        )
+    assert "ACCEPTED" in out.stdout  # the gate, as the page says

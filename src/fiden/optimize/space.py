@@ -58,7 +58,13 @@ class SearchSpace:
             if config.get(key) == base.get(key):
                 continue
             if key not in self.names:
-                raise ValueError(f"{key!r} is not an optimizable parameter")
+                declared = ", ".join(self.names) if self.names else "none"
+                kind = "text=True" if isinstance(base.get(key, config.get(key)), str) else "choices=[...]"
+                raise ValueError(
+                    f"{key!r} is not an optimizable parameter (the project's space declares {declared}): "
+                    f"to let a candidate change it, add fd.Param({key!r}, {kind}) to the Project's "
+                    "space=fd.SearchSpace([...])"
+                )
             self[key].check(config[key])
 
     def describe(self) -> str:

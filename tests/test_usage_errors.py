@@ -122,3 +122,14 @@ def test_setup_errors_exit_64_never_a_verdicts_code(here, capsys, monkeypatch):
     assert _run(capsys, "init")[0] == 0
     code, err = _run(capsys, "init")  # was 1
     assert code == exit_codes.USAGE and "already exists" in err
+
+
+def test_a_candidate_changing_an_undeclared_key_says_how_to_declare_it(here, capsys):
+    (here / "proj.py").write_text(
+        PROJECT.replace("lambda q: 'ok', {}", "lambda q: 'ok', {'instructions': 'x'}")
+    )
+    (here / "c.json").write_text('{"instructions": "y"}')
+    code, err = _run(capsys, "gate", "proj.py:project", "--candidate", "c.json")
+    assert code == exit_codes.USAGE
+    assert "'instructions' is not an optimizable parameter (the project's space declares none)" in err
+    assert "fd.Param('instructions', text=True)" in err
