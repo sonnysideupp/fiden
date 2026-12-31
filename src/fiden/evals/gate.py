@@ -38,12 +38,14 @@ The gate answers one of three things (`GateResult.finding`), decided in one plac
   one-sided sign test on worse vs better groups is significant, the same standard of evidence an
   acceptance needs; or a must-pass or per-case regression test, which are significance tests, flags
   a case), a guard is not shown non-inferior, or an integrity check fails (the tests changed, the
-  test set is used up, a model trained on the cases that judge it, a continuation that rejects);
+  test set is used up, a model trained on the cases that judge it, a continuation that shows it
+  worse or rules out the effect it was planned for);
 - inconclusive (INCONCLUSIVE, or INSUFFICIENT_EVIDENCE when no change could have been accepted):
   neither. A change that is not shown better but not shown worse either (a wide interval, an early
   stop because the improvement test could not pass, a confidence interval that still holds the gain
-  the change was planned or measured to make) is no evidence against it: `GateResult.undecided` says so, with the smallest gain the test
-  split could certify, about how many groups would settle a gain the size of the observed one (and
+  the change was planned or measured to make, even when an early look or the e-process read the
+  groups so far as worse, or a continuation with no alpha left to accept with) is no evidence against
+  it: `GateResult.undecided` says so, with the noise-free floor of what the test split could certify, about how many groups would settle a gain the size of the observed one (and
   of `effect`, when one was measured elsewhere), and the next step. So are runs that left test cases
   unscored, ran live or hit infra errors: re-running them finishes the gate.
 Only ACCEPTED exits 0, so nothing unproven merges by default."""
@@ -804,8 +806,22 @@ def gate(
     harm = _harm(primary, policy, early)
     if continuation is not None and evidence.get("decision") == "reject":
         harm.append(f"continuation: {evidence.get('reason', '')}")  # the e-process rules it out
+    notes: list[str] = []
+    exhausted = continuation is not None and evidence.get("decision") == "exhausted"
+    if exhausted:
+        notes.append(evidence.get("reason", ""))
+    # paired-v2 decides a fresh look at the gate's whole alpha: no continuation of it could accept
+    spent = exhausted or (paired is not None and continuation is None)
+    planned = effect if effect is not None and effect > 1e-9 else (continuation or {}).get("target_effect")
+    if harm and planned is not None and planned > 1e-9 and primary.ci_low <= planned <= primary.ci_high:
+        # an early look or the e-process read the groups so far as worse, but the interval still holds the
+        # gain the change was planned for: an underpowered look, not evidence against it
+        notes.append(f"{harm[0]}; but the {policy.confidence:.0%} CI [{primary.ci_low:+.3f}, {primary.ci_high:+.3f}] "
+                     f"still contains the {planned:+.3f} the change was planned for, so it is not shown worse "
+                     "than that")  # fmt: skip
+        harm = []
     settle = functools.partial(undecided_evidence, primary, power, b_scores, c_scores, _groups(cases), policy,
-                               scale, effect, early, "paired-v1" if paired is None else "paired-v2")  # fmt: skip
+                               scale, effect, early, "paired-v1" if paired is None else "paired-v2", notes, spent)  # fmt: skip
     from fiden.evals.costs import cost_compare
 
     # an unverified check (a model whose training data can't be checked) never lets the candidate be
@@ -862,7 +878,8 @@ def _harm(primary: PairedResult, policy: GatePolicy, early: EarlyStop | None) ->
 def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dict, c_scores: dict,
                        groups: dict, policy: GatePolicy, scale: tuple[float, float],
                        effect: float | None = None, early: EarlyStop | None = None,
-                       design: str = "paired-v1") -> dict:  # fmt: skip
+                       design: str = "paired-v1", notes: list[str] | None = None,
+                       spent: bool = False) -> dict:  # fmt: skip
     """For a candidate shown neither better nor worse, under the gate's `design`: the noise-free floor
     of what the test split could certify,
     about how many groups would settle the observed change (show a gain better, or a loss worse, 80% of
@@ -883,7 +900,7 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
             f"[{primary.ci_low:+.3f}, {primary.ci_high:+.3f}] over {n} groups")  # fmt: skip
     if early is not None and early.stopped:
         head += f" of {early.total_groups} (the improvement test could not pass on this test set)"
-    lines: list[str] = []  # what would settle it; `head` says what was found
+    lines: list[str] = list(notes or [])  # what would settle it; `head` says what was found
     if smallest is not None:
         lines.append(f"even if no case were flaky, these {power.groups} test groups certify a gain 80% of the time "
                      f"only from about +{smallest * 100:.0f} points (none broken); flaky cases raise that, often "
@@ -906,7 +923,10 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
             _settle_line(f"the {effect * 100:+.1f}-point gain measured before the gate", k, n, "better")
         )
     better = [v["groups"] for v in needs.values() if v["to_show"] == "better" and v["groups"] is not None]
-    if better:
+    if spent:  # more evidence on this test set cannot help: the gate has no alpha left to accept with
+        step = ("this gate's looks spent all of its alpha, so more evidence on this test set cannot accept it: "
+                "judge it on test cases it has not been judged on")  # fmt: skip
+    elif better:
         step = (f"add test cases (about {max(0, min(better) - n)} more groups: fiden tests generate --to-power "
                 "--gate DIR), then fiden gate --continue DIR")  # fmt: skip
     elif gain <= 1e-9 and "effect" in needs:

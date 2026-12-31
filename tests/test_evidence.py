@@ -85,7 +85,8 @@ def test_a_continuation_decides_on_the_alpha_the_first_look_left():
     assert spent.threshold == pytest.approx(100)  # 1 / (0.05 - 0.04)
     assert decide(7, 0, spent, (0.2, 0.5), True, 0.0, None).decision == "continue"
     gone = GateLooks("g", 0.05, [Look(0, "f", None, 30, 9, 3, "fixed", 0.05, "INCONCLUSIVE")])
-    assert gone.threshold is None and decide(30, 0, gone, (0.5, 0.9), True, 0.0, None).decision == "reject"
+    # nothing against the candidate: no look can accept it any more (it used to read as REJECTED)
+    assert gone.threshold is None and decide(30, 0, gone, (0.5, 0.9), True, 0.0, None).decision == "exhausted"
 
 
 def test_looks_are_counted_once_per_set_of_fresh_evidence_and_test_sets_keep_their_lineage(tmp_path):

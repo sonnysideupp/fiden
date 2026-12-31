@@ -108,6 +108,14 @@ break is listed under "Breaking changes").
   take `design` (default paired-v2: +5 pts from fixing 7.5% and breaking 2.5% now needs about 272
   groups, 291 under paired-v1). A gate's "not shown better or worse" line calls its number the
   floor it is.
+- **No REJECTED while the interval still holds the planned gain.** A look that the e-process (a
+  continuation, or `--sequential`'s loss side) reads as worse, but whose CI still contains the effect
+  the change was planned or measured to make (`--effect`, the validation gain), is INCONCLUSIVE, with
+  a line saying so. A continuation with no alpha left is no longer REJECTED ("no alpha is left"):
+  `decide()` returns the new decision `exhausted`, and the verdict is INCONCLUSIVE with the advice to
+  judge the candidate on test cases it has not been judged on; `fiden gate --continue` on such a
+  gate runs nothing (INSUFFICIENT_EVIDENCE). Case regressions still reject: a case shown worse is
+  evidence against the change whatever its mean does.
 - **Case classes are score-first.** A case whose score did not change is a tradeoff (latency or cost
   moved) or a tie, never a regression; a case whose score dropped is a regression even if it got
   faster or cheaper, and one whose score rose is an improvement. "N regressions" counts score drops

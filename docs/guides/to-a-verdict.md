@@ -39,7 +39,7 @@ Three commands follow that path. Each one is safe to run by itself:
   candidate, code). Each look is one distinct set of fresh test-split evidence, recorded with the
   alpha it could spend; reading the same runs twice is not a new look. The first look is the
   ordinary gate. Every later look accepts only when the **mixture e-value** of the sign test over all
-  groups so far reaches 1 / (alpha - alpha_1), and the CI and few-regressions checks pass too.
+  groups so far reaches 1 / (alpha - alpha_1), and the CI and case-regressions checks pass too.
   Here alpha_1 is the exact size of what the first look could have accepted: 0 when it could not
   accept anything, as for INSUFFICIENT_EVIDENCE. The e-value is
   `e(W, L) = 2^(n+1) B(W+1, L+1) P(Bin(n+1, 1/2) <= W)`, which averages the likelihood ratio over a
@@ -48,8 +48,13 @@ Three commands follow that path. Each one is safe to run by itself:
   whenever you stop. By Ville's inequality, any number of continuations then accept a null change
   with probability at most alpha - alpha_1. With the first look, the total is at most alpha. A look
   rejects when the loss side's e-value reaches 1 / alpha, or, given `--effect`, when the CI's upper
-  bound falls below the planned effect (futility). Otherwise the result is INSUFFICIENT_EVIDENCE
-  with a new plan. The earlier gate.json is kept as `gate.look<k>.json`. A plain `fiden gate` of the
+  bound falls below the planned effect (futility). A loss-side e-value over a CI that still holds the
+  planned effect (a few large gains against many small losses) is INCONCLUSIVE, not REJECTED: the
+  look shows nothing against the change it was planned to be. Otherwise the result is
+  INSUFFICIENT_EVIDENCE with a new plan. A gate with no alpha left cannot be continued: paired-v2's
+  fresh look decides at the whole alpha, so a paired-v2 gate that is INCONCLUSIVE says to judge the
+  candidate on test cases it has not been judged on instead (one that was INSUFFICIENT_EVIDENCE spent
+  nothing, and continues as above), and `fiden gate --continue` on a spent gate runs nothing. The earlier gate.json is kept as `gate.look<k>.json`. A plain `fiden gate` of the
   same candidate on a descendant test set is refused (INCONCLUSIVE: "continue that gate instead"),
   so the e-process can't be sidestepped by re-gating.
 

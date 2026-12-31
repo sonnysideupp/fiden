@@ -303,3 +303,47 @@ def test_flakiness_that_clusters_within_groups_is_modelled():
     flaky = prof.groups["g0"]
     assert min(steady) < 0.05 and max(steady) > 0.95  # near what its runs show
     assert all(0.3 < p < 0.7 for p in flaky)
+
+
+# -- INCONCLUSIVE, not REJECTED, while the interval still holds the planned gain ----------------------------
+def _continuation_gate(wins: int, losses: int, ties: int, alpha_spent: float, target: float):
+    from fiden.evals.continuation import GateLooks, Look
+
+    base, cand = {}, {}
+    for i in range(wins):  # a big gain on a few groups
+        base[f"w{i}"], cand[f"w{i}"] = [0.0], [1.0]
+    for i in range(losses):  # a small loss on many
+        base[f"l{i}"], cand[f"l{i}"] = [0.05], [0.0]
+    for i in range(ties):
+        base[f"t{i}"], cand[f"t{i}"] = [0.5], [0.5]
+    cases = [Case(c, {"c": c}) for c in sorted(base)]
+    looks = GateLooks(
+        "g", 0.05, [Look(0, "f", None, 10, 3, 0, "fixed", alpha_spent, "INCONCLUSIVE", level=0.05)]
+    )
+    return gate(
+        _run(base, "b"),
+        _run(cand, "c"),
+        cases,
+        GatePolicy(),
+        continuation={"looks": looks, "target_effect": target},
+    )
+
+
+def test_a_continuation_shown_worse_by_counts_but_whose_interval_holds_the_planned_gain_is_inconclusive():
+    """AppWorld proposal 1: REJECTED on 28 of 54 groups, its CI [-16.7, +11.9] holding the +8 it was
+    planned for. Here the e-process reads 12 groups slightly worse against 2 much better as worse
+    (loss-side e-value 24 >= 20), while the mean is +0.047 and its CI holds the +0.10 planned."""
+    r = _continuation_gate(2, 12, 16, 0.0, 0.10)
+    assert r.evidence["decision"] == "reject" and r.primary.ci_low <= 0.10 <= r.primary.ci_high
+    assert r.verdict == "INCONCLUSIVE" and not r.harm
+    assert "still contains the +0.100 the change was planned for" in r.undecided["why"]
+    # planned for more than the interval holds: shown worse than that, REJECTED as before
+    assert _continuation_gate(2, 12, 16, 0.0, 0.5).verdict == "REJECTED"
+
+
+def test_a_continuation_with_no_alpha_left_is_not_a_rejection():
+    """It used to read REJECTED ("no alpha is left"): nothing against the candidate, only no budget to
+    accept it with, and paired-v2's fresh look spends the whole budget."""
+    r = _continuation_gate(10, 0, 20, 0.05, 0.10)
+    assert r.evidence["decision"] == "exhausted" and r.verdict == "INCONCLUSIVE" and not r.harm
+    assert "judge it on test cases it has not been judged on" in r.undecided["next_step"]

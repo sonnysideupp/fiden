@@ -546,13 +546,15 @@ def run_gate(
         if reread is not None:
             level = reread.level
     run.evidence["level"] = level
-    if continuation is None and reread is None and level <= 1e-12 and not run_anyway:
+    left = level if continuation is None else budget.continuation_alpha
+    if reread is None and budget.looks and left <= 1e-12 and not run_anyway:
         # earlier looks on fresh evidence spent the whole budget: no new look can accept the candidate
         run.verdict, run.stopped = "INSUFFICIENT_EVIDENCE", "alpha"
         run.not_run = gate_runs(project)
         run.headline = (f"this candidate's earlier looks on this test set spent all of its {policy.alpha:g} alpha; "
                         "the candidate was not run")  # fmt: skip
-        run.note = (f"{run.headline}: a fresh look could not accept it at any evidence, so its runs would say "
+        what = "a fresh look" if continuation is None else "a continuation"
+        run.note = (f"{run.headline}: {what} could not accept it at any evidence, so its runs would say "
                     "nothing. Judge it on a test set it has not been judged on, or read the earlier look again "
                     "(a re-gate on the same code reuses its runs and its verdict)")  # fmt: skip
         _record_look(run, project, policy, None, None, test, test_version, continuation)
@@ -845,6 +847,10 @@ def _next_step(project, policy, base_run, test, looks: GateLooks, result, contin
                 "line": f"re-run the unscored cases (~{runs} runs): fiden gate --continue {{gate}}"}  # fmt: skip
     if base_run is None or not base_run.scores():
         return None
+    if looks.continuation_alpha <= 1e-12:  # paired-v2's test spends the whole level: nothing to continue with
+        return {"action": "judge it on a fresh test set", "kind": "alpha", "amount": None, "runs": None,
+                "command": "", "line": "this gate's looks spent all of its alpha, so more evidence here cannot "
+                "accept the candidate: judge it on a test set it has not been judged on"}  # fmt: skip
     groups = {c.id: c.group for c in test}
     runs = _base_repeats(project, test, _per_run_scores(base_run))
     prof = profile(base_run.scores(), groups, project.trials, runs)

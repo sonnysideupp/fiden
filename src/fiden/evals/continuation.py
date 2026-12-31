@@ -287,7 +287,7 @@ def earlier_gate(workdir: str | Path, fingerprints: list[str], gid: str) -> str 
 class ContinuationDecision:
     """A continuation look's decision on the groups judged so far."""
 
-    decision: str  # "accept", "reject" (worse, or futile) or "continue"
+    decision: str  # "accept", "reject" (worse, or futile), "continue" or "exhausted" (no alpha left)
     reason: str
     wins: int
     losses: int
@@ -337,9 +337,11 @@ def decide(
             futile=True,
             **base,
         )
-    if thr is None:
+    if thr is None:  # nothing against the candidate: no look of this gate can accept it any more
         return ContinuationDecision(
-            "reject", "no alpha is left: the first look spent all of it, so no later look can accept", **base
+            "exhausted",
+            "no alpha is left: the earlier looks spent all of it, so no later look can accept",
+            **base,
         )
     return ContinuationDecision(
         "continue", f"e-value {e:.2f} of the {thr:.1f} needed: not enough evidence yet", **base
