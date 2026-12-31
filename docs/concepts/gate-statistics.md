@@ -23,38 +23,72 @@ Benjamini-Hochberg over every case at `GatePolicy.regression_q` (0.10), and at m
 `GatePolicy.max_regressions` (1) case flagged. A case run once on a side cannot be flagged on its
 own; the improvement test, and the harm rule below, are what reject a net loss then.
 
-Both live in `fiden.evals.stats` (`paired_compare`, `shows_improvement`, `sign_test_greater`), and
-`fiden verify` applies the same rule to experiments run elsewhere: "shown to help" is exactly what
-the gate would accept. A change that is shown to help on neither test is "not shown to help", which
-is not evidence that it does nothing; the power line says how many cases would tell.
+**The harm rule.** The test split shows a change worse (REJECTED) by the same standard of evidence an
+acceptance needs the other way: the design's improvement test, mirrored, at the same level.
+
+- **paired-v2**: the stratified permutation test shows the mean group difference below 0 at alpha
+  0.05: its one-sided 95% upper bound is below 0, which is the same as its p-value for "worse" being
+  at most 0.05. Its bootstrap CI is reported and decides nothing, harm included.
+- **paired-v1**: the bootstrap CI's upper bound is below 0 and the exact one-sided sign test on worse
+  vs better groups is significant at 0.05.
+
+The reports show the p-value of the side the change moved to ("permutation p=0.0001 (one-sided,
+worse)"). A look whose interval still holds the gain the change was planned for (`--effect`, or a
+continuation's target) is INCONCLUSIVE rather than REJECTED: an underpowered look is not evidence
+against the change. Per-case regressions, a must-pass stratum, a guard and the integrity checks reject
+on their own, as above.
+
+paired-v2's tests live in `fiden.evals.paired` (`relabel_test`) and `fiden.evals.design` (`compare`),
+paired-v1's in `fiden.evals.stats` (`paired_compare`, `shows_improvement`, `sign_test_greater`), and
+`fiden verify` applies the gate's rule to experiments run elsewhere: "shown to help" is exactly what
+the gate would accept. A change that is not shown to help is "not shown to help", which is not
+evidence that it does nothing; the power line says how many cases would tell.
 
 ## How accurate the gate is
 
 Measured by resampling the stored runs of seven real test sets (three HOF agents, AppWorld challenge
 and normal, tau-bench retail, an NFL RAG agent; 34 to 136 case groups) through the gate's own
-decision code, 194,800 simulated gates in all (the calibration study's `gate-design` rerun):
+decision code, 194,800 simulated gates in all (the calibration study's `gate-design` rerun; its
+paired-v2 cells rerun under paired-v2's own harm rule, 45,300 gates, in `gate-design/audit2`):
 
-| | paired-v2, 2 trials (default) | paired-v1, 1 trial | paired-v1, 2 trials |
+| | paired-v2, 2 trials (the default design, at trials = 2) | paired-v1, 1 trial | paired-v1, 2 trials |
 |---|---|---|---|
 | A/A (no change) accepted, pooled | 3.8% | 1.8% | 1.8% |
 | A/A accepted, worst test set | 6.2% (HOF, 79 groups; CI 4.9 to 7.9) | 2.7% | 2.5% |
-| A/A REJECTED | 0.1 to 2.8% | 0 to 2.5% | 0.1 to 2.4% |
-| a planted regression (−5 or −10 points) accepted | 2 of 8,400 | 4 of 14,000 | 0 of 14,000 |
+| A/A REJECTED | 4.1% pooled (0.2 to 7.1%) | 0 to 2.5% | 0.1 to 2.4% |
+| a planted regression REJECTED: −5 / −10 points | 33 to 96% / 77 to 100% | 23 to 91% / 39 to 99% | |
+| a planted regression (−5 or −10 points) accepted | 2 of 8,700 | 4 of 14,000 | 0 of 14,000 |
 | HOF `clarify_policy` (+7.3 points, real) accepted at 101 groups | 78% | 35% | 44% |
 | a change fixing 20 points and breaking 10 (net +10), accepted, on the six sets with the headroom | 68 to 97% | 23 to 66% | 25 to 78% |
+
+The paired-v2 column is the default design given two trials per case and arm. Its plan asks for
+`min_trials` (2) on every case, but its default budget is the cases × the project's `trials` × 2 arms,
+so a project with `trials = 1` is cut to one trial per arm (the `DESIGN plan:` line says so, with the
+runs it wanted). Set the project's `trials = 2`, or `[gate] budget`, for the column's rates; at one
+trial a case can never be flagged as a regression on its own, and the permutation test has about the
+power of the sign test.
 
 - **False accepts stay near alpha.** paired-v2's permutation test is exact at its level, so its A/A
   rate sits at about 5% on the flakiest sets and lower on steadier ones; paired-v1 needs its CI and sign test to
   agree and stays near 2%. At the gate's own 20,000 relabellings it is 5.8% (CI 4.7 to 7.1) on HOF
   luna at 101 groups and 4.8% on tau-bench at 54: the 5% level, within simulation error.
 - **Regressions are not accepted.** 6 planted regressions in 36,400 gates were accepted (at most
-  0.3% in any cell). Under paired-v2 a −10-point change is REJECTED 62 to 100% of the time,
-  depending on the test set's size and flakiness (paired-v1 at 1 trial: 39 to 99%), and is
-  otherwise INCONCLUSIVE.
+  0.3% in any cell). Under paired-v2 a −10-point change is REJECTED 77 to 100% of the time
+  (60% pooled for −5 points, 92% for −10), depending on the test set's size and flakiness
+  (paired-v1 at 1 trial: 39 to 99%), and is otherwise INCONCLUSIVE.
+- **paired-v2's harm rule is its own test, mirrored, so its A/A REJECTED rate is about alpha.** An
+  unchanged agent is REJECTED 4.1% of the time pooled (608 of 15,000; 0.2% on the steady NFL set,
+  5.8% on tau-bench at 53 groups, 7.1% on AppWorld with its aligned runs dealt together, where flips
+  cluster within a scenario), the mirror image of its 3.9% false accepts. Under fiden 0.2.0's first
+  rule, paired-v1's CI and sign test applied to paired-v2's gates, it was 1.8%, and −5 / −10-point
+  regressions were REJECTED 50% / 87% of the time pooled where they now are 60% / 92%. REJECTED
+  says "shown worse at the gate's level", not "certainly worse": a REJECTED change whose effect you
+  expected to be small is worth a second gate.
 - **Real gains get through.** fiden 0.1's default (paired-v1 with the share limit) blocked
   `clarify_policy` 69% of the time at 1 trial and 88% at 2 (at 136 groups and 2 trials, 99.9%: more
   evidence, more blocks). Without the share limit paired-v1 blocks it 65% and 56%, and the default
-  paired-v2 22%. Every one of those blocks is INCONCLUSIVE, none REJECTED. A gain smaller than the
+  paired-v2 22%. Every one of those blocks is INCONCLUSIVE, none REJECTED (paired-v2 with its own
+  harm rule too: 0 of 400 resampled gates at 101 groups). A gain smaller than the
   test set can detect is what INCONCLUSIVE is for: `fiden power` says how large a gain it can detect.
 - **`fiden power` is close.** From each set's stored base runs it predicts the gain detected 80%
   of the time within about a point of the simulated one, on the safe side (paired-v2: HOF harness
@@ -104,7 +138,9 @@ evenly) a case's group-mates' flips set how flaky it is taken to be. When no tes
 than once, how flaky they are is not measured: `fiden power` says so, gives the number for steady
 cases and for cases as flaky as a real agent's, and names the measurement, a second base run on the
 test cases (`fiden eval --split test --spend-test-look --trials 2`). With no base runs at all it
-gives only the noise-free floor, called a floor. fiden 0.1 headlined that floor ("the smallest gain
+gives only the noise-free floor, called a floor. A gate that is shown neither better nor worse
+quotes the same plan in its "what would settle it" (`fiden.evals.gate.detectable_gain`, from that
+gate's base runs), so the gate and `fiden power --plan` give one number. fiden 0.1 headlined that floor ("the smallest gain
 it can certify ... noise makes it larger"), which on the calibration study's flaky agents was about
 half the real number.
 
