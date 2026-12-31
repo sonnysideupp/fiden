@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 
 from fiden.provenance import in_internal
 
-_lock = threading.Lock()
+_lock = threading.Lock()  # the hook runs on every thread; `observed()` copies under it too
 _started = False
 _opened: set[str] = set()
 _listed: set[str] = set()  # directories the agent (or anything but the import system) listed
@@ -56,32 +56,58 @@ def _path(value) -> str | None:
 
 
 def _by_importer() -> bool:
-    frame = sys._getframe(2)  # the hook, then the caller of the audited function
+    frame = sys._getframe(3)  # _record, the hook, then the caller of the audited function
     return frame is not None and "importlib" in frame.f_code.co_filename
 
 
+_local = (
+    threading.local()
+)  # set while this thread is inside the hook: what the hook itself does is not recorded
+
+
 def _hook(event: str, args: tuple) -> None:
-    if in_internal():  # fiden reading the code to hash it, or running git for itself
+    # An audit hook runs inside every audited call of the user's process (an exception raised here
+    # would be raised by their `open`), on every thread. So: never raise, and fail safe; a hook
+    # that failed leaves a record that carries nothing (`opaque`), it never breaks the call.
+    if getattr(_local, "busy", False) or in_internal():  # fiden hashing the code, or running git for itself
         return
+    _local.busy = True
+    try:
+        _record(event, args)
+    except Exception as exc:  # noqa: BLE001 - the user's call must go on; the record says it is incomplete
+        with _lock:  # a full list already carries nothing
+            if len(_opaque) < _MAX_OPAQUE:
+                _opaque.append(f"the file watcher failed on {event} ({type(exc).__name__})")
+    finally:
+        _local.busy = False
+
+
+def _record(event: str, args: tuple) -> None:
     if event in ("open", "sqlite3.connect", "ctypes.dlopen"):
         p = _path(args[0]) if args else None
         if p is not None:
-            _opened.add(p)
+            with _lock:
+                _opened.add(p)
     elif event == "import":
         if args and isinstance(args[0], str):
-            _imported.update(args[0].split("."))
+            with _lock:
+                _imported.update(args[0].split("."))
     elif event in ("os.listdir", "os.scandir"):
         p = _path(args[0] if args and args[0] is not None else ".")
         if p is not None:
-            (_import_listed if _by_importer() else _listed).add(p)
-    elif (event in _SPAWN or event.startswith(("os.exec", "os.spawn"))) and len(_opaque) < _MAX_OPAQUE:
+            where = _import_listed if _by_importer() else _listed
+            with _lock:
+                where.add(p)
+    elif event in _SPAWN or event.startswith(("os.exec", "os.spawn")):
         what = _SPAWN.get(event) or _SPAWN["os.spawn"]
         detail = ""
         if event == "subprocess.Popen" and len(args) > 1:
             cmd = args[1]
             first = cmd if isinstance(cmd, (str, bytes)) else (cmd[0] if cmd else "")
             detail = f" ({os.path.basename(os.fsdecode(first)) if first else '?'})"
-        _opaque.append(f"{what}{detail}")
+        with _lock:
+            if len(_opaque) < _MAX_OPAQUE:
+                _opaque.append(f"{what}{detail}")
 
 
 def start() -> None:

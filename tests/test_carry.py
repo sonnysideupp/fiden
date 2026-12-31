@@ -151,6 +151,68 @@ def test_runs_that_start_a_subprocess_carry_nothing(repo, capsys):
     assert gate["carried"]["carried"] is False
 
 
+def test_a_file_watcher_that_fails_breaks_nothing_and_carries_nothing(repo, capsys, monkeypatch):
+    """The audit hook runs inside every open() of the user's process: if recording raises, the call
+    goes on, the gate still decides, and the look it records carries nothing."""
+    calls = []
+
+    def broken(value):
+        calls.append(value)
+        raise RuntimeError("boom")
+
+    path = footprint._path
+    monkeypatch.setattr(footprint, "_path", broken)
+    assert _gate(repo, "g1")[0] == 0  # every open, import and listdir of a whole gate went through
+    assert calls and (repo / "README.md").read_text() == "support agent\n"
+    assert any("the file watcher failed" in x for x in footprint.observed().opaque)
+    monkeypatch.setattr(footprint, "_path", path)
+    (repo / "README.md").write_text("changed\n")
+    _commit(repo)
+    capsys.readouterr()
+    code, gate = _gate(repo, "g2")
+    assert code == 3 and gate["carried"]["carried"] is False
+    assert "the file watcher failed" in capsys.readouterr().out
+
+
+def test_the_file_watcher_records_every_thread_while_it_is_read(tmp_path):
+    """Runs open files on worker threads while the gate copies the record: nothing lost, no
+    "set changed size during iteration"."""
+    import threading
+
+    footprint.start()
+    footprint._reset_for_tests()
+    paths = [tmp_path / f"f{i}.txt" for i in range(400)]
+    for p in paths:
+        p.write_text("x")
+    stop = threading.Event()
+    errors = []
+
+    def reader():
+        while not stop.is_set():
+            try:
+                footprint.observed()
+            except Exception as exc:  # noqa: BLE001 - the assertion below names it
+                errors.append(exc)
+
+    def opener(chunk):
+        for p in chunk:
+            p.read_text()
+            sorted(tmp_path.iterdir())
+
+    watcher = threading.Thread(target=reader)
+    watcher.start()
+    workers = [threading.Thread(target=opener, args=(paths[i::8],)) for i in range(8)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    stop.set()
+    watcher.join()
+    assert errors == []
+    seen = footprint.observed()
+    assert {str(p.resolve()) for p in paths} <= seen.opened and str(tmp_path.resolve()) in seen.listed
+
+
 def test_a_look_whose_runs_came_from_the_cache_did_not_watch_them(repo):
     from fiden.project import load_project
 
