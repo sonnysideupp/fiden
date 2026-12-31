@@ -389,10 +389,10 @@ class JSONAPI:
             raise self.error(self._mask(self._http_message(path, exc)), exc.code) from None
         except CONNECTION_ERRORS as exc:
             reason = getattr(exc, "reason", None) or f"{type(exc).__name__}: {exc}"
-            raise self.error(
-                self._mask(f"{self.name} {path}: could not connect or read the response ({reason})"),
-                network=True,
-            ) from None
+            # the specific cause when there is one (a name that does not resolve), as the retry line said it
+            what = (describe(exc) if isinstance(reason, socket.gaierror)
+                    else f"could not connect or read the response ({reason})")  # fmt: skip
+            raise self.error(self._mask(f"{self.name} {path}: {what}"), network=True) from None
         return Response(status, self._parse(path, status, raw), got)
 
     def _parse(self, path: str, status: int, raw: bytes) -> Any:

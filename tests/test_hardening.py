@@ -641,9 +641,10 @@ def test_a_name_that_does_not_resolve_is_retried_once():
     api = JSONAPI(
         "http://example.invalid", {}, per_minute=0, urlopen=no_dns, sleep=lambda s: None, notify=said.append
     )
-    with pytest.raises(APIError):
+    with pytest.raises(APIError, match="could not resolve the host") as err:  # the final message too
         api.request("GET", "/x")
     assert api.requests == 2 and len(said) == 1 and "could not resolve the host" in said[0]
+    assert "could not connect or read the response" not in str(err.value)
 
 
 def test_a_dropped_connection_still_gets_every_retry_each_announced():
