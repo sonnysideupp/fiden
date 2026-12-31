@@ -35,12 +35,20 @@ def cmd_eval(a) -> int:
     from fiden.actions import HeldOutSplitError
 
     wait = _usage_wait(a)  # (a bad --max-wait is reported first)
+    if not project.cases:
+        raise SystemExit(f"fiden eval: {project.name} has no cases yet: write some in the project file, or let "
+                         "fiden write them: `fiden tests generate -n N` (from the architecture) or `fiden tests "
+                         "draft --traces T` (from production traces)")  # fmt: skip
     if a.split in ("val", "train") and not project.splits()[a.split]:
         sizes = ", ".join(f"{k} {len(project.splits()[k])}" for k in ("train", "val", "test"))
         other = "train" if a.split == "val" and project.splits().train else None
+        test = bool(project.splits().test)
+        if not (other or test):  # cases, but none on any split eval may use
+            raise SystemExit(f"fiden eval: the {a.split} split has no cases ({sizes}): add cases")
         raise SystemExit(f"fiden eval: the {a.split} split has no cases ({sizes}): "
-                         + (f"pass --split {other}, or " if other else "pass ")
-                         + "--split test --spend-test-look (a candidate's test runs spend a look)")  # fmt: skip
+                         + (f"pass --split {other}" if other else "")
+                         + (" or " if other and test else "")
+                         + ("--split test --spend-test-look (a candidate's test runs spend a look)" if test else ""))  # fmt: skip
     if a.split in ("test", "all") and a.spend_test_look:
         print(f"NOTE  --split {a.split} looks at the test split: a candidate config's runs on it spend one of "
               "the test set's looks, as a gate does (the base config's do not)", file=sys.stderr)  # fmt: skip

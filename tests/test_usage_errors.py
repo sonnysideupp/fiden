@@ -133,3 +133,11 @@ def test_a_candidate_changing_an_undeclared_key_says_how_to_declare_it(here, cap
     assert code == exit_codes.USAGE
     assert "'instructions' is not an optimizable parameter (the project's space declares none)" in err
     assert "fd.Param('instructions', text=True)" in err
+
+
+def test_eval_on_a_project_with_no_cases_says_so_and_how_to_get_some(here, capsys):
+    (here / "proj.py").write_text(PROJECT.replace("for i in range(4)", "for i in range(0)"))
+    code, err = _run(capsys, "eval", "proj.py:project")
+    assert code == exit_codes.USAGE
+    assert "has no cases yet" in err and "fiden tests generate" in err and "fiden tests draft" in err
+    assert "--spend-test-look" not in err  # the test split is empty too: it was suggested anyway
