@@ -261,9 +261,11 @@ def _score_card(c: Comparison) -> str:
         shown = dataclasses.replace(p, ci_low=c.perm.low, ci_high=c.perm.high)
         stat = (f"permutation test (one-sided, {c.perm.side}) "
                 f'<span class="v num">{e(fmt.pvalue(c.perm.shown_p))}</span>')  # fmt: skip
+        alpha = c.perm.shown_alpha  # worse is judged at the harm level
     else:
         shown = p
         stat = f'sign test (one-sided) <span class="v num">{e(fmt.pvalue(p.p_better))}</span>'
+        alpha = c.alpha
     return (
         f'<section class="card primary" aria-label="Test score"><h3><span>Test {e(c.measure)} · {e(scope)}</span>'
         f'<span class="state {tone}">{e(words)}</span></h3>'
@@ -271,7 +273,7 @@ def _score_card(c: Comparison) -> str:
         f'<span class="ci num">{e(c.score_bounds(M))}</span></div>'
         f"{glyph(shown, k, unit)}"
         f'<div class="line">Base <span class="v num">{e(fmt.score(p.baseline, c.top))}</span> → candidate '
-        f'<span class="v num">{e(fmt.score(p.candidate, c.top))}</span> · {stat} at α = {c.alpha:.3g}</div>'
+        f'<span class="v num">{e(fmt.score(p.candidate, c.top))}</span> · {stat} at α = {alpha:.3g}</div>'
         f"{_wlt(p)}</section>"
     )
 
@@ -626,8 +628,10 @@ def _footer(c: Comparison) -> str:
             if c.perm is not None or c.design_name == "paired-v2"
             else "sign test"
         )
+        harm = (f" (worse at {c.perm.harm_level:.3g})"
+                if c.perm is not None and abs(c.perm.harm_level - c.alpha) > 1e-12 else "")  # fmt: skip
         parts.append(f"Test fingerprint <code>{e(c.fingerprint)}</code> · {c.confidence:.0%} confidence · "
-                     f"{test} at α = {c.alpha:.3g}")  # fmt: skip
+                     f"{test} at α = {c.alpha:.3g}{harm}")  # fmt: skip
     if c.run_id:
         parts.append(f"Gate run <code>{e(c.run_id)}</code>")
     parts += [e(x) for x in c.timing]

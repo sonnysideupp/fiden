@@ -92,6 +92,6 @@ out and counted. Every numeric score both sides carry is checked (`--metric` pic
 statistics are the gate's own ([Gate statistics](../concepts/gate-statistics.md)): "shown to help"
 is what the default gate design, paired-v2, would accept: its stratified permutation test (each
 case's runs relabelled between the sides) one-sided under 1 − confidence, with no more than one case
-flagged worse by the per-case tests; "shown to hurt" is the same test mirrored. The paired bootstrap
+flagged worse by the per-case tests; "shown to hurt" is the same test mirrored, at half the level (the gate's harm level). The paired bootstrap
 CI and the better/worse counts are reported beside it. Exit 0 shown to help, 1 shown to hurt, 2 not
 shown either way, 4 could not read.

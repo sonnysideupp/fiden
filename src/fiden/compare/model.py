@@ -125,6 +125,7 @@ class Perm:
     p: float
     alpha: float
     p_worse: float | None = None  # None: a gate.json from before 0.2.0 recorded it
+    harm_alpha: float | None = None  # the harm rule's level (None: recorded before it had its own, = alpha)
 
     @classmethod
     def from_design(cls, design: dict | None) -> Perm | None:
@@ -134,7 +135,8 @@ class Perm:
         pw = test.get("p_worse")
         return cls(int(test.get("groups") or 0), float(test.get("mean") or 0.0), float(test.get("ci_low") or 0.0),
                    float(test.get("ci_high") or 0.0), float(test.get("p", 1.0)), float(test.get("alpha", 0.05)),
-                   None if pw is None else float(pw))  # fmt: skip
+                   None if pw is None else float(pw),
+                   None if test.get("harm_alpha") is None else float(test["harm_alpha"]))  # fmt: skip
 
     @property
     def level(self) -> str:
@@ -145,6 +147,16 @@ class Perm:
     def shown_p(self) -> float:
         """The p-value of the direction the mean moved: better's at or above 0, worse's below it."""
         return self.p_worse if self.mean < 0 and self.p_worse is not None else self.p
+
+    @property
+    def harm_level(self) -> float:
+        """The level "shown worse" needs: the gate's harm level, stricter than alpha by default."""
+        return self.harm_alpha if self.harm_alpha is not None else self.alpha
+
+    @property
+    def shown_alpha(self) -> float:
+        """The level `shown_p` is judged at: alpha for better, the harm level for worse."""
+        return self.harm_level if self.side == "worse" else self.alpha
 
     @property
     def side(self) -> str:

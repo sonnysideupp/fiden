@@ -21,7 +21,7 @@ evidence-backed change, and the evidence is built to be hard to fool:
   stratified permutation test (each case's runs relabelled between the two sides) shows the mean
   group difference above the margin, one-sided at 1 − confidence (0.05 by default), decided in one
   look at that whole level, and per-case exact tests with Benjamini-Hochberg's correction flag at
-  most one case worse. It rejects as worse on the same test mirrored. paired-v1, fiden 0.1's design
+  most one case worse. It rejects as worse on the same test mirrored, at half that level (`harm_alpha`, 0.025). paired-v1, fiden 0.1's design
   (`--design paired-v1`), needs a cluster bootstrap CI's lower bound above the margin and an exact
   one-sided sign test on groups better vs worse to agree; it is kept to reproduce earlier gates.
 - **Guard suites.** Other components, end-to-end tasks and safety cases must stay non-inferior.

@@ -182,8 +182,10 @@ class PermTest:
     draws: int = 0
     seed: int = 0
     # the mirrored one-sided p-value: that the mean difference is below 0 (the candidate worse), at the
-    # same draws; p_worse <= alpha is the same as high < 0. What paired-v2's harm rule decides on
+    # same draws (p_worse <= alpha is the same as high < 0). What paired-v2's harm rule decides on, at
+    # `harm_alpha` (None: alpha / 2, `fiden.evals.design.PairedV2.harm_alpha`)
     p_worse: float = 1.0
+    harm_alpha: float | None = None
 
     @property
     def rejects(self) -> bool:
@@ -191,16 +193,21 @@ class PermTest:
         return self.p <= self.alpha + _EPS
 
     @property
+    def harm_level(self) -> float:
+        """The one-sided level of the harm rule: `harm_alpha`, else half of `alpha`."""
+        return self.harm_alpha if self.harm_alpha is not None else self.alpha / 2
+
+    @property
     def shows_worse(self) -> bool:
-        """The mirrored test at the same level: the candidate is worse than the base, p_worse <= alpha
-        (the same as the one-sided upper bound below 0)."""
-        return self.n > 0 and self.p_worse <= self.alpha + _EPS
+        """The mirrored test, at the harm level: the candidate is worse than the base, p_worse <=
+        `harm_level` (stricter than acceptance's alpha by default)."""
+        return self.n > 0 and self.p_worse <= self.harm_level + _EPS
 
     def to_dict(self) -> dict:
         return {"test": "stratified permutation (runs relabelled within each case)", "groups": self.n,
                 "mean": self.mean, "p": self.p, "ci_low": self.low, "ci_high": self.high, "alpha": self.alpha,
                 "margin": self.margin, "method": "monte carlo", "draws": self.draws, "seed": self.seed,
-                "p_worse": self.p_worse}  # fmt: skip
+                "p_worse": self.p_worse, "harm_alpha": self.harm_level}  # fmt: skip
 
 
 def _crossings(t0: float, a: list[float], b: list[float], n: int) -> tuple[list[float], int]:
@@ -217,7 +224,12 @@ def _crossings(t0: float, a: list[float], b: list[float], n: int) -> tuple[list[
 
 
 def relabel_test(
-    nulls: list[GroupNull], alpha: float = 0.05, margin: float = 0.0, seed: int = 0, scale: float = 1.0
+    nulls: list[GroupNull],
+    alpha: float = 0.05,
+    margin: float = 0.0,
+    seed: int = 0,
+    scale: float = 1.0,
+    harm_alpha: float | None = None,
 ) -> PermTest:
     """The stratified permutation test on the groups' relabellings (`group_nulls`), one-sided: is the
     mean difference above `margin`? `scale` is the score scale's width (top - bottom): the bounds
@@ -230,7 +242,7 @@ def relabel_test(
     bound is below 0."""
     n = len(nulls)
     if n == 0:
-        return PermTest(0, 0.0, 1.0, -scale, scale, alpha, margin, 0, seed)
+        return PermTest(0, 0.0, 1.0, -scale, scale, alpha, margin, 0, seed, harm_alpha=harm_alpha)
     draws = len(nulls[0].diff)
     t0, a, b = _sums(nulls, draws)
     points, fixed = _crossings(t0, a, b, n)
@@ -252,6 +264,7 @@ def relabel_test(
         draws,
         seed,
         min(1.0, p_worse),
+        harm_alpha,
     )
 
 

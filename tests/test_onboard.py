@@ -234,6 +234,14 @@ def test_verify_shown_to_help_and_shown_to_hurt(tmp_path, capsys):
     assert code == 1 and "fiden: shown to hurt" in out
 
 
+def test_verify_shows_hurt_at_the_gate_s_harm_level_not_at_alpha(tmp_path, capsys):
+    """5 cases worse, none better: the mirrored p is about 1/32, under 0.05 but over the harm level
+    0.025, so B is not shown to hurt (as the gate would not REJECT it)."""
+    a, b = ab(tmp_path, [(1, 0)] * 5 + [(1, 1)] * 20 + [(0, 0)] * 10)
+    code, out, _ = run_cli(capsys, "verify", a, b, "--quiet")
+    assert code == 2 and "shown to hurt" not in out.replace("not shown to hurt", ""), out
+
+
 def test_verify_pairs_by_input_averages_repetitions_and_counts_crashes(tmp_path, capsys):
     a = write_csv(
         tmp_path / "a.csv", [{"input": "q1", "s": 1}, {"input": "q2", "s": 0}, {"input": "q3", "s": 1}]

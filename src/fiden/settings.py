@@ -40,7 +40,7 @@
     [gate]                             # the gate's design (fiden.evals.design); default: "paired-v2"
     design = "paired-v2"               # or "paired-v1", fiden 0.1's default (bootstrap CI + sign test)
     must_pass = ["category:adversarial"]   # tags whose significant regressions reject on their own
-    max_trials = 5                     # and min_trials, budget, pool, sentinels, regression_q, looks, seed, ...
+    max_trials = 5                     # and min_trials, budget, pool, harm_alpha, regression_q, looks, seed, ...
 
     [errors]                           # what counts as a tool error (fiden.attribution.ErrorRules)
     error_patterns = ["no data recorded"]   # tool outputs matching these are error results

@@ -127,6 +127,10 @@ class PairedV2:
     max_regressions: int = 1  # flagged cases allowed (default: two or more reject)
     max_regression_share: float | None = None  # ... or this share of the cases compared
     pool: bool = False  # reuse stored base runs, behind the drift check (opt-in: see the module doc)
+    # the one-sided level at which the permutation test, mirrored, shows a candidate worse (REJECTED);
+    # None: half the gate's alpha (0.025 at 0.05). Stricter than acceptance: a false "worse" kills a
+    # change that may be fine, and a change shown neither better nor worse already fails a CI gate
+    harm_alpha: float | None = None
     draws: int = 20_000  # sign vectors per Monte Carlo test
     seed: int = 0  # the group order, the arm order and every Monte Carlo draw
 
@@ -143,10 +147,16 @@ class PairedV2:
             raise ValueError("[gate] budget is a number of runs, at least 1")
         if self.sentinels < 1 or self.max_regressions < 0 or not 0 < self.regression_q < 1:
             raise ValueError("[gate] needs sentinels >= 1, max_regressions >= 0 and regression_q in (0, 1)")
+        if self.harm_alpha is not None and not 0 < self.harm_alpha < 1:
+            raise ValueError("[gate] harm_alpha is in (0, 1)")
+
+    def harm_level(self, alpha: float) -> float:
+        """The level of the harm rule (`harm_alpha`): half the gate's `alpha` unless set."""
+        return self.harm_alpha if self.harm_alpha is not None else alpha / 2
 
     KEYS = ("design", "min_trials", "max_trials", "steady_variance", "budget", "must_pass", "looks", "futility",
             "drift_alpha", "sentinels", "regression_q", "max_regressions", "max_regression_share", "pool", "draws",
-            "seed")  # fmt: skip
+            "seed", "harm_alpha")  # fmt: skip
 
     @classmethod
     def from_dict(cls, d: dict) -> PairedV2:
@@ -580,7 +590,7 @@ def compare(
     diffs = group_diffs(base, cand, groups)
     nulls = group_nulls(base, cand, groups, design.draws, design.seed)
     test = relabel_test([nulls[g] for g in sorted(nulls)], alpha=alpha, margin=margin, seed=design.seed,
-                        scale=scale[1] - scale[0])  # fmt: skip
+                        scale=scale[1] - scale[0], harm_alpha=design.harm_level(alpha))  # fmt: skip
     shared = [c for c in sorted(set(base) & set(cand)) if base[c] and cand[c]]
     pvalues = regression_pvalues(base, cand, design.draws, design.seed)
     regressions = benjamini_hochberg(pvalues, design.regression_q)

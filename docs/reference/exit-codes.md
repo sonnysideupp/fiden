@@ -6,7 +6,7 @@ fiden has always used; 64, 70 and 130 are never a verdict.
 | code | meaning |
 |------|---------|
 | 0 | ACCEPTED: shown better (or the command succeeded) |
-| 1 | REJECTED: shown worse (paired-v2: the mirrored one-sided permutation test at the gate's level; paired-v1: the CI's upper bound below 0 with a significant sign test, or early stopping showed it worse), or not safe (a guard, must-pass or case-regression check failed, the test set was changed or is used up) (`fiden checks ci`: new failures) |
+| 1 | REJECTED: shown worse (paired-v2: the mirrored one-sided permutation test at the harm level, half of alpha by default; paired-v1: the CI's upper bound below 0 with a significant sign test, or early stopping showed it worse), or not safe (a guard, must-pass or case-regression check failed, the test set was changed or is used up) (`fiden checks ci`: new failures) |
 | 2 | INCONCLUSIVE: shown neither better nor worse (a wide interval, too few groups, unscored runs, infra errors, over `--max-runs`). gate.json's `inconclusive` says what would settle it |
 | 3 | INSUFFICIENT_EVIDENCE: the test split could not show any change to be better |
 | 4 | `fiden optimize` stopped before searching: no change could pass the gate (`fiden verify`: could not read a side) |

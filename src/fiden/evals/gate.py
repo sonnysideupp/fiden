@@ -38,9 +38,9 @@ The gate answers one of three things (`GateResult.finding`), decided in one plac
 (`GateResult.verdict`):
 - better (ACCEPTED): every check above holds;
 - worse, or not safe (REJECTED): the test split shows harm (`_harm`: the design's improvement test
-  mirrored, at the same level, the same standard of evidence an acceptance needs. paired-v2: the
-  stratified permutation test's one-sided upper bound below 0, i.e. its p-value for "worse" at most
-  alpha; paired-v1: the CI's upper bound below 0 and the one-sided sign test on worse vs better groups
+  mirrored. paired-v2: the stratified permutation test's p-value for "worse" at most its harm level,
+  `PairedV2.harm_alpha`, half the gate's alpha by default: stricter than acceptance, since a false
+  "worse" kills a change that may be fine; paired-v1: the CI's upper bound below 0 and the one-sided sign test on worse vs better groups
   significant. Or a must-pass or per-case regression test, which are significance tests, flags
   a case), a guard is not shown non-inferior, or an integrity check fails (the tests changed, the
   test set is used up, a model trained on the cases that judge it, a continuation that shows it
@@ -878,10 +878,10 @@ def _paired_errors(baseline: RunResult, candidate: RunResult, rules: ErrorRules 
 def _harm(
     primary: PairedResult, policy: GatePolicy, early: EarlyStop | None, perm: PermTest | None = None
 ) -> list[str]:
-    """What shows the candidate worse on the test split, by the standard an acceptance needs the other
-    way: the design's improvement test mirrored, at the same level. paired-v2 (`perm`, its
-    `fiden.evals.paired.PermTest`): the stratified permutation test's one-sided upper bound below 0,
-    i.e. its p-value for "worse" at most alpha. paired-v1: the CI's upper bound below 0 and the
+    """What shows the candidate worse on the test split: the design's improvement test mirrored.
+    paired-v2 (`perm`, its `fiden.evals.paired.PermTest`): the stratified permutation test's p-value
+    for "worse" at most its harm level (`PairedV2.harm_alpha`, half of alpha by default). paired-v1, at
+    the same level as acceptance: the CI's upper bound below 0 and the
     one-sided sign test on worse vs better groups significant (or the group-sequential e-process's loss
     side, when it stopped the gate)."""
     from fiden.evals.stats import sign_test_greater
@@ -891,9 +891,9 @@ def _harm(
             return []
         from fiden.compare.fmt import pvalue  # the card's format: one p, written one way
 
-        return [f"worse on the test split: Δ {perm.mean:+.3f} over {perm.n} groups, one-sided "
-                f"{1 - perm.alpha:.0%} upper bound {perm.high:+.3f} < 0; stratified permutation {pvalue(perm.p_worse)} "
-                f"that it is worse (<= {perm.alpha:.3g}); {primary.losses} worse / {primary.wins} better"]  # fmt: skip
+        return [f"worse on the test split: Δ {perm.mean:+.3f} over {perm.n} groups; stratified permutation "
+                f"{pvalue(perm.p_worse)} that it is worse (<= {perm.harm_level:.3g}, the harm level); "
+                f"{primary.losses} worse / {primary.wins} better"]  # fmt: skip
     out = []
     p_worse = sign_test_greater(primary.losses, primary.wins)
     if primary.n and primary.ci_high < 0 and p_worse <= policy.alpha + 1e-12:
@@ -932,6 +932,13 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
     if perm is not None:  # paired-v2: the interval its permutation test decides on
         head = (f"not shown better or worse: Δ {perm.mean:+.3f}, one-sided {1 - perm.alpha:.0%} bounds "
                 f"[{perm.low:+.3f}, {perm.high:+.3f}] over {perm.n} groups")  # fmt: skip
+        if (
+            perm.n and perm.p_worse <= perm.alpha + 1e-12
+        ):  # below 0 at alpha, short of the stricter harm level
+            from fiden.compare.fmt import pvalue
+
+            head += (f"; its {pvalue(perm.p_worse)} that it is worse is above the harm level "
+                     f"{perm.harm_level:.3g} that REJECTED needs")  # fmt: skip
     else:
         head = (f"not shown better or worse: Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI "
                 f"[{primary.ci_low:+.3f}, {primary.ci_high:+.3f}] over {n} groups")  # fmt: skip
@@ -951,7 +958,10 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
         lines.append(_settle_line(f"the observed {gain * 100:+.1f} points", k, n, "better"))
     elif gain < -1e-9:  # to show it worse: the harm rule, the design's improvement rule mirrored
         flipped = outcome_of([-d / width for d in diffs])
-        k = cases_needed(flipped.win, flipped.loss, group=flipped, **kw)
+        harm_kw = (
+            {**kw, "confidence": 1 - perm.harm_level} if perm is not None else kw
+        )  # paired-v2's harm level
+        k = cases_needed(flipped.win, flipped.loss, group=flipped, **harm_kw)
         needs["observed"] = {"gain": gain, "groups": k, "to_show": "worse"}
         lines.append(_settle_line(f"the observed {gain * 100:+.1f} points", k, n, "worse"))
     if effect is not None and effect > 1e-9:

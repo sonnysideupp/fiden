@@ -5,9 +5,12 @@ worse below the threshold it states, number formatting, repeated power lines, th
 
 from __future__ import annotations
 
+import dataclasses
 import random
 import re
 from pathlib import Path
+
+import pytest
 
 import fiden as fd
 from fiden.compare import build, fmt
@@ -34,9 +37,14 @@ def _cases(n: int):
     return [fd.Case(f"c{i}", {"i": i}) for i in range(n)]
 
 
-def _v2_gate(base: dict, cand: dict, n: int):
+def _v2_gate(base: dict, cand: dict, n: int, **design):
     cases = _cases(n)
-    paired = {"design": PairedV2(draws=4000), "plan": {"name": "paired-v2"}, "tags": {}, "sequential": None}
+    paired = {
+        "design": PairedV2(draws=4000, **design),
+        "plan": {"name": "paired-v2"},
+        "tags": {},
+        "sequential": None,
+    }
     return gate(_runs(base, "b"), _runs(cand, "c"), cases, paired=paired)
 
 
@@ -51,8 +59,11 @@ def test_p_worse_is_the_mirrored_test_the_upper_bound_inverts():
         }
         nulls = group_nulls(base, cand, {c: c for c in base}, 2000, 0)
         t = relabel_test([nulls[g] for g in sorted(nulls)])
-        assert t.shows_worse == (t.high < 0), (t.p_worse, t.high)
-        assert t.to_dict()["p_worse"] == t.p_worse
+        assert (t.p_worse <= t.alpha + 1e-12) == (t.high < 0), (t.p_worse, t.high)
+        # the harm rule is that test at half of alpha by default, or at the level set
+        assert t.shows_worse == (t.p_worse <= t.alpha / 2 + 1e-12) and t.harm_level == t.alpha / 2
+        assert dataclasses.replace(t, harm_alpha=t.alpha).shows_worse == (t.high < 0)
+        assert t.to_dict()["p_worse"] == t.p_worse and t.to_dict()["harm_alpha"] == t.alpha / 2
 
 
 def test_a_paired_v2_gate_rejects_on_its_permutation_test_and_says_so():
@@ -62,8 +73,28 @@ def test_a_paired_v2_gate_rejects_on_its_permutation_test_and_says_so():
     r = _v2_gate(base, cand, n)
     assert r.verdict == "REJECTED" and r.harm
     # its own statistic, not paired-v1's bootstrap CI and sign test ("reported, not decided on")
-    assert "stratified permutation p=" in r.harm[0] and "upper bound" in r.harm[0]
+    assert "stratified permutation p=" in r.harm[0] and "(<= 0.025, the harm level)" in r.harm[0]
     assert "sign-test" not in r.harm[0] and "CI upper bound" not in r.harm[0]
+
+
+def test_paired_v2_shows_harm_at_half_of_alpha_unless_harm_alpha_says_otherwise():
+    """A candidate whose mirrored p is 0.03: worse at alpha 0.05, not at the default harm level 0.025.
+    A false "worse" kills a change that may be fine; INCONCLUSIVE already fails a CI gate."""
+    n = 40  # the last 10 fail on both sides: room for a gain, so the gate could have accepted
+    base = {f"c{i}": [float(i < 30)] * 2 for i in range(n)}
+    cand = {f"c{i}": ([0.0, 1.0] if i < 5 else [float(i < 30)] * 2) for i in range(n)}
+    r = _v2_gate(base, cand, n)
+    assert 0.025 < r.design["statistics"]["test"]["p_worse"] <= 0.05
+    assert r.verdict == "INCONCLUSIVE" and not r.harm
+    assert (
+        "that it is worse is above the harm level 0.025 that REJECTED needs"
+        in r.to_dict()["inconclusive"]["why"]
+    )
+    loose = _v2_gate(base, cand, n, harm_alpha=0.05)
+    assert loose.verdict == "REJECTED" and "(<= 0.05, the harm level)" in loose.harm[0]
+    with pytest.raises(ValueError, match="harm_alpha"):
+        PairedV2(harm_alpha=1.5)
+    assert PairedV2.from_dict({"harm_alpha": 0.01}).harm_level(0.05) == 0.01
 
 
 def test_a_paired_v2_gate_shown_neither_way_is_not_rejected_by_paired_v1_s_rule():
@@ -101,9 +132,21 @@ def _v2_payload(verdict: str, harm: list[str], improved: bool, mean: float, low:
             "design": {"name": "paired-v2", "statistics": {"test": test}}, "fingerprint": "fp"}  # fmt: skip
 
 
+def test_a_report_judges_a_worse_p_at_the_harm_level_and_says_so():
+    """p=0.032 that it is worse: below alpha, above the harm level. The card and footers must not read
+    "p=0.032 at α = 0.05" beside "not shown better or worse"."""
+    gate = _v2_payload("INCONCLUSIVE", [], False, -0.062, -0.108, -0.023, 1.0, 0.032)
+    gate["design"]["statistics"]["test"]["harm_alpha"] = 0.025
+    comp = build(gate, {"fingerprint": "fp"})
+    assert comp.score_state() == ("muted", "not shown better or worse")
+    page = render(comp)
+    assert "p=0.032</span> at α = 0.025" in page and "at α = 0.05 (worse at 0.025)" in page
+    assert "alpha 0.05 (worse at 0.025)" in report(comp)
+
+
 def test_a_rejected_paired_v2_report_shows_the_permutation_test_and_a_shown_worse_card():
-    harm = ["worse on the test split: Δ -0.468 over 47 groups, one-sided 95% upper bound -0.333 < 0; stratified "
-            "permutation p<0.0001 that it is worse (<= 0.05); 23 worse / 1 better"]  # fmt: skip
+    harm = ["worse on the test split: Δ -0.468 over 47 groups; stratified permutation p<0.0001 that it is worse "
+            "(<= 0.025, the harm level); 23 worse / 1 better"]  # fmt: skip
     gate = _v2_payload("REJECTED", harm, False, -0.468, -0.600, -0.333, 1.0, 1.49e-06)
     gate["checks"][0]["detail"] = "Δ -0.468 over 47 groups ... (reported, not decided on)"
     comp = build(gate, {"fingerprint": "fp"})

@@ -126,6 +126,7 @@ min_trials = 2                         # per arm, for a steady case
 max_trials = 5                         # per arm, for the most variable case and every must-pass case
 # budget = 400                         # fresh runs, both arms (default: cases x trials x 2, paired-v1's)
 # pool = true                          # pool stored base runs behind the drift check (default: off)
+# harm_alpha = 0.025                  # the level for "shown worse" (REJECTED; default: half of alpha)
 # sentinels = 30, regression_q = 0.10, max_regressions = 1, looks = 3, seed = 0, draws = 20000
 ```
 
@@ -164,7 +165,10 @@ max_trials = 5                         # per arm, for the most variable case and
   one-sided at the gate's alpha; the confidence bounds invert the same test. With one run per arm
   it is the sign-flip test, but unlike a sign-flip test on group differences it stays exact when the
   base has more runs than the candidate, as pooling gives it (the sign-flip test falsely accepted
-  6.25% at alpha 5% on 2-vs-6 runs of 95% cases). paired-v1's bootstrap CI is still reported.
+  6.25% at alpha 5% on 2-vs-6 runs of 95% cases). paired-v1's bootstrap CI is still reported. The
+  same test mirrored shows a candidate worse (REJECTED) at `harm_alpha`, half the gate's alpha
+  (0.025) by default: a false "worse" kills a change that may be fine, and a change shown neither
+  better nor worse already fails a CI gate (INCONCLUSIVE).
 - **Regressions.** Each case gets an exact one-sided test (Fisher's on pass/fail). Over all cases,
   Benjamini-Hochberg at `regression_q` (0.10) flags the cases that got worse, and the candidate is
   rejected when more than `max_regressions` (1) are flagged, or `max_regression_share` of them. Each

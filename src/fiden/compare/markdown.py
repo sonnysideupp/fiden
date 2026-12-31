@@ -479,6 +479,8 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
             if comp.perm is not None or comp.design_name == "paired-v2"
             else "sign test"
         )
+        harm = (f" (worse at {comp.perm.harm_level:.3g})"
+                if comp.perm is not None and abs(comp.perm.harm_level - comp.alpha) > 1e-12 else "")  # fmt: skip
         out += [f"Test fingerprint `{t(comp.fingerprint, 40)}` · {comp.confidence:.0%} confidence · {test} at "
-                f"alpha {comp.alpha:.3g}"]  # fmt: skip
+                f"alpha {comp.alpha:.3g}{harm}"]  # fmt: skip
     return "\n".join(out).rstrip() + "\n"

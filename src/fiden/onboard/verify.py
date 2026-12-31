@@ -7,7 +7,7 @@ the per-case differences exactly what its default gate design, paired-v2, decide
 (`fiden.evals.design.compare`): "shown to help" is the stratified permutation test (each case's runs
 relabelled between the two sides) one-sided at 1 - confidence, with no more cases flagged worse by
 the per-case exact tests (Benjamini-Hochberg) than the gate allows; "shown to hurt" is the mirrored
-one-sided permutation test at the same level, or too many cases flagged worse. The paired bootstrap
+one-sided permutation test at half that level (the gate's harm level), or too many cases flagged worse. The paired bootstrap
 interval and the counts of cases better and worse are reported beside it, not decided on. It also
 says how many paired cases a change of the observed size would need to be shown at 80% power under
 paired-v2 (`fiden.evals.power.cases_needed`).
@@ -330,7 +330,7 @@ def judge_metric(p: Pairing, metric: str, confidence: float = 0.95) -> MetricVer
     groups = {k: k for k in shared}
     out = compare(base, cand, groups, {}, design, alpha, 0.0, bounds)
     nulls = group_nulls(cand, base, groups, design.draws, design.seed)  # the arms swapped: is B worse?
-    worse = relabel_test([nulls[g] for g in sorted(nulls)], alpha=alpha, seed=design.seed,
+    worse = relabel_test([nulls[g] for g in sorted(nulls)], alpha=design.harm_level(alpha), seed=design.seed,
                          scale=(bounds[1] - bounds[0]) or 1.0)  # fmt: skip
     all_a = [x for runs in p.a.values() for x in runs]
     all_b = [x for runs in p.b.values() for x in runs]
