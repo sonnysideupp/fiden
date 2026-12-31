@@ -406,10 +406,10 @@ def verify(
     progress: Callable[[str], None] = lambda m: None,
 ) -> Verification:
     start = time.time()
-    progress(f"reading A: {spec_a}")
-    a = load_side(spec_a, window)
-    progress(f"reading B: {spec_b}")
-    b = load_side(spec_b, window)
+    for name, spec in (("A", spec_a), ("B", spec_b)):  # a platform read can take a while; a file can't
+        if not Path(spec).is_file():
+            progress(f"reading {name}: {spec}")
+    a, b = load_side(spec_a, window), load_side(spec_b, window)
     for s in (a, b):
         if not s.runs:
             raise VerifyError(f"{s.what}: no runs")

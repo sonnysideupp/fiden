@@ -254,6 +254,11 @@ def test_verify_demo_needs_nothing(capsys):
     assert code == 2 and "your dashboard says +6.0 pts" in out and "not shown to help" in out
 
 
+def test_verify_names_each_file_once(capsys):
+    code, out, err = run_cli(capsys, "verify", "--demo")
+    assert code == 2 and (out + err).count("baseline.csv") == 1 and (out + err).count("candidate.csv") == 1
+
+
 def langfuse_experiment_server(scores_comment=None):
     def item(i, exp, trace):
         return {"id": f"ei-{exp}-{i}", "traceId": trace, "startTime": "2026-12-20T10:01:00.000Z",
