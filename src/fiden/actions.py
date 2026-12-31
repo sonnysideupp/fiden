@@ -855,7 +855,9 @@ def _candidate_runs(
     to stop on: every group runs."""
     trials = project.primary.trials or project.trials
     bar = (
-        Progress("gate:candidate", len(test) * trials, wait=opt.usage_wait) if opt.progress and test else None
+        Progress("gate:candidate", len(test) * trials, wait=opt.usage_wait, workers=opt.project.workers)
+        if opt.progress and test
+        else None
     )
     if mode == "off" or not base_complete or not test:
         result = opt.run_suite(project.primary, candidate, test, "gate:candidate", progress=bar)
@@ -1007,7 +1009,8 @@ def _paired_runs(
     stored_jobs = [("base", by_id[cid], k) for cid, cp in sorted(alloc.cases.items()) for k in cp.stored]
     stored_run = (opt.run_schedule({"base": base_arm}, stored_jobs, name="gate")[0]["base"] if stored_jobs
                   else RunResult(project.base_config))  # fmt: skip
-    bar = Progress("gate:paired", alloc.fresh_runs, wait=opt.usage_wait) if opt.progress and test else None
+    bar = (Progress("gate:paired", alloc.fresh_runs, wait=opt.usage_wait, workers=opt.project.workers)
+           if opt.progress and test else None)  # fmt: skip
     seq = (PermSequential(len(plan.order), looks=len(plan.blocks), alpha=policy.alpha, margin=policy.min_delta,
                           draws=design.draws, seed=design.seed, futility=design.futility)
            if sequential else None)  # fmt: skip

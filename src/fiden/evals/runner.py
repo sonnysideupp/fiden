@@ -6,6 +6,7 @@ never edits source files, cases or scorers."""
 
 from __future__ import annotations
 
+import math
 import sys
 import threading
 import time
@@ -98,14 +99,27 @@ class RunResult:
 class Progress:
     """One line on stderr while a long evaluation runs: `[fiden] train 14/24 runs, 2 failed, ~3 min
     left`. Printed at most every `every` seconds (and when done), so a 40-minute evaluation shows it
-    is moving and a quick one stays quiet."""
+    is moving and a quick one stays quiet.
+
+    Time left: once `workers` runs (the runs in flight at once) are made, from the pace so far
+    (seconds per run made, waits for a usage limit left out). Before that the pace says little (the
+    first of `workers` runs started together finishes after one run's time, not after 1/`workers` of
+    it), so the estimate is the runs' mean duration times the waves of `workers` runs still to make."""
 
     def __init__(
-        self, label: str, total: int, every: float = 15.0, stream=None, wait: UsageWait | None = None
+        self,
+        label: str,
+        total: int,
+        every: float = 15.0,
+        stream=None,
+        wait: UsageWait | None = None,
+        workers: int = 1,
     ):
         self.label, self.total, self.every = label, total, every
+        self.workers = max(1, workers or 1)
         self.stream = stream if stream is not None else sys.stderr
         self.n = self.failed = self.unscored = self.reused = self.finished_runs = 0
+        self._run_s = 0.0  # the made runs' durations, summed
         self.why_unscored = ""  # the latest unscored run's reason, so a run of them is not a mystery
         self.started = self._last = time.monotonic()
         self._lock = threading.Lock()
@@ -130,6 +144,7 @@ class Progress:
     def tick(self, t: Trace) -> None:
         with self._lock:
             self.n += 1
+            self._run_s += max(0.0, t.duration_s or 0.0)
             if not exclusion.has_score(t):
                 self.unscored += 1
                 self.why_unscored = unscored_reason(t)
@@ -159,13 +174,20 @@ class Progress:
         waited = self._waited() - self._waited0
         made = self.n - self.reused
         if not final and made > 0:
-            left = max(0.0, now - self.started - waited) / made * (self.total - self.n)
+            left = self._left(now - self.started - waited, made)
             line += f", ~{left / 60:.0f} min left" if left >= 90 else f", ~{left:.0f} s left"
         elif final:
             line += f" in {(now - self.started) / 60:.1f} min"
             if waited:
                 line += f" ({waited / 60:.0f} min of it waiting for a usage limit)"
         print(line, file=self.stream, flush=True)
+
+    def _left(self, busy: float, made: int) -> float:
+        """Seconds left to make the rest, from `busy` seconds that made `made` runs (see the class doc)."""
+        todo = self.total - self.n
+        if made >= self.workers or self._run_s <= 0:
+            return max(0.0, busy) / made * todo
+        return self._run_s / made * math.ceil(todo / self.workers)
 
 
 def unscored_reason(t: Trace, width: int = 100) -> str:

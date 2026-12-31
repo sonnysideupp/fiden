@@ -231,6 +231,24 @@ def test_progress_lines_on_long_evaluations():
     assert "3 failed in" in out.getvalue().splitlines()[-1]
 
 
+def test_progress_estimates_time_left_from_the_runs_in_flight(monkeypatch):
+    """162 runs, 12 at a time, 60 s each: the first to finish (after one run's time) must not read as
+    one run per minute, ~161 min left (the 2.7 h it showed on a real gate); 14 waves of 12 are left."""
+    import fiden.evals.runner as runner_mod
+    from fiden.tracing.span import Trace
+
+    clock = [0.0]
+    monkeypatch.setattr(runner_mod.time, "monotonic", lambda: clock[0])
+    out = io.StringIO()
+    prog = Progress("gate:base", 162, every=0.0, stream=out, workers=12)
+    clock[0] = 60.0
+    prog.tick(Trace("a", "run", start=0.0, end=60.0, outcome={"score": 1.0, "passed": True}))
+    assert out.getvalue().splitlines()[-1].endswith("~14 min left"), out.getvalue()
+    for i in range(23):  # the rest of two waves, done at 120 s: the pace from here on, 5 s a run
+        clock[0] = 60.0 if i < 11 else 120.0
+        prog.tick(Trace(f"b{i}", "run", start=0.0, end=60.0, outcome={"score": 1.0, "passed": True}))
+    assert out.getvalue().splitlines()[-1].endswith("~12 min left"), out.getvalue()  # 138 runs at 5 s
+
 def test_progress_lines_say_why_runs_were_left_unscored():
     from fiden.errors import Unavailable
 

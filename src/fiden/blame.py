@@ -457,7 +457,8 @@ def blame(
     by_config: dict[str, list[_Job]] = defaultdict(list)
     for j in todo:
         by_config[json.dumps(j.config, sort_keys=True, default=str)].append(j)
-    bar = Progress("blame", len(todo) * trials, wait=usage_wait) if progress and todo else None
+    bar = (Progress("blame", len(todo) * trials, wait=usage_wait, workers=project.workers)
+           if progress and todo else None)  # fmt: skip
     for group in by_config.values():
         cas = {cases[id(j)].id: _cassette(j) for j in group}
         result = evaluate(
