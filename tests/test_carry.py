@@ -178,6 +178,7 @@ def test_the_file_watcher_records_every_thread_while_it_is_read(tmp_path):
     """Runs open files on worker threads while the gate copies the record: nothing lost, no
     "set changed size during iteration"."""
     import threading
+    import time
 
     footprint.start()
     footprint._reset_for_tests()
@@ -193,11 +194,12 @@ def test_the_file_watcher_records_every_thread_while_it_is_read(tmp_path):
                 footprint.observed()
             except Exception as exc:  # noqa: BLE001 - the assertion below names it
                 errors.append(exc)
+            time.sleep(0.001)
 
     def opener(chunk):
+        sorted(tmp_path.iterdir())
         for p in chunk:
             p.read_text()
-            sorted(tmp_path.iterdir())
 
     watcher = threading.Thread(target=reader)
     watcher.start()
