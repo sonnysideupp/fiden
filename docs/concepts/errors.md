@@ -6,7 +6,7 @@ the evidence: the span's id, the error type and a short message.
 | class | what |
 |---|---|
 | `tool` | a tool raised, timed out, or returned an error-shaped result (`{"error": ...}`, an HTTP status, MCP `isError`) |
-| `tool_args` | the model called a tool with bad arguments, or one that doesn't exist |
+| `tool_args` | the model called a tool with bad arguments, or one that doesn't exist, or sent it input it rejected (`rejected_input`: a SQL query naming a column that isn't there, a syntax error) |
 | `model` | a refusal, a reply cut off at max tokens, output the framework couldn't parse |
 | `harness` | the agent's own code raised, or hit a recursion, step or context limit |
 | `infra` | provider rate limit, overload, 5xx, auth or network; a replay miss; the scorer failing; a worker crash: not run, not counted |
@@ -26,7 +26,8 @@ component, so it reads the same in every run.
 - `fiden show` prints each run's `error:` line; `fiden show --error-class tool` shows only those runs.
 - `fiden eval` and `fiden gate` print the breakdown, which is also in `gate.json`, the history,
   report.md, report.html and the pull-request comment. Tool outages still count as failures,
-  reported apart: "15% of failures: a tool raised or timed out".
+  reported apart: "15% of failures: a tool raised or timed out". A tool that rejected the agent's own
+  input (bad SQL) is the agent's error (`tool_args`), never an outage.
 - Failure types (`fiden clusters`) never mix classes, and infra runs are left out of them.
 - `fiden blame --error-class tool` blames only those failures.
 - `fiden push` writes `fiden.error_class` on each run ([Writing results back](../guides/writing-back.md)).

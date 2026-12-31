@@ -322,6 +322,13 @@ def test_a_pass_after_a_replay_miss_that_says_it_could_not_load_is_infra_and_fla
         ("httpx.ConnectError: [Errno 61] Connection refused", "tool", ("tool", "raised")),
         ("ConnectionRefusedError: [Errno 61] Connection refused", "run", ("infra", "network")),
         ("KeyError: 'route'", "run", ("harness", "exception")),
+        # a tool that rejected the query the agent wrote: the agent's error, not the tool's outage
+        ("OperationalError: no such column: salery", "tool", ("tool_args", "rejected_input")),
+        ('sqlite3.OperationalError: near "SELEC": syntax error', "tool", ("tool_args", "rejected_input")),
+        ('psycopg.errors.UndefinedColumn: column "salery" does not exist', "tool", ("tool_args", "rejected_input")),
+        ("ProgrammingError: (1064, 'You have an error in your SQL')", "tool", ("tool_args", "rejected_input")),
+        ("OperationalError: database is locked", "tool", ("tool", "raised")),  # the database's trouble
+        ("OperationalError: unable to open database file", "tool", ("tool", "raised")),
     ],
 )  # fmt: skip
 def test_classify(text, kind, expected):
@@ -594,3 +601,23 @@ def test_the_memo_never_hands_one_trace_anothers_attribution():
     assert attribution.of(t).cls == want
     t.spans[0].kind, t.spans[0].name, t.spans[0].error = "tool", "lookup", "TimeoutError: slow"
     assert attribution.of(t).cls == attribute(t).cls != want
+
+
+def test_a_tool_rejecting_the_agents_query_is_not_counted_as_an_outage():
+    import sqlite3
+
+    db = sqlite3.connect(":memory:", check_same_thread=False)
+    db.execute("CREATE TABLE employees (salary INT)")
+
+    @fd.tool
+    def execute(sql: str):
+        return db.execute(sql).fetchall()
+
+    def agent(q):
+        return execute("SELECT AVG(salery) FROM employees")  # the model's typo
+
+    res = evaluate(lambda c: agent, {}, [fd.Case("c1", {"q": "avg?"})], lambda c, o, t: True)
+    b = breakdown(res.traces)
+    assert b["classes"] == {"tool_args": 1} and b["kinds"]["tool_args"] == {"rejected_input": 1}
+    assert b["tool_outage_failures"] == 0  # was "outages 1 100% of failures: a tool raised or timed out"
+    assert not any(line.startswith("outages") for line in attribution.lines(b))

@@ -10,7 +10,8 @@ Each run gets at most one class, from the span the error started in, with that s
   call of that tool, or another call from the same place, worked, and the answer does not report the
   failure) or the error propagated.
 - **tool_args**: the model called a tool with arguments that fail its schema, or a tool that does not
-  exist. The model's fault, not the tool's.
+  exist, or gave a tool input it rejected (`rejected_input`: a SQL query naming a column that is not
+  there, a syntax error). The model's fault, not the tool's: never counted as a tool outage.
 - **model**: the model call itself went wrong for a reason that is not infrastructure: a refusal,
   a reply cut at max tokens, output the framework could not parse.
 - **harness**: the agent's own orchestration failed, outside any tool or model call: a recursion or
@@ -301,6 +302,10 @@ _TIMEOUT = _names("TimeoutError ExecutionTimeoutError ToolTimeoutError") | _name
     "ReadTimeout ConnectTimeout WriteTimeout PoolTimeout TimeoutException"
 )
 _WORKER = _names("BrokenProcessPool BrokenExecutor")
+# a tool that rejected what the agent sent it: the agent's input was wrong, the tool worked (DB-API's
+# ProgrammingError is "an error in the SQL statement"; an OperationalError counts by its message, since
+# it is also raised for a database that is locked or cannot be opened)
+_REJECTED = _names("ProgrammingError UndefinedColumn UndefinedTable UndefinedFunction")
 
 
 def _rx(*parts: str) -> re.Pattern:
@@ -334,6 +339,10 @@ _MSG_TOOL_ARGS = _rx(r"validation (?:error|failed)", r"unexpected keyword argume
                      r"unknown tool", r"tool \S+ not found", r"but it doesn't exist", r"unknown (?:argument|parameter)",
                      r"not a valid key, value dictionary", r"invalid (?:tool )?arguments?",
                      r"code parsing failed", r"syntaxerror", r"is not a valid json")  # fmt: skip
+_MSG_REJECTED = _rx(r"no such (?:column|table|function)", r"has no column named", r"ambiguous column name",
+                    r"\bsyntax error\b", r"(?:column|relation|table|function) \S+ does not exist",
+                    r"unknown column", r"invalid input syntax for", r"misuse of (?:aggregate|window function)",
+                    r"wrong number of arguments to function")  # fmt: skip
 _MSG_TOOL_ARGS_STRONG = _rx(r"is not a valid tool", r"unknown tool", r"tool \S+ not found in",
                             r"you tried to use the tool \S+, but it doesn't exist",
                             r"arguments validation failed", r"coworker mentioned not found",
@@ -383,6 +392,8 @@ def classify(text: str, span_kind: str = "run") -> tuple[str, str, str | None, s
     if in_tool:
         if name in _TOOL_ARGS or _MSG_TOOL_ARGS.search(low) or (name == "ValidationError"):
             return out("tool_args", "unknown_tool" if _unknown_tool(low) else "invalid_args")
+        if name in _REJECTED or _MSG_REJECTED.search(low):  # a query the agent wrote, refused: not an outage
+            return out("tool_args", "rejected_input")
         if name in _TIMEOUT or re.search(r"timed? ?out|exceeded the maximum execution time", low, re.I):
             return out("tool", "timeout")
         return out("tool", "raised")
