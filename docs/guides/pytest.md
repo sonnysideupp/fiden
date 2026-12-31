@@ -2,8 +2,8 @@
 
 fiden installs a pytest plugin (it loads itself, and does nothing in tests that don't use it).
 `fd.assert_gate(project, config)` runs the held-out gate, the same as `fiden gate`: the base config
-and the candidate on the test split and every guard suite, the paired confidence interval, the sign
-test, the tamper and replay checks. The test fails, with the gate's reasons, unless the verdict is
+and the candidate on the test split and every guard suite, the paired test the gate decides on
+(paired-v2 by default), the tamper and replay checks. The test fails, with the gate's reasons, unless the verdict is
 ACCEPTED:
 
 ```python
@@ -21,9 +21,13 @@ def test_retry_budget(fiden_gate):
 ```
 
 ```
-E       fiden.testing.GateFailed: fiden gate on support: REJECTED: test 61.5% -> 69.2%, Δ +0.077, 95% CI [-0.038, +0.192] over 13 case groups; 2 better, 1 worse
+E       fiden.testing.GateFailed: fiden gate on support: INCONCLUSIVE: test 61.5% -> 69.2%, Δ +0.077, 95% CI [-0.154, +0.308] over 13 case groups; 2 better, 1 worse
 E         change: system_prompt
-E         - test improvement: Δ +0.077, 95% CI [-0.038, +0.192], n=13; 2 better / 1 worse, one-sided sign-test p=0.5 (must be <= 0.05)
+E         - test improvement: Δ +0.077 over 13 groups, one-sided 95% bounds [-0.167, +0.333]; stratified permutation p=0.502 (must be <= 0.05; 20000 relabellings, seed 0); bootstrap 95% CI [-0.154, +0.308] (reported, not decided on)
+E         - even if no case were flaky, these 13 test groups certify a gain 80% of the time only from about +46 points (none broken); flaky cases raise that, often to about twice: fiden power --plan reads it from the base config's runs
+E         - about 259 groups (246 more than these) would show the observed +7.7 points to be better, 80% of the time
+E         - next: this gate's looks spent all of its alpha, so more evidence on this test set cannot accept it: judge it on a new test set, of cases not grown from this one
+E         (not shown better or worse: what would settle it is above)
 ```
 
 - INCONCLUSIVE (unscored test cases, replays that ran live, a run cap too small for the gate) and
