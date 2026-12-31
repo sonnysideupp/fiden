@@ -581,11 +581,9 @@ def test_the_cli_takes_the_design_from_fiden_toml_and_records_it_everywhere(tmp_
     (tmp_path / "cand.json").write_text('{"good": true}')
     (tmp_path / "fiden.toml").write_text('project = "v2_proj.py:project"\n\n[gate]\ndesign = "paired-v2"\n'
                                          'must_pass = ["category:adversarial"]\ndraws = 2000\n')  # fmt: skip
-    assert (
-        cli.main(["gate", "--candidate", "cand.json", "--quiet", "--out", "g", "--design", "paired-v1"]) == 0
-    )
+    assert cli.main(["gate", "--candidate", "cand.json", "--out", "g", "--design", "paired-v1"]) == 0
     assert "DESIGN paired-v1: planned the project's trials" in capsys.readouterr().out
-    code = cli.main(["gate", "--candidate", "cand.json", "--quiet", "--out", "g2"])
+    code = cli.main(["gate", "--candidate", "cand.json", "--out", "g2"])
     out = capsys.readouterr().out
     assert code == 0, out
     assert "DESIGN paired-v2: planned before any run" in out and "DESIGN no stored base runs to pool" in out

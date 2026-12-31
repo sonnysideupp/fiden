@@ -301,7 +301,6 @@ def test_cli_gate_decides_before_running_what_it_can(tmp_path, monkeypatch, caps
         "cand.json",
         "--out",
         "g",
-        "--quiet",
         "--design",
         "paired-v1",
     ]
