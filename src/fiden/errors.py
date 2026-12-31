@@ -121,3 +121,17 @@ def unavailable_cause(exc: BaseException) -> Unavailable | None:
         seen.add(id(exc))
         exc = exc.__cause__ or exc.__context__
     return None
+
+
+def is_network(exc: BaseException | None) -> bool:
+    """Whether `exc`, or an exception it was raised from or while handling (its `__cause__` or
+    `__context__`, even under `raise ... from None`), is a network failure: a request that got no
+    usable response (`fiden.tracing.http_api.APIError.network`). The command line exits 70 for one
+    (`fiden.exit_codes.INTERNAL`), never 64: there is nothing in the command to correct."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if getattr(exc, "network", False) is True:
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False

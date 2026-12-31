@@ -107,3 +107,18 @@ def test_the_users_module_failing_on_import_is_theirs_with_its_traceback(here, c
     assert "Traceback" in err and 'x.py", line 1' in err  # their traceback, pointing at their line
     assert f"fiden: error importing your project x.py: {shown}" in err.splitlines()[-1]
     assert "internal error" not in err
+
+
+def test_setup_errors_exit_64_never_a_verdicts_code(here, capsys, monkeypatch):
+    for var in ("GITHUB_REPOSITORY", "GITHUB_EVENT_PATH"):
+        monkeypatch.delenv(var, raising=False)
+    (here / "gate.md").write_text("verdict\n")
+    code, err = _run(capsys, "comment", "gate.md")  # outside a pull-request run: was 1, REJECTED's code
+    assert code == exit_codes.USAGE and "not a pull-request run" in err
+    assert _run(capsys, "comment", "gate.md", "--optional")[0] == 0
+    (here / "traces.jsonl").write_text("")
+    code, err = _run(capsys, "judge", "audit", "--traces", "traces.jsonl")  # was 2, INCONCLUSIVE's code
+    assert code == exit_codes.USAGE and "no judge view" in err
+    assert _run(capsys, "init")[0] == 0
+    code, err = _run(capsys, "init")  # was 1
+    assert code == exit_codes.USAGE and "already exists" in err

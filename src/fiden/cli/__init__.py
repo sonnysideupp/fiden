@@ -84,7 +84,7 @@ def run(argv: list[str] | None = None) -> int:
     a verdict (`fiden.exit_codes`): a usage or configuration error is 64, a crash 70 (with its
     traceback), Ctrl-C 130. Only a finished verdict exits 0 to 3."""
     from fiden import exit_codes
-    from fiden.errors import Refused
+    from fiden.errors import Refused, is_network
     from fiden.project import ImportFailed
 
     _stop_sides_on_signals()
@@ -94,7 +94,8 @@ def run(argv: list[str] | None = None) -> int:
         if exc.code is None or isinstance(exc.code, int):
             return exc.code or 0
         print(exc.code, file=sys.stderr)  # a message: fiden refused to run or to finish
-        return exit_codes.USAGE
+        # ... because of something to correct (64), or because a service could not be reached (70)
+        return exit_codes.INTERNAL if is_network(exc) else exit_codes.USAGE
     except Refused as exc:  # fiden refused to run (a damaged store, splits not recorded): not a crash
         print(exc, file=sys.stderr)
         return exit_codes.USAGE

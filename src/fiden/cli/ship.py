@@ -16,8 +16,11 @@ def cmd_comment(a) -> int:
     body = Path(a.file).read_text()
     target = (a.repo, a.pr) if a.repo and a.pr else pr_from_env()
     if target is None:
-        print("not a pull-request run (no GITHUB_REPOSITORY / event): comment not posted")
-        return 0 if a.optional else 1
+        if a.optional:
+            print("not a pull-request run (no GITHUB_REPOSITORY / event): comment not posted")
+            return 0
+        raise SystemExit("fiden comment: not a pull-request run (no GITHUB_REPOSITORY / event): pass --repo and "
+                         "--pr, or --optional to skip outside a pull request")  # fmt: skip
     token = os.environ.get(a.token_env)
     if not token:
         raise SystemExit(f"${a.token_env} is not set")

@@ -63,7 +63,7 @@ def test_init_template_writes_a_project_that_loads_and_runs_once_filled_in(tmp_p
     p = load_project(str(tmp_path / "fiden_project.py") + ":project", fresh=True)
     res = fd.evaluate(p.build, p.base_config, p.cases, p.scorer)
     assert res.traces[0].output == "Be brief. hi" and res.pass_rate == 1.0
-    assert run_cli(tmp_path, "init", "--template", "http").returncode == 1  # never overwrites
+    assert run_cli(tmp_path, "init", "--template", "http").returncode == 64  # never overwrites
 
 
 def test_the_http_template_sends_the_config_and_records_the_steps_the_agent_reports(tmp_path, monkeypatch):

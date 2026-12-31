@@ -8,10 +8,12 @@
           (`fiden power`: no change could be accepted here)
     4     `fiden optimize` stopped before searching: no change could pass the gate
           (`fiden verify`: could not read a side)
-    64    usage error: a bad flag or value, a mistake in fiden.toml, a missing input (EX_USAGE)
+    64    usage error: a bad flag or value, a mistake in fiden.toml, a missing input or setup step
+          (EX_USAGE)
           (`fiden train run`: a refusal: changed rows, no backend library, too little free disk)
           (`fiden plugins --check`: a plugin that does not load)
     70    internal error: fiden or the project's code crashed; the traceback is on stderr (EX_SOFTWARE)
+          (a service fiden talks to could not be reached: a network failure, one line)
           (`fiden train run`: training started and failed; a one-line reason, no traceback)
     130   interrupted (Ctrl-C)
 

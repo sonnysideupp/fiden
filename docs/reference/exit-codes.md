@@ -9,6 +9,10 @@ fiden has always used; 64, 70 and 130 are never a verdict.
 | 1 | REJECTED: shown worse (the CI's upper bound is below 0 with a significant sign test, or early stopping showed it worse), or not safe (a guard, must-pass or case-regression check failed, the test set was changed or is used up) (`fiden checks ci`: new failures) |
 | 2 | INCONCLUSIVE: shown neither better nor worse (a wide interval, too few groups, unscored runs, infra errors, over `--max-runs`). gate.json's `inconclusive` says what would settle it |
 | 3 | INSUFFICIENT_EVIDENCE: the test split could not show any change to be better |
+| 4 | `fiden optimize` stopped before searching: no change could pass the gate (`fiden verify`: could not read a side) |
+| 64 | usage error: a bad flag or value, a mistake in fiden.toml, a project or input file that isn't there, a missing setup step (no trace platform configured, no judge view, outside a pull request) (`fiden train run`: rows changed since export, an unknown backend, a Python without the backend's library such as `$FIDEN_MLX_PYTHON`, free disk under `--min-free-gb`; `fiden plugins --check`: a plugin that does not load) |
+| 70 | internal error: fiden or the project's code crashed (the traceback is on stderr), or a service fiden reads or writes could not be reached (a network failure: refused, unresolved, reset; one line, no traceback) (`fiden train run`: a training run that started and produced no adapter, with a one-line reason and the trainer's log path) |
+| 130 | interrupted (Ctrl-C) |
 
 gate.json's `finding` reads the verdict in one word: `better` (ACCEPTED), `worse` (REJECTED) or
 `inconclusive` (INCONCLUSIVE, INSUFFICIENT_EVIDENCE). Anything but ACCEPTED exits non-zero, so a CI
@@ -18,10 +22,6 @@ change could pass; `evidence`: the runs were made and did not settle it), and fo
 `smallest_gain` (the least gain this test set could certify), `groups_needed` (about how many groups
 would settle a gain the size of the one observed, or the one measured on validation) and
 `next_step` (add cases and `fiden gate --continue`, or check it in a staged rollout).
-| 4 | `fiden optimize` stopped before searching: no change could pass the gate (`fiden verify`: could not read a side) |
-| 64 | usage error: a bad flag or value, a mistake in fiden.toml, a project that isn't there (`fiden train run`: rows changed since export, an unknown backend, a Python without the backend's library such as `$FIDEN_MLX_PYTHON`, free disk under `--min-free-gb`; `fiden plugins --check`: a plugin that does not load) |
-| 70 | internal error: fiden or the project's code crashed (the traceback is on stderr; `fiden train run`: a training run that started and produced no adapter, with a one-line reason and the trainer's log path) |
-| 130 | interrupted (Ctrl-C) |
 
 64 and 70 are never a verdict, so a crash can't read as REJECTED or a typo as INCONCLUSIVE. A CI
 step that reads the code should also check gate.json's `verdict` agrees (the workflow template does).

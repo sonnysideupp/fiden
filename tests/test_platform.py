@@ -68,7 +68,7 @@ def test_init_writes_a_template_once(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert cli.main(["init"]) == 0
     assert settings.load().review_port == 8765
-    assert cli.main(["init"]) == 1  # does not overwrite
+    assert cli.run(["init"]) == 64  # does not overwrite: a usage error, never 1 (REJECTED)
 
 
 def test_eval_and_gate_from_the_project_file_record_history(repo, capsys):

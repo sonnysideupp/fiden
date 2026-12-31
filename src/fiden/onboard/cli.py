@@ -56,8 +56,11 @@ def cmd_start(a) -> int:
     try:
         report = start.run(opts, _say(a.quiet or a.json))
     except (start.StartError, PlatformError) as exc:
+        from fiden.errors import is_network
+        from fiden.exit_codes import INTERNAL, USAGE
+
         print(f"fiden start: {exc}", file=sys.stderr)
-        return 2
+        return INTERNAL if is_network(exc) else USAGE  # never 2, which reads as INCONCLUSIVE
     path = start.write(report)
     if a.json:
         print(json.dumps(start.to_dict(report), indent=1, default=str))

@@ -233,9 +233,13 @@ def retrying[T](
 
 
 class APIError(RuntimeError):
-    def __init__(self, message: str, status: int | None = None):
+    """A request that failed. `network` is True when no usable response came back at all (refused,
+    unresolved, reset, timed out): a network failure, which the command line exits 70 for, where a
+    refusal by the service (a bad key, an unknown project) is the user's to fix (64)."""
+
+    def __init__(self, message: str, status: int | None = None, network: bool = False):
         super().__init__(message)
-        self.status = status
+        self.status, self.network = status, network
 
 
 class Response(NamedTuple):
@@ -386,7 +390,8 @@ class JSONAPI:
         except CONNECTION_ERRORS as exc:
             reason = getattr(exc, "reason", None) or f"{type(exc).__name__}: {exc}"
             raise self.error(
-                self._mask(f"{self.name} {path}: could not connect or read the response ({reason})")
+                self._mask(f"{self.name} {path}: could not connect or read the response ({reason})"),
+                network=True,
             ) from None
         return Response(status, self._parse(path, status, raw), got)
 

@@ -34,8 +34,9 @@ def cmd_judge_label(a, ask=input) -> int:
 
         plan = Plan.load(_judge_dir(st) / "label_plan.json")
         if plan is None:
-            print("no annotation queue: run `fiden judge queue` or `fiden monitor` first")
-            return 1
+            raise SystemExit(
+                "fiden judge label: no annotation queue: run `fiden judge queue` or `fiden monitor` first"
+            )
         done = store.load()
         index = {t.trace_id: t for t in Monitor(st).stored()}
         if st.traces and Path(st.traces).exists():
@@ -130,8 +131,7 @@ def cmd_judge_calibrate(a) -> int:
     }
     pairs = judge_vs_labels(traces, labels)
     if not pairs:
-        print("no labeled outputs match these traces; run `fiden judge label` first")
-        return 1
+        raise SystemExit("fiden judge: no labeled outputs match these traces; run `fiden judge label` first")
     print(calibrate(pairs).render())
     est = ppi_mean([float(t.outcome["passed"]) for t in traces], [(float(j), float(h)) for j, h in pairs])
     print(
@@ -157,14 +157,13 @@ def cmd_judge_audit(a) -> int:
         spec = a.project or (st.project and str(st.project))
         judge = find_judge(load_project(spec).scorer if spec else None)
         if judge is None:
-            print("no judge view: pass --view file.py:fn (a function trace -> the text your judge is given), "
-                  "or a --project whose scorer is an fd.llm_judge or a DeepEval metric")  # fmt: skip
-            return 2
+            raise SystemExit("fiden judge audit: no judge view: pass --view file.py:fn (a function trace -> the text "
+                             "your judge is given), or a --project whose scorer is an fd.llm_judge or a DeepEval "
+                             "metric")  # fmt: skip
         view = judge_view(judge)
     report = audit(traces, view, a.threshold)
     if not report.traces:
-        print("no judged traces (traces with a pass/fail outcome) to audit")
-        return 1
+        raise SystemExit("fiden judge audit: no judged traces (traces with a pass/fail outcome) to audit")
     print(report.render(a.examples))
     return 0
 
@@ -227,8 +226,7 @@ def cmd_judge_plan(a) -> int:
     traces = _judge_traces(a, st)
     votes = load_votes(_judge_dir(st) / "reference.jsonl")
     if not votes:
-        print("no reference votes yet: run `fiden judge reference` first")
-        return 1
+        raise SystemExit("fiden judge: no reference votes yet: run `fiden judge reference` first")
     traces = [t for t in traces if t.trace_id in votes]
     checks = {}
     if a.check:
@@ -257,15 +255,16 @@ def cmd_judge_agreement(a) -> int:
     st = _settings(a)
     plan = Plan.load(_judge_dir(st) / "label_plan.json")
     if plan is None:
-        print("no label plan: run `fiden judge plan` first")
-        return 1
+        raise SystemExit("fiden judge: no label plan: run `fiden judge plan` first")
     traces = {t.trace_id: t for t in _judge_traces(a, st)}
     labels = LabelStore(_path(a.labels, st.labels, "labels file")).load()
     votes = load_votes(_judge_dir(st) / "reference.jsonl")
     report = agreement_report(plan, traces, labels, votes, load_attr(a.check, "check") if a.check else None)
     print(f"{report.labeled} of {report.planned} planned outputs labeled")
     if not report.labeled:
-        return 1
+        raise SystemExit(
+            "fiden judge agreement: nothing labeled yet: label the plan's outputs with `fiden judge label`"
+        )
     for name, ag in report.graders.items():
         print(ag.render() if ag else f"{name}: no overlap with the labels")
     pr = report.human_pass_rate
@@ -287,8 +286,9 @@ def cmd_judge_queue(a) -> int:
     plan = Plan.load(path)
     if a.show:
         if plan is None:
-            print("no annotation queue yet: run `fiden judge queue` (or `fiden monitor`)")
-            return 1
+            raise SystemExit(
+                "fiden judge queue: no annotation queue yet: run `fiden judge queue` (or `fiden monitor`)"
+            )
         v = queue_view(plan, labels)
         print(f"{v['queue']} of {v['target']} waiting ({v['labeled']} labeled): "
               + ", ".join(f"{n} {s}" for s, n in sorted(v["strata"].items())))  # fmt: skip
@@ -299,16 +299,17 @@ def cmd_judge_queue(a) -> int:
         and any(i.key not in labels for i in plan.items)
         and not a.force
     ):
-        print(
-            f"{path} is a `fiden judge plan` with unlabeled outputs: label it first, or pass --force to replace it"
+        raise SystemExit(
+            f"fiden judge queue: {path} is a `fiden judge plan` with unlabeled outputs: label it first, or pass "
+            "--force to replace it"
         )
-        return 1
     m = Monitor(st)
     stored = [t for t in m.stored() if observation(t) is not None] if not a.traces else [
         t for t in TraceStore(a.traces).load() if t.outcome.get("passed") is not None]  # fmt: skip
     if not stored:
-        print("no judged traces to queue: run `fiden monitor` first (or pass --traces)")
-        return 1
+        raise SystemExit(
+            "fiden judge queue: no judged traces to queue: run `fiden monitor` first (or pass --traces)"
+        )
     flagged = {}
     from fiden.online import MonitorState
 

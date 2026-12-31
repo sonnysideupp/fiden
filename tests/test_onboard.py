@@ -460,13 +460,31 @@ def test_start_on_a_local_file_audits_fd_llm_judge_verdicts(tmp_path, capsys):
 
 
 def test_start_errors_say_what_to_do(tmp_path, capsys):
+    # a setup error is a usage error (64): it was 2, which reads as INCONCLUSIVE
     code, _, err = run_cli(capsys, "start")
-    assert code == 2 and "no trace platform is configured" in err and "LANGFUSE_PUBLIC_KEY" in err
+    assert code == 64 and "no trace platform is configured" in err and "LANGFUSE_PUBLIC_KEY" in err
     assert "fiden start --demo" in err
     code, _, err = run_cli(capsys, "start", "--demo", "--feedback", "thumbs")
-    assert code == 2 and "no trace has a score named 'thumbs'" in err and "correctness" in err
+    assert code == 64 and "no trace has a score named 'thumbs'" in err and "correctness" in err
     code, _, err = run_cli(capsys, "start", "langfuse")
-    assert code == 2 and "Langfuse is not configured" in err
+    assert code == 64 and "Langfuse is not configured" in err
+
+
+def test_start_and_import_exit_70_when_the_platform_cannot_be_reached(tmp_path, capsys, monkeypatch):
+    import socket
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()  # nothing listens: refused
+    monkeypatch.setenv("LANGFUSE_HOST", f"http://127.0.0.1:{port}")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    for argv in (["start", "langfuse"], ["import", "langfuse", "--out", str(tmp_path / "t.jsonl")]):
+        code = cli.run(argv)  # the installed command: its exit-code mapping included
+        err = capsys.readouterr().err
+        assert code == 70 and "Connection refused" in err and "Traceback" not in err, (argv, err)
 
 
 def langfuse_trace_server():

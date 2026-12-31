@@ -38,16 +38,14 @@ def cmd_init(a) -> int:
         return _init_from_langgraph(a, path)
     if not a.template and not a.auto:
         if path.exists() and not a.force:
-            print(f"{path} already exists (use --force to overwrite)")
-            return 1
+            raise SystemExit(f"fiden init: {path} already exists (use --force to overwrite)")
         path.write_text(settings_mod.TEMPLATE.format(by=getpass.getuser()))
         print(f"wrote {path}. Set `project` and `traces` in it, or start from a template:\n"
               "  fiden init --template function     (fiden init --list for all; --auto reads your repo)")  # fmt: skip
         return 0
     project_file = Path("fiden_project.py")
     if project_file.exists() and not a.force:
-        print(f"{project_file} already exists (use --force to overwrite)")
-        return 1
+        raise SystemExit(f"fiden init: {project_file} already exists (use --force to overwrite)")
     name = a.name or Path.cwd().name
     wrote = []
     if a.auto:
@@ -96,8 +94,7 @@ def _init_from_langgraph(a, path: Path) -> int:
 
     project_file = Path("fiden_project.py")
     if project_file.exists() and not a.force:
-        print(f"{project_file} already exists (use --force to overwrite)")
-        return 1
+        raise SystemExit(f"fiden init: {project_file} already exists (use --force to overwrite)")
     try:
         made = langgraph.init_files(a.from_langgraph, a.name or Path.cwd().name)
     except (ImportError, AttributeError, TypeError, ValueError) as exc:
