@@ -160,7 +160,7 @@ def _header(c: Comparison) -> str:
             f'<span class="num">{p.wins} better / {p.losses} worse<span class="wide"> of {fmt.plural(p.n, "group")}</span></span>{scope}'
         )
     else:
-        head = f'<span class="what">{e(c.headline or c.coverage.sentence())}</span>'
+        head = f'<span class="what">{e(_sentence(c.headline or c.coverage.sentence()))}</span>'
     title = c.project + (f" · {c.component}" if c.component else "")
     return (
         '<header class="top" id="top"><div class="top-in">'
@@ -206,9 +206,12 @@ def _flags(text: str) -> str:
 def _notes(c: Comparison) -> str:
     out = []
     cov = c.coverage
-    if not cov.started:
+    if not cov.started and c.verdict == "ACCEPTED":  # an earlier look's verdict, carried (fiden.evals.carry)
+        out.append(f'<div class="note n-good" role="note"><strong>Carried forward; nothing was run.</strong>'
+                   f'{e(_sentence(c.headline or cov.sentence()))}</div>')  # fmt: skip
+    elif not cov.started:
         out.append(f'<div class="note n-warn" role="note"><strong>The candidate was not run.</strong>'
-                   f'{e(c.headline or cov.sentence())}</div>')  # fmt: skip
+                   f'{e(_sentence(c.headline or cov.sentence()))}</div>')  # fmt: skip
     elif cov.stopped:
         groups = ", ".join(cov.not_run)
         out.append(

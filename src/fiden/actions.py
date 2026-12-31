@@ -892,6 +892,8 @@ def _carried_run(run: GateRun, carry, budget: GateLooks, who: Candidate, project
     # its size, not its interval: the statistic it was decided on is in that gate's own report
     shown = f" (Δ {earlier['delta']:+.3f} over {earlier.get('groups')} groups)" if earlier is not None else ""
     run.verdict, run.stopped = "ACCEPTED", "carried"
+    # the design whose verdict it carries
+    run.design = {"name": "paired-v2" if carry.look.rule == "paired-v2" else "paired-v1"}
     run.headline = (f"carried from this candidate's ACCEPTED look of {when}{shown}: what moved since ({moved}) is "
                     "nothing its runs read; nothing was run")  # fmt: skip
     run.note = (f"{run.headline}. The verdict is that look's, on code {carry.look.code}: the test set, recordings and "

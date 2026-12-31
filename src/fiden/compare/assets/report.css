@@ -55,6 +55,8 @@ h2 .count { color: var(--muted); font-weight: 500; }
 .note { border: 1px solid var(--border); border-left-width: 4px; border-radius: 6px; padding: 10px 14px; margin: 0 0 12px; background: var(--bg-elev); }
 .note.n-warn { border-left-color: var(--warn); }
 .note.n-warn > strong { color: var(--warn); }
+.note.n-good { border-left-color: var(--good); }
+.note.n-good > strong { color: var(--good); }
 .note.n-bad { border-left-color: var(--bad); }
 .note.n-bad > strong { color: var(--bad); }
 .note strong { margin-right: 4px; }
