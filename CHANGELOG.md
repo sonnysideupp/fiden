@@ -105,6 +105,34 @@ break is listed under "Breaking changes").
 
 ### Optimizer
 
+- The power line reads the base config's cached runs on the test split when the result cache has any,
+  and says so: "the base config fails 5 of them (its cached runs on the test split)". It used to predict
+  test failures from the train/val failure rate even then (18% predicted against 35.7% observed in one
+  τ-bench project). `fiden power` names the source "cached base test runs".
+- The small-split warnings no longer suggest fractions when the cases pin their splits (`meta["split"]`
+  on every case) or the project fixes them: no fraction would move a case.
+- `fiden optimize --estimate` respects `--max-runs` and each proposer's per-round cap. With the code
+  proposer at `max_proposals = 1` over 4 rounds it said "up to 32" candidates; it now says 4. With
+  `--max-runs`, it counts only the candidates the budget pays for once the base config and the gate are
+  paid, and the total never exceeds `--max-runs`.
+- A search whose current best has no training failures now says so: "no candidate was evaluated: the
+  current best has no training failures for the proposers to learn from, so nothing was proposed". It used
+  to say the budget ran out before the first candidate and name a `--max-runs` that would evaluate one,
+  however large `--max-runs` was.
+- One transient failure no longer loses a code proposal. A coding-agent session that fails with "Your
+  computer went to sleep mid-response", a rate or usage limit of the signed-in plan, an overloaded API or
+  a network error runs again in a fresh worktree after a short wait, at most twice, with a log line saying
+  so. Timeouts and other errors are not retried. On macOS, `claude -p` now runs under `caffeinate -i`
+  (when it is on PATH), so the Mac does not sleep mid-session.
+- The code proposer's leak check no longer drops a proposal for naming the agent's own vocabulary. A
+  string of 16+ characters from any case's expected output used to count as a leak, so a change that named
+  a tool such as `get_order_details` (in every expected action list) was dropped. An expected value the
+  repository already held at the base commit, outside its case and test data, now does not count; case
+  ids, case inputs and expected values new to the code still do.
+- **The code proposer can no longer read the held-out data.** Claude Code was denied only edits, so it
+  could Read, Grep or Glob any file, including the test cases and the result cache. It is now denied reads of
+  the main checkout, the work dir, fiden's scratch directories and the new `[optimize.code] hidden` paths
+  (checked end to end with the real CLI). Name your test-case files in `hidden`.
 - Ctrl-C and SIGTERM stop a code-change gate's side subprocesses first. An interrupted gate used to wait
   for every run in flight, and a gate stopped with SIGTERM left its sides (and their servers) running.
 - After a scorer change (a fixed judge rubric, a stricter check), stored runs are scored again instead of

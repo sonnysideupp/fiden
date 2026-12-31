@@ -161,6 +161,7 @@ class Splits:
     excluded: list[tuple[str, str]] = field(default_factory=list)  # (case id, reason)
     merged: int = 0  # near-duplicate case groups merged into one
     fractions: tuple[float, float, float] | None = None  # what the split aimed for
+    pinned: bool = False  # every case pins its split (meta["split"]): the fractions place none of them
 
     def warnings(self, min_groups: int = 10) -> list[str]:
         """Splits too small to show anything, or far below their share: hash assignment of whole
@@ -185,7 +186,13 @@ class Splits:
         if not out:
             return out
         line = "; ".join(out) + f" of {total}: "
-        if total >= 3 * min_groups:
+        if self.pinned or self.fractions is None:  # the project fixes its splits: fractions move nothing
+            line += (
+                f"a {'test' if n['test'] < min_groups else 'small'} split can't tell a real gain from chance. "
+                + ("The cases pin their splits (meta[\"split\"]): pin more of them to val and test, or add cases"
+                   if self.pinned else "The project fixes its splits: add cases to the held-out ones")
+            )  # fmt: skip
+        elif total >= 3 * min_groups:
             share = max(min_groups / total, 0.2)
             suggested = (1 - 2 * share, share, share)
             same = want is not None and all(
@@ -366,7 +373,8 @@ def split(
             if len(groups) > 1:
                 m = replace(m, meta={**m.meta, "group": key})
             out[side].append(m)
-    return Splits(out["train"], out["val"], out["test"], excluded, merged, tuple(fractions))
+    pinned = bool(units) and all(pins.get(root) in SPLITS for root in units)
+    return Splits(out["train"], out["val"], out["test"], excluded, merged, tuple(fractions), pinned)
 
 
 def scheme(salt: str, fractions: tuple[float, float, float]) -> str:

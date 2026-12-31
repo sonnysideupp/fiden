@@ -186,6 +186,10 @@ def test_leaks_finds_case_ids_inputs_and_expected_outputs_in_added_lines_only():
     assert leaks(copied, cases) == ["the input of case 'case-07' ('Which team wins game 7 tonight?')"]
     expected = "+++ b/g.py\n+    return 'team seven\n+wins big'\n"
     assert leaks(expected, cases) == ["the expected output of case 'case-07' ('TEAM SEVEN WINS BIG')"]
+    # an expected value the code already had is vocabulary, not a leak; ids and inputs stay leaks
+    assert leaks(expected, cases, known=lambda text: True) == []
+    assert leaks(patch, cases, known=lambda text: True) == ["case id 'case-07'"]
+    assert leaks(copied, cases, known=lambda text: True)[0].startswith("the input of case 'case-07'")
     # a plain-word id and short strings are not looked for: they would match ordinary code
     assert leaks("+++ b/g.py\n+def refund(): return 'ok'  # short\n", cases) == []
 
@@ -658,3 +662,229 @@ def test_architect_mode_asks_for_one_new_structure_and_says_so_to_the_agent(git_
     assert CodeSettings.from_table({"editable": ["a.py"], "mode": "architect"}).mode == "architect"
     with pytest.raises(ValueError, match="mode is one of fix, architect"):
         CodeSettings.from_table({"editable": ["a.py"], "mode": "rewrite"})
+
+
+# -- what the coding agent may not read ----------------------------------------------------------------
+class Peeking(Scripted):
+    """A Scripted agent that takes `hidden=` and records it."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.hidden: list[list[str]] = []
+
+    def run(self, brief, *, cwd, read, timeout, hidden=()):
+        self.hidden.append(list(hidden))
+        self.cwd = cwd
+        return super().run(brief, cwd=cwd, read=read, timeout=timeout)
+
+
+def test_the_coding_agent_is_kept_away_from_the_main_checkout_the_work_dir_and_hidden_cases(
+    git_env, monkeypatch
+):
+    # a coding agent that could open the held-out cases or the result cache could tune a change to the
+    # test set without copying a literal, which the leak check would never see
+    import tempfile
+
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    (repo / "data").mkdir()
+    agent = Peeking({"gates.py": FIXED_GATES})
+    _, prop = _optimize(repo, agent, monkeypatch=monkeypatch, hidden=["data/test_*.yaml", "/elsewhere/keys"])
+    hidden, top = agent.hidden[0], agent.cwd
+    real = repo.resolve()
+    workdir = Path(os.path.abspath(prop.project.workdir))
+    tmp = Path(tempfile.gettempdir()).resolve()
+    for must in (f"{real}/**", f"{workdir.resolve()}/**", f"{real}/data/test_*.yaml",
+                 f"{top}/data/test_*.yaml", "/elsewhere/keys/**", f"{tmp}/fiden-run-*/**",
+                 f"{tmp}/fiden-serve-*/**", f"{tmp}/fiden-cc-*/**"):  # fmt: skip
+        assert must in hidden, must
+    assert not [h for h in hidden if Path(str(top)).is_relative_to(h.removesuffix("/**"))]  # its own worktree
+
+
+def test_the_claude_code_agent_denies_reads_of_the_hidden_paths():
+    cmd = ClaudeCodeAgent("opus").command([Path("/ro")], ["/r/.fiden/**", "/r/data/test_*.yaml"])
+    deny = cmd[cmd.index("--disallowedTools") + 1 :]
+    assert deny == ["Edit(//ro/**)", "Write(//ro/**)", "Read(//r/.fiden/**)", "Read(//r/data/test_*.yaml)"]
+    assert "--disallowedTools" not in ClaudeCodeAgent("opus").command([])
+
+
+def test_an_agent_that_cannot_hide_paths_still_runs_with_a_warning(git_env, monkeypatch):
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    report, _ = _optimize(repo, Scripted({"gates.py": FIXED_GATES}), monkeypatch=monkeypatch)
+    assert any("takes no hidden= argument" in m for m in report.messages)
+
+
+def test_hidden_is_read_from_fiden_toml_and_may_not_cover_a_read_only_root(git_env, monkeypatch):
+    from fiden.certify import Checkouts
+    from fiden.project import load_project
+
+    assert CodeSettings.from_table({"editable": ["a.py"], "hidden": ["data/test.yaml"]}).hidden == [
+        "data/test.yaml"
+    ]
+    with pytest.raises(ValueError, match="hidden is a list of paths"):
+        CodeSettings.from_table({"editable": ["a.py"], "hidden": "data"})
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    (repo / "docs").mkdir()
+    monkeypatch.chdir(repo)
+    spec = str(repo / "fiden_project.py") + ":project"
+    with pytest.raises(ValueError, match="hidden paths cover read-only paths"):
+        CodeProposer(
+            load_project(spec), Checkouts(spec, repo), ["gates.py"], read=["docs"], hidden=["."], root=repo
+        )
+
+
+TOOLS_MODULE = '''
+"""The agent's tools, as the model sees them."""
+
+TOOLS = [{"name": "lookup_game_winner", "description": "the winning team of a game"}]
+'''
+
+
+def test_domain_vocabulary_from_the_base_source_is_not_a_leak_but_a_case_specific_expected_value_is(
+    git_env, monkeypatch
+):
+    # τ-bench: a tool name in every case's expected actions is also in the agent's tool schemas; a
+    # proposal that names it is ordinary code, while one that copies a case's own expected value is not
+    repo = git_env / "r"
+    make_repo(repo, "claude-code:sonnet")
+    src = (repo / "fiden_project.py").read_text()
+    src = src.replace('f"TEAM{i}")', '{"answer": f"TEAM{i}", "actions": ["lookup_game_winner"], '
+                      '"note": f"game {i} goes to the home side"})')  # fmt: skip
+    src = src.replace("ok = output == case.expected", 'ok = output == case.expected["answer"]')
+    (repo / "fiden_project.py").write_text(src)
+    (repo / "tools.py").write_text(TOOLS_MODULE)
+    # case data outside the project file (it holds a case's input) is not vocabulary either
+    (repo / "notes.md").write_text("Which team wins game 11 tonight? game 11 goes to the home side\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "tools and structured expectations")
+    named = (
+        FIXED_GATES + "\n# the model looks winners up with lookup_game_winner\nTOOL = 'lookup_game_winner'\n"
+    )
+    _, prop = _optimize(repo, Scripted({"gates.py": named}), monkeypatch=monkeypatch)
+    assert prop.sessions[0]["result"] == "proposed"
+    copied = FIXED_GATES + "\nNOTE = 'game 11 goes to the home side'\n"
+    _, prop = _optimize(repo, Scripted({"gates.py": copied}), monkeypatch=monkeypatch)
+    assert prop.sessions[0]["result"] == (
+        "dropped: the change hard-codes the expected output of case 'case-11' ('game 11 goes to the home side')"
+    )
+
+
+class Flaky(Scripted):
+    """Fails with `errors` (one per session, in order) before writing its fix."""
+
+    def __init__(self, errors: list[str], *a, **kw):
+        super().__init__(*a, **kw)
+        self.errors, self.cwds = list(errors), []
+
+    def run(self, brief, *, cwd, read, timeout):
+        self.cwds.append(cwd)
+        if self.errors:
+            self.briefs.append(brief)
+            (cwd / "gates.py").write_text("half an edit")  # a failed session may leave anything behind
+            return AgentReply(error=self.errors.pop(0))
+        return super().run(brief, cwd=cwd, read=read, timeout=timeout)
+
+
+def test_a_transient_coding_agent_failure_is_retried_in_a_fresh_worktree(git_env, monkeypatch):
+    # τ-bench: one "computer went to sleep" lost the round's only proposal
+    monkeypatch.setattr(sys.modules[CodeProposer.__module__], "RETRY_WAITS", (0.0, 0.0))
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    agent = Flaky(["claude -p failed: Your computer went to sleep mid-response"], {"gates.py": FIXED_GATES})
+    report, prop = _optimize(repo, agent, monkeypatch=monkeypatch)
+    assert len(agent.cwds) == 2 and agent.cwds[0] != agent.cwds[1]  # a fresh worktree for the retry
+    assert [r["result"] for r in prop.sessions][-1] == "proposed"
+    assert any(
+        m.startswith("code: proposal 1: the coding agent failed (transient): claude -p failed: Your computer")
+        and "retrying in a fresh worktree (retry 1 of 2)" in m
+        for m in report.messages
+    )
+    assert report.improved
+
+
+def test_timeouts_other_errors_and_a_third_transient_failure_are_not_retried(git_env, monkeypatch):
+    monkeypatch.setattr(sys.modules[CodeProposer.__module__], "RETRY_WAITS", (0.0, 0.0))
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    for error in ("timed out after 5s", "claude -p failed: Invalid model name"):
+        agent = Flaky([error], {"gates.py": FIXED_GATES})
+        _, prop = _optimize(repo, agent, monkeypatch=monkeypatch)
+        assert (
+            len(agent.cwds) == 1
+            and prop.sessions[-1]["result"] == f"dropped: the coding agent failed: {error}"
+        )
+    errors = ["claude -p failed: API Error: 529 overloaded", "claude -p failed: fetch failed (ECONNRESET)",
+              "claude -p failed: Claude AI usage limit reached|1767100000"]  # fmt: skip
+    agent = Flaky(errors, {"gates.py": FIXED_GATES})
+    _, prop = _optimize(repo, agent, monkeypatch=monkeypatch)
+    assert len(agent.cwds) == 3 and prop.sessions[-1]["result"].startswith("dropped: the coding agent failed")
+
+
+def test_transient_classifies_the_coding_agents_errors():
+    from fiden.optimize.code import transient
+
+    for error in ("Your computer went to sleep mid-response", "API Error: 529 overloaded_error",
+                  "Request timed out.", "fetch failed", "socket hang up", "ECONNRESET", "API Error: 500",
+                  "Claude AI usage limit reached|1767100000", "rate_limit_error", "Connection error."):  # fmt: skip
+        assert transient(AgentReply(error=f"claude -p failed: {error}")), error
+    for error in ("timed out after 1800s", "'claude' not found: install Claude Code", "Invalid model name",
+                  "claude -p failed: exit code 1"):  # fmt: skip
+        assert not transient(AgentReply(error=error)), error
+    assert not transient(AgentReply(error="claude -p failed: overloaded", transient=False))
+    assert transient(AgentReply(error="anything", transient=True))
+
+
+def test_the_claude_code_runner_keeps_the_mac_awake_with_caffeinate(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "caffeinate.log"
+    # the fake session waits until caffeinate has started beside it, so the test does not race it
+    claude = f"""import json, os, time
+for _ in range(400 if os.environ.get("WAIT_FOR_CAFFEINATE") else 0):
+    if os.path.exists({str(log)!r}):
+        break
+    time.sleep(0.025)
+print(json.dumps({{"result": str(os.getpid()), "is_error": False}}))
+"""
+    caffeinate = f"""import os, sys
+open({str(log)!r} + ".tmp", "w").write(" ".join(sys.argv[1:]))
+os.replace({str(log)!r} + ".tmp", {str(log)!r})
+"""
+    for name, body in {"claude": claude, "caffeinate": caffeinate}.items():
+        (bin_dir / name).write_text(f"#!{sys.executable}\n{body}")
+        (bin_dir / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("WAIT_FOR_CAFFEINATE", "1")
+    reply = ClaudeCodeAgent("sonnet").run("fix it", cwd=tmp_path, read=[], timeout=30)
+    assert reply.error is None
+    # caffeinate -i (no idle sleep) for as long as the session's own process runs (-w PID)
+    assert log.read_text().split() == ["-i", "-w", reply.message]
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("WAIT_FOR_CAFFEINATE")
+    log.unlink()
+    ClaudeCodeAgent("sonnet").run("fix it", cwd=tmp_path, read=[], timeout=30)
+    assert not log.exists()
+
+
+def test_the_estimate_counts_the_code_proposers_sessions_per_round_and_the_run_cap(git_env, monkeypatch):
+    # τ-bench: `--estimate` said "up to 32" candidates for 4 rounds of one code proposal each
+    from fiden.certify import Checkouts
+    from fiden.project import load_project
+
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    monkeypatch.chdir(repo)
+    spec = str(repo / "fiden_project.py") + ":project"
+    project = load_project(spec)
+    prop = CodeProposer(project, Checkouts(spec, repo), ["gates.py"], agent=Scripted({}), max_proposals=1)
+    est = Optimizer(project, [prop], rounds=4, verbose=False).estimate()
+    assert est["max_candidates"] == 4
+    assert est["max_total"] == est["base"] * 5 + est["simplify"] + est["gate"]
+    prop.max_proposals = 3
+    assert Optimizer(project, [prop], rounds=4, verbose=False).estimate()["max_candidates"] == 12
+    # and never more than --max-candidates a round
+    assert (
+        Optimizer(project, [prop], rounds=4, max_candidates=2, verbose=False).estimate()["max_candidates"]
+        == 8
+    )
+    # --max-runs pays for the base and the gate first; what is left buys whole candidates
+    cap = est["base"] + est["gate"] + 2 * est["per_candidate"] + 1
+    capped = Optimizer(project, [prop], rounds=4, verbose=False, max_runs=cap).estimate()
+    assert capped["max_candidates"] == 2 and capped["max_total"] <= cap

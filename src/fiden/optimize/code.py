@@ -17,7 +17,11 @@ Each proposal:
 3. The coding agent works in the worktree: by default the Claude Code CLI, non-interactive, with the
    file tools only (Read, Grep, Glob, Edit, Write: no shell, no network), edits auto-accepted, the
    read-only roots added as directories it may read but not edit, and ANTHROPIC_API_KEY removed from
-   its environment so it runs on the signed-in plan (`ClaudeCodeAgent`). Any object with
+   its environment so it runs on the signed-in plan, under `caffeinate -i` on macOS so the Mac does
+   not sleep mid-session (`ClaudeCodeAgent`). A session that fails transiently (the Mac slept, a rate
+   or usage limit, an overloaded API, a network error: `transient`) runs again in a fresh worktree
+   after a short wait, at most twice (`RETRY_WAITS`); a timeout or any other error is not retried.
+   Any object with
    `run(brief, cwd=, read=, timeout=) -> AgentReply` can take its place (`CodingAgent`; the tests use
    a scripted one that edits files).
 4. The rules it is given: change only the editable paths; keep the change small and general (no case
@@ -27,7 +31,10 @@ Each proposal:
 5. The change is policed before it becomes a candidate, and a proposal that breaks a rule is dropped
    with the reason in the log:
    - any file outside the editable paths added, changed or deleted, git-ignored ones included;
-   - an added line naming a case id or holding a case's input or expected output (any split's);
+   - an added line naming a case id or holding a case's input or expected output (any split's); an
+     expected value the repository already held at the base commit outside its case and test data
+     (a tool name in a case's expected actions that the tool schemas also name) is the agent's own
+     vocabulary, not a leak (`Vocabulary`);
    - a commit whose test set differs from the base's (the check `fiden gate --base/--head` refuses
      to run past: cases, scorer with the code it imports, guard suites, error rules), or whose cases
      differ at all (train and validation included);
@@ -54,13 +61,16 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import inspect
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -75,6 +85,7 @@ if TYPE_CHECKING:
     from fiden.optimize.engine import OptState
     from fiden.project import Project
 
+_RETRY = object()  # a session that failed transiently: run it again
 PROPOSAL_DIR = ".fiden-proposal"  # the agent's rationale and config delta: read, then removed
 TOOLS = ("Read", "Grep", "Glob", "Edit", "Write")
 
@@ -93,15 +104,16 @@ class CodeSettings:
     mode: str = (
         "fix"  # "fix": a small change at the cause; "architect": may add one new structure (see MODES)
     )
+    hidden: list[str] = field(default_factory=list)  # paths or globs the coding agent may not read
 
-    KEYS = ("editable", "read", "model", "max_proposals", "timeout", "copy_ignored", "mode")
+    KEYS = ("editable", "read", "model", "max_proposals", "timeout", "copy_ignored", "mode", "hidden")
 
     @classmethod
     def from_table(cls, table: dict, where: str = "[optimize.code]") -> CodeSettings:
         unknown = sorted(set(table) - set(cls.KEYS))
         if unknown:
             raise ValueError(f"{where}: unknown keys {unknown} (it has {', '.join(cls.KEYS)})")
-        for key in ("editable", "read", "copy_ignored"):
+        for key in ("editable", "read", "copy_ignored", "hidden"):
             value = table.get(key, [])
             if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
                 raise ValueError(f"{where}: {key} is a list of paths")
@@ -121,7 +133,7 @@ class CodeSettings:
         if mode not in MODES:
             raise ValueError(f"{where}: mode is one of {', '.join(MODES)}")
         return cls(list(table["editable"]), list(table.get("read", [])), model.strip(), n, float(t),
-                   list(table.get("copy_ignored", [])), mode)  # fmt: skip
+                   list(table.get("copy_ignored", [])), mode, list(table.get("hidden", [])))  # fmt: skip
 
 
 # -- the coding agent -------------------------------------------------------------------------------
@@ -132,18 +144,50 @@ class AgentReply:
     cost_usd: float = 0.0  # list-price equivalent the CLI reports (not billed on a plan)
     turns: int | None = None
     seconds: float = 0.0
+    transient: bool | None = None  # whether `error` may pass on a retry; None: judged from its text
+
+
+#: Waits before each retry of a session that failed transiently (`transient`): two retries at most.
+RETRY_WAITS = (15.0, 60.0)
+
+_TRANSIENT = re.compile(
+    "|".join((
+        r"went to sleep", r"rate[ _-]?limit", r"usage limit", r"too many requests", r"overloaded",
+        r"\b(?:429|529|50[0234])\b", r"internal server error", r"service unavailable", r"bad gateway",
+        r"gateway time-?out", r"connection (?:error|refused|reset|closed|aborted)", r"network",
+        r"fetch failed", r"socket hang up", r"\bE(?:CONNRESET|CONNREFUSED|CONNABORTED|TIMEDOUT|PIPE|AI_AGAIN"
+        r"|NOTFOUND|NETUNREACH|HOSTUNREACH)\b", r"request timed out", r"stream (?:ended|closed|error)",
+        r"temporarily unavailable",
+    )),
+    re.IGNORECASE,
+)  # fmt: skip
+
+
+def transient(reply: AgentReply) -> bool:
+    """Whether a failed session may pass when run again: what the agent says (`reply.transient`), else
+    its error's text: the Mac slept mid-response, a rate or usage limit of the signed-in plan, an
+    overloaded or failing API, a network error. A session that ran out of its own time ("timed out
+    after ...") is not: it would only run out again."""
+    if reply.transient is not None:
+        return reply.transient
+    error = reply.error or ""
+    return bool(error) and not error.startswith("timed out after") and bool(_TRANSIENT.search(error))
 
 
 class CodingAgent(Protocol):
     """Edits files in `cwd` following `brief`; may read `read` (directories outside it), never edit
-    them. Returns when done."""
+    them; may not read `hidden` (absolute paths and globs: held-out cases, recorded runs). Returns
+    when done. An agent whose `run` takes no `hidden` argument is run without it, with a warning."""
 
-    def run(self, brief: str, *, cwd: Path, read: list[Path], timeout: float) -> AgentReply: ...
+    def run(
+        self, brief: str, *, cwd: Path, read: list[Path], timeout: float, hidden: list[str] = ()
+    ) -> AgentReply: ...
 
 
 SYSTEM_RULES = """You are working for fiden's code proposer, non-interactively: no one will answer \
 questions. Edit only the files the brief says you may edit. Keep the change small and general: never \
-name a test case id or copy a case's input or expected output into the code. Fail open: when new \
+name a test case id or copy a case's input or expected output into the code. Held-out cases and \
+recorded runs are hidden from you: do not look for them. Fail open: when new \
 code cannot decide, keep the old behavior. You cannot run code. When done, write \
 .fiden-proposal/rationale.md with a short explanation of the change."""
 
@@ -158,8 +202,9 @@ class ClaudeCodeAgent:
     """The Claude Code CLI as the coding agent: `claude -p` in the worktree with the file tools only
     (Read, Grep, Glob, Edit, Write; no Bash, no web tools, no MCP servers, no user or project
     settings), edits auto-accepted (`--permission-mode acceptEdits`), each read-only root added with
-    `--add-dir` and its edits denied, and ANTHROPIC_API_KEY removed from the environment so the
-    session runs on the signed-in claude.ai plan (as `fiden.llm.ClaudeCodeChat` does)."""
+    `--add-dir` and its edits denied, each hidden path denied to Read (which covers Grep and Glob),
+    and ANTHROPIC_API_KEY removed from the environment so the session runs on the signed-in
+    claude.ai plan (as `fiden.llm.ClaudeCodeChat` does)."""
 
     def __init__(self, model: str = "sonnet", binary: str = "claude", rules: str = SYSTEM_RULES):
         self.model, self.binary, self.rules = model, binary, rules
@@ -168,40 +213,73 @@ class ClaudeCodeAgent:
     def name(self) -> str:
         return f"claude-code:{self.model}"
 
-    def command(self, read: list[Path]) -> list[str]:
+    def command(self, read: list[Path], hidden: list[str] = ()) -> list[str]:
         tools = ",".join(TOOLS)
         cmd = [self.binary, "-p", "--model", self.model, "--tools", tools, "--allowedTools", tools,
                "--permission-mode", "acceptEdits", "--strict-mcp-config", "--setting-sources", "",
                "--no-session-persistence", "--output-format", "json", "--append-system-prompt", self.rules]  # fmt: skip
         for root in read:
             cmd += ["--add-dir", str(root)]
-        if read:  # "//" starts an absolute path in a permission rule
-            cmd += ["--disallowedTools", *(f"{t}(/{root}/**)" for root in read for t in ("Edit", "Write"))]
+        # "//" starts an absolute path in a permission rule; a Read rule also covers Grep and Glob
+        deny = [f"{t}(/{root}/**)" for root in read for t in ("Edit", "Write")]
+        deny += [f"Read(/{p})" for p in hidden]
+        if deny:
+            cmd += ["--disallowedTools", *deny]
         return cmd
 
-    def run(self, brief: str, *, cwd: Path, read: list[Path], timeout: float) -> AgentReply:
+    def run(
+        self, brief: str, *, cwd: Path, read: list[Path], timeout: float, hidden: list[str] = ()
+    ) -> AgentReply:
         if shutil.which(self.binary) is None:
             return AgentReply(
-                error=f"{self.binary!r} not found: install Claude Code and sign in (`claude auth login`)"
+                error=f"{self.binary!r} not found: install Claude Code and sign in (`claude auth login`)",
+                transient=False,
             )
         env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}  # the plan, not a key
         started = time.monotonic()
+        proc = subprocess.Popen(self.command(read, hidden), stdin=subprocess.PIPE, stdout=subprocess.PIPE,  # noqa: S603 - argument list, no shell; the program is fiden's own choice
+                                stderr=subprocess.PIPE, text=True, cwd=cwd, env=env)  # fmt: skip
+        awake = _caffeinate(proc.pid)
         try:
-            proc = subprocess.run(self.command(read), input=brief, capture_output=True, text=True,  # noqa: S603 - argument list, no shell; the program is fiden's own choice
-                                  timeout=timeout, cwd=cwd, env=env)  # fmt: skip
+            stdout, stderr = proc.communicate(brief, timeout=timeout)
         except subprocess.TimeoutExpired:
-            return AgentReply(error=f"timed out after {timeout:g}s", seconds=time.monotonic() - started)
+            proc.kill()
+            proc.communicate()
+            return AgentReply(
+                error=f"timed out after {timeout:g}s", seconds=time.monotonic() - started, transient=False
+            )
+        except BaseException:  # Ctrl-C: the session goes with fiden
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            if awake is not None:
+                awake.terminate()
+                awake.wait()
         seconds = time.monotonic() - started
         try:
-            out = json.loads(proc.stdout)
+            out = json.loads(stdout)
         except json.JSONDecodeError:
-            why = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+            why = (stderr or stdout or f"exit code {proc.returncode}").strip()
             return AgentReply(error=f"claude -p failed: {why[:500]}", seconds=seconds)
         message = str(out.get("result") or "")
         error = f"claude -p failed: {message[:500]}" if out.get("is_error") else None
         return AgentReply(
             message, error, float(out.get("total_cost_usd") or 0), out.get("num_turns"), seconds
         )
+
+
+def _caffeinate(pid: int) -> subprocess.Popen | None:
+    """On macOS, `caffeinate -i -w PID` beside process `pid`, so the Mac does not idle-sleep while it
+    runs (a sleep mid-response fails the session); it exits with the process. None elsewhere, or when
+    there is no `caffeinate` on PATH."""
+    if sys.platform != "darwin" or (exe := shutil.which("caffeinate")) is None:
+        return None
+    try:
+        return subprocess.Popen([exe, "-i", "-w", str(pid)], stdin=subprocess.DEVNULL,  # noqa: S603 - argument list, no shell
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+    except OSError:
+        return None
 
 
 def make_agent(spec: str | CodingAgent) -> CodingAgent:
@@ -317,26 +395,108 @@ def _id_like(case_id: str) -> bool:
     return len(case_id) >= 4 and bool(re.search(r"[\d_:/.-]", case_id))
 
 
-def leaks(patch: str, cases: list, min_chars: int = 16) -> list[str]:
+def leaks(
+    patch: str, cases: list, min_chars: int = 16, known: Callable[[str], bool] | None = None
+) -> list[str]:
     """What the lines `patch` adds take from the cases: a case id (`_id_like` ones, as a whole token),
     or a case's input or expected value (every string in it of at least `min_chars` characters,
-    compared lowercased with whitespace collapsed, within one added line or across the added text)."""
+    compared lowercased with whitespace collapsed, within one added line or across the added text).
+
+    `known(text)` says whether a (lowercased, whitespace-collapsed) string was already in the code
+    before the change (`Vocabulary`): an expected value that is, such as a tool name a case's expected
+    actions list, is the agent's own vocabulary, not a leak. Case ids and inputs are always leaks."""
     added = [line[1:] for line in patch.splitlines() if line.startswith("+") and not line.startswith("+++")]
     raw = "\n".join(added)
     lines = [_squash(x) for x in added]
     joined = _squash(" ".join(added))
+
+    def copied(s: str, what: str) -> bool:
+        if len(s.strip()) < min_chars:
+            return False
+        q = _squash(s)
+        if q not in joined and not any(q in x for x in lines):
+            return False
+        return what == "input" or known is None or not known(q)
+
     found: list[str] = []
     for c in cases:
         if _id_like(c.id) and re.search(rf"(?<![\w-]){re.escape(c.id)}(?![\w-])", raw):
             found.append(f"case id {c.id!r}")
             continue
         for what, value in (("input", c.inputs), ("expected output", c.expected)):
-            hit = next((s for s in _strings(value) if len(s.strip()) >= min_chars
-                        and ((q := _squash(s)) in joined or any(q in x for x in lines))), None)  # fmt: skip
+            hit = next((s for s in _strings(value) if copied(s, what)), None)
             if hit is not None:
                 found.append(f"the {what} of case {c.id!r} ({clip(hit, 60)!r})")
                 break
     return found
+
+
+TEST_FILES = ("test_*", "*_test.*", "conftest.py")  # file names that hold tests, not the agent
+TEST_DIRS = frozenset({"test", "tests", "testing", "eval", "evals", "fixtures"})
+
+
+class Vocabulary:
+    """The text of the repository at `commit` outside its case and test data: what `leaks` treats as
+    the agent's own vocabulary (its source, tool schemas, prompts, docs). Tracked text files only
+    (none over `max_bytes`), lowercased with whitespace collapsed. Left out as case or test data: the
+    files `exclude` names (the project file, the hidden paths), files under a test or eval directory
+    or named like a test, and every file that holds a case's id (an `_id_like` one) or a case's input
+    (a string of at least `min_chars` characters). Read once, on first use."""
+
+    def __init__(self, repo: Path, commit: str, cases: list, exclude: Callable[[str], bool] = lambda _: False,
+                 min_chars: int = 16, max_bytes: int = 2_000_000):  # fmt: skip
+        self.repo, self.commit, self.cases, self.exclude = repo, commit, cases, exclude
+        self.min_chars, self.max_bytes = min_chars, max_bytes
+        self._texts: list[str] | None = None
+        self.files: list[str] = []  # the repository-relative paths read, once read
+
+    def __call__(self, text: str) -> bool:
+        return any(text in t for t in self.texts())
+
+    def texts(self) -> list[str]:
+        if self._texts is None:
+            self._texts = self._read()
+        return self._texts
+
+    def _test_path(self, path: str) -> bool:
+        *dirs, name = path.split("/")
+        return any(d.lower() in TEST_DIRS for d in dirs) or any(fnmatch.fnmatch(name, p) for p in TEST_FILES)
+
+    def _read(self) -> list[str]:
+        listing = _git(self.repo, "ls-tree", "-r", "-z", "--long", self.commit)
+        blobs: list[tuple[str, str]] = []  # (object id, path)
+        for entry in filter(None, listing.split("\0")):
+            meta, _, path = entry.partition("\t")
+            mode, kind, oid, size = meta.split()
+            if kind != "blob" or mode == "120000" or not size.isdigit() or int(size) > self.max_bytes:
+                continue
+            if self.exclude(path) or self._test_path(path):
+                continue
+            blobs.append((oid, path))
+        if not blobs:
+            return []
+        out = subprocess.run(["git", "cat-file", "--batch"], cwd=self.repo, capture_output=True, check=True,  # noqa: S603, S607 - argument list, no shell; git from PATH
+                             input="".join(f"{oid}\n" for oid, _ in blobs).encode())  # fmt: skip
+        data, at, texts = out.stdout, 0, []
+        ids = sorted({c.id for c in self.cases if _id_like(c.id)}, key=len, reverse=True)
+        named = re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, ids))})(?![\w-])") if ids else None
+        inputs = {
+            _squash(s) for c in self.cases for s in _strings(c.inputs) if len(s.strip()) >= self.min_chars
+        }
+        for _, path in blobs:
+            header_end = data.index(b"\n", at)
+            size = int(data[at:header_end].split()[2])
+            body = data[header_end + 1 : header_end + 1 + size]
+            at = header_end + 1 + size + 1  # the body, then a newline
+            if b"\0" in body[:8000]:  # binary
+                continue
+            raw = body.decode("utf-8", errors="replace")
+            text = _squash(raw)
+            if any(s in text for s in inputs) or (named is not None and named.search(raw)):
+                continue  # it holds case data
+            texts.append(text)
+            self.files.append(path)
+        return texts
 
 
 # -- the proposer -----------------------------------------------------------------------------------
@@ -466,6 +626,7 @@ class CodeProposer:
         keep: str | Path | None = None,
         root: str | Path | None = None,
         mode: str = "fix",
+        hidden: list[str] | tuple[str, ...] = (),
     ):
         if mode not in MODES:
             raise ValueError(f"the code proposer's mode is one of {', '.join(MODES)}, not {mode!r}")
@@ -478,6 +639,11 @@ class CodeProposer:
         missing = [str(r) for r in self.read if not r.exists()]
         if missing:
             raise ValueError(f"read-only paths that do not exist: {', '.join(missing)}")
+        self.hidden = [(root / h) if not Path(h).is_absolute() else Path(h) for h in hidden]
+        self.hidden = [Path(os.path.abspath(h)) for h in self.hidden]  # globs stay globs
+        shown = [str(h) for h in self.hidden for r in self.read if _within(r, h) or r == h]
+        if shown:
+            raise ValueError(f"hidden paths cover read-only paths: {', '.join(sorted(set(shown)))}")
         self.agent = make_agent(agent)
         self.mode = mode
         if mode == "architect" and isinstance(self.agent, ClaudeCodeAgent):
@@ -492,6 +658,12 @@ class CodeProposer:
         self.keep = Path(keep) if keep is not None else Path(project.workdir) / "code"
         self.sessions: list[dict] = []  # one per coding-agent session: what it did and what became of it
         self._n = 0
+        self._vocabulary: Vocabulary | None = None
+
+    @property
+    def per_round(self) -> int:
+        """The most candidates one round proposes: one per coding-agent session (`Optimizer.estimate`)."""
+        return self.max_proposals
 
     def summary(self) -> dict:
         return {"agent": getattr(self.agent, "name", type(self.agent).__name__), "mode": self.mode,
@@ -515,14 +687,24 @@ class CodeProposer:
         out = []
         for _ in range(self.max_proposals):
             self._n += 1
-            top = self.checkouts.checkout(start, f"propose-{self._n}")
-            try:
-                cand = self._session(state, top, start, base, brief, self._n)
-            finally:
-                self.checkouts.remove(top)
+            cand = self._attempts(state, start, base, brief, self._n)
             if cand is not None:
                 out.append(cand)
         return out
+
+    def _attempts(self, state: OptState, start: str, base: str, brief: str, n: int) -> Candidate | None:
+        """Proposal `n`: a session in a fresh worktree, run again in another fresh worktree (after a
+        short wait, `RETRY_WAITS`) when it failed transiently (`transient`), at most twice."""
+        for attempt in range(len(RETRY_WAITS) + 1):
+            top = self.checkouts.checkout(start, f"propose-{n}" + (f"-retry{attempt}" if attempt else ""))
+            try:
+                cand = self._session(state, top, start, base, brief, n, attempt)
+            finally:
+                self.checkouts.remove(top)
+            if cand is not _RETRY:
+                return cand  # type: ignore[return-value]
+            time.sleep(RETRY_WAITS[attempt])
+        return None
 
     def brief(self, state: OptState) -> str:
         """The coding agent's brief for the current best (training runs only)."""
@@ -588,13 +770,21 @@ class CodeProposer:
         return "\n".join(lines) + "\n"
 
     def _session(
-        self, state: OptState, top: Path, start: str, base: str, brief: str, n: int
-    ) -> Candidate | None:
-        """One coding-agent session in `top`, policed; the candidate, or None (logged why)."""
-        log_dir = self.keep / f"{time.strftime('%Y%m%d-%H%M%S')}-{n}"
+        self, state: OptState, top: Path, start: str, base: str, brief: str, n: int, attempt: int = 0
+    ) -> Candidate | None | object:
+        """One coding-agent session in `top`, policed; the candidate, or None (logged why), or `_RETRY`
+        when it failed transiently and attempt `attempt` (0: the first) may be followed by another."""
+        log_dir = self.keep / (
+            f"{time.strftime('%Y%m%d-%H%M%S')}-{n}" + (f"-retry{attempt}" if attempt else "")
+        )
         log_dir.mkdir(parents=True, exist_ok=True)
         (log_dir / "brief.md").write_text(brief)
-        record: dict = {"n": n, "dir": str(log_dir), "start": start}
+        record: dict = {
+            "n": n,
+            "dir": str(log_dir),
+            "start": start,
+            **({"attempt": attempt} if attempt else {}),
+        }
         self.sessions.append(record)
 
         def drop(why: str) -> None:
@@ -604,14 +794,24 @@ class CodeProposer:
         before = _ignored(top)
         read = [self._mirror(r, top) for r in self.read]
         state.log(f"code: proposal {n}: {getattr(self.agent, 'name', 'coding agent')} at {start[:12]} ...")
-        reply = self.agent.run(
-            brief, cwd=top, read=[r for r in read if not _within(r, top)], timeout=self.timeout
-        )
+        kw = dict(cwd=top, read=[r for r in read if not _within(r, top)], timeout=self.timeout)
+        if _takes(self.agent.run, "hidden"):
+            kw["hidden"] = self.hidden_paths(top)
+        elif n == 1 and attempt == 0:
+            state.log("code: warning: this coding agent's run() takes no hidden= argument, so it may read "
+                      "the held-out cases and recorded runs (fiden's own agents keep them hidden)")  # fmt: skip
+        reply = self.agent.run(brief, **kw)
         record.update(seconds=round(reply.seconds, 1), cost_usd=reply.cost_usd, turns=reply.turns)
         (log_dir / "reply.md").write_text(
             reply.message + (f"\n\n[error] {reply.error}\n" if reply.error else "")
         )
         rationale, delta, bad = self._notes(top, reply)
+        if reply.error and attempt < len(RETRY_WAITS) and transient(reply):
+            record["result"] = f"retried: {reply.error}"
+            state.log(f"code: proposal {n}: the coding agent failed (transient): {clip(reply.error, 300)}; "
+                      f"retrying in a fresh worktree (retry {attempt + 1} of {len(RETRY_WAITS)}) "
+                      f"in {RETRY_WAITS[attempt]:g}s")  # fmt: skip
+            return _RETRY
         if reply.error:
             drop(f"the coding agent failed: {reply.error}")
             return None
@@ -630,7 +830,7 @@ class CodeProposer:
         _git(top, "add", "-A", "--", *changed)
         patch = _git(top, "diff", "--cached", "--no-color", "--no-ext-diff", "HEAD")
         (log_dir / "patch.diff").write_text(patch)
-        leaked = leaks(patch, self.project.cases, self.min_literal)
+        leaked = leaks(patch, self.project.cases, self.min_literal, known=self.vocabulary(base))
         if leaked:
             drop(f"the change hard-codes {'; '.join(leaked[:3])}")
             return None
@@ -643,6 +843,53 @@ class CodeProposer:
             record["result"] = "proposed"
             state.log(f"code: proposal {n}: {ref} changes {', '.join(changed)}: {clip(rationale, 160)}")
         return cand
+
+    def vocabulary(self, base: str) -> Vocabulary:
+        """The repository's text at the base commit outside the case and test data (`Vocabulary`): an
+        expected value already in it is not a leak. Left out besides: the project file and the hidden
+        paths."""
+        if self._vocabulary is None or self._vocabulary.commit != base:
+            repo = self.checkouts.repo
+            target = Path(self.checkouts.spec.partition(":")[0])
+            target = (target if target.is_absolute() else self.checkouts.start / target).resolve()
+            spec = target.relative_to(repo).as_posix() if _within(target, repo) else None
+            hidden = [h.relative_to(repo).as_posix() for h in self.hidden if _within(h, repo)]
+
+            def exclude(path: str) -> bool:
+                return path == spec or any(
+                    path == h or path.startswith(h.rstrip("/") + "/") or fnmatch.fnmatchcase(path, h)
+                    for h in hidden
+                )
+
+            self._vocabulary = Vocabulary(repo, base, self.project.cases, exclude, self.min_literal)
+        return self._vocabulary
+
+    def hidden_paths(self, top: Path) -> list[str]:
+        """What the coding agent in worktree `top` may not read, as absolute paths and globs: the main
+        checkout (the agent works in its worktree; read-only roots inside the repository are read
+        there), the project's work dir (its result cache holds every validation and test run),
+        fiden's scratch directories (run, serve and judge sessions), and `hidden` (the held-out
+        cases' sources), both as given and as they are in the worktree."""
+        out: list[Path] = []
+        repo = self.checkouts.repo
+        if not _within(top, repo):
+            out.append(repo)
+        out.append(Path(os.path.abspath(self.project.workdir)))
+        for h in self.hidden:
+            out.append(h)
+            if _within(h, repo):
+                out.append(top / h.relative_to(repo))
+        rules = []
+        for p in out:
+            for form in dict.fromkeys((str(p), str(_real(p)))):  # macOS: /var is /private/var
+                rules += [form] if any(c in form for c in "*?[") else [form, f"{form}/**"]
+        tmp = Path(tempfile.gettempdir())
+        for form in dict.fromkeys((str(tmp), str(tmp.resolve()))):
+            rules += [f"{form}/{prefix}*/**" for prefix in ("fiden-run-", "fiden-serve-", "fiden-cc-")]
+        inside = {str(top), str(_real(top))}  # never hide the worktree the agent works in
+        rules = [r for r in rules
+                 if not any(_within(Path(t), Path(r.removesuffix("/**"))) for t in inside)]  # fmt: skip
+        return list(dict.fromkeys(rules))
 
     def _mirror(self, root: Path, top: Path) -> Path:
         """A read-only root inside the caller's repository is read in the worktree (its version there)."""
@@ -720,6 +967,25 @@ class CodeProposer:
                          **({"config": delta} if delta else {}), "dir": record["dir"]}}  # fmt: skip
         record.update(commit=commit, ref=ref)
         return Candidate(config, self.name, rationale, state.best.key, meta, code=commit)
+
+
+def _takes(fn, name: str) -> bool:
+    """Whether callable `fn` accepts keyword argument `name`."""
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def _real(path: Path) -> Path:
+    """`path` with symlinks resolved as far as it exists (a glob's literal prefix, at least)."""
+    parts = path.parts
+    for i in range(len(parts), 0, -1):
+        head = Path(*parts[:i])
+        if not any(c in str(head) for c in "*?[") and head.exists():
+            return head.resolve().joinpath(*parts[i:])
+    return path
 
 
 def _within(path: Path, root: Path) -> bool:

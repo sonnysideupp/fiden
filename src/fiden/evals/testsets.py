@@ -223,7 +223,7 @@ def on_version(project, version: str | None):
     have = {c.id for c in project.cases}
     view = dataclasses.replace(project, cases=[*project.cases, *(c for c in test if c.id not in have)])
     view._splits = (fingerprint(view.cases, view.scorer),
-                    Splits(list(s.train), list(s.val), test, list(s.excluded), s.merged, s.fractions))  # fmt: skip
+                    Splits(list(s.train), list(s.val), test, list(s.excluded), s.merged, s.fractions, s.pinned))  # fmt: skip
     return view
 
 

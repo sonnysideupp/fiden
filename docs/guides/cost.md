@@ -11,8 +11,11 @@ llm_usd = 20.0
 price = { input = 3.0, output = 15.0 }    # USD per million tokens, for providers that report no cost
 ```
 
-`fiden optimize --estimate` prints the most runs a search could take before anything runs. When a
-limit is reached, work in flight finishes, nothing more starts, and the command says what it
+`fiden optimize --estimate` prints the most runs a search could take before anything runs. It
+counts at most `--max-candidates` candidates a round, and no more than the proposers can make in a
+round when each has a cap (the code proposer: `max_proposals`); with `--max-runs`, only the
+candidates the budget pays for once the base config and the gate are paid, and never more than
+`--max-runs` in all. When a limit is reached, work in flight finishes, nothing more starts, and the command says what it
 stopped; the search keeps the runs it needs for the gate, so it still ends with a verdict. Drafting
 skips requests that already have a test, so running it again continues where the budget stopped
 it. Every command that used a model ends with a line of what it spent.

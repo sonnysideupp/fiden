@@ -652,16 +652,25 @@ class Optimizer(EvalRuntime):
 
             plan = _paired_plan(self, p, test, self.paired, self.early_stop, scale_of(p.scorer)[0])
             gate_runs = plan.alloc.fresh_runs + guards
-        cands = self.rounds * self.max_candidates
+        # a round evaluates at most max_candidates, and no more than its proposers can make: each one's
+        # `per_round` cap (the code proposer's max_proposals), when every proposer has one
+        per_round = self.max_candidates
+        caps = [getattr(prop, "per_round", None) for prop in self.proposers]
+        if caps and all(isinstance(c, int) and not isinstance(c, bool) for c in caps):
+            per_round = min(per_round, sum(caps))
+        cands = self.rounds * per_round
+        if self.max_runs is not None and per > 0:  # the base and the gate are paid first
+            cands = min(cands, max(0, (self.max_runs - per - gate_runs) // per))
         # validation runs per step: every param reverted, plus the two demo ablations
         simplify = t * len(val) * (len(p.space.params) + 2) if self.simplify else 0
+        total = per * (1 + cands) + simplify + gate_runs
         return {
             "base": per,
             "per_candidate": per,
             "max_candidates": cands,
             "simplify": simplify,
             "gate": gate_runs,
-            "max_total": per * (1 + cands) + simplify + gate_runs,
+            "max_total": total if self.max_runs is None else min(total, self.max_runs),
         }
 
     def check_budget(self) -> None:
@@ -738,7 +747,9 @@ class Optimizer(EvalRuntime):
             power = self.estimated_power(state.best.result, state.best.val, splits)
             if power.unlikely:
                 state.log(f"WARNING: the gate most likely can't accept any change: {power.summary()}")
-                state.log(f"WARNING: {power.advice(len({c.group for c in train + val + test}))}")
+                state.log(
+                    f"WARNING: {power.advice(len({c.group for c in train + val + test}), splits.pinned)}"
+                )
                 if self.preflight == "stop":
                     return self._stopped(
                         state, splits, fp, started,
@@ -755,6 +766,7 @@ class Optimizer(EvalRuntime):
         self._full_train.setdefault(base.key, state.best.result)
         self.timing.switch("search (train + val)")
         misses = 0  # rounds in a row without a win
+        budget_stop = nothing_new = False  # why the search ended, when it did before the last round
         for rnd in range(1, self.rounds + 1):
             # Interleave proposers before capping, so a prolific one (a sweep) can't starve the others.
             access.code = state.best.candidate.code  # after a code change won, configs run on its commit
@@ -775,6 +787,7 @@ class Optimizer(EvalRuntime):
                     cands.append(c)
             if not cands:
                 state.log(f"round {rnd}: no new candidates")
+                nothing_new = True
                 break
             round_best: Evaluated | None = None
             out_of_budget = False
@@ -787,7 +800,7 @@ class Optimizer(EvalRuntime):
                         f"budget: stopping the search after {self.charged} of {self.max_runs} agent runs; "
                         f"{reserve} are kept for the gate, and the next candidate needs up to {need}"
                     )
-                    out_of_budget = True
+                    out_of_budget = budget_stop = True
                     break
                 self._charge = (c.origin, "race")
                 res, pruned = self.race(c, train, state.best.result)
@@ -883,11 +896,22 @@ class Optimizer(EvalRuntime):
             if gate_result.reason:
                 state.log(f"test gate: no verdict: {gate_result.reason}")
         elif not any(e.candidate.origin != "base" and e.result.traces for e in state.history):
-            short = est["per_candidate"] + reserve + self.charged
-            state.log(
-                "no candidate was evaluated: the budget ran out before the first one"
-                + (f" (--max-runs {short} would evaluate one)" if self.max_runs is not None else "")
-            )
+            if nothing_new and not budget_stop:
+                state.log(
+                    "no candidate was evaluated: "
+                    + (
+                        "the proposers proposed nothing new"
+                        if state.best.result.failures()
+                        else "the current best has no training failures for the proposers to learn from, "
+                        "so nothing was proposed"
+                    )
+                )
+            else:
+                short = est["per_candidate"] + reserve + self.charged
+                state.log(
+                    "no candidate was evaluated: the budget ran out before the first one"
+                    + (f" (--max-runs {short} would evaluate one)" if self.max_runs is not None else "")
+                )
         else:
             state.log("no candidate beat the base config on validation")
         return OptimizationReport(
@@ -938,12 +962,40 @@ class Optimizer(EvalRuntime):
         }
 
     def estimated_power(self, base_train: RunResult, base_val: RunResult, splits: Splits) -> Power:
-        """Before any test run: what the gate could certify, from the base config's train and
-        validation scores (the test outcomes are not read)."""
+        """Before any test run: what the gate could certify, from the base config's cached runs on the
+        test split when there are any (`cached_test_power`), else from its train and validation
+        scores (the test outcomes are not read)."""
+        cached = self.cached_test_power(splits.test)
+        if cached is not None:
+            return cached
         seen = {**base_train.scores(), **base_val.scores()}
         groups = {c.id: c.group for c in splits.train + splits.val}
         (_, top), _ = scale_of(self.project.scorer)
         return estimate(len({c.group for c in splits.test}), seen, groups, self.policy, top=top)
+
+    def cached_test_power(self, test: list[Case]) -> Power | None:
+        """What the gate could certify, from the base config's runs on the test split that the result
+        cache holds (an earlier eval or gate made them), or None when it holds none. Covering every
+        test case, they give the base config's real headroom (`best_case`); covering some, the share
+        of those test groups that fail predicts the rest (`estimate`), which train and validation
+        predict less well. Only the base config's outcomes are read; the gate runs it on them anyway."""
+        p = self.project
+        if self.cache is None or not test or not self.cache.cacheable(p.base_config):
+            return None
+        hits, _ = self.cache.lookup(p, self.scoring_suite(p.primary), p.base_config, test)
+        scores = RunResult(dict(p.base_config), list(hits.values())).scores()
+        if not scores:
+            return None
+        groups = {c.id: c.group for c in test}
+        (_, top), _ = scale_of(p.scorer)
+        if set(scores) >= set(groups):
+            power = best_case(scores, groups, self.policy, top=top)
+            power.basis = "its cached runs on the test split"
+            return power
+        covered = len({groups[cid] for cid in scores})
+        power = estimate(len(set(groups.values())), scores, groups, self.policy, top=top)
+        power.share_of = f"the {covered} test groups it has cached runs on"
+        return power
 
     def known_power(self, fp: str, test: list[Case]) -> Power | None:
         """What the gate could certify, from the base config's own test results in an earlier gate on

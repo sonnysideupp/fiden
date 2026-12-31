@@ -13,7 +13,10 @@ none worse (p = 1/32), at any number of test groups.
   getting worse) for the gate to accept, computed with the gate's own rule.
 - `estimate(...)`, before any test run: how many test groups are likely to have room to improve,
   from the base config's failure rate on train and validation, and the chance that this is enough.
-  Nothing about the test cases' outcomes is read, so the test set stays unseen.
+  Nothing about the test cases' outcomes is read, so the test set stays unseen. (The optimizer uses
+  the base config's cached runs on the test split instead when there are any: `best_case` when they
+  cover every test case, else `estimate` from the test groups they cover. Only the base config's
+  outcomes are read; the gate runs it on them anyway.)
 - `best_case(...)`, once the base config has run on the test cases (the gate needs those runs
   anyway): the gate's interval and sign test for a perfect candidate. If they do not pass, no
   candidate can, and the verdict is INSUFFICIENT_EVIDENCE rather than REJECTED."""
@@ -89,6 +92,10 @@ class Power:
     confidence: float = 0.95
     known_from: str | None = None  # the date of the earlier gate whose base results this reads, if any
     known_note: str | None = None  # a caveat about those results (the agent's code changed since)
+    basis: str | None = (
+        None  # where `headroom` comes from, when not a gate: "its cached runs on the test split"
+    )
+    share_of: str = "train/val groups"  # what `fail_share` is the share of
 
     @property
     def possible(self) -> bool | None:
@@ -121,7 +128,9 @@ class Power:
             )
         line = f"the gate needs at least {self.needed} of {self.groups} test groups to improve"
         if self.headroom is not None:
-            line += f"; the base config fails {self.headroom} of them"
+            line += f"; the base config fails {self.headroom} of them" + (
+                f" ({self.basis})" if self.basis else ""
+            )
             if self.possible is False:
                 best = f"best-case CI low {self.best_ci_low:+.3f}"
                 if self.best_p is not None:
@@ -129,7 +138,7 @@ class Power:
                 line += f", so even a perfect change could not be accepted ({best})"
         elif self.fail_share is not None and self.chance is not None:
             line += (
-                f"; the base config fails {self.fail_share:.0%} of train/val groups, so about "
+                f"; the base config fails {self.fail_share:.0%} of {self.share_of}, so about "
                 f"{self.fail_share * self.groups:.1f} test groups are expected to fail "
                 f"(chance of {self.needed}+: {self.chance:.0%})"
             )
@@ -138,8 +147,9 @@ class Power:
                      f"groups fixed, none broken, 80% of the time; noise makes it larger)")  # fmt: skip
         return line
 
-    def advice(self, total_groups: int | None = None) -> str:
-        """What to do about a split that is unlikely to certify a change."""
+    def advice(self, total_groups: int | None = None, pinned: bool = False) -> str:
+        """What to do about a split that is unlikely to certify a change. `pinned`: the project fixes
+        its splits (`Splits.pinned`), so no fractions are suggested."""
         if self.fail_share is None or self.fail_share <= 0:
             return "add test cases the base config fails before optimizing"
         policy = _Policy(self.min_delta, self.confidence)
@@ -147,7 +157,9 @@ class Power:
         while want < 5000 and self.fail_share * want < (needed_groups(want, policy) or want + 1):
             want += max(1, want // 10)
         hint = f"about {want} test groups would be needed at this failure rate"
-        if total_groups:
+        if pinned:
+            hint += " (the cases pin their splits: move cases to the test split)" if total_groups else ""
+        elif total_groups:
             share = want / total_groups
             if share <= 0.4:
                 rest = (1 - share) / 2
