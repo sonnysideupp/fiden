@@ -58,7 +58,7 @@ def span_name(name: str) -> str:
 
 
 def _error_key(s: Span) -> str:
-    return f"error {s.kind}:{span_name(s.name)} {s.error.split(':', 1)[0][:60]}"
+    return f"error {s.kind}:{span_name(s.name)} {(s.error or '').split(':', 1)[0][:60]}"
 
 
 def _text(value) -> str:
@@ -214,8 +214,8 @@ def signature(t: Trace, contrasts: Contrasts | None = None) -> str:
     errored = [s for s in t.errored_spans() if not (contrasts and contrasts.routine(_error_key(s)))]
     if errored and not recovered(t, errored[-1]):
         s = errored[-1]
-        err_class = s.error.split(":", 1)[0]
-        return f"{s.kind}:{span_name(s.name)} {err_class}: {normalize(s.error.split(':', 1)[-1])[:80]}"
+        err_class, _, rest = (s.error or "").partition(":")
+        return f"{s.kind}:{span_name(s.name)} {err_class}: {normalize(rest or err_class)[:80]}"
     cause = contrasts.cause(t) if contrasts else None
     if cause is not None:
         return f"after: {cause.example[:120]}"
@@ -415,8 +415,8 @@ def cluster_failures(
         for t in c.traces:
             for comp, fixed in swaps.get(t.trace_id, {}).items():
                 if fixed is not None:
-                    f, n = c.blame.get(comp, (0.0, 0))
-                    c.blame[comp] = (f + fixed, n + 1)
+                    share, k = c.blame.get(comp, (0.0, 0))
+                    c.blame[comp] = (share + fixed, k + 1)
     return sorted(clusters, key=lambda c: -c.size)
 
 

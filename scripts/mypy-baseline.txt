@@ -80,10 +80,6 @@ src/fiden/cli/tests.py: [arg-type] Argument "llm_name" to "generate_for_power" h
 src/fiden/cli/train.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
 src/fiden/cli/train.py: [index] Invalid index type "str | None" for "dict[str, int]"; expected type "str"
 src/fiden/cli/worker.py: [dict-item] Dict entry 0 has incompatible type "str | None": "Any | str"; expected "str": "str"
-src/fiden/cluster/__init__.py: [assignment] Incompatible types in assignment (expression has type "float", variable has type "int")
-src/fiden/cluster/__init__.py: [union-attr] Item "None" of "str | None" has no attribute "split"
-src/fiden/cluster/__init__.py: [union-attr] Item "None" of "str | None" has no attribute "split"
-src/fiden/cluster/__init__.py: [union-attr] Item "None" of "str | None" has no attribute "split"
 src/fiden/compare/html.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "int | None"; expected "int"
 src/fiden/compare/html.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "int | None"; expected "int"
 src/fiden/compare/html.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "int | None"; expected "int"
