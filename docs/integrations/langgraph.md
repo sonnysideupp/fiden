@@ -8,13 +8,16 @@ three files:
 - a `BEHAVIOR.md` stub that lists the nodes and tools.
 
 Tool I/O is recorded from the first run, so there is no wiring to write by hand. In your own code,
-wrap the compiled graph:
+wrap the compiled graph, and save each run to the traces file `fiden.toml` names (a trace block
+without a `store` keeps the run only in the `Trace` it yields):
 
 ```python
+import fiden as fd
 from fiden.integrations import langgraph as fl
 
 graph = fl.instrument(compiled, checkpointer=fl.checkpointer(".fiden/checkpoints.sqlite"))
-with fd.trace("run", {"question": q}, case_id=case.id):
+store = fd.TraceStore("traces/prod.jsonl")
+with fd.trace("run", {"question": q}, store=store):
     graph.invoke({"messages": [("user", q)]})
 ```
 

@@ -482,6 +482,12 @@ def trace(
     live_names: set[str] | None = None,
     snapshots: str | Path | _state.SnapshotStore | None = None,
 ) -> Iterator[Trace]:
+    """One run, recorded: every span opened inside the block lands in the `Trace` it yields, which is
+    appended to `store` when the block ends. Without a `store` the run is kept only in that Trace:
+    `configure`'s production store is for `@fd.agent` calls outside any trace block, never for a
+    block, since fiden's own runner opens one per case run and those runs must not reach production
+    traces. `cassette`, `policy`, `replay_names` and `live_names` replay recorded calls (`Cassette`);
+    `snapshots` keeps the starting states `track_state` takes."""
     t = Trace(new_id(), name, encode(inputs), case_id=case_id, meta=dict(meta or {}), start=time.time())
     session = _Session(
         t,

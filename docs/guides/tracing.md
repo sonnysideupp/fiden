@@ -110,7 +110,9 @@ the spans land in the active fiden trace with kinds, inputs, outputs and token c
 needed. To write your own integration, `fd.tracing.start_span` / `end_span` open and close spans
 from callbacks, nested by span id.
 
-In production, `fd.configure("traces/prod.jsonl")` appends every `@fd.agent` call as one trace.
+In production, `fd.configure("traces/prod.jsonl")` appends every `@fd.agent` call as one trace. A
+`with fd.trace(...)` block saves only to its own `store=`, so the runs fiden makes itself never land
+in production traces.
 `fiden otlp traces.jsonl out.json` exports traces as OTLP/JSON spans using GenAI semantic
 conventions.
 

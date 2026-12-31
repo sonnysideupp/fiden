@@ -17,6 +17,14 @@ Next:
      fiden review              confirm drafted tests, see the dashboard"""
 
 
+def _shown(path: Path) -> str:
+    """`path` as the reader would type it here: relative to the working directory when it is under it."""
+    try:
+        return str(path.resolve().relative_to(Path.cwd().resolve()))
+    except ValueError:
+        return str(path)
+
+
 def _write_toml(path: Path, by: str) -> None:
     text = settings_mod.template(by)
     text = text.replace('project = "app.py:project"', 'project = "fiden_project.py:project"', 1)
@@ -125,11 +133,21 @@ def _init_from_langgraph(a, path: Path) -> int:
     except ImportError:
         print("  note: pip install langgraph-checkpoint-sqlite, so per-node tests can fork from checkpoints "
               "recorded by an earlier process (without it they are kept in memory)")  # fmt: skip
-    print("""Next:
-  1. Fill in the TODOs in fiden_project.py (the rubric, a few seed cases) and BEHAVIOR.md.
-  2. fiden eval --traces runs.jsonl     score today's config; every run's tool I/O is recorded
-  3. fiden blame --traces runs.jsonl    which node caused each failure
-     fiden optimize --component NODE --component-traces runs.jsonl
+    try:  # where production runs go: the traces file fiden.toml names, as the rest of fiden reads it
+        traces = settings_mod.load(path=path).traces
+    except (ValueError, OSError):
+        traces = None
+    where = _shown(traces) if traces is not None else "traces/prod.jsonl"
+    print(f"""Next:
+  1. Fill in the TODOs in fiden_project.py (the rubric) and BEHAVIOR.md.
+  2. Record runs: wrap each graph.invoke in fd.trace(..., store=fd.TraceStore("{where}"))
+     (docs/quickstart/langgraph.md has the snippet)
+  3. fiden start --traces {where}     a first verdict on them: failure types, power, replay
+  4. fiden tests draft --traces {where} && fiden review
+                                        tests from those runs (or write SEED cases by hand)
+  5. fiden eval --traces .fiden/runs.jsonl    score today's config on them; tool I/O is recorded
+  6. fiden blame --traces .fiden/runs.jsonl   which node caused each failure
+     fiden optimize --component NODE --component-traces .fiden/runs.jsonl
                                         one node at a time, forked from the checkpoint before it""")
     return 0
 

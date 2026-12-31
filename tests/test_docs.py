@@ -117,11 +117,12 @@ def _quickstart_commands(text: str) -> list[list[str]]:
     out = []
     for body in re.findall(r"```bash\n(.*?)```", text, re.S):
         for line in body.splitlines():
-            command = line.split("#", 1)[0].split()
-            if not command or command[0] == "pip":  # fiden is installed already
-                continue
-            program = [sys.executable] if command[0] == "python" else [sys.executable, "-m", "fiden.cli"]
-            out.append(program + command[1:])
+            for part in line.split("#", 1)[0].split("&&"):  # `a && b`: a, then b
+                command = part.split()
+                if not command or command[0] == "pip":  # fiden is installed already
+                    continue
+                program = [sys.executable] if command[0] == "python" else [sys.executable, "-m", "fiden.cli"]
+                out.append(program + command[1:])
     return out
 
 
@@ -144,6 +145,117 @@ def test_the_python_quickstart_runs_as_written(tmp_path):
     assert "ACCEPTED" in out.stdout  # the gate, as the page says
 
 
+_GRAPH = """from typing import TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+
+class State(TypedDict):
+    messages: list
+
+
+def respond(state: State):
+    return {"messages": [*state["messages"], ("assistant", "Order 4 is on its way.")]}
+
+
+g = StateGraph(State)
+g.add_node("respond", respond)
+g.add_edge(START, "respond")
+g.add_edge("respond", END)
+graph = g.compile()
+"""
+
+
+def _bash_blocks(text: str) -> list[list[list[str]]]:
+    return [
+        _quickstart_commands(f"```bash\n{body}```") for body in re.findall(r"```bash\n(.*?)```", text, re.S)
+    ]
+
+
+def test_the_langgraph_quickstart_runs_as_written(tmp_path, monkeypatch):
+    # its recording snippet called fd.trace without a store, so nothing was written and `fiden start
+    # --traces .fiden/traces.jsonl` found no file; the extra lacked the SQLite checkpointer, so the
+    # snippet warned that checkpoints were kept in memory
+    import tomllib
+
+    extra = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"][
+        "langgraph"
+    ]
+    assert any(r.startswith("langgraph-checkpoint-sqlite") for r in extra)  # what `fl.checkpointer` needs
+    pytest.importorskip("langgraph")
+    text = (DOCS / "quickstart" / "langgraph.md").read_text()
+    files = _quickstart_files(text)
+    assert set(files) == {"record.py"}
+    (tmp_path / "my_agent").mkdir()
+    (tmp_path / "my_agent" / "__init__.py").write_text("")
+    (tmp_path / "my_agent" / "graph.py").write_text(_GRAPH)  # the reader's compiled graph
+    (tmp_path / "record.py").write_text(files["record.py"])
+    setup, record, gate = _bash_blocks(text)
+    env = {**__import__("os").environ, "PYTHONPATH": f"{ROOT / 'src'}:{tmp_path}"}
+    for command in setup + record:  # offline: no model is called before the tests are drafted
+        out = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+        assert out.returncode == 0, (
+            f"{' '.join(command[1:])}: exit {out.returncode}\n{out.stdout}\n{out.stderr}"
+        )
+        assert "kept in memory" not in out.stderr  # the langgraph extra brings the SQLite checkpointer
+    assert "2 traces from traces/prod.jsonl" in out.stdout  # fiden start read what record.py wrote
+    assert (tmp_path / ".fiden" / "checkpoints.sqlite").is_file()
+    from fiden.cli._parser import build
+
+    parser = build()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "config.json").write_text("{}")  # what `fiden optimize --out out` writes first
+    for command in gate:  # these call the judge model: every one is a command and flags fiden has
+        parser.parse_args(command[3:])
+        assert command[3] in ("tests", "review", "eval", "optimize", "gate")
+
+
+def test_init_from_langgraph_names_a_next_step_that_finds_something(tmp_path):
+    # it said `fiden eval --traces runs.jsonl` first, which finds no case in a project with none yet
+    pytest.importorskip("langgraph")
+    (tmp_path / "my_agent").mkdir()
+    (tmp_path / "my_agent" / "__init__.py").write_text("")
+    (tmp_path / "my_agent" / "graph.py").write_text(_GRAPH)
+    env = {**__import__("os").environ, "PYTHONPATH": f"{ROOT / 'src'}:{tmp_path}"}
+    out = subprocess.run([sys.executable, "-m", "fiden.cli", "init", "--from-langgraph", "my_agent.graph:graph"],
+                         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)  # fmt: skip
+    assert out.returncode == 0, out.stderr
+    steps = out.stdout.split("Next:", 1)[1]
+    assert 'store=fd.TraceStore("traces/prod.jsonl")' in steps  # where fiden.toml says traces go
+    assert steps.index("fiden start --traces traces/prod.jsonl") < steps.index("fiden tests draft") < steps.index(
+        "fiden eval")  # fmt: skip
+    assert "--traces runs.jsonl" not in steps
+
+
+@pytest.mark.parametrize("page", sorted(p.name for p in (DOCS / "quickstart").glob("*.md")))
+def test_every_command_a_quickstart_names_is_one_fiden_has(page, tmp_path, monkeypatch):
+    # a quickstart that names a command or flag fiden does not have sends the reader nowhere
+    import shlex
+
+    from fiden.cli._parser import build
+
+    text = (DOCS / "quickstart" / page).read_text()
+    shell = "\n".join(re.findall(r"```bash\n(.*?)```", text, re.S))
+    named = [part.strip()[len("fiden ") :] for line in shell.splitlines()
+             for part in line.split("#", 1)[0].split("&&") if part.strip().startswith("fiden ")]  # fmt: skip
+    named += re.findall(r"`fiden ([^`]+)`", re.sub(r"```.*?```", "", text, flags=re.S))
+    monkeypatch.chdir(tmp_path)
+    for name in (
+        "my_change.json",
+        "baseline.csv",
+        "candidate.csv",
+        "out/config.json",
+    ):  # files earlier steps make
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("{}")
+    for line in named:
+        try:
+            build().parse_args(shlex.split(line))
+        except SystemExit as exc:
+            raise AssertionError(f"{page}: `fiden {line}` is not a fiden command line") from exc
+
+
 def test_the_python_versions_ci_tests_are_the_ones_the_package_claims():
     import tomllib
 
@@ -161,3 +273,14 @@ def test_the_python_versions_ci_tests_are_the_ones_the_package_claims():
 def test_messages_fiden_prints_name_no_git_install():
     hits = [p for p in (ROOT / "src").rglob("*.py") if "git+https://github.com/sonnysideupp" in p.read_text()]
     assert hits == []  # pip install 'fiden[EXTRA]' works once released; the docs say how before then
+
+
+def test_the_sdist_ships_every_top_level_document():
+    # SECURITY.md, CONTRIBUTING.md and CODE_OF_CONDUCT.md were left out of the source distribution
+    import tomllib
+
+    include = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["hatch"]["build"]["targets"][
+        "sdist"
+    ]
+    missing = sorted({p.name for p in ROOT.glob("*.md")} - set(include["include"]))
+    assert not missing, f"not in the sdist: {missing}"
