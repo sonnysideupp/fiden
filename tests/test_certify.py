@@ -589,9 +589,12 @@ def test_stop_children_stops_every_side_subprocess_still_running():
     assert not certify._LIVE and isinstance(slow[0], subprocess.Popen)
 
 
-def test_sigterm_stops_a_code_gate_and_its_sides_instead_of_leaving_them_running(tmp_path):
+@pytest.mark.parametrize("how", ["sigterm", "ctrl-c"])
+def test_sigterm_stops_a_code_gate_and_its_sides_instead_of_leaving_them_running(tmp_path, how):
     # HOF: a gate stopped with SIGTERM left its side runners and their servers behind, and an interrupted
-    # one waited for every run in flight (its runs are made in worker threads that wait on a subprocess)
+    # one waited for every run in flight (its runs are made in worker threads that wait on a subprocess).
+    # Ctrl-C at a terminal signals the whole process group: the sides then printed their own 25-line
+    # traceback (`SystemExit: 143`, KeyboardInterrupt) under the gate's one line.
     import os
     import shutil
     import signal
@@ -624,7 +627,8 @@ def test_sigterm_stops_a_code_gate_and_its_sides_instead_of_leaving_them_running
     env = {**os.environ, "PYTHONPATH": src}
     gate = subprocess.Popen([sys.executable, "-c", "from fiden.cli import run; raise SystemExit(run())", "gate",
                              "proj.py:project", "--base", "HEAD~1", "--head", "HEAD", "--run-anyway"],
-                            cwd=tmp_path, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)  # fmt: skip
+                            cwd=tmp_path, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            start_new_session=True)  # fmt: skip
     children: list[int] = []
     deadline = time.monotonic() + 60
     while not children and time.monotonic() < deadline and gate.poll() is None:
@@ -633,8 +637,13 @@ def test_sigterm_stops_a_code_gate_and_its_sides_instead_of_leaving_them_running
         time.sleep(0.2)
     assert children, "the gate never started a side subprocess"
     time.sleep(1)
-    gate.send_signal(signal.SIGTERM)
+    if how == "sigterm":
+        gate.send_signal(signal.SIGTERM)
+    else:
+        os.killpg(gate.pid, signal.SIGINT)  # what a terminal sends on Ctrl-C: the gate and its sides
     assert gate.wait(timeout=30) == 130  # interrupted, never a verdict
+    err = gate.stderr.read().decode()
+    assert "Traceback" not in err and err.strip().splitlines()[-1] == "fiden: interrupted", err
     time.sleep(0.5)
 
     def alive(pid):

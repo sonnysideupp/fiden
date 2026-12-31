@@ -667,6 +667,8 @@ def _serve(request_file: str, out_fd: str) -> int:
 
     try:
         project = _load(req)
+    except (SystemExit, KeyboardInterrupt) as exc:
+        return _stopped(req, exc)
     except BaseException as exc:
         import traceback
 
@@ -692,10 +694,23 @@ def _serve(request_file: str, out_fd: str) -> int:
         for line in sys.stdin.buffer:
             if line.strip():
                 pool.submit(one, json.loads(line))
+    except (SystemExit, KeyboardInterrupt) as exc:
+        pool.shutdown(wait=False, cancel_futures=True)
+        return _stopped(req, exc)
     finally:
         pool.shutdown(wait=True)
         out.close()
     return 0
+
+
+def _stopped(req: dict, exc: BaseException) -> int:
+    """A side subprocess stopped by the gate (SIGTERM, raised as SystemExit(143)) or by Ctrl-C: it
+    says so in its error file, prints no traceback (the gate prints one line, "interrupted"), and
+    exits with the signal's code."""
+    code = exc.code if isinstance(exc, SystemExit) and isinstance(exc.code, int) else 130
+    with contextlib.suppress(OSError):
+        Path(req["error"]).write_text("stopped: the gate was interrupted\n")
+    return code
 
 
 def _child(request_file: str) -> int:
@@ -725,6 +740,8 @@ def _child(request_file: str) -> int:
         tmp.write_text(body)
         tmp.replace(req["result"])
         return 0
+    except (SystemExit, KeyboardInterrupt) as exc:  # stopped (the gate's SIGTERM, Ctrl-C): no traceback
+        return _stopped(req, exc)
     except BaseException as exc:
         import traceback
 
