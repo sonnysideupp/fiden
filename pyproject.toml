@@ -111,6 +111,7 @@ warn_unused_configs = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"  # pytest-asyncio's future default, said: no warning
 
 # `uv run coverage run -m pytest && uv run coverage combine && uv run coverage report`. Much of fiden
 # runs in child processes (the CLI, a code gate's two sides, worker jobs): `patch = ["subprocess"]`

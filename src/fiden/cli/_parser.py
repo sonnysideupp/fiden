@@ -3,8 +3,8 @@
   fiden start     [PLATFORM | --traces FILE | --demo]   (a first verdict on traces you have: failure
                              types, judge trust, power, replay coverage; no agent code)
   fiden doctor    (environment, keys present, project, replay coverage, ledger, cache: PASS/WARN/FAIL)
-  fiden verify    A B   (recompute an A/B you already ran: paired CI, sign test, power; exit 0 helps,
-                             1 hurts, 2 not shown)
+  fiden verify    A B   (recompute an A/B you already ran: the gate's permutation test, power; exit
+                             0 helps, 1 hurts, 2 not shown)
   fiden eval      PROJECT [--config c.json] [--split val|train|test|all [--spend-test-look]] [--traces out.jsonl]
                              [--repeat-failures K]   (re-run failures: which repeat, which were chance)
   fiden splits    PROJECT            (sizes, near-duplicate merges, strata without val/test cases)
