@@ -262,6 +262,47 @@ def find(start: str | Path | None = None) -> Path | None:
     return None
 
 
+# Every key fiden.toml may have, per table: checked all at once, so one run reports every mistake.
+_KEYS: dict[str, set[str]] = {
+    "": {"project", "name", "traces", "tests", "labels", "checks", "workdir", "redact", "draft", "review",
+         "privacy", "budget", "loop", "judge", "worker", "monitor", "behavior", "concurrency", "errors",
+         "gate", "optimize"},
+    "review": {"port", "by", "host", "hosts", "url", "allow", "supabase"},
+    "loop": {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
+             "max_runs", "every", "config_file", "github_repo", "base", "remote", "token_env", "webhook",
+             "github_api"},
+    "budget": {"llm_calls", "llm_usd", "price", "agent_runs"},
+    "judge": {"model", "agent_model", "view"},
+    "worker": {"examples", "annotation", "jobs_per_day"},
+    "monitor": MONITOR_KEYS,
+    "optimize": {"code"},
+}  # fmt: skip
+
+
+def _unknown(data: dict) -> list[str]:
+    """One line per table with keys fiden does not know (or a table that is not a table), with the
+    closest known key as a hint: `unknown section [gatee] (did you mean [gate]?)`."""
+    import difflib
+
+    out = []
+    for table, known in _KEYS.items():
+        section = data if not table else data.get(table, {})
+        if not isinstance(section, dict):
+            out.append(f"[{table}] must be a table")
+            continue
+        for key in sorted(set(section) - known):
+            near = difflib.get_close_matches(key, sorted(known), n=1)
+            if not table and isinstance(section[key], dict):
+                what, hint = f"unknown section [{key}]", near and f"[{near[0]}]"
+            else:
+                what, hint = (
+                    f"unknown key {key!r}" + (f" in [{table}]" if table else ""),
+                    near and repr(near[0]),
+                )
+            out.append(what + (f" (did you mean {hint}?)" if hint else ""))
+    return out
+
+
 def load(start: str | Path | None = None, path: str | Path | None = None) -> Settings:
     """Settings from `path`, or from the nearest fiden.toml; defaults when there is none."""
     file = Path(path) if path else find(start)
@@ -270,34 +311,14 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         s = Settings(root=root)
         s.tests, s.labels, s.checks, s.workdir = (root / p for p in (s.tests, s.labels, s.checks, s.workdir))
         return s
-    data = tomllib.loads(file.read_text())
+    try:
+        data = tomllib.loads(file.read_text())
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{file}: not valid TOML: {exc}") from None
     root = file.parent.resolve()
-    known = {
-        "project",
-        "name",
-        "traces",
-        "tests",
-        "labels",
-        "checks",
-        "workdir",
-        "redact",
-        "draft",
-        "review",
-        "privacy",
-        "budget",
-        "loop",
-        "judge",
-        "worker",
-        "monitor",
-        "behavior",
-        "concurrency",
-        "errors",
-        "gate",
-        "optimize",
-    }
-    unknown = set(data) - known
-    if unknown:
-        raise ValueError(f"{file}: unknown keys {sorted(unknown)}")
+    problems = _unknown(data)
+    if problems:
+        raise ValueError(f"{file}: " + "; ".join(problems))
 
     def rel(key: str, default: str | None) -> Path | None:
         value = data.get(key, default)
@@ -320,9 +341,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         Redactor(pii, patterns)
     except (ValueError, Exception) as exc:  # noqa: BLE001 - re.error included: a bad pattern
         raise ValueError(f"{file}: [privacy] {exc}") from exc
-    unknown_review = set(review) - {"port", "by", "host", "hosts", "url", "allow", "supabase"}
-    if unknown_review:
-        raise ValueError(f"{file}: unknown [review] keys {sorted(unknown_review)}")
     supa = review.get("supabase", {})
     if not isinstance(supa, dict) or set(supa) - {"url", "anon_key", "provider"}:
         raise ValueError(f"{file}: [review.supabase] has url, anon_key and provider")
@@ -330,21 +348,11 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     if not isinstance(allow, list) or not all(isinstance(e, str) for e in allow):
         raise ValueError(f"{file}: review.allow must be a list of emails or @domains")
     loop = data.get("loop", {})
-    loop_keys = {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
-                 "max_runs", "every", "config_file", "github_repo", "base", "remote", "token_env", "webhook",
-                 "github_api"}  # fmt: skip
-    if not isinstance(loop, dict) or set(loop) - loop_keys:
-        raise ValueError(f"{file}: unknown [loop] keys {sorted(set(loop) - loop_keys)}")
     budget = data.get("budget", {})
-    unknown_budget = set(budget) - {"llm_calls", "llm_usd", "price", "agent_runs"}
-    if unknown_budget:
-        raise ValueError(f"{file}: unknown [budget] keys {sorted(unknown_budget)}")
     price = budget.get("price", {})
     if not isinstance(price, dict) or set(price) - {"input", "output"}:
         raise ValueError(f"{file}: budget.price is {{ input = <USD per Mtok>, output = <USD per Mtok> }}")
     judge = data.get("judge", {})
-    if not isinstance(judge, dict) or set(judge) - {"model", "agent_model", "view"}:
-        raise ValueError(f"{file}: [judge] has model, agent_model and view")
     if not all(isinstance(v, str) for v in judge.values()):
         raise ValueError(f"{file}: [judge] values are strings")
     judge = dict(judge)
@@ -353,8 +361,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         if target.endswith(".py"):
             judge["view"] = str((root / target).resolve()) + sep + attr
     worker = data.get("worker", {})
-    if not isinstance(worker, dict) or set(worker) - {"examples", "annotation", "jobs_per_day"}:
-        raise ValueError(f"{file}: [worker] has examples, annotation and jobs_per_day")
     for k in ("examples", "annotation"):
         if not isinstance(worker.get(k, False), bool):
             raise ValueError(f"{file}: worker.{k} is true or false")
@@ -362,8 +368,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     if isinstance(jpd, bool) or not isinstance(jpd, int) or jpd < 1:
         raise ValueError(f"{file}: worker.jobs_per_day is a whole number of at least 1")
     monitor = dict(data.get("monitor", {}))
-    if not isinstance(monitor, dict) or set(monitor) - MONITOR_KEYS:
-        raise ValueError(f"{file}: unknown [monitor] keys {sorted(set(monitor) - MONITOR_KEYS)}")
     if monitor.get("store"):
         monitor["store"] = str((root / str(monitor["store"])).resolve())
     conc = data.get("concurrency", {})
@@ -387,8 +391,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{file}: {exc}") from None
     optimize = data.get("optimize", {})
-    if not isinstance(optimize, dict) or set(optimize) - {"code"}:
-        raise ValueError(f"{file}: [optimize] has one table, [optimize.code]")
     optimize = dict(optimize)
     if optimize.get("code") == {}:  # the template's commented-out table: not set up
         del optimize["code"]

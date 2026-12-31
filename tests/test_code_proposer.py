@@ -471,7 +471,7 @@ def test_settings_file_reads_optimize_code(tmp_path):
     (tmp_path / "fiden.toml").write_text("[optimize.code]\n# editable = []\n")
     assert "code" not in settings.load(tmp_path).optimize  # an empty table is not set up
     (tmp_path / "fiden.toml").write_text("[optimize.other]\nx = 1\n")
-    with pytest.raises(ValueError, match="\\[optimize\\] has one table"):
+    with pytest.raises(ValueError, match="unknown key 'other' in \\[optimize\\]"):
         settings.load(tmp_path)
 
 

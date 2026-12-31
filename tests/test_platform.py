@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -55,8 +56,27 @@ def test_settings_resolve_paths_relative_to_the_file(repo):
     assert s.traces == repo / "traces.jsonl" and s.tests == repo / "fiden/tests.jsonl"
     assert s.workdir == repo / ".fiden" and s.review_by == "sonny" and s.draft_llm == "anthropic:x"
     (repo / "bad.toml").write_text("bogus = 1\n")
-    with pytest.raises(ValueError, match="unknown keys"):
+    with pytest.raises(ValueError, match="unknown key 'bogus'"):
         settings.load(path=repo / "bad.toml")
+
+
+def test_a_bad_settings_file_names_itself_and_every_mistake(tmp_path):
+    f = tmp_path / "fiden.toml"
+    f.write_text("[gatee]\nx = 1\n[loopp]\ny = 2\n[budget]\nllm_call = 3\n[review]\nprot = 1\n")
+    with pytest.raises(ValueError) as err:
+        settings.load(tmp_path)
+    msg = str(err.value)
+    assert msg.startswith(f"{f}: ")
+    for problem in ("unknown section [gatee] (did you mean [gate]?)", "unknown section [loopp] (did you mean [loop]?)",
+                    "unknown key 'llm_call' in [budget] (did you mean 'llm_calls'?)",
+                    "unknown key 'prot' in [review] (did you mean 'port'?)"):  # fmt: skip
+        assert problem in msg
+    f.write_text("loop = 3\n")
+    with pytest.raises(ValueError, match=r"\[loop\] must be a table"):
+        settings.load(tmp_path)
+    f.write_text("traces = \n")
+    with pytest.raises(ValueError, match=f"^{re.escape(str(f))}: not valid TOML: "):
+        settings.load(tmp_path)
 
 
 def test_defaults_without_a_file(tmp_path):
