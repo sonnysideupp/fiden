@@ -188,7 +188,8 @@ def add_parsers(sub) -> None:
         "verify",
         help="recompute the significance of an A/B you already ran (two experiments, or two score files)",
         description="Pair two experiments case by case and recompute the delta with fiden's gate statistics: "
-        "a paired bootstrap CI, the exact sign test, better/worse counts, power and a verdict. "
+        "the default gate design's (paired-v2) one-sided permutation test, per-case regression checks, "
+        "better/worse counts, the paired bootstrap CI, power and a verdict. "
         f"Each side is {syntax}, or a file of per-case scores (CSV, JSON, JSON Lines) or traces. "
         "Exit 0: shown to help; 1: shown to hurt; 2: not shown either way; 4: could not read.",
     )

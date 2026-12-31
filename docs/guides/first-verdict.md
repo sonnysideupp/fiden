@@ -80,14 +80,18 @@ fiden verify --demo
 ```
   correct (scores on 0-1, shown as points)
     your dashboard says +6.0 pts (54.0 -> 60.0, every run)
-    fiden: not shown to help (+6.0 pts, 95% CI [−6.0, +18.0], sign test p = 0.27)
+    fiden: not shown to help (+6.0 pts, one-sided 95% bounds [−4.5, +17.4], permutation p = 0.28)
     7 cases better, 4 worse, 39 the same, of 50 paired
-    to show a change this size at 80% power: about 480 paired cases (you have 50)
+    to show a change this size at 80% power: about 405 paired cases (you have 50)
 ```
 
-Cases are paired by dataset item, example, record or case id when both sides name them, otherwise by a hash
-of the input (`--pair` forces either). Repetitions of a case are averaged, a crashed run counts as 0,
-and cases on one side only are left out and counted. Every numeric score both sides carry is checked
-(`--metric` picks one). The statistics are the gate's own ([Gate statistics](../concepts/gate-statistics.md)):
-"shown to help" needs the CI's lower bound above 0 *and* the one-sided sign test under
-1 − confidence. Exit 0 shown to help, 1 shown to hurt, 2 not shown either way, 4 could not read.
+Cases are paired by dataset item, example, record or case id when both sides name them, otherwise
+by a hash of the input (`--pair` forces either). Repetitions of a case are its trials (relabelled by
+the test, averaged for the counts), a crashed run counts as 0, and cases on one side only are left
+out and counted. Every numeric score both sides carry is checked (`--metric` picks one). The
+statistics are the gate's own ([Gate statistics](../concepts/gate-statistics.md)): "shown to help"
+is what the default gate design, paired-v2, would accept: its stratified permutation test (each
+case's runs relabelled between the sides) one-sided under 1 − confidence, with no more than one case
+flagged worse by the per-case tests; "shown to hurt" is the same test mirrored. The paired bootstrap
+CI and the better/worse counts are reported beside it. Exit 0 shown to help, 1 shown to hurt, 2 not
+shown either way, 4 could not read.

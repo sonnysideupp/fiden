@@ -3,17 +3,20 @@
 A dashboard compares two experiments by their averages. Each average carries the noise of every case
 in it, and a few cases flipping either way moves it by points, so "+6 pts" is often nothing. fiden
 pairs the two experiments case by case (the same dataset item, or the same input), and computes on
-the per-case differences exactly what its gate computes (`fiden.evals.stats`): the paired bootstrap
-confidence interval of the mean difference, the exact sign test on cases better against cases worse,
-and the gate's rule for "shown to help" (`shows_improvement`: the interval's lower bound above zero
-and the one-sided sign test significant). It also says how many paired cases a change of the
-observed size would need to be shown at 80% power (`fiden.evals.power.cases_needed`).
+the per-case differences exactly what its default gate design, paired-v2, decides on
+(`fiden.evals.design.compare`): "shown to help" is the stratified permutation test (each case's runs
+relabelled between the two sides) one-sided at 1 - confidence, with no more cases flagged worse by
+the per-case exact tests (Benjamini-Hochberg) than the gate allows; "shown to hurt" is the mirrored
+one-sided permutation test at the same level, or too many cases flagged worse. The paired bootstrap
+interval and the counts of cases better and worse are reported beside it, not decided on. It also
+says how many paired cases a change of the observed size would need to be shown at 80% power under
+paired-v2 (`fiden.evals.power.cases_needed`).
 
 Each side is `platform:experiment` (see `fiden.onboard.platforms`) or a local file: per-case scores as
 CSV, JSON or JSON Lines (an id column, optionally an input column, and score columns), a fiden traces
-file, or any export `fiden import` reads. Several runs of one case (repetitions) are averaged into
-that case's score. A run that crashed without a score counts as 0 on every metric (a dashboard that
-leaves crashes out reports a different number)."""
+file, or any export `fiden import` reads. Several runs of one case (repetitions) are its trials (the
+test relabels them; the counts better and worse use their mean). A run that crashed without a score
+counts as 0 on every metric (a dashboard that leaves crashes out reports a different number)."""
 
 from __future__ import annotations
 
@@ -30,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from fiden.evals.power import cases_needed, outcome_of
-from fiden.evals.stats import PairedResult, paired_compare, paired_diffs, shows_improvement, sign_test_greater
+from fiden.evals.stats import PairedResult, paired_compare, paired_diffs
 from fiden.onboard import platforms as registry
 from fiden.onboard.platforms import Window
 from fiden.tracing.codec import plain
@@ -235,7 +238,7 @@ class MetricVerdict:
     metric: str
     naive_a: float | None  # each side's mean over all its runs: what a dashboard shows
     naive_b: float | None
-    result: PairedResult
+    result: PairedResult  # the paired bootstrap and the counts better / worse: reported, not decided on
     helps: bool
     hurts: bool
     unit: str  # "pts" for scores on [0, 1] shown as points, else ""
@@ -245,6 +248,10 @@ class MetricVerdict:
     only_b: int = 0
     crashed: int = 0
     repeated: bool = False  # some case ran more than once on a side (its runs are averaged)
+    test: Any = None  # paired-v2's stratified permutation test (fiden.evals.paired.PermTest): what decides
+    worse_p: float | None = None  # the mirrored one-sided test's p: is B worse than A?
+    regressions: list[str] = field(default_factory=list)  # cases flagged worse (Benjamini-Hochberg)
+    regressions_allowed: int = 1
 
     @property
     def naive_delta(self) -> float | None:
@@ -279,6 +286,10 @@ class MetricVerdict:
             "verdict": self.verdict,
             "dashboard": {"a": self.naive_a, "b": self.naive_b, "delta": self.naive_delta},
             "paired": self.result.to_dict(),
+            "design": "paired-v2",
+            "test": self.test.to_dict() if self.test is not None else None,
+            "worse_p": self.worse_p,
+            "cases_flagged_worse": list(self.regressions),
             "helps": self.helps,
             "hurts": self.hurts,
             "cases_needed_80": self.needed,
@@ -290,17 +301,37 @@ class MetricVerdict:
         }
 
 
+def _trials(runs: list[Run], metric: str) -> list[float]:
+    """Each run's score on `metric`: a crashed run without it counts as 0."""
+    return [r.scores.get(metric, 0.0) for r in runs if metric in r.scores or r.crashed]
+
+
 def judge_metric(p: Pairing, metric: str, confidence: float = 0.95) -> MetricVerdict | None:
-    a = {k: s for k, runs in p.a.items() if (s := _mean(runs, metric)) is not None}
-    b = {k: s for k, runs in p.b.items() if (s := _mean(runs, metric)) is not None}
+    """One metric, decided as the default gate design (paired-v2) decides a gate's test split: every
+    case its own group, its runs on each side as its trials."""
+    from fiden.evals.design import PairedV2, compare
+    from fiden.evals.paired import group_nulls, relabel_test
+
+    a = {k: t for k, runs in p.a.items() if (t := _trials(runs, metric))}
+    b = {k: t for k, runs in p.b.items() if (t := _trials(runs, metric))}
     shared = set(a) & set(b)
     if not shared:
         return None
-    r = paired_compare(a, b, confidence=confidence)
+    means_a = {k: sum(v) / len(v) for k, v in a.items()}
+    means_b = {k: sum(v) / len(v) for k, v in b.items()}
+    r = paired_compare(means_a, means_b, confidence=confidence)
     alpha = 1 - confidence
-    hurts = r.ci_high < 0 and sign_test_greater(r.losses, r.wins) <= alpha + 1e-12
-    values = list(a.values()) + list(b.values())
+    values = [x for t in (*a.values(), *b.values()) for x in t]
     unit, scale = ("pts", 100.0) if all(0.0 <= v <= 1.0 for v in values) else ("", 1.0)
+    bounds = (0.0, 1.0) if unit else (min(values), max(values))
+    design = PairedV2()
+    base = {k: a[k] for k in sorted(shared)}
+    cand = {k: b[k] for k in sorted(shared)}
+    groups = {k: k for k in shared}
+    out = compare(base, cand, groups, {}, design, alpha, 0.0, bounds)
+    nulls = group_nulls(cand, base, groups, design.draws, design.seed)  # the arms swapped: is B worse?
+    worse = relabel_test([nulls[g] for g in sorted(nulls)], alpha=alpha, seed=design.seed,
+                         scale=(bounds[1] - bounds[0]) or 1.0)  # fmt: skip
     all_a = [x for runs in p.a.values() for x in runs]
     all_b = [x for runs in p.b.values() for x in runs]
     v = MetricVerdict(
@@ -308,20 +339,29 @@ def judge_metric(p: Pairing, metric: str, confidence: float = 0.95) -> MetricVer
         _mean(all_a, metric),
         _mean(all_b, metric),
         r,
-        shows_improvement(r, 0.0, confidence),
-        hurts,
+        out.improved and not out.too_many_regressions,
+        worse.rejects or out.too_many_regressions,
         unit,
         scale,
         only_a=len(set(a) - shared),
         only_b=len(set(b) - shared),
         crashed=sum(x.crashed and metric not in x.scores for x in all_a + all_b),
         repeated=any(len(p.a.get(k, [])) > 1 or len(p.b.get(k, [])) > 1 for k in shared),
+        test=out.test,
+        worse_p=worse.p,
+        regressions=list(out.regressions),
+        regressions_allowed=out.limit,
     )
     if r.delta > 0 and not v.helps:
-        _, diffs, _, _ = paired_diffs(a, b)
+        _, diffs, _, _ = paired_diffs(means_a, means_b)
+        width = (bounds[1] - bounds[0]) or 1.0
         v.needed = cases_needed(
-            r.wins / r.n, r.losses / r.n, confidence=confidence, group=outcome_of(diffs), design="paired-v1"
-        )  # its rule: the CI and sign test above
+            r.wins / r.n,
+            r.losses / r.n,
+            confidence=confidence,
+            group=outcome_of([d / width for d in diffs]),
+            design="paired-v2",
+        )  # the rule above: paired-v2's permutation test
     return v
 
 
@@ -358,11 +398,18 @@ class Verification:
             if m.naive_delta is not None:
                 lines.append(f"    your dashboard says {m.fmt(m.naive_delta)}{unit} "
                              f"({m.fmt(m.naive_a, False)} -> {m.fmt(m.naive_b, False)}, every run)")  # fmt: skip
-            ci = f"{pct}% CI [{m.fmt(r.ci_low)}, {m.fmt(r.ci_high)}]"
-            p = r.p_better if r.delta >= 0 else sign_test_greater(r.losses, r.wins)
-            lines.append(f"    fiden: {m.verdict} ({m.fmt(r.delta)}{unit}, {ci}, sign test p = {p:.2g})")
+            t = m.test
+            bounds = f"one-sided {pct}% bounds [{m.fmt(t.low)}, {m.fmt(t.high)}]"
+            p = t.p if r.delta >= 0 or m.worse_p is None else m.worse_p
+            side = "" if r.delta >= 0 else ", B worse"
+            lines.append(
+                f"    fiden: {m.verdict} ({m.fmt(r.delta)}{unit}, {bounds}, permutation p = {p:.2g}{side})"
+            )
             same = r.n - r.wins - r.losses
             lines.append(f"    {r.wins} cases better, {r.losses} worse, {same} the same, of {r.n} paired")
+            if m.regressions:
+                lines.append(f"    {len(m.regressions)} cases flagged worse on their own (Benjamini-Hochberg; "
+                             f"{m.regressions_allowed} allowed): {', '.join(m.regressions[:5])}")  # fmt: skip
             if m.needed is not None:
                 lines.append(f"    to show a change this size at 80% power: about {m.needed:,} paired cases "
                              f"(you have {r.n})")  # fmt: skip

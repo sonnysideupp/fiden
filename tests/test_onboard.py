@@ -183,17 +183,21 @@ def test_verify_a_naive_gain_that_is_not_shown(tmp_path, capsys):
     code, out, _ = run_cli(capsys, "verify", a, b)
     assert code == 2
     assert "your dashboard says +6.0 pts (54.0 -> 60.0" in out
-    assert "fiden: not shown to help (+6.0 pts, 95% CI [\u22126.0, +18.0], sign test p = 0.27)" in out
+    # decided as the default gate design decides: paired-v2's one-sided permutation test
+    assert ("fiden: not shown to help (+6.0 pts, one-sided 95% bounds [\u22124.5, +17.4], permutation p = 0.27)"
+            in out)  # fmt: skip
+    assert "sign test" not in out
     assert "7 cases better, 4 worse, 39 the same, of 50 paired" in out
-    assert "about 470 paired cases (you have 50)" in out
+    assert "about 405 paired cases (you have 50)" in out  # gate-statistics.md: "about 405" under paired-v2
     data = json.loads(run_cli(capsys, "verify", a, b, "--json")[1])
     m = data["metrics"][0]
-    assert m["verdict"] == "not shown to help" and m["paired"]["wins"] == 7 and m["cases_needed_80"] == 470
+    assert m["verdict"] == "not shown to help" and m["paired"]["wins"] == 7 and m["cases_needed_80"] == 405
+    assert m["design"] == "paired-v2" and abs(m["test"]["p"] - 0.27) < 0.01
     assert abs(m["dashboard"]["delta"] - 0.06) < 1e-9
 
 
 def test_verify_has_no_limit_on_the_share_of_cases_made_worse(tmp_path, capsys):
-    # CI and sign test both pass with 8 of 60 cases (13%) worse: a net gain on a noisy agent, shown, as
+    # the permutation test passes with 8 of 60 cases (13%) worse: a net gain on a noisy agent, shown, as
     # the gate shows it (fiden 0.1's "at most 10% worse" blocked it, whatever the evidence)
     a, b = ab(tmp_path, [(1, 1)] * 10 + [(0, 0)] * 12 + [(0, 1)] * 30 + [(1, 0)] * 8)
     code, out, _ = run_cli(capsys, "verify", a, b, "--quiet")
@@ -205,6 +209,20 @@ def test_verify_has_no_limit_on_the_share_of_cases_made_worse(tmp_path, capsys):
         code == 2
         and "to show a change this size at 80% power: about" in out
         and "the gate's limit" not in out
+    )
+
+
+def test_verify_decides_as_the_gate_does_on_the_permutation_test_not_the_sign_test(tmp_path, capsys):
+    # 6 cases fixed outright, 6 a tenth worse: as many better as worse, so paired-v1's sign test (p = 0.61)
+    # can't show it, while the default gate's permutation test on the differences does (p = 0.016)
+    a, b = ab(tmp_path, [(0, 1)] * 6 + [(0.5, 0.4)] * 6 + [(1, 1)] * 8)
+    code, out, _ = run_cli(capsys, "verify", a, b, "--quiet")
+    assert code == 0 and "fiden: shown to help (+27.0 pts" in out and "permutation p = 0.016" in out
+    code, out, _ = run_cli(capsys, "verify", b, a, "--quiet")  # mirrored: the same test, the other way
+    assert (
+        code == 1
+        and "fiden: shown to hurt (\u221227.0 pts" in out
+        and "permutation p = 0.016, B worse" in out
     )
 
 

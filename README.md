@@ -30,9 +30,9 @@ two files of per-case scores) and recomputes the delta with fiden's gate statist
 ```
   correct (scores on 0-1, shown as points)
     your dashboard says +6.0 pts (54.0 -> 60.0, every run)
-    fiden: not shown to help (+6.0 pts, 95% CI [−6.0, +18.0], sign test p = 0.27)
+    fiden: not shown to help (+6.0 pts, one-sided 95% bounds [−4.5, +17.4], permutation p = 0.28)
     7 cases better, 4 worse, 39 the same, of 50 paired
-    to show a change this size at 80% power: about 480 paired cases (you have 50)
+    to show a change this size at 80% power: about 405 paired cases (you have 50)
 ```
 
 Quickstarts: [Langfuse](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/langfuse.md) ·
