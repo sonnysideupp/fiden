@@ -362,7 +362,8 @@ def test_a_spent_gate_is_refused_before_cases_are_generated_or_runs_made_for_it(
     project = flaky_project(tmp_path, n=40)
     run = run_gate(project, {"fix": 0.0}, design="paired-v2")  # A/A
     assert run.verdict == "INCONCLUSIVE"
-    assert "judge it on a new test set" in run.result.undecided["next_step"]
+    shows_gain = run.result.primary.delta > 1e-9  # no gain: "don't ship it", whatever the alpha
+    assert ("judge it on a new test set" in run.result.undecided["next_step"]) == shows_gain
     (tmp_path / "g").mkdir()
     (tmp_path / "g" / "gate.json").write_text(json.dumps(run.report(), default=str))
     with pytest.raises(ValueError, match="spent all of its 0.05 alpha"):
