@@ -154,6 +154,7 @@ def test_default_is_no_longer_a_design_name(tmp_path, capsys, monkeypatch):
         settings.load(tmp_path)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "fiden.toml").write_text("")
+    (tmp_path / "c.json").write_text("{}")  # the design is refused, not the missing candidate
     assert cli.run(["gate", "x:y", "--candidate", "c.json", "--design", "default"]) == 64
     assert "fiden 0.1's default is paired-v1" in capsys.readouterr().err
 

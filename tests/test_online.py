@@ -629,7 +629,8 @@ def test_judge_queue_builds_from_the_monitor_store_and_respects_a_triage_plan(tm
     path = tmp_path / ".fiden" / "label_plan.json"
     Plan([PlanItem("a1", "k", "disputed", 1.0)], {"disputed": 1}).save(path)
     a = SimpleNamespace(labels=None, traces=None, n=10, seed=0, random_share=0.2, show=False, force=False)
-    assert cli.cmd_judge_queue(a) == 1 and "fiden judge plan" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="is a `fiden judge plan` with unlabeled outputs"):
+        cli.cmd_judge_queue(a)  # a setup error: exit 64 from the command line, not REJECTED's 1
     a.force = True
     assert cli.cmd_judge_queue(a) == 0
     assert Plan.load(path).kind == "queue" and len(Plan.load(path).items) == 10

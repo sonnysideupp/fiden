@@ -481,7 +481,8 @@ def test_init_from_langgraph_writes_a_project_that_loads_and_records_tools(tmp_p
         assert project.build(project.base_config)("add") == "Summary: 15"
     assert [s.name for s in _nodes(t)][-1] == "summarize"
     assert all(s.attrs["replayable"] for s in t.spans if s.kind == "tool")
-    assert main(["init", "--from-langgraph", "myagent:graph"]) == 1  # no overwrite without --force
+    with pytest.raises(SystemExit, match="already exists"):  # no overwrite without --force (exit 64)
+        main(["init", "--from-langgraph", "myagent:graph"])
 
 
 def test_init_from_langgraph_explains_a_bad_spec(tmp_path, monkeypatch):

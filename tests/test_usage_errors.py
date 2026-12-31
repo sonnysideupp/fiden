@@ -161,3 +161,19 @@ def test_import_names_what_is_wrong_with_the_export(here, capsys, content, said)
         code, err = _run(capsys, "import", "export.json", "--out", "t.jsonl")
         assert code == exit_codes.USAGE and said in err and "Traceback" not in err
         assert not (here / "t.jsonl").exists()
+
+
+def test_fiden_refusing_while_the_project_imports_is_fidens_message_not_the_users_error(here, capsys):
+    """A damaged work-dir store found while the project module runs (cache_verdicts binds at import)
+    is fiden's refusal, exit 64 with its message, not "error importing your project" and exit 70."""
+    (here / ".fiden").mkdir()
+    (here / ".fiden" / "verdicts.sqlite").write_bytes(b"not a database" * 100)
+    (here / "proj.py").write_text(
+        "import fiden as fd\nfrom fiden.evals.verdicts import cache_verdicts\n"
+        "cases = [fd.Case(f'n{i}', {'q': i}) for i in range(4)]\n"
+        "project = fd.Project('p', lambda cfg: lambda q: 'ok', {}, cases, cache_verdicts(lambda c, o, t: True),"
+        " workdir='.fiden')\n"
+    )
+    code, err = _run(capsys, "eval", "proj.py:project", "--no-cache")
+    assert code == exit_codes.USAGE and "verdicts.sqlite is damaged" in err
+    assert "error importing your project" not in err and "Traceback" not in err

@@ -227,6 +227,8 @@ def load_attr(spec: str, default: str, fresh: bool = False, what: str = "code"):
         if _missing(exc, name):
             raise NotLoadable(f"fiden: no {what} at {shown}: no module named {exc.name!r}") from None
         raise ImportFailed(shown, what, exc) from exc
+    except Refused:  # fiden itself refused while the module ran (a damaged work-dir store): its message
+        raise
     except Exception as exc:  # noqa: BLE001 - whatever the user's module raised, reported as theirs
         raise ImportFailed(shown, what, exc) from exc
     try:

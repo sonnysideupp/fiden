@@ -88,7 +88,7 @@ def test_cli_estimate_and_budget_settings(tmp_path, monkeypatch, capsys):
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "fiden.toml").write_text("[budget]\nllm_calls = 5\nbogus = 1\n")
-    with pytest.raises(ValueError, match=r"unknown \[budget\] keys"):
+    with pytest.raises(ValueError, match=r"unknown key 'bogus' in \[budget\]"):
         settings.load()
     (tmp_path / "fiden.toml").write_text("[budget]\nllm_calls = 5\nprice = { input = 3, output = 15 }\n")
     s = settings.load()
