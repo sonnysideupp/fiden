@@ -49,6 +49,7 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -149,11 +150,23 @@ class Worktrees:
     """Temporary `git worktree`s, each in one temporary directory: `add(repo, commit, name)` makes one
     (detached at `commit`), `remove(path)` removes it early, and `close()` removes every one left
     (`git worktree remove`, then the directory when it is empty). Nothing else is deleted: a worktree
-    git refuses to remove is left in place with a warning."""
+    git refuses to remove is left in place with a warning.
+
+    The directory is made at the first `add`, and `close()` also runs when the object is collected or
+    the process exits (weakref.finalize), so a caller that never adds or never closes leaves nothing
+    behind."""
 
     def __init__(self, prefix: str = "fiden-change-"):
-        self.parent = Path(tempfile.mkdtemp(prefix=prefix))
+        self.prefix = prefix
         self.added: list[tuple[Path, Path]] = []
+        self._dirs: list[Path] = []  # the parent directory, once made
+        self._finalizer = weakref.finalize(self, Worktrees._close, self.added, self._dirs)
+
+    @property
+    def parent(self) -> Path:
+        if not self._dirs:
+            self._dirs.append(Path(tempfile.mkdtemp(prefix=self.prefix)))
+        return self._dirs[0]
 
     def add(self, repo: Path, commit: str, name: str) -> Path:
         path = self.parent / name
@@ -176,13 +189,20 @@ class Worktrees:
             print(f"[fiden] could not remove the worktree {path}: {out.stderr.strip()}", file=sys.stderr)
 
     def close(self) -> None:
-        added, self.added = self.added, []
-        for repo, path in reversed(added):
-            self._remove(repo, path)
-        for repo in {r for r, _ in added}:
+        Worktrees._close(self.added, self._dirs)
+
+    @staticmethod
+    def _close(added: list[tuple[Path, Path]], dirs: list[Path]) -> None:
+        taken = list(added)
+        added.clear()
+        for repo, path in reversed(taken):
+            Worktrees._remove(repo, path)
+        for repo in {r for r, _ in taken}:
             _git(repo, "worktree", "prune", check=False)
-        with contextlib.suppress(OSError):
-            self.parent.rmdir()  # only when empty: never a recursive delete
+        for d in dirs:
+            with contextlib.suppress(OSError):
+                d.rmdir()  # only when empty: never a recursive delete
+        dirs.clear()
 
 
 @contextlib.contextmanager

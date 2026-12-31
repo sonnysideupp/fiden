@@ -225,6 +225,32 @@ def _shared_slots(binary: str) -> AdaptiveLimit:
     return provider_limit("claude-code" if binary == "claude" else f"claude-code:{binary}")
 
 
+_empty: tuple[int, str] | None = None  # (pid, path) of this process's empty working directory
+_empty_lock = threading.Lock()
+
+
+def _empty_dir() -> str:
+    """An empty directory for `claude -p` to run in, so no project's CLAUDE.md is in scope: one per
+    process, made at the first call and removed when the process exits (a forked child neither
+    reuses nor removes its parent's)."""
+    global _empty
+    with _empty_lock:
+        if _empty is None or _empty[0] != os.getpid() or not os.path.isdir(_empty[1]):
+            import atexit
+            import tempfile
+
+            _empty = (os.getpid(), tempfile.mkdtemp(prefix="fiden-cc-"))
+            atexit.register(_remove_empty, *_empty)
+        return _empty[1]
+
+
+def _remove_empty(pid: int, path: str) -> None:
+    if os.getpid() == pid:
+        import shutil
+
+        shutil.rmtree(path, ignore_errors=True)
+
+
 class ClaudeCodeChat(_Usage):
     """Claude through the local `claude` CLI (Claude Code's non-interactive mode), billed to the
     signed-in claude.ai plan instead of an API key. For development runs only: each call starts a
@@ -259,7 +285,6 @@ class ClaudeCodeChat(_Usage):
         idle_timeout: float | None = 120,
     ):
         import shutil
-        import tempfile
 
         self.model, self.max_calls, self.timeout, self.binary = model, max_calls, timeout, binary
         self.max_tokens, self.idle_timeout = max_tokens, idle_timeout
@@ -269,7 +294,6 @@ class ClaudeCodeChat(_Usage):
         self.cost_usd = 0.0  # list-price equivalent Claude Code reports; not billed on a plan
         self._lock = threading.Lock()
         self._slots = AdaptiveLimit(f"claude-code:{model}", workers) if workers else _shared_slots(binary)
-        self._cwd = tempfile.mkdtemp(prefix="fiden-cc-")  # no project CLAUDE.md in scope
 
     @staticmethod
     def _prompt(messages: list[dict]) -> tuple[str, str]:
@@ -372,7 +396,7 @@ class ClaudeCodeChat(_Usage):
                 stdout=subprocess.PIPE,
                 stderr=err,
                 text=True,
-                cwd=self._cwd,
+                cwd=_empty_dir(),  # no project CLAUDE.md in scope
                 env=env,
             )
             heard, stalled = [time.monotonic()], []
