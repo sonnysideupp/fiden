@@ -72,7 +72,8 @@ def test_cli_end_to_end(tmp_path, monkeypatch, capsys, example):
     assert "ACCEPTED" in capsys.readouterr().out
     base = tmp_path / "base.json"
     base.write_text(json.dumps(example.module.BASE))
-    assert main(["gate", spec, "--candidate", str(base)]) == 1
+    # the base against itself: not shown better, and not shown worse either (INCONCLUSIVE)
+    assert main(["gate", spec, "--candidate", str(base)]) == 2
 
 
 def _run(tid, passed, spans, detail=None, label=None):

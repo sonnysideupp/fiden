@@ -865,7 +865,9 @@ class Optimizer(EvalRuntime):
         if not self.simplify:
             state.log("simplify: skipped (simplify is off)")
         elif state.best.key == base.key:
-            state.log("simplify: skipped: no candidate beat the base config, so there is nothing to simplify")
+            state.log(
+                "simplify: skipped: the best config is still the base config, so there is nothing to simplify"
+            )
         else:
             self._simplify(state, val, vgroups, reserve)
         self.timing.switch(None)

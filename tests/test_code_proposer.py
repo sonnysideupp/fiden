@@ -914,4 +914,4 @@ def test_a_coding_session_the_budget_could_not_evaluate_is_not_started_and_the_l
     log = "\n".join(report.messages)
     assert len(agent.briefs) == 1, log  # the second session was never started
     assert "budget: round 2: code proposer skipped: " in log and f"needs up to {est['per_candidate']}" in log
-    assert "simplify: skipped: no candidate beat the base config" in log
+    assert "simplify: skipped: the best config is still the base config" in log
