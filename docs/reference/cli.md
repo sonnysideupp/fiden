@@ -512,7 +512,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `--server SERVER` | the control plane, e.g. https://cloud.fiden.ai |
+| `--server SERVER` | the control plane's URL (fiden cloud's control plane is not public yet) |
 | `--project PROJECT` | the project (default: project in fiden.toml) |
 | `--name NAME` | how this worker is shown (default: the host name) |
 | `--token-env TOKEN_ENV` | environment variable with the token |

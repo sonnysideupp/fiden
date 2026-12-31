@@ -13,7 +13,7 @@ def cmd_mcp(a) -> int:
         if (exc.name or "").split(".")[0] not in ("mcp", "pydantic"):
             raise
         raise SystemExit(
-            "fiden mcp needs the MCP SDK: pip install 'fiden[mcp] @ git+https://github.com/sonnysideupp/fiden'"
+            "fiden mcp needs the MCP SDK: pip install 'fiden[mcp]'"
         ) from None
     token = os.environ.get(a.token_env) if a.token_env else None
     if a.token_env and not token:

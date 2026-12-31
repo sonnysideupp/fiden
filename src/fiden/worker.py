@@ -2,7 +2,7 @@
 infrastructure.
 
     export FIDEN_WORKER_TOKEN=fdw_...          # from the cloud's Workers page; shown once
-    fiden worker --server https://cloud.fiden.ai
+    fiden worker --server https://<control-plane>  # fiden cloud's control plane is not public yet
 
 The worker asks for jobs (a long poll), runs each with the same engine as `fiden loop` (`tick`,
 `optimize`) or `fiden monitor` (`monitor`, and `improve` for a confirmed drift), keeps the job's lease

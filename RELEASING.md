@@ -50,7 +50,8 @@ Then:
   (`gh release create v0.2.0 --title "fiden 0.2.0" --notes-file notes.md`, notes.md holding that
   section). The `Changelog` URL in the package metadata points at `CHANGELOG.md`.
 - Replace `pip install git+https://github.com/sonnysideupp/fiden` with `pip install fiden` in
-  `README.md` and `docs/` after the first release (`grep -rn "git+https" README.md docs`).
+  `README.md`, `docs/`, the messages fiden prints and the CI templates after the first release
+  (`grep -rn "git+https" README.md llms.txt docs src templates skills`).
 
 ## Uploading by hand (only if CI cannot)
 

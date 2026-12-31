@@ -142,3 +142,22 @@ def test_the_python_quickstart_runs_as_written(tmp_path):
             f"{' '.join(command[1:])}: exit {out.returncode}\n{out.stdout}\n{out.stderr}"
         )
     assert "ACCEPTED" in out.stdout  # the gate, as the page says
+
+
+def test_the_python_versions_ci_tests_are_the_ones_the_package_claims():
+    import tomllib
+
+    meta = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    claimed = sorted(
+        c.rsplit(" ", 1)[-1]
+        for c in meta["classifiers"]
+        if re.fullmatch(r"Programming Language :: Python :: 3\.\d+", c)
+    )
+    ci = re.search(r"python: \[([^\]]*)\]", (ROOT / ".github" / "workflows" / "ci.yml").read_text()).group(1)
+    assert sorted(re.findall(r'"(3\.\d+)"', ci)) == claimed and "3.14" in claimed
+    assert meta["urls"]["Homepage"].startswith("https://github.com/")  # fiden.ai served a 503
+
+
+def test_messages_fiden_prints_name_no_git_install():
+    hits = [p for p in (ROOT / "src").rglob("*.py") if "git+https://github.com/sonnysideupp" in p.read_text()]
+    assert hits == []  # pip install 'fiden[EXTRA]' works once released; the docs say how before then
