@@ -444,7 +444,7 @@ def test_pii_never_reaches_the_drafting_model_unless_turned_off(repo, monkeypatc
 
 
 def test_init_template_parses_with_the_privacy_section(tmp_path):
-    (tmp_path / "fiden.toml").write_text(settings.TEMPLATE.format(by="x"))
+    (tmp_path / "fiden.toml").write_text(settings.template("x"))
     s = settings.load(tmp_path)
     assert s.pii == ("secret", "email", "card", "ssn", "phone", "ip") and s.review_by == "x"
 

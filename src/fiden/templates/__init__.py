@@ -39,13 +39,12 @@ def render(template: str, name: str) -> str:
         raise ValueError(f"unknown template {template!r}: one of {', '.join(TEMPLATES)}")
     pkg = files(__package__)
     body = pkg.joinpath(template.replace("-", "_") + ".py.tmpl").read_text()
-    text = "\n".join(
-        [
-            pkg.joinpath("_common_head.py.tmpl").read_text(),
-            body,
-            pkg.joinpath("_common_tail.py.tmpl").read_text(),
-        ]
-    )
+    parts = [
+        pkg.joinpath("_common_head.py.tmpl").read_text(),
+        body,
+        pkg.joinpath("_common_tail.py.tmpl").read_text(),
+    ]
+    text = "\n\n\n".join(part.strip("\n") for part in parts) + "\n"  # two blank lines between them, as PEP 8
     return Template(text).safe_substitute(name=name, template=template)
 
 

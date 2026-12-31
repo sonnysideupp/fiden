@@ -81,7 +81,7 @@ workdir = ".fiden"
 # redact = ["reward", "expected_actions"]
 
 [draft]
-llm = "anthropic:claude-sonnet-5-5"
+{draft_llm}
 # brief_file = "docs/agent_policy.md"
 blind = false
 
@@ -230,6 +230,28 @@ class Settings:
     @property
     def history(self) -> Path:
         return self.workdir / "history.jsonl"
+
+
+def draft_llm_line(environ=None, which=None) -> str:
+    """fiden.toml's `[draft] llm` line for `fiden init`: a model this machine can use (what `fiden
+    doctor` checks: an Anthropic key, else a signed-in Claude Code), else the line commented out, so a
+    fresh fiden.toml never names a model doctor then fails on."""
+    import os
+    import shutil
+
+    environ = os.environ if environ is None else environ
+    which = shutil.which if which is None else which
+    if (environ.get("ANTHROPIC_API_KEY") or "").strip():
+        return 'llm = "anthropic:claude-sonnet-5-5"   # drafts tests and proposes changes'
+    if which("claude"):
+        return 'llm = "claude-code:sonnet"   # drafts tests and proposes changes, on your Claude plan'
+    return ('# llm = "anthropic:claude-sonnet-5-5"   # the model that drafts tests and proposes changes: '
+            "set one `fiden doctor` finds usable")  # fmt: skip
+
+
+def template(by: str) -> str:
+    """The fiden.toml `fiden init` writes, for reviewer `by`."""
+    return TEMPLATE.format(by=by, draft_llm=draft_llm_line())
 
 
 def find(start: str | Path | None = None) -> Path | None:

@@ -255,3 +255,44 @@ def test_context_includes_an_entry_point_with_no_agent_keywords(tmp_path):
     (tmp_path / "util.py").write_text("def add(a, b):\n    return a + b\n")
     seen = setup_agent.context(tmp_path, setup_agent.repo_files(tmp_path))
     assert '<file path="main.py">' in seen and '<file path="util.py">' in seen
+
+
+@pytest.mark.parametrize("template", list(TEMPLATES))
+def test_a_rendered_template_has_at_most_two_blank_lines_in_a_row(template):
+    text = render(template, "x")
+    assert "\n\n\n\n" not in text  # the function template had three blank lines before "# -- scoring"
+    assert not text.startswith("\n") and text.endswith("\n") and not text.endswith("\n\n")
+
+
+@pytest.mark.parametrize(
+    "env, claude, expected",
+    [
+        ({"ANTHROPIC_API_KEY": "sk-ant-test"}, False, 'llm = "anthropic:claude-sonnet-5-5"'),
+        ({}, True, 'llm = "claude-code:sonnet"'),
+        ({}, False, '# llm = "anthropic:claude-sonnet-5-5"'),
+    ],
+)
+def test_init_names_a_draft_model_doctor_finds_usable_or_none(tmp_path, env, claude, expected):
+    # it always wrote anthropic:claude-sonnet-5-5, and `fiden doctor` then failed on ANTHROPIC_API_KEY on a
+    # machine with only Claude Code
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if claude:
+        (bin_dir / "claude").write_text("#!/bin/sh\nexit 0\n")
+        (bin_dir / "claude").chmod(0o755)
+    import os
+
+    base = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FIDEN_API_KEY")
+    }
+    full_env = {**base, **env, "PATH": f"{bin_dir}{os.pathsep}{os.path.dirname(sys.executable)}"}
+    project = tmp_path / "p"
+    project.mkdir()
+    assert run_cli(project, "init", "--template", "function", env=full_env).returncode == 0
+    draft = (project / "fiden.toml").read_text().split("[draft]\n", 1)[1].splitlines()[0]
+    assert draft.startswith(expected)
+    doctor = run_cli(project, "doctor", "--json", env=full_env)
+    models = next(c for c in json.loads(doctor.stdout)["checks"] if c["name"] == "models")
+    assert models["status"] != "FAIL", models

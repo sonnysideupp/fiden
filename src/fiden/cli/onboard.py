@@ -18,7 +18,7 @@ Next:
 
 
 def _write_toml(path: Path, by: str) -> None:
-    text = settings_mod.TEMPLATE.format(by=by)
+    text = settings_mod.template(by)
     text = text.replace('project = "app.py:project"', 'project = "fiden_project.py:project"', 1)
     text = text.replace('# config_file = "agent_config.json"', 'config_file = "agent_config.json"', 1)
     path.write_text(text)
@@ -39,7 +39,7 @@ def cmd_init(a) -> int:
     if not a.template and not a.auto:
         if path.exists() and not a.force:
             raise SystemExit(f"fiden init: {path} already exists (use --force to overwrite)")
-        path.write_text(settings_mod.TEMPLATE.format(by=getpass.getuser()))
+        path.write_text(settings_mod.template(getpass.getuser()))
         print(f"wrote {path}. Set `project` and `traces` in it, or start from a template:\n"
               "  fiden init --template function     (fiden init --list for all; --auto reads your repo)")  # fmt: skip
         return 0
