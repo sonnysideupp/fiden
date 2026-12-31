@@ -418,7 +418,7 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
         rows = comp.select(sort)
         out += _table(_case_head(comp), [_case_cells(c, comp, t) for c in rows], 10**9, "") + [""]
         th = comp.thresholds
-        out += [f"A case is better or worse on score by any difference (the mean over its trials), on latency "
+        out += [f"▲ better, ▼ worse, whichever way the number moved (lower latency and cost are better). A case is better or worse on score by any difference (the mean over its trials), on latency "
                 f"past ±{th.latency_rel:.0%} and {fmt.seconds(th.latency_abs_s)}, on cost past ±{th.cost_rel:.0%}. "
                 "Regression: the score dropped; Improvement: the score rose; Tradeoff: the same score at a different latency or cost; Tie: no difference. The intervals are over case groups, the unit the gate resamples.", ""]  # fmt: skip
     if comp.groups and any(len(g.cases) > 1 for g in comp.groups):

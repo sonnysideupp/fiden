@@ -535,3 +535,14 @@ def test_the_error_breakdown_is_a_small_section_in_every_renderer():
     # a gate without the breakdown (older gate.json) shows none of it
     plain = build(*scenario())
     assert not plain.error_rows and "errors " not in text_render(plain) and "Errors" not in report(plain)
+
+
+def test_the_marks_are_explained_where_a_worse_cost_goes_up():
+    """▼ +400 tok is worse, not down: the case table says what the marks mean, in text and markdown."""
+    from fiden.compare import markdown
+
+    comp = build(*scenario())
+    legend = "▲ better, ▼ worse, whichever way the number moved (lower latency and cost are better)"
+    out = " ".join(text_render(comp, width=200).split())
+    assert "▼ +400 tok" in out and legend in out
+    assert legend in markdown.report(comp)

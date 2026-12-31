@@ -279,7 +279,8 @@ def render(
         out.append(f"  … {len(rows) - len(shown)} more" + (f" ({more_hint})" if more_hint else ""))
     th = comp.thresholds
     if comp.has_runs:
-        note = (f"latency counts past ±{th.latency_rel:.0%} (and {fmt.seconds(th.latency_abs_s)}), cost past "
+        note = ("▲ better, ▼ worse, whichever way the number moved (lower latency and cost are better); "
+                f"latency counts past ±{th.latency_rel:.0%} (and {fmt.seconds(th.latency_abs_s)}), cost past "
                 f"±{th.cost_rel:.0%}" + ("; LIVE: replayable calls that ran live" if comp.has_replay else ""))  # fmt: skip
         paint = _Paint(color)
         out += [
