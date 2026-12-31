@@ -1,0 +1,514 @@
+# mypy errors fiden still has: may only shrink (scripts/check_types.py)
+src/fiden/actions.py: [arg-type] Argument 1 to "gate" has incompatible type "RunResult | None"; expected "RunResult"
+src/fiden/actions.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+src/fiden/actions.py: [arg-type] Argument 1 to "join" of "str" has incompatible type "Check"; expected "Iterable[str]"
+src/fiden/actions.py: [arg-type] Argument 1 to "schedule" has incompatible type "object"; expected "Allocation"
+src/fiden/actions.py: [arg-type] Argument 1 to "setdefault" of "MutableMapping" has incompatible type "str | None"; expected "str"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "bool"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "bool"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "bool"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "int"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "int"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "int"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "list[str]"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "list[str]"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "list[str]"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "str | None"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "str | None"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "str | None"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "str"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "str"
+src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "str"
+src/fiden/actions.py: [arg-type] Argument 4 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "bool"
+src/fiden/actions.py: [arg-type] Argument 4 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "int"
+src/fiden/actions.py: [arg-type] Argument 4 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "list[str]"
+src/fiden/actions.py: [arg-type] Argument 4 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "str"
+src/fiden/actions.py: [arg-type] Argument 4 to "profile" has incompatible type "int"; expected "dict[str, list[float]] | None"
+src/fiden/actions.py: [arg-type] Argument 5 to "_candidate_runs" has incompatible type "RunResult | None"; expected "RunResult"
+src/fiden/actions.py: [assignment] Incompatible types in assignment (expression has type "dict[str, list[float]]", variable has type "int")
+src/fiden/actions.py: [assignment] Incompatible types in assignment (expression has type "float | None", variable has type "float")
+src/fiden/actions.py: [assignment] Incompatible types in assignment (expression has type "list[str]", variable has type "Check | None")
+src/fiden/actions.py: [assignment] Incompatible types in assignment (expression has type "str", target has type "float | int | None")
+src/fiden/actions.py: [attr-defined] "object" has no attribute "base_runs"
+src/fiden/actions.py: [attr-defined] "object" has no attribute "cases"
+src/fiden/actions.py: [attr-defined] "object" has no attribute "cases"
+src/fiden/actions.py: [attr-defined] "object" has no attribute "cases"
+src/fiden/actions.py: [attr-defined] "object" has no attribute "fresh_runs"
+src/fiden/actions.py: [attr-defined] "object" has no attribute "fresh_runs"
+src/fiden/actions.py: [attr-defined] "object" has no attribute "fresh_runs"
+src/fiden/actions.py: [attr-defined] "object" has no attribute "to_dict"
+src/fiden/actions.py: [index] Value of type "tuple[str, frozenset[str]] | None" is not indexable
+src/fiden/actions.py: [misc] List comprehension has incompatible type List[tuple[Suite, dict[Any, Any], list[Case]] | tuple[Suite, dict[Any, Any], list[Case], EvalRuntime]]; expected List[tuple[Suite, dict[Any, Any], list[Any]]]
+src/fiden/actions.py: [misc] Set comprehension has incompatible type Set[str | None]; expected Set[str]
+src/fiden/actions.py: [operator] Unsupported operand types for - ("int" and "None")
+src/fiden/actions.py: [union-attr] Item "None" of "ResultCache | None" has no attribute "lookup"
+src/fiden/actions.py: [union-attr] Item "None" of "RunResult | None" has no attribute "scores"
+src/fiden/actions.py: [union-attr] Item "None" of "RunResult | None" has no attribute "traces"
+src/fiden/actions.py: [union-attr] Item "None" of "RunResult | None" has no attribute "traces"
+src/fiden/attribution.py: [arg-type] Argument 1 to "Finding" has incompatible type "**dict[str, Any | None]"; expected "str"
+src/fiden/attribution.py: [union-attr] Item "None" of "str | None" has no attribute "startswith"
+src/fiden/blame.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "float | None"; expected "float"
+src/fiden/blame.py: [assignment] Incompatible types in assignment (expression has type "RunResult | None", variable has type "RunResult")
+src/fiden/blame.py: [index] Invalid index type "str | None" for "dict[str, list[Trace]]"; expected type "str"
+src/fiden/blame.py: [misc] Generator has incompatible item type "float | None"; expected "bool"
+src/fiden/blame.py: [operator] Unsupported operand types for <= ("float" and "None")
+src/fiden/certify.py: [arg-type] Argument 1 to "relative_to" of "PurePath" has incompatible type "Path | None"; expected "str | PathLike[str]"
+src/fiden/certify.py: [arg-type] Argument 1 to "run_gate" has incompatible type "Project | None"; expected "Project"
+src/fiden/certify.py: [arg-type] Argument 1 to "use_workdir" has incompatible type "Project | None"; expected "Project"
+src/fiden/certify.py: [attr-defined] "expr" has no attribute "value"
+src/fiden/certify.py: [index] Value of type "Event | None" is not indexable
+src/fiden/certify.py: [index] Value of type "Event | None" is not indexable
+src/fiden/certify.py: [index] Value of type "str | None" is not indexable
+src/fiden/certify.py: [operator] Unsupported right operand type for in ("Event | None")
+src/fiden/certify.py: [union-attr] Item "None" of "Event | None" has no attribute "wait"
+src/fiden/certify.py: [union-attr] Item "None" of "IO[Any] | None" has no attribute "close"
+src/fiden/certify.py: [union-attr] Item "None" of "IO[Any] | None" has no attribute "flush"
+src/fiden/certify.py: [union-attr] Item "None" of "IO[Any] | None" has no attribute "write"
+src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "base_config"
+src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "code"
+src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "code_version"
+src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "name"
+src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "runner"
+src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "workdir"
+src/fiden/checks/synth.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+src/fiden/cli/onboard.py: [no-redef] Name "langgraph" already defined (by an import)
+src/fiden/cli/optimize.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "FewShotProposer"; expected "SweepProposer"
+src/fiden/cli/optimize.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "GEPAProposer"; expected "SweepProposer"
+src/fiden/cli/optimize.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "ReflectiveProposer"; expected "SweepProposer"
+src/fiden/cli/plugins.py: [attr-defined] "object" has no attribute "entries"
+src/fiden/cli/plugins.py: [attr-defined] "object" has no attribute "find"
+src/fiden/cli/tests.py: [arg-type] Argument "llm_name" to "generate_for_power" has incompatible type "Any | str | None"; expected "str"
+src/fiden/cli/train.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+src/fiden/cli/train.py: [index] Invalid index type "str | None" for "dict[str, int]"; expected type "str"
+src/fiden/cli/worker.py: [dict-item] Dict entry 0 has incompatible type "str | None": "Any | str"; expected "str": "str"
+src/fiden/cluster/__init__.py: [assignment] Incompatible types in assignment (expression has type "float", variable has type "int")
+src/fiden/cluster/__init__.py: [union-attr] Item "None" of "str | None" has no attribute "split"
+src/fiden/cluster/__init__.py: [union-attr] Item "None" of "str | None" has no attribute "split"
+src/fiden/cluster/__init__.py: [union-attr] Item "None" of "str | None" has no attribute "split"
+src/fiden/compare/html.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "int | None"; expected "int"
+src/fiden/compare/html.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "int | None"; expected "int"
+src/fiden/compare/html.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "int | None"; expected "int"
+src/fiden/compare/markdown.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "int | None"; expected "int"
+src/fiden/compare/markdown.py: [arg-type] Argument 2 to "_table" has incompatible type "list[CaseRow]"; expected "list[list[str]]"
+src/fiden/compare/markdown.py: [misc] List comprehension has incompatible type List[list[str]]; expected List[CaseRow]
+src/fiden/compare/model.py: [arg-type] Argument 1 to "dict" has incompatible type "Any | dict[Any, Any] | None"; expected "SupportsKeysAndGetItem[Any, Any]"
+src/fiden/compare/model.py: [arg-type] Argument 3 to "Slice" has incompatible type "Paired | None"; expected "Paired"
+src/fiden/compare/model.py: [arg-type] Argument 4 to "CostMetric" has incompatible type "Paired | None"; expected "Paired"
+src/fiden/compare/model.py: [index] Value of type "Any | None" is not indexable
+src/fiden/compare/model.py: [list-item] List item 0 has incompatible type "None"; expected "Trial"
+src/fiden/compare/model.py: [misc] Value expression in dictionary comprehension has incompatible type "float | None"; expected type "float"
+src/fiden/compare/model.py: [union-attr] Item "None" of "Any | None" has no attribute "get"
+src/fiden/compare/model.py: [union-attr] Item "None" of "Any | None" has no attribute "get"
+src/fiden/compare/model.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/compare/model.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/compare/text.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "int | None"; expected "int"
+src/fiden/compare/text.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "int | None"; expected "int"
+src/fiden/compare/text.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+src/fiden/compare/text.py: [assignment] Incompatible types in assignment (expression has type "ModelUse", variable has type "CostMetric")
+src/fiden/compare/text.py: [attr-defined] "CostMetric" has no attribute "summary"
+src/fiden/compare/text.py: [attr-defined] "CostMetric" has no attribute "usage"
+src/fiden/components.py: [arg-type] Argument 1 to "_subtree" has incompatible type "Trace | None"; expected "Trace"
+src/fiden/components.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
+src/fiden/components.py: [union-attr] Item "None" of "Trace | None" has no attribute "to_dict"
+src/fiden/components.py: [union-attr] Item "None" of "Trace | None" has no attribute "trace_id"
+src/fiden/drift.py: [arg-type] Argument 5 to "compare" has incompatible type "tuple[int, ...]"; expected "tuple[int, int]"
+src/fiden/drift.py: [var-annotated] Need type annotation for "by" (hint: "by: dict[<type>, <type>] = ...")
+src/fiden/errors.py: [assignment] Incompatible types in assignment (expression has type "BaseException | None", variable has type "BaseException")
+src/fiden/errors.py: [assignment] Incompatible types in assignment (expression has type "BaseException | None", variable has type "BaseException")
+src/fiden/evals/cases.py: [arg-type] Argument 6 to "Splits" has incompatible type "tuple[float, ...]"; expected "tuple[float, float, float] | None"
+src/fiden/evals/cases.py: [var-annotated] Need type annotation for "out"
+src/fiden/evals/cases.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
+src/fiden/evals/continuation.py: [arg-type] Argument "key" to "max" has incompatible type "Callable[[Look], float | None]"; expected "Callable[[Look], SupportsDunderLT[Any] | SupportsDunderGT[Any]]"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "bool"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "bool"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "bool"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "bool"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "float"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "float"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "float"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "float"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "int"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "int"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "int"
+src/fiden/evals/continuation.py: [arg-type] Argument 3 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "int"
+src/fiden/evals/continuation.py: [arg-type] Argument 4 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "float"
+src/fiden/evals/continuation.py: [arg-type] Argument 4 to "ContinuationDecision" has incompatible type "**dict[str, float | None]"; expected "int"
+src/fiden/evals/continuation.py: [return-value] Incompatible return value type (got "float | None", expected "SupportsDunderLT[Any] | SupportsDunderGT[Any]")
+src/fiden/evals/continuation.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
+src/fiden/evals/design.py: [attr-defined] "object" has no attribute "rejects"
+src/fiden/evals/design.py: [attr-defined] "object" has no attribute "to_dict"
+src/fiden/evals/design.py: [operator] Unsupported operand types for * ("None" and "float")
+src/fiden/evals/design.py: [operator] Unsupported operand types for + ("int" and "None")
+src/fiden/evals/evidence.py: [arg-type] Argument 1 to "int" has incompatible type "int | None"; expected "str | Buffer | SupportsInt | SupportsIndex | SupportsTrunc"
+src/fiden/evals/evidence.py: [assignment] Incompatible types in assignment (expression has type "tuple[str, ...]", variable has type "tuple[str, str, str]")
+src/fiden/evals/evidence.py: [union-attr] Item "None" of "Connection | None" has no attribute "execute"
+src/fiden/evals/evidence.py: [var-annotated] Need type annotation for "known" (hint: "known: set[<type>] = ...")
+src/fiden/evals/exclusion.py: [assignment] Incompatible types in assignment (expression has type "BaseException | None", variable has type "BaseException")
+src/fiden/evals/exclusion.py: [assignment] Incompatible types in assignment (expression has type "tuple[str | None, str]", target has type "str")
+src/fiden/evals/gate.py: [arg-type] Argument 2 to "fingerprint" has incompatible type "Callable[[Case, Any, Trace], Score | bool | float] | None"; expected "Callable[[Case, Any, Trace], Score | bool | float]"
+src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatible type "**dict[str, float]"; expected "int"
+src/fiden/evals/gate.py: [arg-type] Argument 5 to "cases_needed" has incompatible type "**dict[str, float]"; expected "int"
+src/fiden/evals/gate.py: [arg-type] Argument 5 to "cases_needed" has incompatible type "**dict[str, float]"; expected "int"
+src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "draws"
+src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "high"
+src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "low"
+src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "mean"
+src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "n"
+src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "p"
+src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "seed"
+src/fiden/evals/gate.py: [union-attr] Item "MethodType" of "Any | FunctionType | MethodType" has no attribute "__globals__"
+src/fiden/evals/gate.py: [union-attr] Item "None" of "Power | None" has no attribute "groups"
+src/fiden/evals/gate.py: [var-annotated] Need type annotation for "names" (hint: "names: set[<type>] = ...")
+src/fiden/evals/generate.py: [assignment] Incompatible default for parameter "existing" (default has type "tuple[()]", parameter has type "list[Case]")
+src/fiden/evals/paired.py: [arg-type] Argument 1 to "len" has incompatible type "tuple[float, ...] | None"; expected "Sized"
+src/fiden/evals/paired.py: [index] Value of type "tuple[float, ...] | None" is not indexable
+src/fiden/evals/plan.py: [misc] Generator has incompatible item type "float"; expected "bool"
+src/fiden/evals/plan.py: [operator] Unsupported operand types for - ("None" and "int")
+src/fiden/evals/plan.py: [operator] Unsupported operand types for >= ("int" and "None")
+src/fiden/evals/rescore.py: [arg-type] Argument 1 has incompatible type "Any | None"; expected "Case"
+src/fiden/evals/rescore.py: [has-type] Cannot determine type of "error"
+src/fiden/evals/rescore.py: [has-type] Cannot determine type of "reason"
+src/fiden/evals/rescore.py: [has-type] Cannot determine type of "reason"
+src/fiden/evals/rescore.py: [has-type] Cannot determine type of "score"
+src/fiden/evals/rescore.py: [has-type] Cannot determine type of "score"
+src/fiden/evals/rescore.py: [has-type] Cannot determine type of "score"
+src/fiden/evals/rescore.py: [has-type] Cannot determine type of "score"
+src/fiden/evals/rescore.py: [index] Invalid index type "str | None" for "dict[str, Case]"; expected type "str"
+src/fiden/evals/rescore.py: [misc] "None" object is not iterable
+src/fiden/evals/runner.py: [arg-type] Argument 1 to "setdefault" of "MutableMapping" has incompatible type "str | None"; expected "str"
+src/fiden/evals/runner.py: [arg-type] Argument 4 to "score_run" has incompatible type "Callable[[Case, Any, Trace], Score | bool | float] | None"; expected "Callable[[Case, Any, Trace], Score | bool | float]"
+src/fiden/evals/runner.py: [index] Invalid index type "str | None" for "dict[str, Case]"; expected type "str"
+src/fiden/evals/runner.py: [return-value] Incompatible return value type (got "list[Any | Trace | None]", expected "list[Trace]")
+src/fiden/evals/runtime.py: [arg-type] Argument 1 to "one" has incompatible type "*tuple[Case, int]"; expected "Case"
+src/fiden/evals/runtime.py: [arg-type] Argument 1 to "one" has incompatible type "*tuple[Case, int]"; expected "str"
+src/fiden/evals/runtime.py: [arg-type] Argument 2 to "submit" of "Executor" has incompatible type "*tuple[Case, int]"; expected "Case"
+src/fiden/evals/runtime.py: [arg-type] Argument 2 to "submit" of "Executor" has incompatible type "*tuple[Case, int]"; expected "str"
+src/fiden/evals/runtime.py: [call-arg] Missing positional arguments "case", "k" in call to "one"
+src/fiden/evals/runtime.py: [call-arg] Missing positional arguments "case", "k" in call to "submit" of "Executor"
+src/fiden/evals/runtime.py: [misc] "None" not callable
+src/fiden/evals/runtime.py: [misc] List comprehension has incompatible type List[tuple[str, Case, int]]; expected List[tuple[Case, int]]
+src/fiden/evals/runtime.py: [misc] Need more than 2 values to unpack (3 expected)
+src/fiden/evals/runtime.py: [union-attr] Item "None" of "Callable[..., Any] | None" has no attribute "score"
+src/fiden/evals/runtime.py: [union-attr] Item "None" of "Callable[..., Any] | None" has no attribute "scoring"
+src/fiden/evals/runtime.py: [union-attr] Item "None" of "Progress | None" has no attribute "done"
+src/fiden/evals/runtime.py: [union-attr] Item "None" of "ResultCache | None" has no attribute "get_many"
+src/fiden/evals/runtime.py: [union-attr] Item "None" of "ResultCache | None" has no attribute "job_keys"
+src/fiden/evals/runtime.py: [union-attr] Item "None" of "ResultCache | None" has no attribute "lookup"
+src/fiden/evals/runtime.py: [union-attr] Item "None" of "ResultCache | None" has no attribute "put_many"
+src/fiden/evals/runtime.py: [union-attr] Item "None" of "ResultCache | None" has no attribute "rescorable"
+src/fiden/evals/runtime.py: [union-attr] Item "None" of "ResultCache | None" has no attribute "superseded"
+src/fiden/evals/runtime.py: [union-attr] Item "function" of "Callable[..., Any] | None" has no attribute "score"
+src/fiden/evals/runtime.py: [union-attr] Item "function" of "Callable[..., Any] | None" has no attribute "scoring"
+src/fiden/evals/testsets.py: [arg-type] Argument 4 to "CaseGenerator" has incompatible type "Any | Callable[[dict[Any, Any], dict[Any, Any], int], Case] | None"; expected "Callable[[dict[Any, Any], dict[Any, Any], int], Case]"
+src/fiden/graph.py: [arg-type] Argument 1 to "_unit" has incompatible type "str"; expected "_Call"
+src/fiden/graph.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+src/fiden/graph.py: [arg-type] Argument 1 to "join" of "str" has incompatible type "list[str] | None"; expected "Iterable[str]"
+src/fiden/graph.py: [arg-type] Argument 3 to "_Call" has incompatible type "str | None"; expected "_Call | None"
+src/fiden/graph.py: [assignment] Incompatible types in assignment (expression has type "Node | None", variable has type "Node")
+src/fiden/graph.py: [assignment] Incompatible types in assignment (expression has type "Node | None", variable has type "Node")
+src/fiden/graph.py: [assignment] Incompatible types in assignment (expression has type "Node | None", variable has type "Node")
+src/fiden/graph.py: [assignment] Incompatible types in assignment (expression has type "_Call | None", variable has type "_Call")
+src/fiden/graph.py: [assignment] Incompatible types in assignment (expression has type "_Call | None", variable has type "str | None")
+src/fiden/graph.py: [assignment] Incompatible types in assignment (expression has type "_Call", variable has type "str | None")
+src/fiden/graph.py: [assignment] Incompatible types in assignment (expression has type "list[float]", target has type "str")
+src/fiden/graph.py: [assignment] Incompatible types in assignment (expression has type "str | None", target has type "str")
+src/fiden/graph.py: [assignment] Incompatible types in assignment (expression has type "str | None", variable has type "str")
+src/fiden/graph.py: [attr-defined] "str" has no attribute "children"
+src/fiden/graph.py: [attr-defined] "str" has no attribute "gid"
+src/fiden/graph.py: [attr-defined] "str" has no attribute "gid"
+src/fiden/graph.py: [attr-defined] "str" has no attribute "node"; maybe "encode"?
+src/fiden/graph.py: [attr-defined] "str" has no attribute "parent"
+src/fiden/graph.py: [attr-defined] "str" has no attribute "parent"
+src/fiden/graph.py: [var-annotated] Need type annotation for "kinds"
+src/fiden/groundtruth/__init__.py: [arg-type] Argument 3 has incompatible type "Trace | None"; expected "Trace"
+src/fiden/groundtruth/spec.py: [arg-type] Argument 6 to "Scenario" has incompatible type "Target | str | None"; expected "str | None"
+src/fiden/groundtruth/spec.py: [arg-type] Argument 6 to "Scenario" has incompatible type "Target | str | None"; expected "str | None"
+src/fiden/groundtruth/spec.py: [arg-type] Argument 6 to "Scenario" has incompatible type "Target | str | None"; expected "str | None"
+src/fiden/groundtruth/spec.py: [dict-item] Dict entry 2 has incompatible type "str": "None"; expected "str": "Collection[Any]"
+src/fiden/groundtruth/spec.py: [dict-item] Dict entry 2 has incompatible type "str": "str | None"; expected "str": "Collection[Any]"
+src/fiden/groundtruth/spec.py: [index] Value of type "Any | dict[Any, Any] | None" is not indexable
+src/fiden/groundtruth/spec.py: [misc] "None" not callable
+src/fiden/groundtruth/spec.py: [union-attr] Item "None" of "Any | None" has no attribute "model_json_schema"
+src/fiden/groundtruth/spec.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/groundtruth/spec.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/groundtruth/spec.py: [union-attr] Item "None" of "ToolSpec | None" has no attribute "writes"
+src/fiden/improve.py: [operator] Unsupported operand types for + ("None" and "int")
+src/fiden/improve.py: [operator] Unsupported operand types for + ("None" and "int")
+src/fiden/improve.py: [operator] Unsupported operand types for > ("int" and "None")
+src/fiden/integrations/deepeval.py: [assignment] Incompatible types in assignment (expression has type "VerdictStore", variable has type "None")
+src/fiden/integrations/deepeval.py: [dict-item] Dict entry 1 has incompatible type "str": "Any | None"; expected "str": "str"
+src/fiden/integrations/deepeval.py: [misc] Accessing "__init__" on an instance is unsound, since instance.__init__ could be from an incompatible subclass
+src/fiden/integrations/langchain.py: [assignment] Incompatible types in assignment (expression has type "Span | None", target has type "Span")
+src/fiden/integrations/langchain.py: [union-attr] Item "None" of "Span | None" has no attribute "span_id"
+src/fiden/integrations/langchain.py: [union-attr] Item "None" of "Trace | None" has no attribute "spans"
+src/fiden/integrations/langchain.py: [union-attr] Item "None" of "Trace | None" has no attribute "spans"
+src/fiden/integrations/langchain.py: [union-attr] Item "None" of "Trace | None" has no attribute "spans"
+src/fiden/integrations/langgraph.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+src/fiden/integrations/langgraph.py: [arg-type] Argument 2 to "_copy_level" has incompatible type "Span | None"; expected "Span"
+src/fiden/integrations/langgraph.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "type[RunnableCallable]")
+src/fiden/integrations/langgraph.py: [assignment] Incompatible types in assignment (expression has type "Span | None", target has type "Span")
+src/fiden/integrations/langgraph.py: [assignment] Incompatible types in assignment (expression has type "_Options | None", variable has type "_Options")
+src/fiden/integrations/langgraph.py: [attr-defined] "_Instrumented" has no attribute "checkpointer"
+src/fiden/integrations/langgraph.py: [attr-defined] "_Instrumented" has no attribute "checkpointer"
+src/fiden/integrations/langgraph.py: [attr-defined] "_Instrumented" has no attribute "checkpointer"
+src/fiden/integrations/langgraph.py: [attr-defined] "_Instrumented" has no attribute "checkpointer"
+src/fiden/integrations/langgraph.py: [attr-defined] "def call(**kw: Any) -> Coroutine[Any, Any, Any]" has no attribute "__signature__"
+src/fiden/integrations/langgraph.py: [attr-defined] "def call(**kw: Any) -> Coroutine[Any, Any, Any]" has no attribute "__signature__"
+src/fiden/integrations/langgraph.py: [attr-defined] "def llm(fn: Any = ..., **kw: Any) -> Any" has no attribute "make_llm"
+src/fiden/integrations/langgraph.py: [dict-item] Dict entry 0 has incompatible type "str": "None"; expected "str": "str"
+src/fiden/integrations/langgraph.py: [misc] "None" not callable
+src/fiden/integrations/langgraph.py: [misc] All conditional function variants must have identical signatures
+src/fiden/integrations/langgraph.py: [misc] Cannot assign to a type
+src/fiden/integrations/langgraph.py: [union-attr] Item "None" of "Span | None" has no attribute "attrs"
+src/fiden/integrations/langgraph.py: [union-attr] Item "None" of "Span | None" has no attribute "attrs"
+src/fiden/integrations/langgraph.py: [union-attr] Item "None" of "Span | None" has no attribute "span_id"
+src/fiden/integrations/langgraph.py: [union-attr] Item "None" of "_Session | None" has no attribute "spans"
+src/fiden/integrations/langgraph.py: [union-attr] Item "None" of "_Session | None" has no attribute "trace"
+src/fiden/integrations/langgraph.py: [var-annotated] Need type annotation for "closure" (hint: "closure: dict[<type>, <type>] = ...")
+src/fiden/integrations/langgraph.py: [var-annotated] Need type annotation for "glob" (hint: "glob: dict[<type>, <type>] = ...")
+src/fiden/integrations/openai_agents.py: [assignment] Incompatible types in assignment (expression has type "Span | None", target has type "Span")
+src/fiden/integrations/openai_agents.py: [union-attr] Item "None" of "Span | None" has no attribute "span_id"
+src/fiden/integrations/otel.py: [arg-type] Argument 1 to "pop" of "dict" has incompatible type "int | None"; expected "int"
+src/fiden/integrations/otel.py: [arg-type] Argument 1 to "pop" of "dict" has incompatible type "int | None"; expected "int"
+src/fiden/integrations/otel.py: [arg-type] Argument 1 to "pop" of "dict" has incompatible type "int | None"; expected "int"
+src/fiden/integrations/otel.py: [assignment] Incompatible types in assignment (expression has type "Span | None", target has type "Span")
+src/fiden/integrations/otel.py: [index] Invalid index type "int | None" for "dict[int, Span]"; expected type "int"
+src/fiden/integrations/otel.py: [index] Invalid index type "int | None" for "dict[int, Span]"; expected type "int"
+src/fiden/integrations/otel.py: [index] Invalid index type "int | None" for "dict[int, tuple[Any, str | None]]"; expected type "int"
+src/fiden/integrations/otel.py: [index] Invalid index type "int | None" for "dict[int, tuple[Any, str | None]]"; expected type "int"
+src/fiden/integrations/otel.py: [union-attr] Item "None" of "Span | None" has no attribute "span_id"
+src/fiden/judge/queue.py: [assignment] Incompatible types in assignment (expression has type "dict[str, list[str]]", variable has type "list[str]")
+src/fiden/judge/queue.py: [call-overload] No overload variant of "__getitem__" of "list" matches argument type "str"
+src/fiden/judge/queue.py: [call-overload] No overload variant of "__getitem__" of "list" matches argument type "str"
+src/fiden/judge/scorer.py: [assignment] Incompatible types in assignment (expression has type "VerdictStore", variable has type "None")
+src/fiden/judge/session.py: [arg-type] Argument 1 to "Case" has incompatible type "str | None"; expected "str"
+src/fiden/llm.py: [assignment] Incompatible types in assignment (expression has type "str | None", variable has type "str")
+src/fiden/llm.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "dict[Any, Any]")
+src/fiden/llm.py: [misc] Exception must be derived from BaseException
+src/fiden/llm.py: [var-annotated] Need type annotation for "stalled" (hint: "stalled: list[<type>] = ...")
+src/fiden/loop.py: [arg-type] Argument 2 to "Optimizer" has incompatible type "list[ReflectiveProposer | SweepProposer]"; expected "list[Proposer]"
+src/fiden/loop.py: [index] Unsupported target for indexed assignment ("dict[Any, Any] | None")
+src/fiden/loop.py: [misc] Cannot infer type of lambda
+src/fiden/loop.py: [union-attr] Item "None" of "ChatModel | None" has no attribute "complete"
+src/fiden/loop.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "get"
+src/fiden/loop.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "get"
+src/fiden/loop.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "get"
+src/fiden/loop.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "get"
+src/fiden/mcp/server.py: [arg-type] Argument 1 to "TraceStore" has incompatible type "Path | None"; expected "str | Path"
+src/fiden/mcp/server.py: [arg-type] Argument 1 to "resolve" has incompatible type "str | None"; expected "str | Path"
+src/fiden/mcp/server.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any] | None", variable has type "dict[Any, Any]")
+src/fiden/mcp/server.py: [attr-defined] "BaseModel" has no attribute "summary"
+src/fiden/monitor.py: [arg-type] Argument 1 to "round" has incompatible type "float | None"; expected "_SupportsRound2[float]"
+src/fiden/monitor.py: [arg-type] Argument 1 to "round" has incompatible type "float | None"; expected "_SupportsRound2[float]"
+src/fiden/monitor.py: [arg-type] Argument 1 to "sum" has incompatible type "list[float | None]"; expected "Iterable[bool]"
+src/fiden/monitor.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/onboard/builtin.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/onboard/builtin.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/onboard/builtin.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/onboard/doctor.py: [var-annotated] Need type annotation for "have" (hint: "have: list[<type>] = ...")
+src/fiden/onboard/doctor.py: [var-annotated] Need type annotation for "missing" (hint: "missing: list[<type>] = ...")
+src/fiden/onboard/start.py: [var-annotated] Need type annotation for "examples" (hint: "examples: list[<type>] = ...")
+src/fiden/onboard/verify.py: [arg-type] Argument 1 to "fmt" of "MetricVerdict" has incompatible type "float | None"; expected "float"
+src/fiden/onboard/verify.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/online.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "None")
+src/fiden/online.py: [has-type] Cannot determine type of "_held"
+src/fiden/online.py: [operator] Unsupported operand types for * ("None" and "int")
+src/fiden/optimize/code.py: [arg-type] Argument 2 to "run" of "CodingAgent" has incompatible type "**dict[str, object]"; expected "Path"
+src/fiden/optimize/code.py: [arg-type] Argument 2 to "run" of "CodingAgent" has incompatible type "**dict[str, object]"; expected "Sequence[str]"
+src/fiden/optimize/code.py: [arg-type] Argument 2 to "run" of "CodingAgent" has incompatible type "**dict[str, object]"; expected "float"
+src/fiden/optimize/code.py: [arg-type] Argument 2 to "run" of "CodingAgent" has incompatible type "**dict[str, object]"; expected "list[Path]"
+src/fiden/optimize/code.py: [assignment] Incompatible types in assignment (expression has type "int", variable has type "str")
+src/fiden/optimize/code.py: [operator] Unsupported operand types for + ("int" and "str")
+src/fiden/optimize/code.py: [operator] Unsupported operand types for + ("int" and "str")
+src/fiden/optimize/engine.py: [arg-type] Argument 1 to "_pct" has incompatible type "RunResult | None"; expected "RunResult"
+src/fiden/optimize/engine.py: [arg-type] Argument 1 to "_pct" has incompatible type "RunResult | None"; expected "RunResult"
+src/fiden/optimize/engine.py: [arg-type] Argument 1 to "setdefault" of "MutableMapping" has incompatible type "str | None"; expected "str"
+src/fiden/optimize/engine.py: [arg-type] Argument 1 to "sum" has incompatible type "list[Any | None]"; expected "Iterable[bool]"
+src/fiden/optimize/engine.py: [arg-type] Argument 2 to "estimated_power" of "Optimizer" has incompatible type "RunResult | None"; expected "RunResult"
+src/fiden/optimize/engine.py: [arg-type] Argument 3 to "validate" of "Optimizer" has incompatible type "RunResult | None"; expected "RunResult"
+src/fiden/optimize/engine.py: [arg-type] Argument 3 to "validate" of "Optimizer" has incompatible type "RunResult | None"; expected "RunResult"
+src/fiden/optimize/engine.py: [assignment] Incompatible types in assignment (expression has type "GateRun", variable has type "None")
+src/fiden/optimize/engine.py: [assignment] Incompatible types in assignment (expression has type "dict[str, float | None]", variable has type "dict[str, float]")
+src/fiden/optimize/engine.py: [assignment] Incompatible types in assignment (expression has type "dict[str, float | None]", variable has type "dict[str, float]")
+src/fiden/optimize/engine.py: [assignment] Incompatible types in assignment (expression has type "str | None", variable has type "str")
+src/fiden/optimize/engine.py: [assignment] Incompatible types in assignment (expression has type "str | None", variable has type "str")
+src/fiden/optimize/engine.py: [attr-defined] "Proposer" has no attribute "summary"
+src/fiden/optimize/engine.py: [attr-defined] "object" has no attribute "fresh_runs"
+src/fiden/optimize/engine.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+src/fiden/optimize/engine.py: [misc] Cannot infer type of lambda
+src/fiden/optimize/engine.py: [operator] Unsupported operand types for - ("None" and "int")
+src/fiden/optimize/engine.py: [union-attr] Item "None" of "GateResult | None" has no attribute "primary"
+src/fiden/optimize/engine.py: [union-attr] Item "None" of "GateResult | None" has no attribute "reason"
+src/fiden/optimize/engine.py: [union-attr] Item "None" of "GateResult | None" has no attribute "reason"
+src/fiden/optimize/engine.py: [union-attr] Item "None" of "GateResult | None" has no attribute "verdict"
+src/fiden/optimize/engine.py: [union-attr] Item "None" of "RunResult | None" has no attribute "mean"
+src/fiden/optimize/engine.py: [union-attr] Item "None" of "RunResult | None" has no attribute "scores"
+src/fiden/optimize/engine.py: [union-attr] Item "None" of "RunResult | None" has no attribute "scores"
+src/fiden/optimize/engine.py: [union-attr] Item "None" of "RunResult | None" has no attribute "traces"
+src/fiden/optimize/fewshot.py: [index] Value of type "object" is not indexable
+src/fiden/optimize/fewshot.py: [union-attr] Item "None" of "Any | None" has no attribute "strip"
+src/fiden/optimize/fewshot.py: [union-attr] Item "None" of "Any | None" has no attribute "strip"
+src/fiden/optimize/fewshot.py: [union-attr] Item "None" of "Any | None" has no attribute "strip"
+src/fiden/optimize/fewshot.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
+src/fiden/optimize/gepa.py: [union-attr] Item "None" of "EpochSampler | None" has no attribute "next"
+src/fiden/optimize/gepa.py: [union-attr] Item "None" of "EpochSampler | None" has no attribute "per_epoch"
+src/fiden/optimize/gepa.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
+src/fiden/plugins.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+src/fiden/provenance.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "list[Any]")
+src/fiden/provenance.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "list[str]")
+src/fiden/provenance.py: [attr-defined] "FunctionType" has no attribute "__wrapped__"
+src/fiden/provenance.py: [var-annotated] Need type annotation for "parts" (hint: "parts: list[<type>] = ...")
+src/fiden/settings.py: [arg-type] Argument "checks" to "Settings" has incompatible type "Path | None"; expected "Path"
+src/fiden/settings.py: [arg-type] Argument "labels" to "Settings" has incompatible type "Path | None"; expected "Path"
+src/fiden/settings.py: [arg-type] Argument "tests" to "Settings" has incompatible type "Path | None"; expected "Path"
+src/fiden/settings.py: [arg-type] Argument "workdir" to "Settings" has incompatible type "Path | None"; expected "Path"
+src/fiden/setup_agent.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
+src/fiden/ship/__init__.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "Check")
+src/fiden/ship/__init__.py: [attr-defined] "Check" has no attribute "get"
+src/fiden/ship/__init__.py: [attr-defined] "Check" has no attribute "get"
+src/fiden/ship/__init__.py: [attr-defined] "Check" has no attribute "get"
+src/fiden/ship/__init__.py: [index] Value of type "Check" is not indexable
+src/fiden/ship/__init__.py: [index] Value of type "Check" is not indexable
+src/fiden/ship/__init__.py: [index] Value of type "Check" is not indexable
+src/fiden/ship/__init__.py: [index] Value of type "Check" is not indexable
+src/fiden/ship/__init__.py: [index] Value of type "Check" is not indexable
+src/fiden/ship/__init__.py: [index] Value of type "Check" is not indexable
+src/fiden/ship/__init__.py: [index] Value of type "Check" is not indexable
+src/fiden/ship/__init__.py: [index] Value of type "Check" is not indexable
+src/fiden/ship/__init__.py: [operator] Unsupported right operand type for in ("Check")
+src/fiden/ship/__init__.py: [type-var] Value of type variable "_DataclassT" of "replace" cannot be "RunResult | None"
+src/fiden/ship/__init__.py: [union-attr] Item "None" of "RunResult | None" has no attribute "cost"
+src/fiden/ship/__init__.py: [union-attr] Item "None" of "RunResult | None" has no attribute "traces"
+src/fiden/ship/__init__.py: [union-attr] Item "None" of "RunResult | None" has no attribute "traces"
+src/fiden/ship/__init__.py: [union-attr] Item "None" of "RunResult | None" has no attribute "traces"
+src/fiden/ship/__init__.py: [union-attr] Item "None" of "RunResult | None" has no attribute "traces"
+src/fiden/ship/__init__.py: [var-annotated] Need type annotation for "b_ok"
+src/fiden/ship/__init__.py: [var-annotated] Need type annotation for "by_key" (hint: "by_key: dict[<type>, <type>] = ...")
+src/fiden/ship/__init__.py: [var-annotated] Need type annotation for "c_ok"
+src/fiden/ship/__init__.py: [var-annotated] Need type annotation for "tot"
+src/fiden/ship/github.py: [assignment] Incompatible types in assignment (expression has type "_Environ[str] | dict[Any, Any]", variable has type "dict[Any, Any] | None")
+src/fiden/ship/github.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "get"
+src/fiden/sinks/__init__.py: [attr-defined] "type" has no attribute "from_env"
+src/fiden/sinks/base.py: [var-annotated] Need type annotation for "cur" (hint: "cur: list[<type>] = ...")
+src/fiden/sinks/braintrust.py: [arg-type] Argument 1 to "project" of "BraintrustAPI" has incompatible type "str | None"; expected "str"
+src/fiden/sinks/braintrust.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+src/fiden/sinks/braintrust.py: [index] Value of type "Any | dict[Any, Any] | None" is not indexable
+src/fiden/sinks/braintrust.py: [index] Value of type "Any | dict[Any, Any] | None" is not indexable
+src/fiden/sinks/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/sinks/braintrust.py: [union-attr] Item "None" of "BraintrustAPI | None" has no attribute "experiment"
+src/fiden/sinks/braintrust.py: [union-attr] Item "None" of "BraintrustAPI | None" has no attribute "objects"
+src/fiden/sinks/braintrust.py: [union-attr] Item "None" of "BraintrustAPI | None" has no attribute "project"
+src/fiden/sinks/braintrust.py: [union-attr] Item "None" of "BraintrustAPI | None" has no attribute "send"
+src/fiden/sinks/braintrust.py: [union-attr] Item "None" of "BraintrustAPI | None" has no attribute "send"
+src/fiden/sinks/braintrust.py: [union-attr] Item "None" of "BraintrustAPI | None" has no attribute "send"
+src/fiden/sinks/braintrust.py: [union-attr] Item "None" of "BraintrustAPI | None" has no attribute "send"
+src/fiden/sinks/langfuse.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/sinks/langfuse.py: [union-attr] Item "None" of "LangfuseAPI | None" has no attribute "get"
+src/fiden/sinks/langfuse.py: [union-attr] Item "None" of "LangfuseAPI | None" has no attribute "send"
+src/fiden/sinks/langfuse.py: [union-attr] Item "None" of "LangfuseAPI | None" has no attribute "send"
+src/fiden/sinks/langfuse.py: [union-attr] Item "None" of "LangfuseAPI | None" has no attribute "send"
+src/fiden/sinks/langsmith.py: [arg-type] Argument 1 to "template_variables" has incompatible type "str | list[dict[Any, Any]]"; expected "str"
+src/fiden/sinks/langsmith.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+src/fiden/sinks/langsmith.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+src/fiden/sinks/langsmith.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+src/fiden/sinks/langsmith.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+src/fiden/sinks/langsmith.py: [union-attr] Item "None" of "LangSmithAPI | None" has no attribute "get"
+src/fiden/sinks/langsmith.py: [union-attr] Item "None" of "LangSmithAPI | None" has no attribute "get"
+src/fiden/sinks/langsmith.py: [union-attr] Item "None" of "LangSmithAPI | None" has no attribute "send"
+src/fiden/sinks/langsmith.py: [union-attr] Item "None" of "LangSmithAPI | None" has no attribute "send"
+src/fiden/sinks/langsmith.py: [union-attr] Item "None" of "LangSmithAPI | None" has no attribute "send"
+src/fiden/sinks/langsmith.py: [union-attr] Item "None" of "LangSmithAPI | None" has no attribute "send"
+src/fiden/sinks/langsmith.py: [union-attr] Item "None" of "LangSmithAPI | None" has no attribute "send"
+src/fiden/sinks/langsmith.py: [union-attr] Item "None" of "LangSmithAPI | None" has no attribute "send"
+src/fiden/sinks/phoenix.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+src/fiden/sinks/phoenix.py: [return-value] Incompatible return value type (got "tuple[str | None, dict[str, str]]", expected "tuple[str, dict[str, str]]")
+src/fiden/sinks/phoenix.py: [union-attr] Item "None" of "PhoenixAPI | None" has no attribute "dataset"
+src/fiden/sinks/phoenix.py: [union-attr] Item "None" of "PhoenixAPI | None" has no attribute "examples"
+src/fiden/sinks/phoenix.py: [union-attr] Item "None" of "PhoenixAPI | None" has no attribute "experiments"
+src/fiden/sinks/phoenix.py: [union-attr] Item "None" of "PhoenixAPI | None" has no attribute "get"
+src/fiden/sinks/phoenix.py: [union-attr] Item "None" of "PhoenixAPI | None" has no attribute "runs"
+src/fiden/sinks/phoenix.py: [union-attr] Item "None" of "PhoenixAPI | None" has no attribute "send"
+src/fiden/sinks/phoenix.py: [union-attr] Item "None" of "PhoenixAPI | None" has no attribute "send"
+src/fiden/sinks/phoenix.py: [union-attr] Item "None" of "PhoenixAPI | None" has no attribute "send"
+src/fiden/sinks/phoenix.py: [union-attr] Item "None" of "PhoenixAPI | None" has no attribute "send"
+src/fiden/sinks/phoenix.py: [union-attr] Item "None" of "PhoenixAPI | None" has no attribute "send"
+src/fiden/sinks/phoenix.py: [union-attr] Item "None" of "PhoenixAPI | None" has no attribute "send"
+src/fiden/sinks/phoenix.py: [var-annotated] Need type annotation for "body"
+src/fiden/sinks/records.py: [arg-type] Argument 4 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "dict[Any, Any]"
+src/fiden/sinks/records.py: [arg-type] Argument 4 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "dict[Any, Any]"
+src/fiden/sinks/records.py: [arg-type] Argument 4 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "float | None"
+src/fiden/sinks/records.py: [arg-type] Argument 4 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "float | None"
+src/fiden/sinks/records.py: [arg-type] Argument 4 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "str | None"
+src/fiden/sinks/records.py: [arg-type] Argument 4 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "str | None"
+src/fiden/sinks/records.py: [arg-type] Argument 4 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "str"
+src/fiden/sinks/records.py: [arg-type] Argument 4 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "str"
+src/fiden/sinks/records.py: [arg-type] Argument 5 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "dict[Any, Any]"
+src/fiden/sinks/records.py: [arg-type] Argument 5 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "float | None"
+src/fiden/sinks/records.py: [arg-type] Argument 5 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "str | None"
+src/fiden/sinks/records.py: [arg-type] Argument 5 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "str"
+src/fiden/toolcall.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "dict[Any, Any] | None"; expected "dict[Any, Any]"
+src/fiden/toolcall.py: [arg-type] Argument 3 to "Turn" has incompatible type "tuple[float, float, float]"; expected "tuple[int, int, float]"
+src/fiden/toolcall.py: [union-attr] Item "None" of "Match[str] | None" has no attribute "start"
+src/fiden/toolcall.py: [union-attr] Item "None" of "Match[str] | None" has no attribute "start"
+src/fiden/tracing/braintrust_api.py: [operator] Unsupported right operand type for in ("Any | dict[Any, Any] | None")
+src/fiden/tracing/langfuse_api.py: [arg-type] Argument 1 to "experiment_items" of "LangfuseAPI" has incompatible type "**dict[str, str | None]"; expected "int | None"
+src/fiden/tracing/langfuse_api.py: [arg-type] Argument 3 to "scores" of "LangfuseAPI" has incompatible type "**dict[str, str]"; expected "int | None"
+src/fiden/tracing/phoenix_api.py: [arg-type] Argument 3 to "spans" of "PhoenixAPI" has incompatible type "**dict[str, str | None]"; expected "int | None"
+src/fiden/tracing/phoenix_api.py: [var-annotated] Need type annotation for "run_spans" (hint: "run_spans: list[<type>] = ...")
+src/fiden/tracing/recorder.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+src/fiden/tracing/recorder.py: [attr-defined] "_Wrapped[[VarArg(Any), KwArg(Any)], Any, [VarArg(Any), KwArg(Any)], Any]" has no attribute "__fiden__"
+src/fiden/tracing/recorder.py: [index] Invalid index type "Any | None" for "dict[str, str]"; expected type "str"
+src/fiden/tracing/recorder.py: [index] Invalid index type "Any | None" for "dict[str, str]"; expected type "str"
+src/fiden/tracing/recorder.py: [union-attr] Item "None" of "Cassette | None" has no attribute "take"
+src/fiden/tracing/sources/braintrust.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any] | None", variable has type "dict[Any, Any]")
+src/fiden/tracing/sources/braintrust.py: [assignment] Incompatible types in assignment (expression has type "dict[str, int]", target has type "int")
+src/fiden/tracing/sources/braintrust.py: [index] Value of type "Any | dict[Any, Any] | None" is not indexable
+src/fiden/tracing/sources/braintrust.py: [index] Value of type "Any | dict[Any, Any] | None" is not indexable
+src/fiden/tracing/sources/braintrust.py: [index] Value of type "Any | dict[Any, Any] | None" is not indexable
+src/fiden/tracing/sources/braintrust.py: [index] Value of type "Any | dict[Any, Any] | None" is not indexable
+src/fiden/tracing/sources/braintrust.py: [operator] Unsupported operand types for in ("Any | None" and "tuple[str, str]")
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/braintrust.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/langsmith.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", target has type "int")
+src/fiden/tracing/sources/langsmith.py: [dict-item] Unpacked dict entry 0 has incompatible type "Any | dict[Any, Any] | None"; expected "SupportsKeysAndGetItem[Any, Any]"
+src/fiden/tracing/sources/langsmith.py: [dict-item] Unpacked dict entry 1 has incompatible type "Any | dict[Any, Any] | None"; expected "SupportsKeysAndGetItem[Any, Any]"
+src/fiden/tracing/sources/langsmith.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/phoenix.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/phoenix.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/sources/phoenix.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+src/fiden/tracing/span.py: [arg-type] Argument 1 to "Span" has incompatible type "**dict[str, Any | None]"; expected "dict[Any, Any]"
+src/fiden/tracing/span.py: [arg-type] Argument 1 to "Span" has incompatible type "**dict[str, Any | None]"; expected "float"
+src/fiden/tracing/span.py: [arg-type] Argument 1 to "Span" has incompatible type "**dict[str, Any | None]"; expected "int"
+src/fiden/tracing/span.py: [arg-type] Argument 1 to "Span" has incompatible type "**dict[str, Any | None]"; expected "str"
+src/fiden/tracing/span.py: [misc] List comprehension has incompatible type List[tuple[Any, int]]; expected List[tuple[Any, Any, int]]
+src/fiden/tracing/span.py: [misc] Too many values to unpack (2 expected, 3 provided)
+src/fiden/tracing/span.py: [misc] Too many values to unpack (2 expected, 3 provided)
+src/fiden/tracing/span.py: [misc] Too many values to unpack (2 expected, 3 provided)
+src/fiden/tracing/store.py: [arg-type] Argument 2 to "append" has incompatible type "*list[Trace]"; expected "dict[str, Any]"
+src/fiden/tracing/store.py: [index] Invalid index type "Any | None" for "dict[str, Trace]"; expected type "str"
+src/fiden/tracing/store.py: [misc] List comprehension has incompatible type List[dict[Any, Any]]; expected List[Trace]
+src/fiden/train/data.py: [arg-type] Argument 1 to "Row" has incompatible type "**dict[str, bool | str | Any | None]"; expected "bool"
+src/fiden/train/data.py: [arg-type] Argument 1 to "Row" has incompatible type "**dict[str, bool | str | Any | None]"; expected "bool"
+src/fiden/train/data.py: [arg-type] Argument 1 to "Row" has incompatible type "**dict[str, bool | str | Any | None]"; expected "int"
+src/fiden/train/data.py: [arg-type] Argument 1 to "Row" has incompatible type "**dict[str, bool | str | Any | None]"; expected "str | None"
+src/fiden/train/data.py: [arg-type] Argument 1 to "Row" has incompatible type "**dict[str, bool | str | Any | None]"; expected "str | None"
+src/fiden/train/data.py: [arg-type] Argument 1 to "Row" has incompatible type "**dict[str, bool | str | Any | None]"; expected "str"
+src/fiden/train/data.py: [arg-type] Argument 1 to "Row" has incompatible type "**dict[str, bool | str | Any | None]"; expected "str"
+src/fiden/train/data.py: [var-annotated] Need type annotation for "calls" (hint: "calls: dict[<type>, <type>] = ...")
+src/fiden/train/data.py: [var-annotated] Need type annotation for "files"
+src/fiden/train/data.py: [var-annotated] Need type annotation for "pairs" (hint: "pairs: list[<type>] = ...")
+src/fiden/train/local.py: [arg-type] Argument 1 to "ensure_server" has incompatible type "LocalModel | None"; expected "LocalModel"
+src/fiden/train/local.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "tuple[str, str | None, str, str]"; expected "tuple[str, str | None]"
+src/fiden/train/local.py: [has-type] Cannot determine type of "DEFAULT_SERVE"
+src/fiden/train/local.py: [index] Invalid index type "tuple[str, str | None, str, str]" for "dict[tuple[str, str | None], LocalServer]"; expected type "tuple[str, str | None]"

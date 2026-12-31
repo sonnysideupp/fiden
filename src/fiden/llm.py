@@ -406,10 +406,13 @@ class ClaudeCodeChat(_Usage):
             watch.start()
             text, in_tok, out_tok, cost, stopped, error = "", 0, None, 0.0, False, None
             longest = max((len(x) for x in stop), default=0)
+            stdin, stdout = proc.stdin, proc.stdout
+            if stdin is None or stdout is None:  # Popen was given PIPE for both: never
+                raise RuntimeError("claude -p: no pipes to the process")
             try:
-                proc.stdin.write(prompt)
-                proc.stdin.close()
-                for line in proc.stdout:
+                stdin.write(prompt)
+                stdin.close()
+                for line in stdout:
                     heard[0] = time.monotonic()
                     try:
                         ev = json.loads(line)

@@ -70,7 +70,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -180,7 +180,7 @@ class CodingAgent(Protocol):
     when done. An agent whose `run` takes no `hidden` argument is run without it, with a warning."""
 
     def run(
-        self, brief: str, *, cwd: Path, read: list[Path], timeout: float, hidden: list[str] = ()
+        self, brief: str, *, cwd: Path, read: list[Path], timeout: float, hidden: Sequence[str] = ()
     ) -> AgentReply: ...
 
 
@@ -213,7 +213,7 @@ class ClaudeCodeAgent:
     def name(self) -> str:
         return f"claude-code:{self.model}"
 
-    def command(self, read: list[Path], hidden: list[str] = ()) -> list[str]:
+    def command(self, read: list[Path], hidden: Sequence[str] = ()) -> list[str]:
         tools = ",".join(TOOLS)
         cmd = [self.binary, "-p", "--model", self.model, "--tools", tools, "--allowedTools", tools,
                "--permission-mode", "acceptEdits", "--strict-mcp-config", "--setting-sources", "",
@@ -228,7 +228,7 @@ class ClaudeCodeAgent:
         return cmd
 
     def run(
-        self, brief: str, *, cwd: Path, read: list[Path], timeout: float, hidden: list[str] = ()
+        self, brief: str, *, cwd: Path, read: list[Path], timeout: float, hidden: Sequence[str] = ()
     ) -> AgentReply:
         if shutil.which(self.binary) is None:
             return AgentReply(

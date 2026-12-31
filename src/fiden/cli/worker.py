@@ -119,7 +119,11 @@ def cmd_worker(a) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("worker", help="run loop jobs for fiden cloud, inside your infrastructure")
-    p.add_argument("--server", required=True, help="the control plane's URL (fiden cloud's control plane is not public yet)")
+    p.add_argument(
+        "--server",
+        required=True,
+        help="the control plane's URL (fiden cloud's control plane is not public yet)",
+    )
     p.add_argument("--project", help="the project (default: project in fiden.toml)")
     p.add_argument("--name", help="how this worker is shown (default: the host name)")
     p.add_argument("--token-env", default="FIDEN_WORKER_TOKEN", help="environment variable with the token")

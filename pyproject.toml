@@ -68,7 +68,16 @@ include = ["src/fiden", "tests", "docs", "examples", "scripts", "templates", "sk
 exclude = ["__pycache__", "*.pyc", ".fiden"]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6", "langchain-core>=0.3", "langgraph>=1.0", "langchain>=1.0", "opentelemetry-proto>=1.20", "mcp>=2.4,<3"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "langchain-core>=0.3",
+    "langgraph>=1.0",
+    "langchain>=1.0",
+    "opentelemetry-proto>=1.20",
+    "mcp>=2.4,<3",
+    "mypy>=1.11",
+]
 
 [tool.ruff]
 line-length = 110
@@ -86,6 +95,15 @@ ignore = ["E501", "S311"]
 "tests/**" = ["S101", "S603", "S607", "S104", "S105", "S106", "S108", "S310", "S608"]
 # the example agent is a text-to-SQL agent: building SQL from the model's output is what it shows
 "examples/**" = ["S608"]
+
+[tool.mypy]
+# `uv run python scripts/check_types.py` runs this and compares with scripts/mypy-baseline.txt: CI fails
+# on any error not in the baseline, so the baseline only shrinks (see CONTRIBUTING.md)
+python_version = "3.12"
+files = ["src/fiden"]
+ignore_missing_imports = true  # optional integrations (deepeval, smolagents, ...) need not be installed
+plugins = ["pydantic.mypy"]  # the MCP server's models: a Field(None, ...) is optional
+warn_unused_configs = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

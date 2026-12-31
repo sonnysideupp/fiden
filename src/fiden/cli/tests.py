@@ -149,7 +149,7 @@ def cmd_tests_generate(a) -> int:
     st = _settings(a)
     gt, llm, spec = _architecture(a, st)
     store = ExpectationStore(_path(a.tests, st.tests, "tests file"))
-    errors: list[str] = []
+    errors: list[tuple[str, BaseException]] = []
     targets = None
     if a.aim:
         from fiden.cluster import cluster_failures, failure_rates

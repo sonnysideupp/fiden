@@ -12,9 +12,7 @@ def cmd_mcp(a) -> int:
     except ImportError as exc:
         if (exc.name or "").split(".")[0] not in ("mcp", "pydantic"):
             raise
-        raise SystemExit(
-            "fiden mcp needs the MCP SDK: pip install 'fiden[mcp]'"
-        ) from None
+        raise SystemExit("fiden mcp needs the MCP SDK: pip install 'fiden[mcp]'") from None
     token = os.environ.get(a.token_env) if a.token_env else None
     if a.token_env and not token:
         raise SystemExit(f"fiden mcp: ${a.token_env} is not set")

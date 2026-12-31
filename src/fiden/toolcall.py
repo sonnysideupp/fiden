@@ -230,8 +230,8 @@ def _from_json(raw: str) -> tuple[ToolCall | None, dict | None]:
     except json.JSONDecodeError as exc:
         name = re.search(r'"name"\s*:\s*"([^"]+)"', raw)
         if name:  # names a tool: pass it on with its raw arguments, so the framework says they are invalid
-            args = re.search(r'"(?:arguments|args)"\s*:\s*(.*)$', raw.strip(), re.DOTALL)
-            return ToolCall(name.group(1), (args.group(1) if args else raw).strip()), None
+            given = re.search(r'"(?:arguments|args)"\s*:\s*(.*)$', raw.strip(), re.DOTALL)
+            return ToolCall(name.group(1), (given.group(1) if given else raw).strip()), None
         return None, {"name": None, "raw": raw[:2000], "error": f"unreadable tool call: {exc}"}
     if not isinstance(obj, dict) or not isinstance(obj.get("name"), str):
         return None, {

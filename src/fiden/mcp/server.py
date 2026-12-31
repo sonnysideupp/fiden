@@ -557,7 +557,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                     line = (
                         f"{job['kind']} {run_id} {job['status']}: {job.get('error') or 'the server stopped'}"
                     )
-                details = _gate_brief(res) if "cases" in res else dict(res)
+                details: dict = _gate_brief(res) if "cases" in res else dict(res)
                 details.update(params=job.get("params"), error=job.get("error"))
                 return _result(ReportOut(summary=line, id=run_id, kind=job["kind"], status=job["status"],
                                          verdict=res.get("verdict"), details=details))  # fmt: skip
@@ -582,7 +582,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
             raise ToolError(f"nothing at {target}")
         folder = target if target.is_dir() else target.parent
         named = {target.name} if target.is_file() else {"run.json", "gate.json", "report.md"}
-        details: dict = {}
+        details = {}
         kind = None
         if "run.json" in named and (folder / "run.json").is_file():
             details = _run_json_brief(json.loads((folder / "run.json").read_text()))

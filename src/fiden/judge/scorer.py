@@ -153,18 +153,19 @@ def parse_verdict(reply: str) -> tuple[bool, str, float | None]:
         found = {m.lower() for m in _VERDICT.findall(reply)}
         if len(found) != 1:
             raise JudgeError(f"no readable verdict in the judge's reply: {reply[:200]!r}")
-        reason, conf = _REASON.search(reply), _CONF.search(reply)
+        reason, conf_m = _REASON.search(reply), _CONF.search(reply)
         data = {"verdict": found.pop(), "reasoning": reason.group(1) if reason else "",
-                "confidence": conf.group(1) if conf else None}  # fmt: skip
+                "confidence": conf_m.group(1) if conf_m else None}  # fmt: skip
     verdict = str(data.get("verdict", "")).strip().lower()
     if verdict not in ("pass", "fail"):
         raise JudgeError(f"verdict must be 'pass' or 'fail', got {data.get('verdict')!r}")
-    conf = data.get("confidence")
+    raw_conf = data.get("confidence")
+    confidence: float | None
     try:
-        conf = None if conf is None else min(1.0, max(0.0, float(conf)))
+        confidence = None if raw_conf is None else min(1.0, max(0.0, float(raw_conf)))
     except (TypeError, ValueError):
-        conf = None
-    return verdict == "pass", str(data.get("reasoning") or "").strip(), conf
+        confidence = None
+    return verdict == "pass", str(data.get("reasoning") or "").strip(), confidence
 
 
 def _served_version(llm) -> str:

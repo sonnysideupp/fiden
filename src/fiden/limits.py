@@ -95,9 +95,9 @@ def reset_time(text: str, now: float | None = None) -> float | None:
     for m in _CLOCK.finditer(text):
         if m.group("m") is None and m.group("ampm") is None:
             continue  # "resets 5" alone is not a time
-        when = _clock(m, now)
-        if when is not None:
-            return when
+        at = _clock(m, now)
+        if at is not None:
+            return at
     return None
 
 
