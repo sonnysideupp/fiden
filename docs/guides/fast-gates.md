@@ -265,9 +265,8 @@ a re-gate. fiden tells the cases apart by what the accepted look's runs read (`f
   loads). When the candidate's latest decided look was ACCEPTED and every file that moved since is
   one those runs did not read, on the same test set, recordings and fiden version, the gate is
   ACCEPTED without a run, spends nothing, and says what moved: `ACCEPTED: carried from this
-  candidate's ACCEPTED look of 2026-12-31 14:29 UTC (Δ +1.000 over 13 groups, CI [+1.000, +1.000]):
-  what moved since (README.md changed, docs/usage.md added) is nothing its runs read; nothing was
-  run`. A file added or removed counts when it is an entry of a directory the runs listed (an
+  candidate's ACCEPTED look of 2026-12-31 14:29 UTC (Δ +1.000 over 13 groups): what moved since
+  (README.md changed, docs/usage.md added) is nothing its runs read; nothing was run`. A file added or removed counts when it is an entry of a directory the runs listed (an
   agent that globs `prompts/*.md`), or a name the import system looked a module up by (a new
   `json.py` beside the agent).
 - **Something the runs read moved: it does not.** An edited agent module, a prompt file the agent

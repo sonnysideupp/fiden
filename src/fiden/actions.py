@@ -889,11 +889,8 @@ def _carried_run(run: GateRun, carry, budget: GateLooks, who: Candidate, project
     moved = carry.moved[0] if carry.moved else "files the runs did not read"
     earlier = next((g for g in reversed(store.gates(run.fingerprint)) if g.get("verdict") == "ACCEPTED"
                     and g.get("candidate") == _candidate_name(candidate, None) and g.get("delta") is not None), None)  # fmt: skip
-    shown = ""
-    if earlier is not None:
-        lo, hi = (earlier.get("ci") or [None, None])[:2]
-        shown = (f" (Δ {earlier['delta']:+.3f} over {earlier.get('groups')} groups"
-                 + (f", CI [{lo:+.3f}, {hi:+.3f}]" if lo is not None and hi is not None else "") + ")")  # fmt: skip
+    # its size, not its interval: the statistic it was decided on is in that gate's own report
+    shown = f" (Δ {earlier['delta']:+.3f} over {earlier.get('groups')} groups)" if earlier is not None else ""
     run.verdict, run.stopped = "ACCEPTED", "carried"
     run.headline = (f"carried from this candidate's ACCEPTED look of {when}{shown}: what moved since ({moved}) is "
                     "nothing its runs read; nothing was run")  # fmt: skip
