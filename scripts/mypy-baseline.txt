@@ -3,6 +3,7 @@ src/fiden/actions.py: [arg-type] Argument 1 to "gate" has incompatible type "Run
 src/fiden/actions.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
 src/fiden/actions.py: [arg-type] Argument 1 to "join" of "str" has incompatible type "Check"; expected "Iterable[str]"
 src/fiden/actions.py: [arg-type] Argument 1 to "schedule" has incompatible type "object"; expected "Allocation"
+src/fiden/actions.py: [arg-type] Argument 1 to "schedule" has incompatible type "object"; expected "Allocation"
 src/fiden/actions.py: [arg-type] Argument 1 to "setdefault" of "MutableMapping" has incompatible type "str | None"; expected "str"
 src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "bool"
 src/fiden/actions.py: [arg-type] Argument 3 to "PowerCheck" has incompatible type "**dict[str, object]"; expected "bool"
@@ -29,8 +30,6 @@ src/fiden/actions.py: [assignment] Incompatible types in assignment (expression 
 src/fiden/actions.py: [assignment] Incompatible types in assignment (expression has type "float | None", variable has type "float")
 src/fiden/actions.py: [assignment] Incompatible types in assignment (expression has type "list[str]", variable has type "Check | None")
 src/fiden/actions.py: [assignment] Incompatible types in assignment (expression has type "str", target has type "float | int | None")
-src/fiden/actions.py: [attr-defined] "object" has no attribute "base_runs"
-src/fiden/actions.py: [attr-defined] "object" has no attribute "cases"
 src/fiden/actions.py: [attr-defined] "object" has no attribute "cases"
 src/fiden/actions.py: [attr-defined] "object" has no attribute "cases"
 src/fiden/actions.py: [attr-defined] "object" has no attribute "fresh_runs"
@@ -146,9 +145,15 @@ src/fiden/evals/evidence.py: [var-annotated] Need type annotation for "known" (h
 src/fiden/evals/exclusion.py: [assignment] Incompatible types in assignment (expression has type "BaseException | None", variable has type "BaseException")
 src/fiden/evals/exclusion.py: [assignment] Incompatible types in assignment (expression has type "tuple[str | None, str]", target has type "str")
 src/fiden/evals/gate.py: [arg-type] Argument 2 to "fingerprint" has incompatible type "Callable[[Case, Any, Trace], Score | bool | float] | None"; expected "Callable[[Case, Any, Trace], Score | bool | float]"
-src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatible type "**dict[str, float]"; expected "int"
-src/fiden/evals/gate.py: [arg-type] Argument 5 to "cases_needed" has incompatible type "**dict[str, float]"; expected "int"
-src/fiden/evals/gate.py: [arg-type] Argument 5 to "cases_needed" has incompatible type "**dict[str, float]"; expected "int"
+src/fiden/evals/gate.py: [arg-type] Argument 3 to "cases_needed" has incompatible type "**dict[str, object]"; expected "float"
+src/fiden/evals/gate.py: [arg-type] Argument 3 to "cases_needed" has incompatible type "**dict[str, object]"; expected "int"
+src/fiden/evals/gate.py: [arg-type] Argument 3 to "cases_needed" has incompatible type "**dict[str, object]"; expected "str | None"
+src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatible type "**dict[str, object]"; expected "float"
+src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatible type "**dict[str, object]"; expected "float"
+src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatible type "**dict[str, object]"; expected "int"
+src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatible type "**dict[str, object]"; expected "int"
+src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatible type "**dict[str, object]"; expected "str | None"
+src/fiden/evals/gate.py: [arg-type] Argument 4 to "cases_needed" has incompatible type "**dict[str, object]"; expected "str | None"
 src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "draws"
 src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "high"
 src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "low"
@@ -157,6 +162,7 @@ src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "n"
 src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "p"
 src/fiden/evals/gate.py: [attr-defined] "object" has no attribute "seed"
 src/fiden/evals/gate.py: [union-attr] Item "MethodType" of "Any | FunctionType | MethodType" has no attribute "__globals__"
+src/fiden/evals/gate.py: [union-attr] Item "None" of "Check | None" has no attribute "passed"
 src/fiden/evals/gate.py: [union-attr] Item "None" of "Power | None" has no attribute "groups"
 src/fiden/evals/gate.py: [var-annotated] Need type annotation for "names" (hint: "names: set[<type>] = ...")
 src/fiden/evals/generate.py: [assignment] Incompatible default for parameter "existing" (default has type "tuple[()]", parameter has type "list[Case]")
@@ -165,6 +171,10 @@ src/fiden/evals/paired.py: [index] Value of type "tuple[float, ...] | None" is n
 src/fiden/evals/plan.py: [misc] Generator has incompatible item type "float"; expected "bool"
 src/fiden/evals/plan.py: [operator] Unsupported operand types for - ("None" and "int")
 src/fiden/evals/plan.py: [operator] Unsupported operand types for >= ("int" and "None")
+src/fiden/evals/power.py: [arg-type] Argument 3 to "paired_power" has incompatible type "**dict[str, float | str | None]"; expected "float"
+src/fiden/evals/power.py: [arg-type] Argument 3 to "paired_power" has incompatible type "**dict[str, float | str | None]"; expected "float"
+src/fiden/evals/power.py: [arg-type] Argument 3 to "paired_power" has incompatible type "**dict[str, float | str | None]"; expected "str | None"
+src/fiden/evals/power.py: [arg-type] Argument 3 to "paired_power" has incompatible type "**dict[str, float | str | None]"; expected "str | None"
 src/fiden/evals/rescore.py: [arg-type] Argument 1 has incompatible type "Any | None"; expected "Case"
 src/fiden/evals/rescore.py: [has-type] Cannot determine type of "error"
 src/fiden/evals/rescore.py: [has-type] Cannot determine type of "reason"
@@ -446,6 +456,15 @@ src/fiden/sinks/records.py: [arg-type] Argument 5 to "Score" has incompatible ty
 src/fiden/sinks/records.py: [arg-type] Argument 5 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "float | None"
 src/fiden/sinks/records.py: [arg-type] Argument 5 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "str | None"
 src/fiden/sinks/records.py: [arg-type] Argument 5 to "Score" has incompatible type "**dict[str, dict[str, Any] | str | float | None]"; expected "str"
+src/fiden/testing.py: [arg-type] Argument 11 to "run_gate" has incompatible type "**dict[str, str]"; expected "EvalRuntime | None"
+src/fiden/testing.py: [arg-type] Argument 11 to "run_gate" has incompatible type "**dict[str, str]"; expected "PairedV2 | None"
+src/fiden/testing.py: [arg-type] Argument 11 to "run_gate" has incompatible type "**dict[str, str]"; expected "Project | None"
+src/fiden/testing.py: [arg-type] Argument 11 to "run_gate" has incompatible type "**dict[str, str]"; expected "bool"
+src/fiden/testing.py: [arg-type] Argument 11 to "run_gate" has incompatible type "**dict[str, str]"; expected "dict[Any, Any] | None"
+src/fiden/testing.py: [arg-type] Argument 11 to "run_gate" has incompatible type "**dict[str, str]"; expected "float | None"
+src/fiden/testing.py: [arg-type] Argument 11 to "run_gate" has incompatible type "**dict[str, str]"; expected "int | None"
+src/fiden/testing.py: [arg-type] Argument 11 to "run_gate" has incompatible type "**dict[str, str]"; expected "int"
+src/fiden/testing.py: [arg-type] Argument 11 to "run_gate" has incompatible type "**dict[str, str]"; expected "list[Any] | None"
 src/fiden/toolcall.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "dict[Any, Any] | None"; expected "dict[Any, Any]"
 src/fiden/toolcall.py: [arg-type] Argument 3 to "Turn" has incompatible type "tuple[float, float, float]"; expected "tuple[int, int, float]"
 src/fiden/toolcall.py: [union-attr] Item "None" of "Match[str] | None" has no attribute "start"
