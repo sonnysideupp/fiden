@@ -26,7 +26,7 @@ E         change: system_prompt
 E         - test improvement: Δ +0.077 over 13 groups, one-sided 95% bounds [-0.167, +0.333]; stratified permutation p=0.502 (must be <= 0.05; 20000 relabellings, seed 0); bootstrap 95% CI [-0.154, +0.308] (reported, not decided on)
 E         - even if no case were flaky, these 13 test groups certify a gain 80% of the time only from about +46 points (none broken); flaky cases raise that, often to about twice: fiden power --plan reads it from the base config's runs
 E         - about 259 groups (246 more than these) would show the observed +7.7 points to be better, 80% of the time
-E         - next: this gate's looks spent all of its alpha, so more evidence on this test set cannot accept it: judge it on a new test set, of cases not grown from this one
+E         - next: this gate decided at its whole significance level in one look, so adding cases to this test set and looking again cannot accept it (that would be peeking): judge it on a new test set of about 259 groups, of cases not grown from this one
 E         (not shown better or worse: what would settle it is above)
 ```
 

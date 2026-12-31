@@ -849,8 +849,9 @@ def _next_step(project, policy, base_run, test, looks: GateLooks, result, contin
         return None
     if looks.continuation_alpha <= 1e-12:  # paired-v2's test spends the whole level: nothing to continue with
         return {"action": "judge it on a fresh test set", "kind": "alpha", "amount": None, "runs": None,
-                "command": "", "line": "this gate's looks spent all of its alpha, so more evidence here cannot "
-                "accept the candidate: judge it on a new test set, of cases not grown from this one"}  # fmt: skip
+                "command": "", "line": "this gate decided at its whole significance level in one look, so adding "
+                "cases here and looking again cannot accept the candidate (that would be peeking): judge it "
+                "on a new test set, of cases not grown from this one"}  # fmt: skip
     groups = {c.id: c.group for c in test}
     runs = _base_repeats(project, test, _per_run_scores(base_run))
     prof = profile(base_run.scores(), groups, project.trials, runs)

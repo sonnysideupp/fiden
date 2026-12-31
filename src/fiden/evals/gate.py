@@ -924,8 +924,10 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
         )
     better = [v["groups"] for v in needs.values() if v["to_show"] == "better" and v["groups"] is not None]
     if spent and gain > 1e-9:  # more evidence on this test set cannot help: no alpha is left to accept with
-        step = ("this gate's looks spent all of its alpha, so more evidence on this test set cannot accept it: "
-                "judge it on a new test set, of cases not grown from this one")  # fmt: skip
+        size = f"of about {min(better)} groups, " if better else ""
+        step = ("this gate decided at its whole significance level in one look, so adding cases to this test "
+                "set and looking again cannot accept it (that would be peeking): judge it on a new test set "
+                f"{size}of cases not grown from this one")  # fmt: skip
     elif spent:  # no gain to judge again elsewhere either
         step = "don't ship it as it is: it shows no gain on these test cases"
     elif better:
