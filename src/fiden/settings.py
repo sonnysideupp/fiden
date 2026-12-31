@@ -279,6 +279,49 @@ _KEYS: dict[str, set[str]] = {
 }  # fmt: skip
 
 
+# What each value must be, where a wrong type would otherwise crash later (`project = 5` has no
+# `.partition`): one line per mistake, reported with the unknown keys
+_STRINGS = {
+    "project": "a string, file.py:attr or module:attr",
+    **{k: "a string, a path relative to fiden.toml" for k in ("traces", "tests", "labels", "checks", "workdir",
+                                                              "behavior")},
+}  # fmt: skip
+_TABLES = ("draft", "review", "privacy", "budget", "loop", "judge", "worker", "monitor", "concurrency", "errors",
+           "gate", "optimize")  # fmt: skip
+_REVIEW = {"port": int, "by": str, "host": str, "url": str}
+
+
+def _mistyped(data: dict) -> list[str]:
+    out = [f"{key} must be {what}, not {_kind(data[key])}" for key, what in _STRINGS.items()
+           if key in data and not isinstance(data[key], str)]  # fmt: skip
+    # (the tables in _KEYS are checked by _unknown)
+    out += [f"[{t}] must be a table, not {_kind(data[t])}" for t in _TABLES
+            if t in data and not isinstance(data[t], dict) and t not in _KEYS]  # fmt: skip
+    review = data.get("review")
+    if isinstance(review, dict):
+        out += [f"review.{k} must be {'a whole number' if typ is int else 'a string'}, not {_kind(review[k])}"
+                for k, typ in _REVIEW.items()
+                if k in review and (not isinstance(review[k], typ) or isinstance(review[k], bool))]  # fmt: skip
+    draft = data.get("draft")
+    if isinstance(draft, dict):
+        out += [f"draft.{k} must be a string, not {_kind(draft[k])}" for k in ("llm", "brief", "brief_file")
+                if k in draft and not isinstance(draft[k], str)]  # fmt: skip
+    return out
+
+
+def _kind(value) -> str:
+    """How TOML wrote `value`: a table, an array, a number, true/false."""
+    if isinstance(value, dict):
+        return "a table"
+    if isinstance(value, list):
+        return "an array"
+    if isinstance(value, bool):
+        return "true/false"
+    if isinstance(value, (int, float)):
+        return f"the number {value}"
+    return f"{value!r}"
+
+
 def _unknown(data: dict) -> list[str]:
     """One line per table with keys fiden does not know (or a table that is not a table), with the
     closest known key as a hint: `unknown section [gatee] (did you mean [gate]?)`."""
@@ -316,7 +359,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"{file}: not valid TOML: {exc}") from None
     root = file.parent.resolve()
-    problems = _unknown(data)
+    problems = _unknown(data) + _mistyped(data)
     if problems:
         raise ValueError(f"{file}: " + "; ".join(problems))
 
