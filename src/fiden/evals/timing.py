@@ -48,8 +48,8 @@ class Phase:
                 else ""
             )
             parts.append(f"{runs} runs ({self.runs_made} made, {self.runs_reused} reused{rescored})")
-        for why, n in self.stale.items():
-            parts.append(f"{n} runs made before were not reused: {why}")
+        if self.stale:
+            parts.append(_stale_line(self.stale))
         if self.judge_made or self.judge_cached:
             parts.append(f"judge calls {self.judge_made} made, {self.judge_cached} cached")
         if self.concurrency is not None:
@@ -57,6 +57,26 @@ class Phase:
         if self.waited_s:
             parts.append(f"{_secs(self.waited_s)} waiting for a usage limit")
         return "; ".join(parts)
+
+
+_WHAT = ("code version", "scorer", "suite", "error rules", "fiden")  # what `fiden.optimize.cache` names
+
+
+def _stale_line(stale: dict[str, int]) -> str:
+    """One clause for the runs made again although a run was cached: the reason itself when there is
+    one, else a count by what changed. A search that tries many code versions has one reason per
+    pair of versions, and listing each made a line no one could read."""
+    n = sum(stale.values())
+    if len(stale) == 1:
+        return f"{n} runs made before were not reused: {next(iter(stale))}"
+    moved: dict[str, int] = {}
+    for why in stale:
+        for part in why.split("; "):
+            what = next((w for w in _WHAT if part.startswith(w + " ")), "another environment")
+            moved[what] = moved.get(what, 0) + 1
+    changes = ", ".join(f"{w} changed {k} time{'s' if k != 1 else ''}" if k > 1 else f"{w} changed"
+                        for w, k in moved.items())  # fmt: skip
+    return f"{n} runs made before were not reused ({changes})"
 
 
 def _secs(s: float) -> str:

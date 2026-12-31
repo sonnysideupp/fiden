@@ -387,6 +387,19 @@ def test_a_gate_says_why_earlier_runs_of_the_same_configs_were_not_reused(tmp_pa
     assert third.cached == 120 and not third.timing["total"]["stale"]
 
 
+def test_runs_not_reused_across_many_code_versions_read_as_one_count(tmp_path):
+    """A search over code versions listed "N runs made before were not reused: code version a, now b"
+    once per pair of versions, four times on one line of the tau report. Now: one count."""
+    p = make_project(tmp_path)
+    run_gate(p, {"good": True}, early_stop="off", trials=2)  # v1: trials 0 and 1
+    run_gate(dataclasses.replace(p, code_version="v2"), {"good": True}, early_stop="off")  # v2: trial 0
+    third = run_gate(dataclasses.replace(p, code_version="v3"), {"good": True}, early_stop="off", trials=2)
+    assert third.timing["total"]["stale"] == {"code version v1, now v3": 60, "code version v2, now v3": 60}
+    total = next(x for x in lines(third.timing) if x.startswith("total"))
+    assert "120 runs made before were not reused (code version changed 2 times)" in total
+    assert total.count("not reused") == 1
+
+
 def strict(case, output, trace=None):  # a fixed judge: stricter on half the cases
     return output == "right" and case.inputs["i"] % 2 == 0
 
