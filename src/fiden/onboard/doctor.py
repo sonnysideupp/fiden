@@ -194,7 +194,7 @@ class Doctor:
                      "set `project` in fiden.toml (fiden init --auto writes one), or pass --project")  # fmt: skip
             return None
         from fiden.actions import configured_project
-        from fiden.project import load_project
+        from fiden.project import ImportFailed, NotLoadable, load_project
 
         try:
             project = configured_project(st, self.project) if st is not None else load_project(spec)
@@ -202,7 +202,13 @@ class Doctor:
         except SystemExit as exc:
             self.add("project", FAIL, f"{spec} exited while loading: {exc}", "run it with python to see why")
             return None
+        except NotLoadable as exc:  # the name is wrong
+            self.add("project", FAIL, str(exc).removeprefix("fiden: "),
+                     "fix `project` in fiden.toml (or --project); fiden init --auto can write one that loads")  # fmt: skip
+            return None
         except Exception as exc:  # whatever the user's code raises
+            if isinstance(exc, ImportFailed) and exc.__cause__ is not None:
+                exc = exc.__cause__  # what their module raised
             self.add("project", FAIL, f"{spec} does not load: {type(exc).__name__}: {str(exc)[:300]}",
                      "fix the error above; fiden init --auto can rewrite a project that loads")  # fmt: skip
             return None
