@@ -8,7 +8,7 @@
 # Commands that import your agent (optimize, gate, eval) need its dependencies too: build your own
 # image FROM this one and install them.
 FROM python:3.13-slim AS build
-COPY --from=ghcr.io/astral-sh/uv:0.8 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /bin/uv
 WORKDIR /src
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src

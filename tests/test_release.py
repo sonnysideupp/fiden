@@ -81,3 +81,10 @@ def test_a_bug_report_asks_for_fiden_doctor():
     form = yaml.safe_load((ROOT / ".github" / "ISSUE_TEMPLATE" / "bug.yml").read_text())
     doctor = next(b for b in form["body"] if b.get("id") == "doctor")
     assert "fiden doctor" in doctor["attributes"]["description"] and doctor["validations"]["required"]
+
+
+def test_the_dockerfile_pins_uv_by_digest_and_the_ignore_files_have_no_old_names():
+    uv = re.search(r"COPY --from=(\S+) /uv", (ROOT / "Dockerfile").read_text())
+    assert uv and re.fullmatch(r"ghcr\.io/astral-sh/uv:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", uv.group(1))
+    for name in (".gitignore", ".dockerignore"):
+        assert "proofloop" not in (ROOT / name).read_text()  # fiden's name before 0.1.0

@@ -1,4 +1,4 @@
-# Keep the workflows' actions (pinned by commit SHA, with the version in a comment) up to date.
+# Keep the workflows' actions (pinned by commit SHA, the version in a comment) and the Dockerfile's images up to date.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -8,3 +8,7 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  - package-ecosystem: docker  # the Dockerfile's base images and uv, pinned by digest
+    directory: /
+    schedule:
+      interval: weekly
