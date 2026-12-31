@@ -76,7 +76,11 @@ def score(case: fd.Case, output, trace) -> bool:  # or fd.Score(value, passed, d
 
 
 cases = [
-    fd.Case(id=f"order-{order}", inputs={"question": f"Where is order {order}?"}, expected=EXPECTED[info["status"]])
+    fd.Case(
+        id=f"order-{order}",
+        inputs={"question": f"Where is order {order}?"},
+        expected=EXPECTED[info["status"]],
+    )
     for order, info in ORDERS.items()
 ]
 

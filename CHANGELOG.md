@@ -12,7 +12,12 @@ break is listed under "Breaking changes").
 - **Exit codes.** A usage or configuration error (a bad flag, a mistake in `fiden.toml`, a missing
   input) now exits 64 instead of 2, so it no longer reads as INCONCLUSIVE. A crash exits 70 instead
   of 1, so it no longer reads as REJECTED. Ctrl-C exits 130. CI that checks for exit code 2 should
-  also check that `gate.json` was written. See `docs/reference/exit-codes.md`.
+  also check that `gate.json` was written. See `docs/reference/exit-codes.md`. Setup errors that
+  still exited 1 or 2 now exit 64 too: `fiden judge` without labels, a view or judged traces,
+  `fiden start` and `fiden import` setup mistakes, `fiden init` over an existing file, and
+  `fiden comment` outside a pull request without `--optional`. A network failure (a platform or
+  server fiden cannot reach) exits 70, not 64. `fiden import` of an export with no traces exits 64,
+  not 1.
 - **New verdict: INSUFFICIENT_EVIDENCE (exit 3).** `fiden gate` exits 3 when no change could have
   been accepted on this test split. Before, it reported REJECTED (exit 1). `gate.json`'s `verdict`
   can hold this new value. `fiden optimize` exits 4 when it stops before searching because no change
@@ -360,9 +365,64 @@ break is listed under "Breaking changes").
   (`docs/reference/cli.md`), an exit-code reference and `llms.txt`.
 - Packaging is ready for PyPI. The core stays stdlib-only, and the extras are `yaml`, `langchain`,
   `otlp`, `mcp`, `deepeval`, `langgraph` and `all`.
+- Release and project files: `SECURITY.md` (private vulnerability reporting), `CONTRIBUTING.md`,
+  `CODE_OF_CONDUCT.md`, issue forms (a bug report asks for `fiden doctor`), a pull-request template
+  and dependabot. The release workflow checks that the tag is on main and its CHANGELOG section is
+  dated, runs the tests on Python 3.12 to 3.14, publishes with trusted publishing, creates the GitHub
+  release from the CHANGELOG, and can rehearse on TestPyPI. Every action is pinned by commit SHA,
+  and so is the Dockerfile's uv. CI tests Python 3.14, runs mypy against a baseline that may only
+  shrink (`scripts/check_types.py`), measures coverage including child processes, and runs the
+  OpenAI Agents SDK, Pydantic AI and smolagents integrations with the frameworks installed.
 
 ### Fixed
 
+- Common mistakes exit 64 with one line naming what is wrong, instead of 70 and a traceback: a
+  missing `--candidate`, `--config`, `--blame`, traces or comment file; a file that is not valid
+  JSON; a project file, module or attribute that does not exist, or an object that is not a
+  `Project` (with "`project` in fiden.toml" when that is where it came from); a trace export fiden
+  cannot read. When your own project module fails to import, fiden shows its traceback as yours
+  ("error importing your project app.py: ...", exit 70).
+- A bad `fiden.toml` names the file on a TOML syntax error, and reports every unknown key and
+  section at once, with the closest known one ("unknown section [gatee] (did you mean [gate]?)").
+- `fiden gate --base HEAD` on a checkout with uncommitted changes certified HEAD against itself. A
+  base and head that are the same commit are now refused, naming the uncommitted files and
+  `--head .` (the working tree) when there are some; a committed head with a dirty tree gets a note
+  that the uncommitted changes are not part of the gate.
+- Ctrl-C during a code gate printed each side process's traceback. The sides now stop quietly and
+  the gate ends with "fiden: interrupted" (exit 130), as on SIGTERM. Ctrl-C in `optimize`,
+  `simplify`, `improve` and `eval` says how many finished agent runs are cached and that the same
+  command run again reuses them.
+- Platform imports (Langfuse, LangSmith, Phoenix, Braintrust) to an unreachable host were silent for
+  about a minute of retries. A refused connection or an unknown host is retried once, and every
+  retry prints what failed and when the next try is ("[fiden] Langfuse /api/public/v2/observations:
+  Connection refused; retrying (1/1) in 1s…").
+- `ClaudeCodeChat` made a temporary directory per instance and never removed it (one machine had
+  8,946). It now uses one directory per process, removed at exit (not by a forked child). A code
+  gate's worktree parent is made only when a worktree is, and removed when the gate is dropped.
+- The privacy filter missed Stripe keys (`sk_live_`, `pk_test_`, `rk_`, `whsec_`), GitLab tokens
+  (`glpat-`), `Authorization:` headers of any scheme, passwords in URLs, and `password=`,
+  `api_key=`, `client_secret=` and similar fields; it redacts them now (only the value, so the field
+  name stays readable). Secrets are matched before emails and other PII whatever order `[privacy]
+  pii` lists them in.
+- A tool rejecting the model's input (a SQL syntax error, an unknown column or table) is attributed
+  to `tool_args` (rejected input), not to the tool as an outage; a locked or unopenable database is
+  still the tool's.
+- A fresh `fiden init` wrote `draft_llm` for a provider that might not be set up, so `fiden doctor`
+  failed on the file it had just written. It now names an Anthropic model when `ANTHROPIC_API_KEY` is
+  set, else Claude Code when `claude` is on PATH, else leaves the line commented out. The generated
+  project no longer has three blank lines in a row.
+- `fiden eval` on a project with no cases suggested other splits that were empty too; it now says how
+  to get cases (`fiden tests generate`, `fiden tests draft`).
+- A candidate that changes a parameter the search space does not declare says how to declare it
+  (`fd.Param(...)` in the Project's `space=`).
+- The Python quickstart's last step failed. It is now runnable files ending in a gate that prints
+  ACCEPTED, and a test runs it as written.
+- `fiden verify` printed each local file's path twice. `fiden start` cut a long failure type
+  mid-word ("Wro…"). `fiden compare`'s terminal table and markdown report now say what ▲ and ▼ mean
+  (better and worse, so "▼ +400 tok" is more tokens, and worse).
+- Every CLI argument has help text (131 had none), the top-level help lists `reviewers`, `loop` and
+  `worker`, and `fiden mcp`'s install hint is `pip install 'fiden[mcp]'`. `fiden worker --server`
+  says the hosted control plane is not public yet.
 - `ClaudeCodeChat` has an inactivity watchdog (`idle_timeout`, default 120 s, `None` turns it off):
   a `claude -p` call that writes nothing that long, or runs past `timeout`, is killed and tried once
   more, and a second stall raises `fiden.errors.ModelTimeoutError`, a transient provider error, so
