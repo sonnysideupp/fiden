@@ -30,8 +30,8 @@
 # full output (gate.json, comment.md) is uploaded as an artifact, and the `verdict` job's result is:
 #   ACCEPTED (exit 0)                                pass
 #   REJECTED (exit 1)                                fail
-#   INCONCLUSIVE (2), INSUFFICIENT_EVIDENCE (3)      neutral: the job passes with a warning that says
-#                                                    why (FIDEN_UNDECIDED: fail makes them fail instead)
+#   INCONCLUSIVE (2), INSUFFICIENT_EVIDENCE (3)      fail, saying why: nothing unproven merges
+#                                                    (FIDEN_UNDECIDED: neutral passes them with a warning)
 #   a usage error (64), a crash (70), no gate.json,  fail: the gate did not finish. A verdict code is
 #   or an exit code that gate.json contradicts       believed only with a gate.json that says the same.
 #
@@ -60,7 +60,7 @@ env:
   FIDEN_MAX_WAIT: 30m # longest wait for a model usage limit to reset; longer leaves the gate INCONCLUSIVE
   FIDEN_MAX_RUNS: "" # agent runs the gate may make (cached ones are free); empty: no cap. Over it: nothing runs, INCONCLUSIVE
   FIDEN_COPY_IGNORED: "" # git-ignored files both sides need, space-separated (e.g. "data/fixtures.db"); empty: none
-  FIDEN_UNDECIDED: neutral # INCONCLUSIVE and INSUFFICIENT_EVIDENCE: neutral (pass, with a warning) or fail
+  FIDEN_UNDECIDED: fail # INCONCLUSIVE and INSUFFICIENT_EVIDENCE: fail (nothing unproven merges), or neutral (pass, with a warning)
 
 jobs:
   certify:
@@ -225,10 +225,13 @@ jobs:
         run: |
           verdict=""
           summary=""
+          next_step=""
           if [ -f .fiden/gate/gate.json ]; then
             # one word or nothing: a verdict with a newline in it would be read as a workflow command below
             verdict=$(python3 -c 'import json, re, sys; v = str(json.load(open(sys.argv[1])).get("verdict") or ""); print(v if re.fullmatch("[A-Z_]{1,40}", v) else "MALFORMED")' .fiden/gate/gate.json)
             summary=$(python3 -c 'import json, sys; print(" ".join(str(json.load(open(sys.argv[1])).get("summary") or "").split()))' .fiden/gate/gate.json)
+            # for a change shown neither better nor worse: what would settle it (more cases, a staged rollout)
+            next_step=$(python3 -c 'import json, sys; i = json.load(open(sys.argv[1])).get("inconclusive") or {}; print(" ".join(str(i.get("next_step") or "").split()) if i.get("kind") == "evidence" else "")' .fiden/gate/gate.json)
           fi
           if [ -f .fiden/gate/comment.md ] && [ -n "$GITHUB_STEP_SUMMARY" ]; then
             cat .fiden/gate/comment.md >> "$GITHUB_STEP_SUMMARY"
@@ -252,7 +255,11 @@ jobs:
             ACCEPTED) echo "fiden gate: ${summary:-ACCEPTED}"; result=pass ;;
             REJECTED) echo "fiden gate: ${summary:-REJECTED}"; result=fail ;;
             INCONCLUSIVE)
-              why="no verdict either way: test cases went unscored (a usage limit past FIDEN_MAX_WAIT, an outage), too many calls ran live, or the gate needed more than FIDEN_MAX_RUNS runs. Re-run once that is fixed"
+              if [ -n "$next_step" ]; then
+                why="can't tell: the change was shown neither better nor worse on these test cases. Next: ${next_step}"
+              else
+                why="no verdict either way: test cases went unscored (a usage limit past FIDEN_MAX_WAIT, an outage), too many calls ran live, or the gate needed more than FIDEN_MAX_RUNS runs. Re-run once that is fixed"
+              fi
               echo "fiden gate: ${summary}: ${why}"; result=undecided ;;
             *)
               why="the test split could not have shown any change to be better (too few test cases the base fails). Add test cases; this is not evidence against the change"
@@ -261,7 +268,7 @@ jobs:
           echo "::fiden-$GITHUB_RUN_ID::"
           case "$result" in
             pass) exit 0 ;;
-            fail) echo "::error title=fiden gate: rejected::REJECTED: not shown to be better; see the comment"; exit 1 ;;
+            fail) echo "::error title=fiden gate: rejected::REJECTED: shown worse or not safe; see the comment"; exit 1 ;;
           esac
           if [ "$FIDEN_UNDECIDED" = fail ]; then
             echo "::error title=fiden gate: undecided::${expected}: see the step log for why"; exit 1

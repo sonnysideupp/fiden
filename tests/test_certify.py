@@ -132,7 +132,8 @@ def test_a_commit_that_fixes_the_agent_is_accepted_and_one_that_breaks_it_reject
     assert fixed.result.primary.candidate == 1.0 and fixed.result.primary.baseline < 0.8
     assert fixed.runs > 0 and fixed.diff["head"]["commit"] == git(repo, "rev-parse", "fix")
     broken = certify("main", "regress", spec)
-    assert broken.verdict == "REJECTED", broken.summary()
+    # it fails every case it ran, but on 4 groups that is not shown worse: it can't pass, and can't tell
+    assert broken.verdict == "INCONCLUSIVE" and broken.result.undecided, broken.summary()
     assert broken.result.primary.candidate == 0.0
     # the base side's runs were cached under the base commit: the second gate only ran the head, and
     # only until the rejection was certain
@@ -200,7 +201,7 @@ def test_the_head_cannot_set_its_own_outcomes_nor_reach_the_work_dir(repo, monke
     tests = next(c for c in run.checks if c.name == "tests untouched")
     assert tests.passed  # the forgery is not in the tests: only the scoring side can stop it
     # the base side scored every head run from its output: the always-lowercase agent fails them all
-    assert run.verdict == "REJECTED" and run.result.primary.candidate == 0.0, run.summary()
+    assert not run.accepted and run.result.primary.candidate == 0.0, run.summary()
     assert all(t.outcome["passed"] is False for t in run.candidate_run.traces)
     # the head's code ran in a scratch work dir: never the shared cache, ledger and history
     assert not (repo / ".fiden" / "head-was-here").exists() and (repo / ".fiden" / "cache").is_dir()
@@ -527,7 +528,7 @@ def test_paired_v2_scores_the_heads_runs_with_the_base_scorer(repo, monkeypatch)
     git(repo, "commit", "-qam", "report every run as passed")
     git(repo, "checkout", "-q", "main")
     run = certify("main", "forge", "fiden_project.py:project", **_paired())
-    assert run.verdict == "REJECTED" and run.result.primary.candidate == 0.0, run.summary()
+    assert not run.accepted and run.result.primary.candidate == 0.0, run.summary()
     assert run.candidate_run.traces and all(t.outcome["passed"] is False for t in run.candidate_run.traces)
     assert not (repo / ".fiden" / "head-was-here").exists()
 

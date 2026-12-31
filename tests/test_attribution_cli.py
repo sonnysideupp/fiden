@@ -102,14 +102,14 @@ def test_gate_reports_error_classes_per_side_in_its_output_gate_json_and_history
         "PASS  infra noise: cases kept out by a typed infra error (a provider's, a replay miss, the scorer unavailable): base 3% (1 of 30: rate_limit 1), candidate 3% (1 of 30: rate_limit 1) (limit 10% of a suite's cases, a side)"
         in out
     )
-    assert "  errors            quality      17 → 0    failed 17/0\n" in out
-    assert "                    tool          3 → 3    raised 3/3\n" in out
-    assert "                    infra         1 → 1    rate_limit 1/1; not run\n" in out
+    assert "  errors            quality      17 → 0    failed 17 → 0\n" in out
+    assert "                    tool          3 → 3    raised 3 → 3\n" in out
+    assert "                    infra         1 → 1    rate_limit 1 → 1; not run\n" in out
     assert "                    outages       3 → 3    failures where a tool raised or timed out\n" in out
     saved = json.loads((tmp_path / "g" / "gate.json").read_text())
     assert saved["errors"]["candidate"]["classes"] == {"ok": 26, "tool": 3, "infra": 1}
     md = (tmp_path / "g" / "report.md").read_text()
-    assert "## Errors" in md and "| tool | 3 | 3 | raised 3/3 |" in md and "tool 3 → 3 · infra 1 → 1" in md
+    assert "## Errors" in md and "| tool | 3 | 3 | raised 3 → 3 |" in md and "tool 3 → 3 · infra 1 → 1" in md
     html = (tmp_path / "g" / "report.html").read_text()
     assert '<summary>Errors <span class="count">tool 3 → 3 · infra 1 → 1</span>' in html
     runs = json.loads((tmp_path / "g" / "gate_run.json").read_text())

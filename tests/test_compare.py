@@ -67,24 +67,26 @@ def scenario():
 
 
 # -- the model -------------------------------------------------------------------------------------
-def test_each_case_is_classed_across_score_latency_and_cost():
+def test_each_case_is_classed_by_its_score_first_then_latency_and_cost():
     comp = build(*scenario())
     by = {c.case: c for c in comp.cases}
     assert by["up"].klass == "improvement" and by["up"].score_delta == 0.5
     assert (by["up"].base.passed, by["up"].base.scored, by["up"].candidate.passed) == (1, 2, 2)
     assert by["down"].klass == "regression" and by["down"].dims["score"] == -1
-    assert by["slow"].klass == "regression" and by["slow"].worse_on == ["latency"]  # 1 s -> 3 s
+    # the same score, slower (1 s -> 3 s): a tradeoff, never counted as a regression
+    assert by["slow"].klass == "tradeoff" and by["slow"].worse_on == ["latency"]
+    # a better score at a higher cost: the score decides
     assert (
-        by["trade"].klass == "tradeoff"
+        by["trade"].klass == "improvement"
         and by["trade"].better_on == ["score"]
         and by["trade"].worse_on == ["cost"]
     )
     assert by["same"].klass == "tie"  # +10% latency, +5% tokens: under the thresholds
     assert by["live"].klass == "replay_miss" and by["live"].replay_misses == 2
     assert comp.cost_unit == "tokens" and comp.measure == "pass rate"
-    assert comp.counts_phrase() == "2 regressions · 1 tradeoff · 1 replay miss · 1 improvement · 1 tie"
+    assert comp.counts_phrase() == "1 regression · 1 tradeoff · 1 replay miss · 2 improvements · 1 tie"
     strict = build(*scenario(), thresholds=Thresholds(latency_rel=0.05, cost_rel=0.01))
-    assert {c.case: c.klass for c in strict.cases}["same"] == "regression"
+    assert {c.case: c.klass for c in strict.cases}["same"] == "tradeoff"
 
 
 def test_not_run_and_unscored_cases_are_their_own_classes():
@@ -148,12 +150,12 @@ def test_guards_costs_and_checks_are_carried():
 def test_sorting_and_filtering():
     comp = build(*scenario())
     order = [c.case for c in comp.select("regressions")]
-    assert order[0] == "down" and order[1] == "slow"  # the score drop first, then the latency regression
+    assert order[0] == "down" and order[1] == "slow"  # the score drop first, then the tradeoff
     assert [c.case for c in sort_cases(comp.cases, "case")] == ["down", "live", "same", "slow", "trade", "up"]
     assert [c.case for c in sort_cases(comp.cases, "delta")][:3] == ["live", "trade", "down"]
-    assert [c.case for c in filter_cases(comp.cases, "regressions")] == ["down", "slow"]
-    assert [c.case for c in comp.select("case", "tradeoffs")] == ["trade"]
-    assert [c.case for c in comp.select("case", "improvements")] == ["up"]
+    assert [c.case for c in filter_cases(comp.cases, "regressions")] == ["down"]
+    assert [c.case for c in comp.select("case", "tradeoffs")] == ["slow"]
+    assert [c.case for c in comp.select("case", "improvements")] == ["trade", "up"]
     with pytest.raises(ValueError):
         comp.select("worst")
     with pytest.raises(ValueError):
@@ -293,8 +295,8 @@ def test_report_md_snapshot():
 def test_comment_puts_regressions_first_and_folds_the_rest():
     md = comment(build(*scenario()))
     assert md.startswith("<!-- fiden-gate -->\n### ✅ fiden gate: accepted")
-    assert md.index("#### ▼ Regressions (2)") < md.index("<details>")
-    assert "<summary>▲ Improvements (1)</summary>" in md and "<summary>Checks (1, all passed)</summary>" in md
+    assert md.index("#### ▼ Regressions (1)") < md.index("<details>")
+    assert "<summary>▲ Improvements (2)</summary>" in md and "<summary>Checks (1, all passed)</summary>" in md
     assert md.count("<details>") == md.count("</details>")
     assert "answer" not in md
 
@@ -517,13 +519,14 @@ def test_the_error_breakdown_is_a_small_section_in_every_renderer():
     gate["errors"] = {"base": _breakdown(tool=3, infra=1), "candidate": _breakdown(tool=1)}
     comp = build(gate, record)
     assert (
-        comp.error_rows[0] == ("tool", 3, 1, "raised 3/1") and comp.error_brief == "tool 3 → 1 · infra 1 → 0"
+        comp.error_rows[0] == ("tool", 3, 1, "raised 3 → 1")
+        and comp.error_brief == "tool 3 → 1 · infra 1 → 0"
     )
     out = text_render(comp, width=110)
-    assert "  errors            tool          3 → 1    raised 3/1\n" in out
-    assert "                    infra         1 → 0    rate_limit 1/0; not run\n" in out
+    assert "  errors            tool          3 → 1    raised 3 → 1\n" in out
+    assert "                    infra         1 → 0    rate_limit 1 → 0; not run\n" in out
     md = report(comp)
-    assert "## Errors" in md and "| tool | 3 | 1 | raised 3/1 |" in md
+    assert "## Errors" in md and "| tool | 3 | 1 | raised 3 → 1 |" in md
     assert "<summary>Errors (tool 3 → 1 · infra 1 → 0)</summary>" in comment(comp)
     html = render(comp)
     assert '<summary>Errors <span class="count">tool 3 → 1 · infra 1 → 0</span>' in html

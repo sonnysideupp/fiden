@@ -140,12 +140,14 @@ def test_the_gate_stops_once_its_verdict_is_certain_and_it_is_the_full_gates_ver
     assert early.to_dict()["early_stop"]["groups_run"] == early.early.groups_run
 
 
-def test_a_rejection_that_is_certain_skips_the_rest_and_the_guards(tmp_path):
+def test_a_gate_that_could_not_pass_skips_the_rest_and_the_guards(tmp_path):
     guard = fd.Suite("e2e", [fd.Case(f"g{i}", {"q": "g", "i": i}) for i in range(5)], exact)
     p = make_project(tmp_path, n=40, guards=[guard])
     CALLS.clear()
     run = run_gate(p, {"good": False, "bad_on": (1, 2)})
-    assert run.verdict == "REJECTED" and run.early.decision == "reject"
+    # it could not pass, but the groups it ran do not show it worse: can't tell, not rejected
+    assert run.verdict == "INCONCLUSIVE" and run.early.decision == "reject" and run.result.undecided
+    assert "could not pass on this test set" in run.result.undecided["why"]
     assert not [c for c in CALLS if c.get("bad_on") and len(CALLS) > 40 + run.early.groups_run]
     assert run.not_run >= 2 * 5 and "gate: guards" not in [ph["name"] for ph in run.timing["phases"]]
     assert any(c.name == "guards" and "not run" in c.detail for c in run.checks)

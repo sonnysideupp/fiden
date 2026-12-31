@@ -123,9 +123,11 @@ def test_nothing_changed(fiden_gate):
     r = _run(pytester)
     r.assert_outcomes(failed=1)
     out = r.stdout.str()
-    assert "GateFailed: fiden gate on casing: REJECTED: test 0.0% -> 0.0%, Δ +0.000" in out
+    assert "GateFailed: fiden gate on casing: INCONCLUSIVE: test 0.0% -> 0.0%, Δ +0.000" in out
     assert "  - test improvement: Δ +0.000, 95% CI [+0.000, +0.000]" in out
-    assert re.search(r"fiden gate =+\ntest_gate.py::test_nothing_changed\n  REJECTED: ", out)
+    assert "  - next: don't ship it as it is: it shows no gain on these test cases" in out
+    assert "(not shown better or worse: what would settle it is above)" in out
+    assert re.search(r"fiden gate =+\ntest_gate.py::test_nothing_changed\n  INCONCLUSIVE: ", out)
 
 
 def test_insufficient_evidence_fails_unless_allowed_and_the_candidate_is_not_run(pytester, proj):

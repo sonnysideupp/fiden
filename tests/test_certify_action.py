@@ -222,6 +222,20 @@ def test_the_verdict_maps_exit_codes_to_pass_fail_or_neutral(
         assert ("Re-run" if code == "2" else "Add test cases") in out.stdout
 
 
+def test_a_change_shown_neither_better_nor_worse_fails_by_default_and_says_what_would_settle_it(
+    workflow, tmp_path
+):
+    gate = {"verdict": "INCONCLUSIVE", "finding": "inconclusive", "summary": "INCONCLUSIVE: Δ +0.020",
+            "inconclusive": {"kind": "evidence", "next_step": "add test cases (about 140 more groups)\n::error::x"}}  # fmt: skip
+    out, _ = _run(workflow, "Verdict", tmp_path, {"GATE_CODE": "2"}, gate_json=gate, job="verdict")
+    assert workflow["env"]["FIDEN_UNDECIDED"] == "fail"
+    assert out.returncode != 0 and "::error title=fiden gate: undecided::" in out.stdout
+    assert (
+        "Next: add test cases (about 140 more groups) ::error::x" in out.stdout
+    )  # one line, inside stop-commands
+    assert not any(line.startswith("::error::") for line in out.stdout.splitlines())
+
+
 @pytest.mark.parametrize(
     ("code", "gate"),
     [

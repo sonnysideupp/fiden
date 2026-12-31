@@ -38,6 +38,8 @@ button { font: inherit; color: inherit; }
 .verdict.v-good { color: var(--good); background: var(--good-bg); }
 .verdict.v-bad { color: var(--bad); background: var(--bad-bg); }
 .verdict.v-warn { color: var(--warn); background: var(--warn-bg); }
+.verdict .finding { font-weight: 500; text-transform: none; letter-spacing: 0; opacity: 0.85; }
+.verdict .finding::before { content: "·"; margin-right: 6px; }
 .headline { display: flex; align-items: baseline; gap: 4px 14px; flex-wrap: wrap; flex: 1 1 420px; min-width: 0; }
 .headline .what { color: var(--muted); }
 .headline .big { font-weight: 700; font-size: 16px; }

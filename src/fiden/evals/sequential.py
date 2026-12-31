@@ -12,7 +12,8 @@ decided. Every unknown candidate score lies in the scorer's declared scale [lo, 
 difference (`stats.bootstrap_interval` resamples positions that do not depend on the values; more
 wins and fewer losses never raise the sign test's p), so filling the unknown groups with the worst
 case and the best case bounds every possible completion:
-- if even the best completion fails the rule, the full gate must reject: stop, REJECTED;
+- if even the best completion fails the rule, the test checks could not pass: stop (REJECTED when the
+  groups run show the candidate worse, else INCONCLUSIVE: not shown better, not shown worse);
 - if even the worst completion passes it, the full gate must accept the test check: stop, and run the
   guards as usual.
 So the decision is always the one the fixed gate would reach on the full data. Nothing about the
@@ -33,7 +34,7 @@ group-sequential version of the gate's own sign test.
   under the alpha spent by then. At the last look the whole alpha is spent, and the boundary is never
   below the fixed sign test's critical count. So the false-accept rate is at most alpha, the same
   level as the fixed gate's sign test; the CI and loss conditions only make accepting harder.
-- Reject early when the exact rule above says the full gate must reject, or when the e-process of
+- Stop early when the exact rule above says the test checks could not pass, or when the e-process of
   `stats.sequential_decision` shows the candidate is worse (its "loss" side: wrongly stopping a
   candidate that is no worse has probability at most alpha / 2). Stopping to reject never adds false
   accepts.
@@ -162,6 +163,7 @@ class EarlyStop:
     decision: str | None = None  # "accept" or "reject" when it stopped before the last group
     reason: str = ""
     final_decision: str | None = None  # sequential mode, after the last group: "accept" or "reject"
+    shown_worse: bool = False  # stopped because the candidate is shown worse, not only unable to pass
     alpha_spent: float = 0.0  # sequential mode: the exact null chance of crossing any boundary so far
 
     @property
@@ -187,6 +189,7 @@ class EarlyStop:
             "decision": self.decision,
             "final_decision": self.final_decision,
             "reason": self.reason,
+            "shown_worse": self.shown_worse,
             "alpha_spent": self.alpha_spent,
             "order": list(self.order),  # the groups in run order: the first groups_run of them ran
             "looks": [x.to_dict() for x in self.looks],
@@ -277,10 +280,7 @@ class GroupSequential:
         if not fixed_rule(self.base, self._filled(cand, known, top), self.groups, self.policy):
             decision, reason = (
                 "reject",
-                (
-                    "the fixed gate must reject: even if every remaining group scored perfectly, the "
-                    "test checks could not pass"
-                ),
+                "the test checks could not pass, even if every remaining group scored perfectly",
             )
         elif (
             self.mode == "exact"  # sequential mode accepts only at its boundaries: alpha is theirs
@@ -312,6 +312,7 @@ class GroupSequential:
                 )
             elif sequential_decision(diffs, self.alpha, scale=top - self.lo) == "loss":
                 decision, reason = "reject", "the candidate is clearly worse (anytime-valid e-process)"
+                st.shown_worse = True
             elif last:
                 decision = "reject"
         look.decision = decision

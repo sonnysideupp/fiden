@@ -403,11 +403,10 @@ def test_infra_noise_on_the_candidates_side_counts_against_it_never_for_it():
     )
     assert noisy.primary.n == 30 and noisy.primary.losses == 1 and noisy.primary.wins == clean.primary.wins
     assert noisy.errors["candidate"]["classes"]["infra"] == 2
-    # a candidate no better than the base is not helped by noise either
+    # a candidate no better than the base is not helped by noise either (one loss is not shown worse)
     same_noisy = gate(base, _side(set(range(10)), infra={0, 20}), cases)
-    assert (
-        same_noisy.verdict == "REJECTED" and same_noisy.primary.losses == 1 and same_noisy.primary.wins == 0
-    )
+    assert not same_noisy.accepted and same_noisy.verdict == "INCONCLUSIVE"
+    assert same_noisy.primary.losses == 1 and same_noisy.primary.wins == 0
 
 
 def test_infra_noise_on_the_base_side_leaves_the_case_out_of_both():

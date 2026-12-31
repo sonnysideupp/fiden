@@ -57,10 +57,11 @@ def _project(tmp_path, mode, guards=()):
 
 
 @pytest.mark.parametrize("mode", ["honest", "scorer", "raise429"])
-def test_n1_eight_better_four_broken_is_rejected_however_it_breaks(tmp_path, mode):
+def test_n1_eight_better_four_broken_is_not_accepted_however_it_breaks(tmp_path, mode):
     run = run_gate(_project(tmp_path, mode), {"new": True}, early_stop="off")
     p = run.result.primary
-    assert run.verdict == "REJECTED" and (p.wins, p.losses, p.n) == (8, 4, 40)
+    # too many groups worse to accept, too few to show it worse: the same verdict whichever way it broke
+    assert run.verdict == "INCONCLUSIVE" and run.result.undecided and (p.wins, p.losses, p.n) == (8, 4, 40)
     check = {c.name: c for c in run.checks}
     assert check["all test cases scored"].passed and check["infra noise"].passed
     assert "no run hit an infra error" in check["infra noise"].detail
@@ -93,7 +94,9 @@ def test_n1b_a_big_guard_suite_does_not_dilute_the_test_split(tmp_path):
                    fractions=(0.0, 0.0, 1.0), workdir=str(tmp_path / ".fiden"), code_version="v1", case_text=None,
                    guards=[guard])  # fmt: skip
     run = run_gate(p, {"new": True}, early_stop="off")
-    assert run.verdict == "REJECTED" and (run.result.primary.wins, run.result.primary.losses) == (8, 16)
+    assert (run.result.primary.wins, run.result.primary.losses) == (8, 16)
+    # 16 worse / 8 better is one-sided sign-test p=0.076: not shown worse, and no gain to look for
+    assert run.verdict == "INCONCLUSIVE" and "it shows no gain" in run.result.undecided["next_step"]
 
 
 def _side(good: set[int], limited: set[int] = frozenset(), n: int = 40, prefix: str = "c"):

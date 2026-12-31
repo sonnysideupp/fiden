@@ -45,8 +45,10 @@ installed in editable mode from the caller's checkout.
 **In CI**, `templates/github/fiden-certify.yml` runs on every pull request: `fiden power` first (it
 runs nothing), then `fiden gate --base <the PR's base commit> --head <the commit under test>`, posts
 the verdict as one pull-request comment that updates in place, and uploads `gate.json`. ACCEPTED
-passes the check, REJECTED fails it, and INCONCLUSIVE and INSUFFICIENT_EVIDENCE are neutral: the
-job passes with a warning that says why (`FIDEN_UNDECIDED: fail` fails them instead). The model
+(shown better) passes the check, REJECTED (shown worse, or not safe) fails it, and INCONCLUSIVE and
+INSUFFICIENT_EVIDENCE (can't tell) fail it too, with the comment saying what would settle it: how
+many more groups, or a staged rollout. `FIDEN_UNDECIDED: neutral` passes them with a warning
+instead. The model
 usage-limit wait is capped at `FIDEN_MAX_WAIT` (30m) and the runs at `FIDEN_MAX_RUNS`. Nothing is
 hardcoded: the agent's provider keys come from repository secrets (`ANTHROPIC_API_KEY`,
 `OPENAI_API_KEY`, or whichever your agent and judge read; add them to the gate step's `env`), and

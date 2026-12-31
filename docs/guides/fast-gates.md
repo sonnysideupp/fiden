@@ -44,17 +44,18 @@ A gate on a cached base and an early stop takes seconds of fiden's time; the res
   even if every remaining group scored zero, or fail even if every one scored perfectly. Every check
   can only improve as a difference rises (the bootstrap's resampled positions do not depend on the
   values), so filling the rest with the worst or best case bounds every possible completion. When
-  either holds, the verdict is the full gate's, and the rest are not run. On a certain rejection the
-  guards are skipped too. The verdict, accept or reject, is always the one the full gate would give;
-  the reported delta and CI cover the groups run. A candidate score above both 1 and the base's
+  either holds, the rest are not run. When the checks could not pass, the guards are skipped too,
+  and the verdict is INCONCLUSIVE ("could not pass"), unless the groups run already show the change
+  worse (the CI's upper bound below 0 with a significant sign test), which is REJECTED. It is
+  ACCEPTED exactly when the full gate would accept; the reported delta and CI cover the groups run. A candidate score above both 1 and the base's
   top score switches stopping off, since the best case is then unknown.
 - **`--sequential` stops sooner on clear evidence.** This opt-in group-sequential rule also accepts
   when the wins among the groups run reach a boundary. The boundary is an O'Brien-Fleming
   alpha-spending sign test: exact under the null that each group that changed is a fair coin, with
   the boundaries at the looks chosen so that crossing any of them has chance at most `alpha` in all.
   The CI over the groups run must also clear the margin, and losses must stay under the policy's
-  share of the groups run. It rejects when an always-valid e-process shows the candidate is worse,
-  or when the exact rule above says the full gate must reject. **What it guarantees:** a false
+  share of the groups run. It rejects when an always-valid e-process shows the candidate is worse.
+  It stops as INCONCLUSIVE when the exact rule above says the full gate could not pass. **What it guarantees:** a false
   accept (a candidate no better than the base) has chance at most `alpha`, the same as the fixed
   gate. **What it does not:** it can accept a candidate the full-data gate would reject, mostly
   because it reads "few regressions" over the groups run. `--no-early-stop` runs every group.

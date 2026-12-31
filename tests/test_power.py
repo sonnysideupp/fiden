@@ -59,7 +59,7 @@ def test_four_better_and_none_worse_is_not_enough():
     result = gate(_run(base), _run(cand), cases)
     assert result.primary.ci_low > 0 and result.primary.wins == 4 and result.primary.losses == 0
     assert result.primary.p_better == 0.0625
-    assert result.verdict == "REJECTED"
+    assert result.verdict == "INCONCLUSIVE" and result.finding == "inconclusive"  # not better, not worse
     improvement = next(c for c in result.checks if c.name == "test improvement")
     assert not improvement.passed and "4 better / 0 worse, one-sided sign-test p=0.0625" in improvement.detail
     five = {**base, **{f"c{i}": 1.0 for i in range(5)}}
@@ -103,11 +103,12 @@ def test_eight_of_ten_passing_cannot_certify_even_a_perfect_fix():
     assert "even a perfect change" in improvement.detail
 
 
-def test_a_split_with_room_still_rejects_what_does_not_help():
+def test_a_split_with_room_does_not_accept_what_does_not_help():
     cases = _cases(10)
     base = {c.id: (0.0 if i < 6 else 1.0) for i, c in enumerate(cases)}
     result = gate(_run(base), _run(base), cases)
-    assert result.power.possible is True and result.verdict == "REJECTED"
+    assert result.power.possible is True and result.verdict == "INCONCLUSIVE" and not result.harm
+    assert result.undecided["next_step"] == "don't ship it as it is: it shows no gain on these test cases"
     better = dict.fromkeys(base, 1.0)
     assert gate(_run(base), _run(better), cases).verdict == "ACCEPTED"
 
@@ -248,6 +249,7 @@ def test_progress_estimates_time_left_from_the_runs_in_flight(monkeypatch):
         clock[0] = 60.0 if i < 11 else 120.0
         prog.tick(Trace(f"b{i}", "run", start=0.0, end=60.0, outcome={"score": 1.0, "passed": True}))
     assert out.getvalue().splitlines()[-1].endswith("~12 min left"), out.getvalue()  # 138 runs at 5 s
+
 
 def test_progress_lines_say_why_runs_were_left_unscored():
     from fiden.errors import Unavailable
@@ -494,3 +496,86 @@ def test_pinned_splits_get_no_fractions_suggestion():
     power = Power(groups=5, needed=5, fail_share=0.1, chance=0.0)
     assert "fractions" in power.advice(400) and "fractions" not in power.advice(400, pinned=True)
     assert "the cases pin their splits" in power.advice(400, pinned=True)
+
+
+# -- three answers: better, worse (or not safe), can't tell ------------------------------------------------
+def test_a_change_shown_worse_is_rejected_and_says_why():
+    cases = _cases(20)
+    base = dict.fromkeys((c.id for c in cases), 1.0)
+    cand = {**base, **{f"c{i}": 0.0 for i in range(8)}}  # 8 worse, none better: p = 1/256
+    r = gate(_run(base), _run(cand), cases)
+    assert r.verdict == "REJECTED" and r.finding == "worse" and r.undecided is None
+    assert r.harm and "CI upper bound" in r.harm[0] and r.to_dict()["harm"] == r.harm
+    assert "inconclusive" not in r.to_dict()
+
+
+def test_a_wide_interval_is_inconclusive_with_what_would_settle_it():
+    """The AppWorld challenge gate's shape: a few groups each way, a CI wide across 0. REJECTED there
+    said more than the evidence did."""
+    cases = _cases(30)
+    base = {c.id: (0.0 if i < 15 else 1.0) for i, c in enumerate(cases)}
+    cand = {**base, **{f"c{i}": 1.0 for i in range(4)}, "c20": 0.0, "c21": 0.0}  # 4 better, 2 worse
+    r = gate(_run(base), _run(cand), cases, effect=0.10)
+    d = r.to_dict()
+    assert r.verdict == "INCONCLUSIVE" and d["finding"] == "inconclusive" and not r.harm
+    assert [c.name for c in r.checks if not c.passed] == ["test improvement"]  # p = 0.34: not shown better
+    inc = d["inconclusive"]
+    assert inc["kind"] == "evidence" and 0 < inc["smallest_gain"] < 1
+    observed, effect = inc["groups_needed"]["observed"], inc["groups_needed"]["effect"]
+    assert observed["to_show"] == "better" and observed["groups"] > 30
+    assert effect["gain"] == 0.10 and effect["groups"] > 30
+    assert inc["next_step"].startswith("add test cases") and d["reason"] == inc["why"]
+    assert "smallest gain these 30 test groups can certify" in inc["why"]
+
+
+def test_integrity_and_guards_still_reject_and_unscored_runs_stay_no_verdict():
+    cases = _cases(10)
+    base = {c.id: (0.0 if i < 6 else 1.0) for i, c in enumerate(cases)}
+    tampered = gate(_run(base), _run(base), cases, expected_fingerprint="a", actual_fingerprint="b")
+    assert tampered.verdict == "REJECTED" and tampered.finding == "worse"
+    unscored = gate(_run(base), _run({k: v for k, v in base.items() if k != "c0"}), cases)
+    assert unscored.verdict == "INCONCLUSIVE" and unscored.to_dict()["inconclusive"]["kind"] == "runs"
+
+
+def test_the_reports_say_can_t_tell_and_what_would_settle_it():
+    from fiden.compare import markdown, text
+    from fiden.compare.model import build
+
+    cases = _cases(30)
+    base = {c.id: (0.0 if i < 15 else 1.0) for i, c in enumerate(cases)}
+    cand = {**base, **{f"c{i}": 1.0 for i in range(4)}, "c20": 0.0, "c21": 0.0}
+    comp = build({**gate(_run(base), _run(cand), cases).to_dict(), "summary": "s"}, project="p")
+    md = markdown.report(comp)
+    assert "⚠️ **INCONCLUSIVE (can't tell)**: not shown better, and not shown worse" in md
+    assert "> **What would settle it:**" in md and ">  - next: add test cases" in md
+    lines = text.summary(comp, width=200)
+    assert lines[0].startswith("! INCONCLUSIVE (can't tell)") and any("to settle" in x for x in lines)
+
+
+def test_more_groups_worse_than_allowed_is_not_harm_by_itself():
+    cases = _cases(30)
+    base = {c.id: (0.0 if i < 15 else 1.0) for i, c in enumerate(cases)}
+    cand = {**base, **{f"c{i}": 1.0 for i in range(6)}, **{f"c{i}": 0.0 for i in range(20, 24)}}
+    r = gate(_run(base), _run(cand), cases)  # 6 better, 4 worse: too many worse to accept, not shown worse
+    assert any(c.name == "few regressions" and not c.passed for c in r.checks)
+    assert r.verdict == "INCONCLUSIVE" and not r.harm
+    assert r.undecided["groups_needed"]["observed"]["groups"] is None  # 13% of groups worse: never accepted
+    assert "staged rollout" in r.undecided["next_step"]
+
+
+def test_error_counts_compare_only_the_cases_both_sides_ran():
+    """An early-stopped gate ran the base on all 20 cases and the candidate on 10: its error table
+    compared 20 base failures with 10 ("quality 20 → 10") as if the change had halved them."""
+    from fiden.compare.markdown import report
+    from fiden.compare.model import build
+
+    cases = _cases(20)
+    base = dict.fromkeys((c.id for c in cases), 0.0)
+    cand = {f"c{i}": 0.0 for i in range(10)}
+    r = gate(_run(base), _run(cand), cases)
+    errors = r.to_dict()["errors"]
+    assert errors["base"]["classes"] == errors["candidate"]["classes"] == {"quality": 10}
+    assert errors["base"]["cases"] == 10
+    comp = build({**r.to_dict(), "summary": "s"}, project="p")
+    assert comp.error_rows[0][:3] == ("quality", 10, 10)
+    assert "in runs per side, on the 10 cases both sides ran" in report(comp)

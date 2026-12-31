@@ -914,7 +914,7 @@ def lines(b: dict) -> list[str]:
 
 def compare_rows(base: dict, cand: dict) -> list[tuple[str, int, int, str]]:
     """Two breakdowns side by side, one (class, base runs, candidate runs, note) per class either side
-    saw, kinds as base/candidate (`raised 2/1, timeout 1/0`), then outages, ungrounded passes and
+    saw, kinds as base → candidate (`raised 2 → 1, timeout 1 → 0`), then outages, ungrounded passes and
     retries. Runs without an error are left out: the score already counts them."""
     rows = []
     for cls in CLASSES:
@@ -922,7 +922,7 @@ def compare_rows(base: dict, cand: dict) -> list[tuple[str, int, int, str]]:
         if b or c:
             bk, ck = base["kinds"].get(cls, {}), cand["kinds"].get(cls, {})
             names = sorted({*bk, *ck}, key=lambda k: -(bk.get(k, 0) + ck.get(k, 0)))
-            note = ", ".join(f"{k} {bk.get(k, 0)}/{ck.get(k, 0)}" for k in names[:3])
+            note = ", ".join(f"{k} {bk.get(k, 0)} → {ck.get(k, 0)}" for k in names[:3])
             note += f", +{len(names) - 3} more" if len(names) > 3 else ""
             rows.append((cls, b, c, note + ("; not run" if cls == "infra" else "")))
     for label, key in (

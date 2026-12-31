@@ -11,9 +11,10 @@ fiden compare gate --html again.html --md again.md  # --only regressions|improve
 ```
 
 Cases are matched by id and their trials collapsed: the base and candidate columns show passes over
-trials (`1/2`) or the mean score. Each case gets one class from its score, latency and cost:
-**Improvement** (better on one, worse on none), **Regression** (the reverse), **Tradeoff** (both),
-**Tie**, and three that are not comparisons at all: **Not run** (an early-stopped gate skipped its
+trials (`1/2`) or the mean score. Each case gets one class, its score first: **Regression** (the
+score dropped, however fast or cheap the run was), **Improvement** (the score rose), **Tradeoff**
+(the same score at a different latency or cost, either way), **Tie**, so "N regressions" counts
+only cases whose score dropped; and three that are not comparisons at all: **Not run** (an early-stopped gate skipped its
 group), **Unscored**, and **Replay miss** (a replayable call ran live). Any score difference
 counts; latency counts past ±25% and 50 ms, cost past ±10%. Every class has a symbol as well as a
 color (▼ ◆ ▲ = ↯ ? ·), in every renderer.
@@ -27,7 +28,7 @@ interval and sign test cover only the groups that ran. An inconclusive or reject
 - **The terminal** shows the summary, then the case table (15 rows in `fiden gate`, all in
   `fiden compare`; `--limit N`). Color only on a terminal, and never with `NO_COLOR`.
 - **The pull-request comment** (`--comment`) leads with the verdict and the statistics, then the
-  regressions table (a case whose class is Regression, or whose score dropped); tradeoffs,
+  regressions table (every case whose score dropped); tradeoffs,
   improvements, groups not run, tags, checks and the change are folded in `<details>`. It is cut to
   stay under GitHub's 65,536-character limit, with a pointer to `report.html` for the rest. It holds
   case ids and numbers, never inputs or outputs; every outside string is escaped, `@` mentions are

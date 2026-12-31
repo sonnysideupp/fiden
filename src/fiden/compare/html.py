@@ -161,7 +161,9 @@ def _header(c: Comparison) -> str:
         '<header class="top" id="top"><div class="top-in">'
         f'<div class="brand"><span class="logo">fiden</span><span class="sep">/</span>'
         f'<span class="proj" title="{e(title)}">{e(title)}</span></div>'
-        f'<div class="verdict {cls}"><span aria-hidden="true">{mark}</span>{e(word)}</div>'
+        f'<div class="verdict {cls}"><span aria-hidden="true">{mark}</span>{e(word)}'
+        + (f'<span class="finding">{e(c.finding)}</span>' if c.finding else "")
+        + "</div>"
         f'<div class="headline">{head}</div>'
         '<button class="theme" id="theme" type="button"><span class="wide">Theme: </span><span class="tv">Auto</span></button>'
         "</div></header>"
@@ -185,6 +187,10 @@ def _notes(c: Comparison) -> str:
         out.append(
             f'<div class="note n-warn" role="note"><strong>Partial.</strong>{e(_sentence(cov.sentence()))}</div>'
         )
+    if c.settle_lines:
+        items = "".join(f"<li>{e(w)}</li>" for w in c.settle_lines)
+        out.append(f'<div class="note n-warn" role="note"><strong>Can\'t tell: what would settle it</strong>'
+                   f"<ul>{items}</ul></div>")  # fmt: skip
     if c.why:
         title = "Why there is no verdict" if c.inconclusive else "Why it was not accepted"
         items = "".join(f"<li>{e(w)}</li>" for w in c.why)
@@ -402,9 +408,6 @@ def _cases_section(c: Comparison) -> tuple[str, list]:
                          f'{" disabled" if not counts[k] else ""}><span aria-hidden="true">{SYMBOLS[k]} </span>'
                          f'{e(LABELS[k])}{"s" if k in ("regression", "tradeoff", "improvement", "tie") else ""}'
                          f'<span class="n">{counts[k]}</span></button>')  # fmt: skip
-    if c.score_worse:
-        chips.append(f'<button class="chip" type="button" data-filter="score_worse" aria-pressed="false">'
-                     f'<span aria-hidden="true">▼ </span>Score worse<span class="n">{len(c.score_worse)}</span></button>')  # fmt: skip
     head = []
     for key, label, typ, cls, first in cols:
         head.append(f'<th scope="col" class="{cls}" aria-sort="none"><button class="sort" type="button" data-key="{key}" '
@@ -415,7 +418,7 @@ def _cases_section(c: Comparison) -> tuple[str, list]:
     th = c.thresholds
     legend = (f"Each case is its trials collapsed, matched by id. ▲ better, ▼ worse: score by any difference, latency "
               f"past ±{th.latency_rel:.0%} (and {fmt.seconds(th.latency_abs_s)}), cost past ±{th.cost_rel:.0%}. "
-              "Improvement: better on one, worse on none; Regression: the reverse; Tradeoff: both. "
+              "Regression: the score dropped; Improvement: the score rose; Tradeoff: the same score at a different latency or cost; Tie: no difference. "
               "Per case there is no interval: the intervals above are over case groups.")  # fmt: skip
     html = (
         f'<h2 id="cases">Cases <span class="count">{len(rows)}</span></h2>'
@@ -490,7 +493,7 @@ def _errors_section(c: Comparison) -> str:
         return ""
     body = "".join(f'<tr><td class="mono">{e(cls)}</td><td class="r num">{b}</td><td class="r num">{n}</td>'
                    f'<td class="muted">{e(note)}</td></tr>' for cls, b, n, note in rows)  # fmt: skip
-    body = ('<p class="muted" style="font-size:12.5px">Where failures came from, in runs per side. Infra runs '
+    body = (f'<p class="muted" style="font-size:12.5px">Where failures came from, {e(c.error_scope)}. Infra runs '
             "(rate limits, outages, replay misses) were not run: they are left out of the scores.</p>"
             '<table class="plain"><thead><tr><th>Error class</th><th class="r">Base</th><th class="r">Candidate</th>'
             f"<th>Kinds (base/candidate)</th></tr></thead><tbody>{body}</tbody></table>")  # fmt: skip

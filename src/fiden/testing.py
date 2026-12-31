@@ -136,7 +136,8 @@ def assert_gate(
     e.g. from `fiden optimize --out`) and fail unless the candidate is ACCEPTED.
 
     `allow_inconclusive`: no verdict either way (unscored test cases, replays that ran live, a run budget
-    too small to run the gate) passes instead of failing. `allow_insufficient`: a test split on which no
+    too small to run the gate) passes instead of failing; a change shown neither better nor worse
+    (INCONCLUSIVE on the evidence) always fails. `allow_insufficient`: a test split on which no
     candidate could be accepted passes instead of failing. `expected_fingerprint`: `fiden fingerprint`
     on the base branch, so a change that also edits the tests or the scorer fails (a config.json from
     `fiden optimize --out` brings its own). `max_runs` caps the agent runs the gate may make (results
@@ -161,7 +162,10 @@ def assert_gate(
         early_stop=early_stop,
     )
     s.gates.append((s.current, report))
-    allowed = (report.verdict == "INCONCLUSIVE" and allow_inconclusive) or (
+    # a change shown neither better nor worse is unproven, never "no verdict": allow_inconclusive is for
+    # runs that could not be made or scored, not for evidence too weak to show anything
+    undecided = report.result is not None and report.result.undecided is not None
+    allowed = (report.verdict == "INCONCLUSIVE" and allow_inconclusive and not undecided) or (
         report.verdict == "INSUFFICIENT_EVIDENCE" and allow_insufficient
     )
     if not (report.accepted or allowed):
@@ -175,7 +179,9 @@ def gate_message(project: Project, report: GateRun) -> str:
         lines.append(f"  change: {', '.join(sorted(report.change))}")
     for reason in report.reasons:
         lines.append(f"  - {reason}")
-    if report.verdict == "INCONCLUSIVE":
+    if report.result is not None and report.result.undecided is not None:
+        lines.append("  (not shown better or worse: what would settle it is above)")
+    elif report.verdict == "INCONCLUSIVE":
         lines.append("  (no verdict either way; allow_inconclusive=True lets it pass)")
     elif report.verdict == "INSUFFICIENT_EVIDENCE":
         lines.append("  (this test split cannot accept any change; allow_insufficient=True lets it pass)")

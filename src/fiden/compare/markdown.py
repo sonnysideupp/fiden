@@ -24,20 +24,26 @@ GITHUB_LIMIT = COMMENT_LIMIT
 ICON = {"ACCEPTED": "✅", "REJECTED": "❌", "INCONCLUSIVE": "⚠️", "INSUFFICIENT_EVIDENCE": "⚠️"}
 WHY = {
     "ACCEPTED": "better on held-out test cases, with no guard regressions.",
-    "REJECTED": "not shown to be better on held-out test cases, or a check failed. Don't merge on this evidence.",
+    "REJECTED": "shown worse on held-out test cases, or not safe (a guard, a must-pass case, or an integrity "
+    "check failed). Don't merge.",
     "INCONCLUSIVE": "no verdict: some test cases could not be scored (model budget, outage), or too many "
     "tool calls ran live instead of replaying. Re-run the gate once that is fixed.",
     "INSUFFICIENT_EVIDENCE": "the test split could not have shown any change to be better (too few test "
     "cases the base config fails). Add test cases; this is not evidence against the change.",
 }
+UNDECIDED_WHY = ("not shown better, and not shown worse: the test cases can't tell. This is no evidence "
+                 "against the change, and none for it: don't merge on it; see what would settle it.")  # fmt: skip
 UNVERIFIED_WHY = ("no verdict: the change's local model is served at a URL, so fiden could not check "
                   "what it was trained on. Register it (fiden train register), or re-run the gate with "
                   "--trust-unverified-model to accept it unverified.")  # fmt: skip
 
 
 def verdict_text(comp: Comparison, t: Text) -> str:
-    """The verdict as written: one of the four, or (a hand-edited gate.json) escaped outside text."""
-    return comp.verdict if comp.verdict in ICON else t(comp.verdict, 40)
+    """The verdict as written, with what it says about the change ("REJECTED (worse or not safe)"); a
+    verdict that is not one of the four (a hand-edited gate.json) as escaped outside text."""
+    if comp.verdict not in ICON:
+        return t(comp.verdict, 40)
+    return f"{comp.verdict} ({comp.finding})" if comp.finding else comp.verdict
 
 
 def why(comp: Comparison) -> str:
@@ -46,6 +52,8 @@ def why(comp: Comparison) -> str:
     held = [c for c in comp.checks if not c.get("passed")]
     if comp.verdict == "INCONCLUSIVE" and held and all(c.get("status") == "unverified" for c in held):
         return UNVERIFIED_WHY
+    if comp.undecided:
+        return UNDECIDED_WHY
     return WHY.get(comp.verdict, "")
 
 
@@ -223,6 +231,10 @@ def callouts(comp: Comparison, t: Text) -> list[str]:
                 f"{_sentence(t(cov.why(), 500))}", ""]  # fmt: skip
     elif cov.partial:
         out += [f"> **Partial.** {_sentence(t(cov.sentence(), 300))}", ""]
+    if comp.settle_lines:
+        out += ["> **What would settle it:**"]
+        out += [f">  - {t(w, 400)}" for w in comp.settle_lines]
+        out.append("")
     if comp.why:
         title = "Why there is no verdict" if comp.inconclusive else "Why it was not accepted"
         out += [f"> **{title}:**"]
@@ -241,9 +253,8 @@ def _counts(comp: Comparison) -> str:
 
 
 def worse(comp: Comparison) -> list[CaseRow]:
-    """The regressions table: every regression, and every case whose score dropped (a tradeoff that
-    failed faster is still a score drop)."""
-    return [c for c in comp.select("regressions") if c.klass == "regression" or c.dims.get("score") == -1]
+    """The regressions table: every case whose score dropped."""
+    return [c for c in comp.select("regressions") if c.klass == "regression"]
 
 
 def _change(comp: Comparison, t: Text) -> list[str]:
@@ -409,8 +420,7 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
         th = comp.thresholds
         out += [f"A case is better or worse on score by any difference (the mean over its trials), on latency "
                 f"past ±{th.latency_rel:.0%} and {fmt.seconds(th.latency_abs_s)}, on cost past ±{th.cost_rel:.0%}. "
-                "Improvement: better on one, worse on none; Regression: worse on one, better on none; "
-                "Tradeoff: both. The intervals are over case groups, the unit the gate resamples.", ""]  # fmt: skip
+                "Regression: the score dropped; Improvement: the score rose; Tradeoff: the same score at a different latency or cost; Tie: no difference. The intervals are over case groups, the unit the gate resamples.", ""]  # fmt: skip
     if comp.groups and any(len(g.cases) > 1 for g in comp.groups):
         out += [
             "## Groups",
@@ -427,7 +437,7 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
     if comp.slices:
         out += ["## By tag", "", *_slices(comp, t), ""]
     if comp.error_rows:
-        out += ["## Errors", "", f"Where failures came from, in runs per side: {comp.error_brief}. Infra runs were "
+        out += ["## Errors", "", f"Where failures came from, {comp.error_scope}: {comp.error_brief}. Infra runs were "
                 "not run and are left out of the scores.", "", *_errors(comp, t), ""]  # fmt: skip
     if comp.checks:
         out += ["## Checks", "", *_checks(comp, t), ""]

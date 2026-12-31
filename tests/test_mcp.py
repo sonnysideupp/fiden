@@ -335,18 +335,20 @@ async def test_gate_gives_the_verdict_the_cli_gives(client, ws, sizes):
         c["name"] for c in d["checks"]
     }
     (ws / "cand.json").write_text(json.dumps({"max_attempts": 3}))
-    rejected = await call(client, "gate", candidate_file="cand.json", confirm=True, max_runs=n)
-    assert (await finished(client, rejected["run_id"]))["verdict"] == "REJECTED"
+    # a change that is not shown better is not shown worse either: INCONCLUSIVE, with what would settle it
+    undecided = await call(client, "gate", candidate_file="cand.json", confirm=True, max_runs=n)
+    report = await finished(client, undecided["run_id"])
+    assert report["verdict"] == "INCONCLUSIVE" and report["details"]["finding"] == "inconclusive"
 
     from fiden.cli import main
 
-    assert main(["gate", "--candidate", str(ws / "cand.json"), "--quiet"]) == 1  # the CLI agrees
+    assert main(["gate", "--candidate", str(ws / "cand.json"), "--quiet"]) == 2  # the CLI agrees
     runs = await call(client, "list_runs", kind="gate")
-    assert [r["verdict"] for r in runs["runs"]] == ["REJECTED", "REJECTED", "ACCEPTED"]
-    assert {accepted["run_id"], rejected["run_id"]} <= {r["id"] for r in runs["runs"]}
+    assert [r["verdict"] for r in runs["runs"]] == ["INCONCLUSIVE", "INCONCLUSIVE", "ACCEPTED"]
+    assert {accepted["run_id"], undecided["run_id"]} <= {r["id"] for r in runs["runs"]}
     assert all(r["status"] == "done" for r in runs["runs"])
     by_cli = runs["runs"][0]
-    assert by_cli["id"] not in (accepted["run_id"], rejected["run_id"])
+    assert by_cli["id"] not in (accepted["run_id"], undecided["run_id"])
     shown = await call(client, "show_report", run_id=by_cli["id"])
     assert shown["details"]["change"] == {"max_attempts": 3}
 

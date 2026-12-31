@@ -158,8 +158,7 @@
 
   function matches(r) {
     var f = state.filter;
-    if (f === "score_worse") { if (r.dataset.sdir !== "-1") return false; }
-    else if (f !== "all" && r.dataset.class !== f) return false;
+    if (f !== "all" && r.dataset.class !== f) return false;
     return !state.query || r.dataset.search.indexOf(state.query) >= 0;
   }
 

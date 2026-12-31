@@ -183,7 +183,8 @@ def summary(comp: Comparison, color: bool = False, width: int | None = None) -> 
     paint = _Paint(color)
     tone = _VERDICT_TONE.get(comp.verdict)
     title = comp.project + (f" · component {comp.component}" if comp.component else "")
-    out = [paint(f"{_VERDICT_MARK.get(comp.verdict, '')} {comp.verdict}", tone) + f"  {title}"]
+    finding = f" ({comp.finding})" if comp.finding else ""
+    out = [paint(f"{_VERDICT_MARK.get(comp.verdict, '')} {comp.verdict}{finding}", tone) + f"  {title}"]
     label = 18
     room = terminal_width(width) - label - 2
 
@@ -244,6 +245,8 @@ def summary(comp: Comparison, color: bool = False, width: int | None = None) -> 
         row("cases", comp.counts_phrase())
     for w in comp.why:
         row("why", w, "warn" if comp.inconclusive else "bad")
+    for i, w in enumerate(comp.settle_lines):
+        row("to settle" if i == 0 else "", w, "warn")
     return out
 
 

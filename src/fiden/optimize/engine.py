@@ -876,7 +876,7 @@ class Optimizer(EvalRuntime):
             g = run_gate(p, best_cfg, expected_fingerprint=fp, run_anyway=True, policy=self.policy,
                          early_stop=self.early_stop, seed=self.seed, optimizer=self, record=False,
                          head=rt.project if code else None, head_runtime=rt if code else None,
-                         design=self.design, paired=self.paired)  # fmt: skip
+                         design=self.design, paired=self.paired, effect=_val_gain(state, p))  # fmt: skip
             if code:  # the head's gate runs were made in its runtime: charge them here too
                 self.evaluations += rt.evaluations - counts[0]
                 self.reused += rt.reused - counts[1]
@@ -1094,3 +1094,18 @@ def gate_line(pr, *runs) -> str:
         return f"nothing to compare: {why}"
     line = f"{pr.baseline:.1%} -> {pr.candidate:.1%}, averaged over {pr.n} case groups"
     return line + (f"; {missing} of {total} test runs could not be run: {reason}" if missing else "")
+
+
+def _val_gain(state, project) -> float | None:
+    """The best candidate's gain over the base config on the validation split, in points of the
+    scorer's scale (0..1): what an undecided gate says how many test groups would settle."""
+    from fiden.evals.scoring import scale_of
+    from fiden.evals.stats import paired_compare
+
+    base = next((e.val for e in state.history if e.candidate.origin == "base" and e.val is not None), None)
+    best = state.best.val if state.best is not None else None
+    if base is None or best is None or not base.scores() or not best.scores():
+        return None
+    (lo, hi), _ = scale_of(project.scorer)
+    groups = {c.id: c.group for c in project.splits().val}
+    return paired_compare(base.scores(), best.scores(), groups).delta / ((hi - lo) or 1.0)

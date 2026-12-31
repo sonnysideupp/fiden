@@ -181,8 +181,13 @@ class GateRun:
 
     @property
     def reasons(self) -> list[str]:
-        """Why the candidate was not accepted: each failed check, then what stopping meant."""
-        return [f"{c.name}: {c.detail}" for c in self.failed_checks] + ([self.note] if self.note else [])
+        """Why the candidate was not accepted: what shows it worse, each failed check, what stopping
+        meant, and for a change shown neither better nor worse, what would settle it."""
+        r = self.result
+        harm = list(r.harm) if r is not None and self.verdict == "REJECTED" else []
+        settle = (r.undecided if r is not None else None) or {}
+        return (harm + [f"{c.name}: {c.detail}" for c in self.failed_checks] + ([self.note] if self.note else [])
+                + list(settle.get("lines") or []))  # fmt: skip
 
     @property
     def line(self) -> str:
@@ -209,7 +214,11 @@ class GateRun:
         """What `fiden gate --out` writes to gate.json."""
         if self.result is not None:
             return self.result.to_dict()
-        out: dict = {"accepted": False, "verdict": self.verdict}
+        from fiden.evals.gate import finding_of
+
+        out: dict = {"accepted": False, "verdict": self.verdict, "finding": finding_of(self.verdict)}
+        if self.verdict == "INCONCLUSIVE":  # decided before the candidate ran: no evidence to weigh
+            out["inconclusive"] = {"kind": self.stopped or "runs", "why": self.note or self.headline or ""}
         if self.power is not None and self.verdict == "INSUFFICIENT_EVIDENCE":
             out["power"] = self.power.to_dict()
         else:
@@ -363,6 +372,7 @@ def run_gate(
     trust_unverified_model: bool = False,
     design: str = "default",
     paired: PairedV2 | None = None,
+    effect: float | None = None,
 ) -> GateRun:
     """Judge `candidate` (the full config or only its changes) against the base config on the test
     cases and every guard suite, and write the history record (under `run_id`, if given). `trials`
@@ -409,7 +419,11 @@ def run_gate(
     group. With `head`, the base arm runs in the base side's runtime and the candidate arm in the
     head's (`head_runtime`), interleaved run for run as one schedule, the plan made from the base
     side's stored runs only and every output scored by the base side's scorer. A continuation uses
-    the default design."""
+    the default design.
+
+    `effect`: the gain (0..1 points) the candidate showed elsewhere (validation), for a gate that
+    settles nothing to say how many groups would settle a gain that size (default: a continuation's
+    target effect)."""
     if early_stop not in MODES:
         raise ValueError(f"early_stop is one of {MODES}, not {early_stop!r}")
     if design not in DESIGNS:
@@ -655,7 +669,8 @@ def run_gate(
                       errors=project.errors, continuation=continuation,
                       extra_checks=[trained] if trained is not None else None,
                       guard_scales={g.name: scale_of(g.scorer)[0] for g in project.guards},
-                      level=None if continuation is not None else level)  # fmt: skip
+                      level=None if continuation is not None else level,
+                      effect=effect if effect is not None else (continuation or {}).get("target_effect"))  # fmt: skip
         if early is not None and early.decision == "reject" and project.guards:
             result.checks.append(
                 Check("guards", True, "not run: the test checks had already decided the verdict")
@@ -1611,7 +1626,10 @@ def continue_gate(
     if v is not None and not v.confirmed():
         raise ValueError(f"{v.summary()}: review them first (fiden review --tests {v.tests_file}), or "
                          "generate with --accept")  # fmt: skip
-    if v is None and not trials and verdict != "INCONCLUSIVE":
+    # the same runs again finish a gate whose runs were left unscored; a gate whose evidence settled
+    # nothing needs more of it (judging the same evidence again would be re-running until it passes)
+    rerun = verdict == "INCONCLUSIVE" and (data.get("inconclusive") or {}).get("kind") != "evidence"
+    if v is None and not trials and not rerun:
         raise ValueError(
             f"nothing new to continue on: fiden tests generate --to-power --gate {gate_dir} first"
         )

@@ -8,14 +8,16 @@ each run's trials, latency, cost, replay counts and content. The same inputs alw
 memory, `load` from a `fiden gate --out` directory, so `fiden compare DIR` shows exactly what
 `fiden gate` showed.
 
-Each case is matched by id across the two sides, its trials collapsed into one row, and classed the
-way Braintrust classes a comparison row, across score, latency and cost:
+Each case is matched by id across the two sides, its trials collapsed into one row, and classed by
+its score first, since the score is what the gate judges:
 
-- Improvement: better on at least one of them and worse on none;
-- Regression: worse on at least one and better on none;
-- Tradeoff: better on one, worse on another;
+- Regression: the score dropped (whatever latency and cost did: failing faster is still failing);
+- Improvement: the score rose;
+- Tradeoff: the same score, at a different latency or cost (either way: the columns show which);
 - Tie: no difference past the thresholds (`Thresholds`; latency and cost are noisy, so a small
   relative change does not count);
+
+so "N regressions" counts the cases whose score dropped, and nothing else;
 
 and, before any of those, the cases that cannot be compared honestly: "not run" (the candidate did
 not run it, e.g. an early-stopped gate's remaining groups), "unscored" (a side has no score), and
@@ -269,7 +271,9 @@ class Coverage:
         if self.mode == "sequential":
             return (f"{reason}; the verdict is the group-sequential test's (false-accept rate at most alpha), "
                     "and had every group run, the fixed gate might have decided differently")  # fmt: skip
-        return f"{reason}, so the verdict is the one the full gate would reach"
+        if self.decision == "accept":
+            return f"{reason}, so the verdict is the one the full gate would reach"
+        return f"{reason}: had every group run, the change could not have been accepted either"
 
 
 @dataclass
@@ -286,6 +290,15 @@ class ModelUse:
     def detail(self) -> str:
         """The summary without its leading "param = ": for a renderer that shows the param apart."""
         return self.summary.removeprefix(f"{self.param} = ")
+
+
+# what a verdict says about the change, beside it: worse (or not safe), or can't tell either way
+# (ACCEPTED needs no gloss: it says better)
+FINDING = {
+    "REJECTED": "worse or not safe",
+    "INCONCLUSIVE": "can't tell",
+    "INSUFFICIENT_EVIDENCE": "can't tell",
+}
 
 
 @dataclass
@@ -321,6 +334,25 @@ class Comparison:
     run_id: str | None = None
     models: list[ModelUse] = field(default_factory=list)  # local models in the change (fiden.train)
     design: list[str] = field(default_factory=list)  # a gate of another design: what it planned and found
+    # gate.json's `inconclusive`: why there is no verdict and, for evidence that settles nothing, what
+    # the test split could certify and what would settle it (`fiden.evals.gate.undecided_evidence`)
+    settle: dict = field(default_factory=dict)
+
+    @property
+    def finding(self) -> str:
+        """What the verdict says about the change, in words ("worse or not safe", "can't tell"); "" for
+        ACCEPTED, which says it."""
+        return FINDING.get(self.verdict, "")
+
+    @property
+    def undecided(self) -> bool:
+        """INCONCLUSIVE because the evidence settles nothing (not because runs were left unscored)."""
+        return self.verdict == "INCONCLUSIVE" and self.settle.get("kind") == "evidence"
+
+    @property
+    def settle_lines(self) -> list[str]:
+        """What would settle an undecided gate, one line each (smallest gain, groups needed, next)."""
+        return [str(x) for x in self.settle.get("lines") or []] if self.undecided else []
 
     @property
     def alpha(self) -> float:
@@ -358,6 +390,13 @@ class Comparison:
         return compare_rows(base, cand) if base and cand else []
 
     @property
+    def error_scope(self) -> str:
+        """Which runs the error rows count: the runs of the cases both sides ran (gate.json's
+        `errors.*.cases`), or every run of each side (older gate.json)."""
+        n = (self.errors.get("base") or {}).get("cases")
+        return f"in runs per side, on the {n} cases both sides ran" if n is not None else "in runs per side"
+
+    @property
     def error_brief(self) -> str:
         """`tool 3 → 1 · infra 1 → 0`: the tool outages and infra noise, base → candidate."""
         rows = self.error_rows
@@ -368,11 +407,6 @@ class Comparison:
     def has_replay(self) -> bool:
         """Some run had replayable calls: the "ran live" column means something."""
         return any(r["hits"] + r["misses"] for r in self.replay.values())
-
-    @property
-    def score_worse(self) -> list[CaseRow]:
-        """Every case whose score dropped, whatever else it gained."""
-        return [c for c in self.cases if c.dims.get("score") == -1]
 
     @property
     def inconclusive(self) -> bool:
@@ -413,9 +447,8 @@ _RANK = {k: i for i, k in enumerate(CLASSES)}
 
 
 def sort_cases(cases: list[CaseRow], sort: str = "regressions") -> list[CaseRow]:
-    """regressions: every case whose score dropped first (a tradeoff that got faster by failing is
-    still a score drop), worst first; then regressions on latency or cost, tradeoffs, the cases that
-    cannot be compared, improvements, ties and not run. delta: the largest score change either way
+    """regressions: every case whose score dropped first, worst first; then tradeoffs (same score,
+    other latency or cost), the cases that cannot be compared, improvements, ties and not run. delta: the largest score change either way
     first. case: by case id."""
     if sort not in SORTS:
         raise ValueError(f"sort is one of {SORTS}, not {sort!r}")
@@ -552,11 +585,11 @@ def classify(row: CaseRow, th: Thresholds) -> str:
         return "unscored"
     if row.replay_misses:
         return "replay_miss"
-    dims = [v for v in row.dims.values() if v is not None]
-    better, worse = any(v > 0 for v in dims), any(v < 0 for v in dims)
-    if better and worse:
-        return "tradeoff"
-    return "improvement" if better else "regression" if worse else "tie"
+    score = row.dims.get("score")
+    if score:  # the score decides: a case that failed faster is a regression, not a tradeoff
+        return "regression" if score < 0 else "improvement"
+    moved = any(v for k, v in row.dims.items() if k != "score" and v is not None)
+    return "tradeoff" if moved else "tie"
 
 
 def build(
@@ -703,12 +736,17 @@ def build(
 
     why = list(record.get("reasons") or [])
     if not why:
-        why = [f"{c['name']}: {c.get('detail', '')}" for c in checks if not c.get("passed")]
+        why = [str(h) for h in gate.get("harm") or []]
+        why += [f"{c['name']}: {c.get('detail', '')}" for c in checks if not c.get("passed")]
         if record.get("note"):
             why.append(record["note"])
+    settle = gate.get("inconclusive") if isinstance(gate.get("inconclusive"), dict) else {}
+    shown = set(settle.get("lines") or []) if settle.get("kind") == "evidence" else set()
+    why = [w for w in why if w not in shown]  # what would settle it is shown on its own
     if (
         gate.get("reason")
         and gate.get("verdict") == "INCONCLUSIVE"
+        and settle.get("kind") != "evidence"  # what would settle it is shown on its own
         # the reason joins the failed no-verdict checks: add it only when none of them is listed already
         and not any(w.split(":")[0] and w.split(":")[0] in gate["reason"] for w in why)
     ):
@@ -747,6 +785,7 @@ def build(
         slices=slices,
         checks=checks,
         why=[] if gate.get("verdict") == "ACCEPTED" else why,
+        settle=dict(settle),
         headline=record.get("headline"),
         measure="pass rate" if binary else "mean score",
         top=top,
