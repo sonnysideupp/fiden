@@ -196,6 +196,11 @@ def error_class(t: Trace, rules: ErrorRules | None = None) -> str:
     return attribution.of(t, rules).cls or "quality"
 
 
+# a failed run whose verdict carries no reason (a bare pass/fail, a score under the threshold): its
+# group is named for that, not "wrong: wrong output"
+NO_REASON = "no reason given (the verdict is a bare fail)"
+
+
 def signature(t: Trace, contrasts: Contrasts | None = None) -> str:
     """Where and how a trace failed. Span errors the run recovered from (a retry after a tool error,
     a step re-prompted after a parsing error) don't count: the last unrecovered one does. Given the
@@ -214,8 +219,8 @@ def signature(t: Trace, contrasts: Contrasts | None = None) -> str:
     cause = contrasts.cause(t) if contrasts else None
     if cause is not None:
         return f"after: {cause.example[:120]}"
-    detail = t.outcome.get("detail") or "wrong output"
-    return f"wrong: {normalize(detail)[:80]}"
+    detail = t.outcome.get("detail")
+    return f"wrong: {normalize(detail)[:80]}" if detail else f"wrong: {NO_REASON}"
 
 
 def example(t: Trace) -> str:
@@ -227,7 +232,7 @@ def example(t: Trace) -> str:
     if a.cls not in (None, "quality") and a.evidence is not None:
         return a.evidence.line()[:300]
     o = t.outcome
-    return str(o.get("labels", {}).get("failure") or o.get("detail") or "wrong output")[:300]
+    return str(o.get("labels", {}).get("failure") or o.get("detail") or NO_REASON)[:300]
 
 
 _WORD = re.compile(r"[a-z0-9]+")

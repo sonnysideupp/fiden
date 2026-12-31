@@ -82,6 +82,9 @@ class Report:
     contradictions: dict = field(default_factory=dict)
     audit: Any = None  # fiden.judge.audit.AuditReport, when the judge's input is known
     audit_view: str | None = None
+    # a judge graded some of the runs (fiden's, or one whose verdicts the traces carry): what the
+    # judge-trust audit is about; without one there is nothing to audit
+    judged: bool = False
     power: dict = field(default_factory=dict)
     coverage: Any = None
     model_calls: int = 0
@@ -344,6 +347,8 @@ def run(opts: Options, say: Callable[[str], None] = lambda m: None) -> Report:
 
     say("[4/5] judge audit")
     report.contradictions = contradictions(traces)
+    report.judged = (judge is not None or opts.view is not None or report.contradictions["with_reason"] > 0
+                     or any(t.meta.get("verdict") in ("judged", "cached") or t.outcome.get("judge") for t in traces))  # fmt: skip
     view, view_name = opts.view, opts.view_name
     if view is None and judge is not None:
         view, view_name = _view_of(judge), "the judge this run used"
@@ -413,8 +418,13 @@ def render(r: Report) -> str:
     lo, hi = wilson(failed, scored)
     lines.append(f"  verdicts: {r.verdicts}")
     if scored:
+        # a crashed run has no verdict but is a failure: say so, so that "146 traces" (the verdicts) and
+        # "44 of 150" (the failures) add up
+        crashed = sum(1 for t in r.traces if t.passed is False and t.error)
+        why = (f": {failed - crashed} of the {scored - crashed} with a verdict, and the {crashed} that crashed"
+               if crashed else "")  # fmt: skip
         lines.append(
-            f"  {failed} of {scored} judged runs failed ({failed / scored:.0%}, 95% CI {lo:.0%}-{hi:.0%})"
+            f"  {failed} of {scored} runs failed ({failed / scored:.0%}, 95% CI {lo:.0%}-{hi:.0%}){why}"
         )
     if r.other_scores and not scored:
         lines.append(f"  scores on the traces: {', '.join(r.other_scores)} (--feedback NAME uses one)")
@@ -424,7 +434,7 @@ def render(r: Report) -> str:
     if not r.clusters:
         lines.append("  no failures to group" if not failed else "  none found")
     for c in r.clusters[:3]:
-        share = f"{c.size / scored:.0%} of judged runs" if scored else f"{c.size} runs"
+        share = f"{c.size / scored:.0%} of runs" if scored else f"{c.size} runs"
         lo, hi = wilson(c.size, scored) if scored else (0.0, 1.0)
         lines.append(
             f"  {c.size:3d} of {max(failed, c.size)} failures ({share}, CI {lo:.0%}-{hi:.0%}): {_label(c)}"
@@ -438,7 +448,9 @@ def render(r: Report) -> str:
     lines.append("")
     lines.append("Judge trust (no labels needed)")
     c = r.contradictions
-    if not c.get("failed"):
+    if not r.judged:
+        lines.append(f"  no judge graded these runs (verdicts: {r.verdicts}): nothing to audit")
+    elif not c.get("failed"):
         lines.append("  no failed verdicts to audit")
     elif not c.get("with_reason"):
         lines.append(f"  the {c['failed']} failed verdicts carry no reasons: nothing to check them against")
@@ -463,7 +475,7 @@ def render(r: Report) -> str:
             lines.append(
                 f"    {s['failed_blind']} of {s['failed']} failed verdicts cite facts the judge was never shown"
             )
-    else:
+    elif r.judged:
         lines.append("  its input is unknown: --judge-view file.py:fn (trace -> the judge's text) audits it")
 
     p = r.power
@@ -530,6 +542,7 @@ def to_dict(r: Report) -> dict:
         "verdicts": r.verdicts,
         "saved": str(r.saved),
         "clusters": [{**c.to_dict(), "traces": [t.trace_id for t in c.traces[:20]]} for c in r.clusters[:20]],
+        "judged": r.judged,
         "contradictions": r.contradictions,
         "audit": {"view": r.audit_view, **r.audit.summary()} if r.audit is not None else None,
         "power": r.power,

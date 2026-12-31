@@ -457,7 +457,7 @@ def test_start_demo_reports_every_section(tmp_path, capsys):
     code, out, err = run_cli(capsys, "start", "--demo")
     assert code == 0
     assert out.startswith("fiden start: 150 traces from the bundled demo")
-    assert "verdicts: score 'correctness'" in out and "44 of 150 judged runs failed" in out
+    assert "verdicts: score 'correctness'" in out and "44 of 150 runs failed" in out
     assert "after: tool get_account returned" in out and "in 12/12 failing runs, 0/106 passing" in out
     assert "10 of them cite facts that are in the agent's tool results" in out
     assert "could certify a fix of" in out and "to certify +5 pts: about" in out
@@ -482,7 +482,7 @@ def test_start_on_a_local_file_audits_fd_llm_judge_verdicts(tmp_path, capsys):
     TraceStore(path).save_all(traces)
     code, out, _ = run_cli(capsys, "start", "--traces", str(path), "--quiet")
     assert code == 0
-    assert "verdicts: the verdicts recorded in the traces" in out and "6 of 12 judged runs failed" in out
+    assert "verdicts: the verdicts recorded in the traces" in out and "6 of 12 runs failed" in out
     assert "6 of 6 failed verdicts say support was missing; 6 of them cite facts" in out
     assert "the judge's input (fd.llm_judge's default view" in out and "it sees 100% of the facts" in out
     assert "6 case groups" in out
@@ -574,18 +574,14 @@ def test_start_with_a_scripted_judge_then_cached(tmp_path, capsys):
     TraceStore(path).save_all(traces)
     args = ("start", "--traces", str(path), "--judge", "judge.py:Chat")
     code, out, err = run_cli(capsys, *args)
-    assert (
-        code == 0
-        and "4 of 10 judged runs failed" in out
-        and "fiden's judge on up to 50 unscored traces" in out
-    )
+    assert code == 0 and "4 of 10 runs failed" in out and "fiden's judge on up to 50 unscored traces" in out
     assert "judged 10 of 10 (0 from the cache)" in err
     assert "Sent: 11 model calls (judge, failure labels), through the [privacy] filter; nothing else" in out
     assert "the judge's input (the judge this run used)" in out
     code, out, err = run_cli(
         capsys, *args
     )  # the verdicts come from the cache; only the labels are asked again
-    assert code == 0 and "4 of 10 judged runs failed" in out and "judged 10 of 10 (10 from the cache)" in err
+    assert code == 0 and "4 of 10 runs failed" in out and "judged 10 of 10 (10 from the cache)" in err
     assert "Sent: 1 model call (judge, failure labels)" in out
 
 
@@ -607,7 +603,7 @@ def test_a_registered_platform_is_found_and_used(monkeypatch, capsys):
                                recent=lambda w: rows, experiment=lambda name, w: exp[name]))  # fmt: skip
     monkeypatch.setenv("ACME_KEY", "k")
     code, out, _ = run_cli(capsys, "start", "--quiet")
-    assert code == 0 and "8 traces from Acme Traces (acme)" in out and "2 of 8 judged runs failed" in out
+    assert code == 0 and "8 traces from Acme Traces (acme)" in out and "2 of 8 runs failed" in out
     code, out, _ = run_cli(capsys, "verify", "acme:old", "acme:new", "--quiet")
     assert code == 0 and "A = Acme Traces experiment 'old'" in out and "5 cases better, 0 worse" in out
     assert [p.name for p in registry.detect()] == ["acme"]
@@ -755,3 +751,26 @@ def test_doctor_names_a_missing_braintrust_project(monkeypatch, capsys):
     code, out, _ = run_cli(capsys, "doctor")
     assert code == 1 and "FAIL  platform braintrust: partly configured: BRAINTRUST_PROJECT not set" in out
     assert "never-printed" not in out
+
+
+def test_start_says_how_the_failures_add_up_and_names_a_reasonless_failure(tmp_path, capsys):
+    """The demo's 146 verdicts and 150 runs: the 4 crashed runs are failures with no verdict. A failure
+    with no reason is named for that ("wrong: wrong output" said nothing), and with no judge there is
+    no judge to audit, so no --judge-view hint."""
+    _, out, _ = run_cli(capsys, "start", "--demo")
+    assert (
+        "44 of 150 runs failed (29%, 95% CI 23%-37%): 40 of the 146 with a verdict, and the 4 that crashed"
+        in out
+    )
+    assert "its input is unknown: --judge-view" in out  # a judge graded the demo's failures
+    traces = [_trace(f"t{i}", [], passed=i % 3 != 0, case_id=f"c{i}") for i in range(6)]  # bare pass/fail
+    path = tmp_path / "bare.jsonl"
+    TraceStore(path).save_all(traces)
+    code, out, _ = run_cli(capsys, "start", "--traces", str(path))
+    assert code == 0
+    assert "2 of 6 runs failed (33%, 95% CI 10%-70%)\n" in out  # nothing crashed: nothing to add up
+    assert "wrong: no reason given (the verdict is a bare fail)" in out and "wrong output" not in out
+    assert (
+        "no judge graded these runs (verdicts: the verdicts recorded in the traces): nothing to audit" in out
+    )
+    assert "--judge-view" not in out
