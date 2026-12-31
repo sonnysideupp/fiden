@@ -273,7 +273,10 @@ def _caffeinate(pid: int) -> subprocess.Popen | None:
     """On macOS, `caffeinate -i -w PID` beside process `pid`, so the Mac does not idle-sleep while it
     runs (a sleep mid-response fails the session); it exits with the process. None elsewhere, or when
     there is no `caffeinate` on PATH."""
-    if sys.platform != "darwin" or (exe := shutil.which("caffeinate")) is None:
+    if sys.platform != "darwin":
+        return None
+    exe = shutil.which("caffeinate")
+    if exe is None:
         return None
     try:
         return subprocess.Popen([exe, "-i", "-w", str(pid)], stdin=subprocess.DEVNULL,  # noqa: S603 - argument list, no shell

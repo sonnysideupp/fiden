@@ -101,6 +101,7 @@ ignore = ["E501", "S311"]
 # `uv run python scripts/check_types.py` runs this and compares with scripts/mypy-baseline.txt: CI fails
 # on any error not in the baseline, so the baseline only shrinks (see CONTRIBUTING.md)
 python_version = "3.12"
+platform = "linux"  # check as CI does, so a Mac and CI agree on platform-gated code (sys.platform)
 files = ["src/fiden"]
 ignore_missing_imports = true  # optional integrations (deepeval, smolagents, ...) need not be installed
 plugins = ["pydantic.mypy"]  # the MCP server's models: a Field(None, ...) is optional
