@@ -8,6 +8,7 @@ from pathlib import Path
 from fiden import history
 from fiden.cli._common import (
     _budget,
+    _cached_on_interrupt,
     _component_flags,
     _component_project,
     _design,
@@ -154,7 +155,8 @@ def cmd_optimize(a) -> int:
         if seeded:
             print(f"[fiden] the base config's runs on the {a.component} cases are the {seeded} recorded runs "
                   "(scored by the component judge; no agent run)")  # fmt: skip
-    report = opt.run()
+    with _cached_on_interrupt(project.workdir):
+        report = opt.run()
     from fiden.ship import write_outputs
 
     paths = write_outputs(report, a.out, opt.gate_run)
@@ -204,7 +206,8 @@ def cmd_simplify(a) -> int:
     opt = Optimizer(project, [], max_runs=_budget(a).agent_runs, verbose=not a.quiet, progress=not a.quiet,
                     usage_wait=_usage_wait(a))  # fmt: skip
     try:
-        state = opt.simplify_config(candidate)
+        with _cached_on_interrupt(project.workdir):
+            state = opt.simplify_config(candidate)
     except ValueError as exc:
         raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
     out = Path(a.out)

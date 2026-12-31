@@ -4,6 +4,9 @@ budget), the flags several commands take, and the checks before a run."""
 from __future__ import annotations
 
 import argparse
+import contextlib
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 from fiden import settings as settings_mod
@@ -270,3 +273,24 @@ def _when(text: str, now: float) -> float:
                 f"not a time: {text!r} (e.g. 7d, 36h, 2026-12-01 or 2026-12-01T09:00:00Z)"
             ) from None
         return t
+
+
+@contextlib.contextmanager
+def _cached_on_interrupt(workdir: str | Path) -> Iterator[None]:
+    """On Ctrl-C, say what the interrupted command kept: the agent runs it finished are in the run
+    cache, and the same command run again reuses them instead of running them again."""
+    from fiden.optimize.cache import ResultCache
+
+    cache = ResultCache(workdir)
+    before = cache.count()
+    try:
+        yield
+    except KeyboardInterrupt:
+        made = cache.count() - before
+        if made > 0:
+            print(f"fiden: {made} agent run{'s' if made != 1 else ''} finished before the interrupt are cached "
+                  f"in {cache.root}: run the same command again and they are reused, not run again",
+                  file=sys.stderr)  # fmt: skip
+        else:
+            print("fiden: no agent run had finished, so none is cached", file=sys.stderr)
+        raise

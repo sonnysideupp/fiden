@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 
 from fiden.cli._common import (
+    _cached_on_interrupt,
     _project,
     _sanity,
     _speed_flags,
@@ -53,9 +55,10 @@ def cmd_eval(a) -> int:
         print(f"NOTE  --split {a.split} looks at the test split: a candidate config's runs on it spend one of "
               "the test set's looks, as a gate does (the base config's do not)", file=sys.stderr)  # fmt: skip
     try:
-        run = run_eval(project, config, a.split, repeat_failures=a.repeat_failures or 0, cache=not a.no_cache,
-                       on_trace=keep, usage_wait=wait, progress=not a.quiet,
-                       allow_test=a.spend_test_look)  # fmt: skip
+        with contextlib.nullcontext() if a.no_cache else _cached_on_interrupt(project.workdir):
+            run = run_eval(project, config, a.split, repeat_failures=a.repeat_failures or 0, cache=not a.no_cache,
+                           on_trace=keep, usage_wait=wait, progress=not a.quiet,
+                           allow_test=a.spend_test_look)  # fmt: skip
     except HeldOutSplitError as exc:
         raise SystemExit(f"fiden eval: {exc}: pass --spend-test-look") from None
     except ValueError as exc:  # the config changes something the search space doesn't declare

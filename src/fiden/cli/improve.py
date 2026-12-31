@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fiden.cli._common import (
     _budget,
+    _cached_on_interrupt,
     _design,
     _design_flag,
     _early_stop,
@@ -88,7 +89,8 @@ def cmd_improve(a) -> int:
         print("plan only: nothing was run")
         return 0
     try:
-        res = imp.run(start)
+        with _cached_on_interrupt(project.workdir):
+            res = imp.run(start)
     except ImproveRefused as exc:
         print(f"REFUSED: {exc}")
         return 3

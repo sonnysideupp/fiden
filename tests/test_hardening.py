@@ -659,3 +659,47 @@ def test_a_dropped_connection_still_gets_every_retry_each_announced():
     assert api.requests == 7 and slept == [1, 2, 4, 8, 16, 32]
     assert said[0] == "[fiden] API /x: Connection reset by peer; retrying (1/6) in 1s…"
     assert said[-1].endswith("retrying (6/6) in 32s…")
+
+
+SLOW_PROJECT = """
+import time
+import fiden as fd
+
+def build(config):
+    def answer(q):
+        time.sleep(0.05)
+        return "yes" if config["mode"] == "good" else "no"
+    return answer
+
+cases = [fd.Case(f"c{i}", {"q": f"question {i}"}) for i in range(40)]
+project = fd.Project("slow", build, {"mode": "bad"}, cases, lambda c, o, t: o == "yes",
+                     fd.SearchSpace([fd.Param("mode", choices=["bad", "good"])]), workdir=".fiden")
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups and SIGINT")
+def test_ctrl_c_during_optimize_says_what_is_cached(tmp_path):
+    """Ctrl-C in `fiden optimize` keeps the finished runs in the cache, and says so: how many, where,
+    and that running the same command again reuses them."""
+    import os
+    import signal
+
+    from fiden.optimize.cache import ResultCache
+
+    (tmp_path / "slow.py").write_text(SLOW_PROJECT)
+    proc = subprocess.Popen([sys.executable, "-m", "fiden.cli", "optimize", "slow.py:project", "--quiet"],
+                            cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)  # fmt: skip
+    cache = ResultCache(tmp_path / ".fiden")
+    deadline = time.monotonic() + 60
+    while cache.count() < 3 and proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert proc.poll() is None, proc.communicate()
+    os.killpg(proc.pid, signal.SIGINT)
+    _, err = proc.communicate(timeout=60)
+    assert proc.returncode == 130 and "Traceback" not in err
+    made = cache.count()
+    assert f"fiden: {made} agent runs finished before the interrupt are cached in .fiden/cache: " in err
+    assert "run the same command again and they are reused" in err and err.rstrip().endswith(
+        "fiden: interrupted"
+    )
