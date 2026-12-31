@@ -221,7 +221,7 @@ def test_the_loops_search_gates_with_the_gate_design_in_its_settings(app):
     root, st = app
     st = dataclasses.replace(st, gate={"design": "paired-v2", "draws": 1000})
     assert loop_for(st).gate == {"design": "paired-v2", "paired": PairedV2(draws=1000)}
-    assert loop_for(st, gate={}).gate == {}  # `fiden loop --design default`
+    assert loop_for(st, gate={"design": "paired-v1"}).gate == {"design": "paired-v1"}  # `--design paired-v1`
     production(st)
     loop_for(st, ScriptedChat(model)).tick()
     store = ExpectationStore(st.tests)
@@ -243,7 +243,7 @@ def test_fiden_loop_and_the_worker_read_the_gate_design_and_the_flag_overrides_i
     monkeypatch.setattr(cli.worker, "cmd_worker", lambda a: got.setdefault("worker", a) and 0)
     cli.main(["loop", "--once"])
     assert cli._loop(got.pop("loop")).gate["design"] == "paired-v2"
-    cli.main(["loop", "--once", "--design", "default"])
-    assert cli._loop(got.pop("loop")).gate == {}
+    cli.main(["loop", "--once", "--design", "paired-v1"])
+    assert cli._loop(got.pop("loop")).gate == {"design": "paired-v1"}
     cli.main(["worker", "--server", "http://127.0.0.1:1"])  # a cloud job runs this machine's design
     assert cli._loop(got["worker"], {"rounds": 1}).gate["paired"].draws == 1000

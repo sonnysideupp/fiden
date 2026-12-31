@@ -92,10 +92,10 @@ def test_assert_gate_accepts_a_proven_fix_and_the_summary_prints_the_verdict_and
         test_gate=f"""
 import pytest
 
-@pytest.mark.fiden_gate(project="fiden_project.py:project")
+@pytest.mark.fiden_gate(project="fiden_project.py:project", design="paired-v1")
 def test_fix(fiden_gate):
     report = fiden_gate({FIX!r})
-    # the base runs, and the candidate's until the verdict was certain (exact early stopping)
+    # paired-v1: the base runs, and the candidate's until the verdict was certain (exact early stopping)
     assert report.accepted and report.runs <= 2 * {len(proj.splits().test)}
     assert report.early.stopped and report.early.decision == "accept"
 """
@@ -124,7 +124,7 @@ def test_nothing_changed(fiden_gate):
     r.assert_outcomes(failed=1)
     out = r.stdout.str()
     assert "GateFailed: fiden gate on casing: INCONCLUSIVE: test 0.0% -> 0.0%, Δ +0.000" in out
-    assert "  - test improvement: Δ +0.000, 95% CI [+0.000, +0.000]" in out
+    assert "  - test improvement: Δ +0.000 over 11 groups, one-sided 95% bounds [+0.000, +0.000]" in out
     assert "  - next: don't ship it as it is: it shows no gain on these test cases" in out
     assert "(not shown better or worse: what would settle it is above)" in out
     assert re.search(r"fiden gate =+\ntest_gate.py::test_nothing_changed\n  INCONCLUSIVE: ", out)
@@ -135,11 +135,13 @@ def test_insufficient_evidence_fails_unless_allowed_and_the_candidate_is_not_run
         test_gate="""
 import pytest
 
-@pytest.mark.fiden_gate(project="fiden_project.py:solved")
+# paired-v1 runs the base first (paired-v2 interleaves the arms: it decides before running only from
+# stored base runs)
+@pytest.mark.fiden_gate(project="fiden_project.py:solved", design="paired-v1")
 def test_strict(fiden_gate):
     fiden_gate({"instructions": "Answer in uppercase!"})
 
-@pytest.mark.fiden_gate(project="fiden_project.py:solved", allow_insufficient=True)
+@pytest.mark.fiden_gate(project="fiden_project.py:solved", allow_insufficient=True, design="paired-v1")
 def test_allowed(fiden_gate):
     report = fiden_gate({"instructions": "Answer in uppercase!"})
     assert report.verdict == "INSUFFICIENT_EVIDENCE" and report.candidate_run is None

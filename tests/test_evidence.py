@@ -236,12 +236,13 @@ def test_the_power_plan_measures_flakiness_from_earlier_gates_of_the_base_config
     from fiden.actions import plan_power
 
     p1 = _flaky_project(tmp_path, "v1")
-    run_gate(p1, {"good": True}, early_stop="off")
+    # paired-v1, whose sign test leaves some alpha for the re-gate on new code (paired-v2's spends it all)
+    run_gate(p1, {"good": True}, early_stop="off", design="paired-v1")
     alone = plan_power(p1)
     assert not alone.profile.measured and alone.power_if_flaky is not None
     p2 = _flaky_project(tmp_path, "v2")
     p2.build = p1.build  # the same agent, its call counts carried on: cases 0-5 flip
-    run_gate(p2, {"good": True}, early_stop="off")
+    run_gate(p2, {"good": True}, early_stop="off", design="paired-v1")
     plan = plan_power(p2)
     prof = plan.profile
     assert prof.measured and prof.repeated == 24 and prof.most_runs == 2
@@ -337,10 +338,16 @@ def test_insufficient_evidence_ends_with_the_cheapest_next_step(tmp_path):
     step = run.next_step
     assert step["kind"] == "targeted groups" and step["amount"] > 0 and step["runs"] == step["amount"] * 2
     assert "fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}" in step["line"]
+    # paired-v2 runs both arms interleaved, so with no stored base runs it finds out only after; a look
+    # that could not have accepted spends nothing
     looks = run.evidence["looks"]["looks"]
-    assert [x["rule"] for x in looks] == ["not run"] and looks[0]["alpha_spent"] == 0
+    assert [x["rule"] for x in looks] == ["fixed"] and looks[0]["alpha_spent"] == 0
     report = run.report()
     assert report["next_step"]["amount"] == step["amount"] and report["evidence"]["base_scores"]
+    # paired-v1 runs the base first and does not run the candidate at all
+    v1 = run_gate(make_project(tmp_path / "v1"), {"good": True}, design="paired-v1")
+    assert v1.verdict == "INSUFFICIENT_EVIDENCE" and v1.candidate_run is None
+    assert [x["rule"] for x in v1.evidence["looks"]["looks"]] == ["not run"]
 
 
 def test_generated_cases_go_into_a_new_version_and_count_only_once_reviewed(tmp_path):
@@ -417,7 +424,7 @@ def test_continuing_reaches_a_verdict_and_records_one_gate(tmp_path):
     assert run.verdict == "ACCEPTED"
     looks = run.evidence["looks"]
     assert looks["gate"] == first.evidence["gate"]  # the same gate
-    assert [x["rule"] for x in looks["looks"]] == ["not run", "e-process"]
+    assert [x["rule"] for x in looks["looks"]] == ["fixed", "e-process"]  # the first spent nothing
     assert looks["threshold"] == pytest.approx(20)  # nothing was spent by the first look
     payload = run.report()
     assert payload["continuation"]["decision"] == "accept" and payload["continuation"]["e_value"] >= 20
@@ -464,7 +471,7 @@ def test_a_continuation_that_does_not_yet_show_enough_says_so_and_plans_again(tm
     generate_for_power(p, scripted_writer(), gate_dir=tmp_path / "g", accept=True)
     final = continue_gate(p, tmp_path / "g")
     assert final.verdict == "ACCEPTED"
-    assert [x["rule"] for x in final.evidence["looks"]["looks"]] == ["not run", "e-process", "e-process"]
+    assert [x["rule"] for x in final.evidence["looks"]["looks"]] == ["fixed", "e-process", "e-process"]
 
 
 def test_cli_plan_generate_and_continue(tmp_path, monkeypatch, capsys):

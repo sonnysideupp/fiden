@@ -57,6 +57,26 @@ break is listed under "Breaking changes").
   GitHub templates now default `FIDEN_UNDECIDED` to `fail`, and `assert_gate(allow_inconclusive=True)`
   no longer passes a gate whose runs were made and settled nothing. `fiden gate --continue` reruns an
   INCONCLUSIVE gate without new data only when some runs could not be used.
+- **paired-v2 is the default gate design; fiden 0.1's default is `paired-v1`.** `fiden gate`,
+  `fiden optimize`'s final gate, `fiden improve`, `fiden loop`, `run_gate`, `assert_gate` and the MCP
+  gate now plan each case's trials from stored runs, interleave the two arms and decide with the
+  stratified permutation test (`fiden.evals.design`). On the same simulated gates it held its 5%
+  false-accept level (A/A 5.1-5.4%) and needed about half the effect for 80% power (+7.3 to +9.1
+  points against +10.8 to +16.5 at 53-136 test groups). What changes for you: the base config runs
+  beside the candidate, interleaved, instead of first (the runs a gate makes are the same budget,
+  cases x trials x 2, unless you set one; a re-gate on the same code reads both arms from the
+  cache); a test split no change could pass is caught before any run only from stored base runs
+  (paired-v1 ran the base first and skipped the candidate); exact early stopping is paired-v1's, so
+  a default gate runs every group unless `--sequential`; gate.json's `test improvement` detail
+  reports the permutation p. Its test spends the gate's whole alpha, so a re-gate of the same
+  candidate on fresh runs (after an unrelated commit, say) has none left: fiden says so and runs
+  nothing (INSUFFICIENT_EVIDENCE) instead of running every case. A look a model with unverified
+  training data blocked spends nothing, so the `--trust-unverified-model` re-run it recommends can
+  still accept. The old design is `--design paired-v1` (or `[gate] design =
+  "paired-v1"`), and `gate.json` now always has `design.name`. A gate.json written before 0.2 has no
+  `design` and reads as paired-v1; `fiden compare` renders it as before. The name `default` is
+  refused, in `--design` and in `[gate]`, with a message naming both designs (exit 64): it would
+  otherwise silently switch meaning.
 - **No limit on the share of test groups worse; a per-case significance test instead.** The gate's
   "few regressions" check (at most 10% of groups worse, `GatePolicy.max_loss_share`) is gone. On a
   flaky agent the share of groups worse by chance is the agent's, not the change's: a calibration on

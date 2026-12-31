@@ -42,7 +42,7 @@ from fiden.evals.continuation import (
     gate_looks,
     record_continuation,
 )
-from fiden.evals.design import DESIGNS, PairedV2
+from fiden.evals.design import V1_RECORD, PairedV2, check_design
 from fiden.evals.gate import (
     Check,
     GateLedger,
@@ -163,7 +163,7 @@ class GateRun:
     # each cost where the candidate ran it ("test", "guard: NAME" -> spec -> calls, tokens, seconds)
     models: list[dict] = field(default_factory=list)
     local_usage: dict = field(default_factory=dict)
-    # the design when it is not the default (fiden.evals.design): every choice planned, and what it found
+    # the gate's design (fiden.evals.design): its name, every choice planned, and what it found
     design: dict = field(default_factory=dict)
 
     @property
@@ -370,7 +370,7 @@ def run_gate(
     test_version: str | None = None,
     continuation: dict | None = None,
     trust_unverified_model: bool = False,
-    design: str = "default",
+    design: str = "paired-v2",
     paired: PairedV2 | None = None,
     effect: float | None = None,
 ) -> GateRun:
@@ -412,23 +412,23 @@ def run_gate(
     check is UNVERIFIED and the gate can't be ACCEPTED (INCONCLUSIVE when nothing else fails).
     `trust_unverified_model` passes it as TRUSTED, recorded as trusted rather than verified.
 
-    `design` "paired-v2" (with its settings in `paired`, default `PairedV2()`) plans each case's
-    trials from stored runs, pools stored base runs behind a drift check, interleaves the two arms'
-    runs and decides with the stratified permutation, per-case and must-pass tests (`fiden.evals.design`);
-    `early_stop` "sequential" then means its group-sequential looks, and any other mode runs every
-    group. With `head`, the base arm runs in the base side's runtime and the candidate arm in the
-    head's (`head_runtime`), interleaved run for run as one schedule, the plan made from the base
-    side's stored runs only and every output scored by the base side's scorer. A continuation uses
-    the default design.
+    `design` "paired-v2" (the default; its settings in `paired`, default `PairedV2()`) plans each
+    case's trials from stored runs, pools stored base runs behind a drift check (opt-in), interleaves
+    the two arms' runs and decides with the stratified permutation, per-case and must-pass tests
+    (`fiden.evals.design`); `early_stop` "sequential" then means its group-sequential looks, and any
+    other mode runs every group. With `head`, the base arm runs in the base side's runtime and the
+    candidate arm in the head's (`head_runtime`), interleaved run for run as one schedule, the plan
+    made from the base side's stored runs only and every output scored by the base side's scorer.
+    "paired-v1", fiden 0.1's default, runs the base config first (from the cache when it can) and the
+    candidate a batch of groups at a time, as described above. A continuation uses paired-v1 (its
+    e-process counts groups better and worse).
 
     `effect`: the gain (0..1 points) the candidate showed elsewhere (validation), for a gate that
     settles nothing to say how many groups would settle a gain that size (default: a continuation's
     target effect)."""
     if early_stop not in MODES:
         raise ValueError(f"early_stop is one of {MODES}, not {early_stop!r}")
-    if design not in DESIGNS:
-        raise ValueError(f"design is one of {DESIGNS}, not {design!r}")
-    v2 = design == "paired-v2" and continuation is None
+    v2 = check_design(design) == "paired-v2" and continuation is None
     paired = (paired or PairedV2()) if v2 else None
     runtime = runtime or optimizer
     if trials:
@@ -546,12 +546,23 @@ def run_gate(
         if reread is not None:
             level = reread.level
     run.evidence["level"] = level
+    if continuation is None and reread is None and level <= 1e-12 and not run_anyway:
+        # earlier looks on fresh evidence spent the whole budget: no new look can accept the candidate
+        run.verdict, run.stopped = "INSUFFICIENT_EVIDENCE", "alpha"
+        run.not_run = gate_runs(project)
+        run.headline = (f"this candidate's earlier looks on this test set spent all of its {policy.alpha:g} alpha; "
+                        "the candidate was not run")  # fmt: skip
+        run.note = (f"{run.headline}: a fresh look could not accept it at any evidence, so its runs would say "
+                    "nothing. Judge it on a test set it has not been judged on, or read the earlier look again "
+                    "(a re-gate on the same code reuses its runs and its verdict)")  # fmt: skip
+        _record_look(run, project, policy, None, None, test, test_version, continuation)
+        run.record = history_record(verdict="INSUFFICIENT_EVIDENCE", reason=run.note)
+        return run
     look_policy = policy if continuation is not None else dataclasses.replace(policy, confidence=1 - level)
     side_guards = {g.name: g for g in side.guards}  # the same suites (the fingerprints agree), head's code
     started = len(opt.timing.phases)
     plan = _paired_plan(opt, project, test, paired, early_stop, scale) if paired is not None else None
-    if plan is not None:
-        run.design = plan.to_dict()
+    run.design = plan.to_dict() if plan is not None else dict(V1_RECORD)
     if max_runs is not None and (
         need := (_paired_need(opt, cand_opt, candidate, test, plan) if plan is not None
                  else gate_need(opt, cand_opt, candidate, test, look_policy, early_stop, seed, scale))
@@ -778,9 +789,12 @@ def _record_look(
     elif continuation is not None:
         level = prior.continuation_alpha
         rule, spent = "e-process", (level if prior.chain is None else 0.0)
-    elif reread is not None or run.power is not None and run.power.possible is False:
+    elif (reread is not None or run.power is not None and run.power.possible is False
+          or r is not None and any(c.status == "unverified" for c in r.checks)):  # fmt: skip
+        # nothing this look saw could have accepted the candidate: a reread, a test split no change could
+        # pass, or a model whose training data is unverified (known before any run): it spends nothing
         rule, spent = "fixed", 0.0
-    elif run.design:  # paired-v2: its test (fixed or group-sequential) is planned to spend the whole level
+    elif run.design.get("name") == "paired-v2":  # its test (fixed or group-sequential) spends the whole level
         rule, spent = "paired-v2", level
     elif run.early is not None and run.early.mode == "sequential":
         rule, spent = "fixed", run.early.alpha_spent
@@ -976,19 +990,29 @@ def _without(scores: list[float], taken: list[float]) -> list[float]:
 
 
 def _paired_need(opt: EvalRuntime, cand: EvalRuntime, candidate: dict, test: list, plan: _PairedPlan) -> int:
-    """Agent runs a paired-v2 gate makes at most: every planned fresh base run (new by construction),
-    the candidate's planned runs the cache does not have, and the guards' (`gate_need`)."""
+    """Agent runs a paired-v2 gate makes at most: its scheduled runs of either arm that the cache does
+    not have (a re-gate on the same code reads them all), and the guards' (`gate_need`)."""
+    from fiden.evals.design import schedule
+
     project, side = opt.project, cand.project
     by_id = {c.id: c for c in test}
-    jobs = [(by_id[cid], k) for cid, cp in plan.alloc.cases.items() for k in range(cp.candidate)]
-    keys = cand._keying.job_keys(side, cand.scoring_suite(side.primary), candidate, jobs)
-    have = cand.cache.has_many(sorted(keys.values())) if cand.cache is not None else set()
+    jobs: dict[str, list] = {"base": [], "candidate": []}
+    scheduled = 0
+    for blk in plan.blocks:
+        for arm, cid, k in schedule(plan.alloc, blk, test, start=scheduled):
+            jobs[arm].append((by_id[cid], k))
+        scheduled += sum(1 for c in test if c.group in set(blk))
+
+    def missing(rt: EvalRuntime, proj: Project, config: dict, todo: list) -> int:
+        keys = set(rt._keying.job_keys(proj, rt.scoring_suite(proj.primary), config, todo).values())
+        return len(keys - (rt.cache.has_many(sorted(keys)) if rt.cache is not None else set()))
+
     side_guards = {g.name: g for g in side.guards}
     guards = [s for g in project.guards for s in ((g, project.base_config, g.cases),
                                                   (side_guards[g.name], candidate, g.cases, cand))]  # fmt: skip
     return (
-        plan.alloc.base_runs
-        + len(set(keys.values()) - have)
+        missing(opt, project, project.base_config, jobs["base"])
+        + missing(cand, side, candidate, jobs["candidate"])
         + (planned_runs(opt, project, guards) if guards else 0)
     )
 

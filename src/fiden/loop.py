@@ -288,8 +288,7 @@ class Loop:
         tick raises LeaseLost); `confirm_lease()` checks it with the server right before shipping
         (a pull request cannot be taken back), and nothing is shipped unless it says True.
 
-        `gate` is the search's gate design (`fiden.evals.design.design_args`: {} for the default
-        design); default: `[gate]` in the settings, as `fiden gate` and `fiden optimize` read it. A
+        `gate` is the search's gate design (`fiden.evals.design.design_args`); default: `[gate]` in the settings, as `fiden gate` and `fiden optimize` read it. A
         cloud job's params cannot change it: the design is this machine's."""
         from fiden.evals.design import design_args
 

@@ -131,7 +131,8 @@ def test_a_commit_that_fixes_the_agent_is_accepted_and_one_that_breaks_it_reject
     assert fixed.verdict == "ACCEPTED", fixed.summary()
     assert fixed.result.primary.candidate == 1.0 and fixed.result.primary.baseline < 0.8
     assert fixed.runs > 0 and fixed.diff["head"]["commit"] == git(repo, "rev-parse", "fix")
-    broken = certify("main", "regress", spec)
+    # paired-v1, the design with early stopping (paired-v2 runs every group, interleaved)
+    broken = certify("main", "regress", spec, design="paired-v1")
     # it fails every case it ran, but on 4 groups that is not shown worse: it can't pass, and can't tell
     assert broken.verdict == "INCONCLUSIVE" and broken.result.undecided, broken.summary()
     assert broken.result.primary.candidate == 0.0
@@ -421,7 +422,9 @@ def test_concurrency_applies_inside_each_sides_subprocess(repo, tmp_path, monkey
     run = certify("main", "threads", "fiden_project.py:project", concurrency=4)
     assert run.verdict == "ACCEPTED"
     names = set(log.read_text().split())
-    assert len(names) > 1 and all(n.startswith("fiden-run") for n in names)  # --concurrency, not workers=1
+    assert len(names) > 1 and all(
+        n.startswith(("fiden-run", "fiden-serve")) for n in names
+    )  # --concurrency, not workers=1
 
 
 DATA_AGENT = _agent("{mode}").replace(

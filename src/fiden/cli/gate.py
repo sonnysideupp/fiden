@@ -65,6 +65,7 @@ def cmd_gate(a) -> int:
     if not a.candidate:
         raise SystemExit("fiden gate: pass --candidate CONFIG (a config change), or --base REF [--head REF] "
                          "(any change between two commits)")  # fmt: skip
+    extra = _design(a)  # a usage error, before the project loads
     project, _ = _component_project(a, _project(a))
     if a.trials:
         project.trials = a.trials
@@ -75,7 +76,6 @@ def cmd_gate(a) -> int:
         expected = fingerprint_beside(a.candidate)
     policy = GatePolicy()
     sink = gate_sink(a, _settings(a))  # --push: missing keys fail before anything runs
-    extra = _design(a)
     if getattr(a, "test_set", None):  # a test-set version (fiden tests generate --to-power)
         from fiden.evals.testsets import test_cases
 

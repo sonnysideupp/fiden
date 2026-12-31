@@ -37,8 +37,8 @@
     runs = 8                           # agent runs; the agent must be thread-safe above 1
     claude-code = 2                    # model calls per provider
 
-    [gate]                             # the gate's design (fiden.evals.design); default: "default"
-    design = "paired-v2"               # plan trials from stored runs, interleave, permutation test
+    [gate]                             # the gate's design (fiden.evals.design); default: "paired-v2"
+    design = "paired-v2"               # or "paired-v1", fiden 0.1's default (bootstrap CI + sign test)
     must_pass = ["category:adversarial"]   # tags whose significant regressions reject on their own
     max_trials = 5                     # and min_trials, budget, pool, sentinels, regression_q, looks, seed, ...
 
@@ -354,10 +354,12 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     gate = data.get("gate", {})
     if not isinstance(gate, dict):
         raise ValueError(f"{file}: [gate] is a table")
-    from fiden.evals.design import DESIGNS, PairedV2
+    from fiden.evals.design import DEFAULT_DESIGN, PairedV2, check_design
 
-    if gate.get("design", "default") not in DESIGNS:
-        raise ValueError(f"{file}: [gate] design is one of {', '.join(DESIGNS)}")
+    try:
+        check_design(gate.get("design", DEFAULT_DESIGN))
+    except ValueError as exc:
+        raise ValueError(f"{file}: [gate] {exc}") from None
     try:
         PairedV2.from_dict(gate)
     except (TypeError, ValueError) as exc:

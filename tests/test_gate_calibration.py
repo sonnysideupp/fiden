@@ -59,7 +59,7 @@ def test_a_real_gain_on_a_flaky_agent_is_not_stopped_or_blocked_by_the_share_of_
     """A +20-point gain on a flaky agent makes about 13% of its groups worse by chance. fiden 0.1
     stopped this gate early ("the test checks could not pass") once more than 10% of the test groups
     were worse, and could never have accepted it: the share worse by chance is the agent's."""
-    run = run_gate(flaky_project(tmp_path, n=200), {"fix": 0.4}, design="default")
+    run = run_gate(flaky_project(tmp_path, n=200), {"fix": 0.4}, design="paired-v1")
     r = run.result
     assert r.primary.losses > 0.10 * r.primary.n  # the old limit would have failed
     assert run.early is not None and run.early.decision != "reject"  # no stop for want of a share
@@ -118,3 +118,81 @@ def test_one_run_a_case_says_no_case_can_be_flagged():
     r = gate(_run(base, "b"), _run(base, "c"), cases)
     reg = next(c for c in r.checks if c.name == "case regressions")
     assert reg.passed and "no single case can be shown worse" in reg.detail
+
+
+# -- paired-v2 is the default design; paired-v1 (fiden 0.1's default) is kept ---------------------------
+def test_paired_v2_is_the_default_design(tmp_path):
+    from fiden.evals.design import DEFAULT_DESIGN, design_args
+
+    assert DEFAULT_DESIGN == "paired-v2" and design_args(None)["design"] == "paired-v2"
+    run = run_gate(flaky_project(tmp_path, n=40), {"fix": 0.4})
+    assert run.design["name"] == "paired-v2" and run.report()["design"]["name"] == "paired-v2"
+    assert any("stratified permutation p=" in c.detail for c in run.checks if c.name == "test improvement")
+
+
+def test_paired_v1_is_kept_for_reproducing_earlier_gates_and_says_so(tmp_path):
+    from fiden.evals.design import design_args
+
+    assert design_args({"design": "paired-v1"}) == {"design": "paired-v1"}
+    run = run_gate(flaky_project(tmp_path, n=40), {"fix": 0.4}, design="paired-v1")
+    assert run.report()["design"]["name"] == "paired-v1" and run.early is not None
+    assert any("sign-test p=" in c.detail for c in run.checks if c.name == "test improvement")
+
+
+def test_default_is_no_longer_a_design_name(tmp_path, capsys, monkeypatch):
+    import pytest
+
+    from fiden import cli, settings
+    from fiden.evals.design import check_design
+
+    with pytest.raises(ValueError, match="paired-v1"):
+        check_design("default")
+    (tmp_path / "fiden.toml").write_text('[gate]\ndesign = "default"\n')
+    with pytest.raises(ValueError, match="fiden 0.1's default is paired-v1"):
+        settings.load(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "fiden.toml").write_text("")
+    assert cli.run(["gate", "x:y", "--candidate", "c.json", "--design", "default"]) == 64
+    assert "fiden 0.1's default is paired-v1" in capsys.readouterr().err
+
+
+def test_a_gate_json_written_by_fiden_0_1_still_renders(capsys):
+    """tests/fixtures/gate_0_1: `fiden gate --out` from fiden 0.2.0.dev at d0a87cf, the last commit with
+    the share-based "few regressions" check and no design record for the default design."""
+    from pathlib import Path
+
+    from fiden import cli
+    from fiden.compare import load, markdown
+
+    where = Path(__file__).parent / "fixtures" / "gate_0_1"
+    comp = load(where)
+    assert comp.verdict == "INCONCLUSIVE" and comp.design_name == "paired-v1" and not comp.design
+    assert "few regressions" in {c["name"] for c in comp.checks}
+    assert "sign test at alpha" in markdown.report(comp)
+    assert cli.run(["compare", str(where), "--limit", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "INCONCLUSIVE" in out and "few regressions: 2 of 12 groups got worse" in out
+
+
+def test_a_fresh_look_after_the_alpha_is_spent_is_not_run(tmp_path):
+    """paired-v2's test spends its whole level: a re-gate on fresh runs (here: after a commit) could
+    not accept at any evidence, so fiden says so before running anything, instead of running every
+    case and blaming the test set's size."""
+    project = flaky_project(tmp_path, n=40)
+    assert run_gate(project, {"fix": 0.4}).verdict in ("ACCEPTED", "INCONCLUSIVE")
+    again = flaky_project(tmp_path, n=40)
+    again.code_version = "v2"
+    run = run_gate(again, {"fix": 0.4})
+    assert run.verdict == "INSUFFICIENT_EVIDENCE" and run.stopped == "alpha"
+    assert run.result is None and run.runs == 0
+    assert "spent all of its 0.05 alpha" in run.note
+    # the same code reads the first look's runs again: that look's verdict, no new spend
+    assert run_gate(flaky_project(tmp_path, n=40), {"fix": 0.4}).stopped is None
+
+
+def test_a_paired_v2_re_gate_from_the_cache_fits_any_run_cap(tmp_path):
+    # the cap counted every planned base run as new, so a re-gate the cache answers whole needed 40
+    # runs for nothing and stopped as "budget"
+    first = run_gate(flaky_project(tmp_path, n=40), {"fix": 0.4}, design="paired-v2")
+    again = run_gate(flaky_project(tmp_path, n=40), {"fix": 0.4}, design="paired-v2", max_runs=0)
+    assert again.stopped is None and again.runs == 0 and again.verdict == first.verdict

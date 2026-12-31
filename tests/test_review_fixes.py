@@ -184,7 +184,9 @@ def test_cli_gate_tamper_check(tmp_path, monkeypatch, capsys):
     assert cli.main(["fingerprint", "tamper_proj.py:project"]) == 0
     fp = capsys.readouterr().out.strip()
     assert len(fp) == 16
-    args = ["gate", "tamper_proj.py:project", "--candidate", "cand.json", "--out", "g"]
+    # the gate's record goes outside the project's directory: a file written inside it is a code change
+    out = str(tmp_path.parent / f"{tmp_path.name}-gate")
+    args = ["gate", "tamper_proj.py:project", "--candidate", "cand.json", "--out", out]
     assert cli.main([*args, "--expect-fingerprint", fp]) == 0
     assert "PASS  tests untouched" in capsys.readouterr().out
     assert cli.main(args) == 0

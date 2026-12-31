@@ -67,24 +67,26 @@ A gate on a cached base and an early stop takes seconds of fiden's time; the res
   | scenario (gates) | fixed gate accepts | `exact`: groups run | `--sequential` accepts | … where the fixed gate rejects | `--sequential`: groups run |
   |---|---|---|---|---|---|
   | A/A, 10 groups (10,000) | 0.17% | 63% | 0.18% | 0.01% | 63% |
-  | A/A, 20 groups (10,000) | 1.29% | 74% | 1.39% | 0.10% | 74% |
-  | A/A, 37 groups (10,000) | 1.82% | 74% | 2.47% (95% upper 2.79%) | 0.67% | 74% |
-  | A/A, 80 groups (10,000) | 2.26% | 80% | 3.34% (95% upper 3.71%) | 1.20% | 80% |
-  | better by 0.20, 37 groups (2,000) | 51.95% | 84% | 61.85% | 10.05% | 73% |
-  | better by 0.35, 37 groups (2,000) | 75.80% | 84% | 86.15% | 10.35% | 61% |
-  | better by 0.50, 37 groups (2,000) | 90.55% | 82% | 95.90% | 5.35% | 52% |
-  | better by 0.35, 80 groups (2,000) | 89.90% | 84% | 95.35% | 5.45% | 44% |
-  | worse by 0.20, 37 groups (2,000) | 0.20% | 62% | 0.25% | 0.05% | 62% |
-  | better by 0.35 on some, worse by 0.20 on others, 37 groups (2,000) | 37.60% | 77% | 56.60% | 19.00% | 62% |
-  | the same mixed change, 80 groups (2,000) | 41.35% | 83% | 62.20% | 20.85% | 58% |
+  | A/A, 20 groups (10,000) | 1.29% | 75% | 1.39% | 0.10% | 75% |
+  | A/A, 37 groups (10,000) | 1.87% | 83% | 2.50% (95% upper 2.82%) | 0.65% | 82% |
+  | A/A, 80 groups (10,000) | 2.30% | 88% | 3.38% (95% upper 3.75%) | 1.20% | 88% |
+  | better by 0.20, 37 groups (2,000) | 69.90% | 92% | 73.05% | 3.65% | 80% |
+  | better by 0.35, 37 groups (2,000) | 98.15% | 81% | 98.10% | 0.15% | 62% |
+  | better by 0.50, 37 groups (2,000) | 99.95% | 71% | 99.95% | 0.00% | 52% |
+  | better by 0.35, 80 groups (2,000) | 100.00% | 70% | 100.00% | 0.00% | 41% |
+  | worse by 0.20, 37 groups (2,000) | 0.20% | 75% | 0.25% | 0.05% | 75% |
+  | better by 0.35 on some, worse by 0.20 on others, 37 groups (2,000) | 84.05% | 87% | 85.70% | 2.25% | 73% |
+  | the same mixed change, 80 groups (2,000) | 99.40% | 77% | 99.40% | 0.05% | 51% |
 
   `exact` gave the fixed gate's verdict in every one of the 78,000 simulated gates. The full grid
   (n = 10 to 80, effects 0.1 to 0.7) is `python scripts/sequential_sim.py`.
 
-  **Use `--sequential` for changes that mostly help.** On a change that helps some cases and hurts
-  others, it accepts more often than the full gate (the mixed rows): a few early wins can clear the
-  boundary before the losses show.
-  A/A false accepts stay under `alpha` all the same.
+  With fiden 0.1's limit on the share of groups worse, the fixed gate accepted the better-by-0.20
+  change 52% of the time and the mixed change 38% (80 groups: 41%); those losses were chance, or
+  outweighed by the gains, and the share limit read them as harm. **`--sequential` can still accept
+  what the full gate would not** (the "where the fixed gate rejects" column): a few early wins can
+  clear the boundary before later losses show, most often on a change that helps some cases and hurts
+  others. A/A false accepts stay under `alpha` all the same.
 
   Replayed from the cache of a CrewAI case study's three head-to-head gates (37 test groups, 2
   trials; all ACCEPTED in full), `exact` gave the same three verdicts after 28 groups, and
@@ -92,9 +94,20 @@ A gate on a cached base and an early stop takes seconds of fiden's time; the res
 
 ## The paired-v2 design
 
-`fiden gate --design paired-v2` (or `[gate] design = "paired-v2"` in `fiden.toml`) is an opt-in gate
-design that plans its runs from stored ones and decides with permutation tests. The default design
-is unchanged. Every choice below is made before the first run, and `gate.json`, `gate_run.json`,
+paired-v2 is the gate's default design since fiden 0.2: it plans its runs from stored ones and
+decides with permutation tests. The design fiden 0.1 used by default is **paired-v1** (the base
+config first, from the cache when it can, then the candidate in batches with the early stopping
+above, decided by the bootstrap CI and sign test); pass `fiden gate --design paired-v1` (or
+`[gate] design = "paired-v1"`) to reproduce an earlier gate. `--design default` is refused with a
+message saying which one is meant. Why the default changed: on simulated gates dealt from four
+agents' stored runs paired-v2 holds its 5% level and needs about half the effect for 80% power. Early
+stopping (`exact`, `--sequential` above) is paired-v1's; paired-v2 stops only with its own
+`--sequential` looks. Two other differences from paired-v1: with no stored base runs, paired-v2 runs
+both arms before it can tell that no change could pass the test split (paired-v1 runs the base first
+and then skips the candidate), and its test spends the gate's whole alpha, so a re-gate of the same
+candidate on fresh runs (new code, more trials) has none left. fiden then runs nothing and says so
+(INSUFFICIENT_EVIDENCE); a re-gate on the same code reads the earlier runs, and that look's verdict,
+from the cache. Every choice below is made before the first run, and `gate.json`, `gate_run.json`,
 `report.md` (its Design section) and the `DESIGN` lines record it: the settings, each case's class
 and trials, the sentinel cases, the group order, the looks, and what the drift check found.
 
@@ -104,7 +117,7 @@ design = "paired-v2"
 must_pass = ["category:adversarial"]   # tags whose significant regressions reject on their own
 min_trials = 2                         # per arm, for a steady case
 max_trials = 5                         # per arm, for the most variable case and every must-pass case
-# budget = 400                         # fresh runs, both arms (default: the default design's)
+# budget = 400                         # fresh runs, both arms (default: cases x trials x 2, paired-v1's)
 # pool = true                          # pool stored base runs behind the drift check (default: off)
 # sentinels = 30, regression_q = 0.10, max_regressions = 1, looks = 3, seed = 0, draws = 20000
 ```
@@ -118,12 +131,12 @@ max_trials = 5                         # per arm, for the most variable case and
   p(1 - p) < 0.1) gets `min_trials` per arm, a *mixed* one Neyman allocation up to `max_trials`, a
   must-pass case `max_trials`, and a case nothing classifies the project's trials (at least
   `min_trials`). Every case gets at least one candidate run. The plan fits a `budget` of fresh runs,
-  both arms, by default what the default design would make (cases x trials x 2): mixed cases are cut
+  both arms, by default what paired-v1 would make (cases x trials x 2): mixed cases are cut
   back first, then every other case down to one candidate run. Must-pass cases are never cut: a
   must-pass case cut to one run per arm could never show a significant regression, so a budget that
   cannot pay for their `max_trials` is exceeded by what they need, and a DESIGN line says so
   (`plan: budget 640, planned 660: must-pass cases are never cut (50 runs)`). So paired-v2 plans
-  more runs than the default design only for must-pass cases, or when you set a budget.
+  more runs than paired-v1 only for must-pass cases, or when you set a budget.
 - **Stored base runs can be pooled, behind a drift check (opt-in, `pool = true`).** Pooling is off
   by default because the drift check is weak: in the simulation below, when the stored runs came
   from a base 0.15 worse on every case, 30 sentinels caught it about a quarter of the time and 73 to
@@ -144,7 +157,7 @@ max_trials = 5                         # per arm, for the most variable case and
   one-sided at the gate's alpha; the confidence bounds invert the same test. With one run per arm
   it is the sign-flip test, but unlike a sign-flip test on group differences it stays exact when the
   base has more runs than the candidate, as pooling gives it (the sign-flip test falsely accepted
-  6.25% at alpha 5% on 2-vs-6 runs of 95% cases). The default's bootstrap CI is still reported.
+  6.25% at alpha 5% on 2-vs-6 runs of 95% cases). paired-v1's bootstrap CI is still reported.
 - **Regressions.** Each case gets an exact one-sided test (Fisher's on pass/fail). Over all cases,
   Benjamini-Hochberg at `regression_q` (0.10) flags the cases that got worse, and the candidate is
   rejected when more than `max_regressions` (1) are flagged, or `max_regression_share` of them. Each
@@ -155,7 +168,7 @@ max_trials = 5                         # per arm, for the most variable case and
   spending on the same relabellings at every look, and a non-binding futility bound (z at or below
   -0.5 at the first look, 0 at the second). Without `--sequential` every group runs.
 
-**A code change** (`fiden gate --base REF --head REF --design paired-v2`, or `[gate]`): the base
+**A code change** (`fiden gate --base REF --head REF`, paired-v2 by default): the base
 arm runs in the base commit's checkout and the candidate arm in the head's, one interleaved schedule
 run for run, each side through one subprocess kept up in its checkout for the whole schedule (it
 loads the project and builds each config's agent once). The plan reads the base side's stored runs
@@ -167,8 +180,8 @@ config the head's code runs.
 `--design`): `optimize`'s final gate, on a config winner and on a code winner (`--proposers code`)
 alike, each `improve` step's component gate, and the gate of each `loop` search (a `fiden worker`
 job runs the machine's own design: a job's params cannot change it). `--estimate` and `improve
---plan` count the gate's runs as the design plans them. `--continue` re-decides with the default
-design.
+--plan` count the gate's runs as the design plans them. `--continue` re-decides with paired-v1's
+e-process (it counts groups better and worse).
 
 Simulated with `scripts/gate_v2_sim.py` (1,000 relabellings per test; accept rates with 95% Wilson
 intervals; "runs" are the fresh runs a gate makes, both arms, on average). The tables measure

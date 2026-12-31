@@ -328,7 +328,7 @@ class Improver:
     # fewer failing train runs than this and blame's shares say too little to spend a test-set look on
     min_failing: int = MIN_FAILING
     early_stop: str = "exact"  # how each step's gate may stop early (fiden.evals.sequential)
-    design: str = "default"  # each step's gate design (fiden.evals.design): "default" or "paired-v2"
+    design: str = "paired-v2"  # each step's gate design (fiden.evals.design): "paired-v2" or "paired-v1"
     paired: Any = None  # fiden.evals.design.PairedV2: paired-v2's settings ([gate] in fiden.toml)
     usage_wait: Any = None
     progress: bool = False

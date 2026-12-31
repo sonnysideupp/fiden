@@ -536,10 +536,10 @@ def test_optimize_gates_a_code_winner_with_the_gate_design_in_fiden_toml(git_env
     git(repo, "commit", "-qam", "paired-v2 gate")
     monkeypatch.chdir(repo)
     # --estimate counts the gate's runs as paired-v2 plans them: 16 test cases with no stored run, at
-    # least min_trials (3) each per arm, within the budget (the default design would make 32)
+    # least min_trials (3) each per arm, within the budget (paired-v1 would make 32)
     assert cli.main(["optimize", "--proposers", "code", "--estimate"]) == 0
     assert "gate (test+guards)       96" in capsys.readouterr().out
-    assert cli.main(["optimize", "--proposers", "code", "--estimate", "--design", "default"]) == 0
+    assert cli.main(["optimize", "--proposers", "code", "--estimate", "--design", "paired-v1"]) == 0
     assert "gate (test+guards)       32" in capsys.readouterr().out
     out_dir = git_env / "out"
     assert (
@@ -555,12 +555,12 @@ def test_optimize_gates_a_code_winner_with_the_gate_design_in_fiden_toml(git_env
     assert run["best_code"]["files"] == ["gates.py"]
     alloc = gate["design"]["allocation"]
     assert alloc["fresh_runs"] == alloc["candidate_runs"] + alloc["base_runs"] == 96
-    # --design overrides fiden.toml: the default design, on the cached runs
+    # --design overrides fiden.toml: paired-v1, on the cached runs
     again = git_env / "again"
     assert cli.main(["optimize", "--proposers", "code", "--rounds", "1", "--quiet", "--out", str(again),
-                     "--design", "default"]) == 0  # fmt: skip
+                     "--design", "paired-v1"]) == 0  # fmt: skip
     assert "design paired-v2" not in capsys.readouterr().out
-    assert "design" not in json.loads((again / "gate.json").read_text())
+    assert json.loads((again / "gate.json").read_text())["design"]["name"] == "paired-v1"
 
 
 PARTIAL_GATES = '''

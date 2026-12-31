@@ -248,5 +248,6 @@ def test_improve_gates_each_step_with_the_gate_design(tmp_path, monkeypatch, cap
     gate = json.loads((tmp_path / "imp" / "step-1-reviewer" / "gate.json").read_text())
     assert gate["design"]["name"] == "paired-v2" and gate["design"]["settings"]["draws"] == 1000
     capsys.readouterr()
-    assert main([*base, "--out", "imp2", "--design", "default"]) == 0  # the flag overrides fiden.toml
-    assert "design" not in json.loads((tmp_path / "imp2" / "step-1-reviewer" / "gate.json").read_text())
+    assert main([*base, "--out", "imp2", "--design", "paired-v1"]) == 0  # the flag overrides fiden.toml
+    step = json.loads((tmp_path / "imp2" / "step-1-reviewer" / "gate.json").read_text())
+    assert step["design"]["name"] == "paired-v1"

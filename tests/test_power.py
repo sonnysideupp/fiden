@@ -292,7 +292,19 @@ def test_cli_gate_decides_before_running_what_it_can(tmp_path, monkeypatch, caps
     monkeypatch.syspath_prepend(str(tmp_path))
     (tmp_path / "power_proj.py").write_text(PROJECT_PY)
     (tmp_path / "cand.json").write_text('{"good": true}')
-    args = ["gate", "power_proj.py:project", "--candidate", "cand.json", "--out", "g", "--quiet"]
+    # paired-v1 runs the base first; paired-v2 interleaves the arms, so it can decide before running only
+    # from stored base runs
+    args = [
+        "gate",
+        "power_proj.py:project",
+        "--candidate",
+        "cand.json",
+        "--out",
+        "g",
+        "--quiet",
+        "--design",
+        "paired-v1",
+    ]
 
     # a fingerprint that does not match: rejected before a single run
     assert cli.main([*args, "--expect-fingerprint", "0" * 16]) == 1

@@ -159,7 +159,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--concurrency N` | agent runs (and scorer calls) at once; the agent must be thread-safe above 1 (default: [concurrency] runs in fiden.toml, else the project's workers). Model calls are also limited per provider: [concurrency] in fiden.toml, $FIDEN_CLAUDE_CODE_WORKERS |
 | `--sequential` | stop the gate as soon as the evidence is clear either way (group-sequential sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the fixed gate's verdict is already certain |
 | `--no-early-stop` | run the candidate on every test group, even once the verdict is certain |
-| `--design {default,paired-v2}` | the gate's design (default: [gate] design in fiden.toml, else default). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; see docs/guides/fast-gates.md |
+| `--design {paired-v2,paired-v1}` | the gate's design (default: [gate] design in fiden.toml, else paired-v2). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; paired-v1, fiden 0.1's default, decides with the bootstrap CI and sign test and stops early; see docs/guides/fast-gates.md |
 
 ## fiden simplify
 
@@ -188,7 +188,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--comment COMMENT` | also write the verdict as a pull-request comment (markdown) here |
 | `--expect-fingerprint FP` | `fiden fingerprint` on the base branch: fail if the tests, scorer or guards changed (default: the fingerprint in run.json next to the candidate, if any) |
 | `--trials TRIALS` | runs per test case (default: the project's trials) |
-| `--design {default,paired-v2}` | the gate's design (default: [gate] design in fiden.toml, else default). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; see docs/guides/fast-gates.md |
+| `--design {paired-v2,paired-v1}` | the gate's design (default: [gate] design in fiden.toml, else paired-v2). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; paired-v1, fiden 0.1's default, decides with the bootstrap CI and sign test and stops early; see docs/guides/fast-gates.md |
 | `--run-anyway` | run every test case even when the verdict is decided before (changed tests, no power) |
 | `--trust-unverified-model` | pass the training-data check for a local model served at a URL (whose training data can't be checked) as trusted, not verified; without it such a gate is never ACCEPTED |
 | `--quiet` | no progress lines |
@@ -486,7 +486,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--max-llm-calls MAX_LLM_CALLS` |  |
 | `--max-llm-usd MAX_LLM_USD` |  |
 | `--max-runs MAX_RUNS` |  |
-| `--design {default,paired-v2}` | the gate's design (default: [gate] design in fiden.toml, else default). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; see docs/guides/fast-gates.md |
+| `--design {paired-v2,paired-v1}` | the gate's design (default: [gate] design in fiden.toml, else paired-v2). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; paired-v1, fiden 0.1's default, decides with the bootstrap CI and sign test and stops early; see docs/guides/fast-gates.md |
 
 ## fiden monitor
 
@@ -616,7 +616,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--concurrency N` | agent runs (and scorer calls) at once; the agent must be thread-safe above 1 (default: [concurrency] runs in fiden.toml, else the project's workers). Model calls are also limited per provider: [concurrency] in fiden.toml, $FIDEN_CLAUDE_CODE_WORKERS |
 | `--sequential` | stop the gate as soon as the evidence is clear either way (group-sequential sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the fixed gate's verdict is already certain |
 | `--no-early-stop` | run the candidate on every test group, even once the verdict is certain |
-| `--design {default,paired-v2}` | the gate's design (default: [gate] design in fiden.toml, else default). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; see docs/guides/fast-gates.md |
+| `--design {paired-v2,paired-v1}` | the gate's design (default: [gate] design in fiden.toml, else paired-v2). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; paired-v1, fiden 0.1's default, decides with the bootstrap CI and sign test and stops early; see docs/guides/fast-gates.md |
 | `--max-llm-calls MAX_LLM_CALLS` | model calls for this command |
 | `--max-llm-usd MAX_LLM_USD` | model spend for this command, in USD |
 | `--quiet` | no progress lines |

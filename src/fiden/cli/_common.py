@@ -123,10 +123,12 @@ def _speed_flags(p, gate: bool = False) -> None:
 
 
 def _design_flag(p) -> None:
-    p.add_argument("--design", choices=["default", "paired-v2"],
-                   help="the gate's design (default: [gate] design in fiden.toml, else default). paired-v2 plans "
+    # not argparse choices: `--design default` (fiden 0.1's name) gets a message saying what it became
+    p.add_argument("--design", metavar="{paired-v2,paired-v1}",
+                   help="the gate's design (default: [gate] design in fiden.toml, else paired-v2). paired-v2 plans "
                         "each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), "
-                        "interleaves the two arms and decides with a stratified permutation test; see "
+                        "interleaves the two arms and decides with a stratified permutation test; paired-v1, "
+                        "fiden 0.1's default, decides with the bootstrap CI and sign test and stops early; see "
                         "docs/guides/fast-gates.md")  # fmt: skip
 
 
@@ -134,10 +136,11 @@ def _design(a) -> dict:
     """run_gate's design arguments: --design, else [gate] design in fiden.toml, else the default."""
     from fiden.evals.design import design_args
 
+    flag = getattr(a, "design", None)
     try:
-        return design_args(getattr(_settings(a), "gate", None), getattr(a, "design", None))
+        return design_args(getattr(_settings(a), "gate", None), flag)
     except (TypeError, ValueError) as exc:
-        raise SystemExit(f"fiden: [gate]: {exc}") from None
+        raise SystemExit(f"fiden: {'--design' if flag else '[gate]'}: {exc}") from None
 
 
 def _early_stop(a) -> str:

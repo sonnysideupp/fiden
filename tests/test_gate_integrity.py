@@ -220,12 +220,14 @@ def test_b1_in_process_a_head_is_scored_by_the_base_scorer(tmp_path):
 
 # -- B2: re-gating the same candidate draws fresh evidence ------------------------------------------
 def test_b2_each_regate_on_fresh_runs_is_a_look_and_the_set_goes_stale(tmp_path):
+    # paired-v1: its sign test leaves alpha for re-gates on fresh runs (paired-v2's spends it all, and
+    # fiden then does not run one: test_gate_calibration)
     random.seed(1)
     store = GateLedger(tmp_path / ".fiden")
     uses = []
     for r in range(12):  # an unrelated commit before every re-gate: every run is fresh
         p = null_project(tmp_path, code_version=f"commit-{r}")
-        run = run_gate(p, {"label": 1}, early_stop="off")
+        run = run_gate(p, {"label": 1}, early_stop="off", design="paired-v1")
         uses.append(store.uses(project_fingerprint(p)))
     assert uses == list(range(1, 13))
     stale = next(c for c in run.checks if c.name == "test set fresh")
@@ -233,29 +235,33 @@ def test_b2_each_regate_on_fresh_runs_is_a_look_and_the_set_goes_stale(tmp_path)
 
 
 def test_b2_regating_from_the_cache_is_no_new_look_but_more_trials_are(tmp_path):
+    # paired-v1: its sign test leaves alpha for re-gates on fresh runs (paired-v2's spends it all, and
+    # fiden then does not run one: test_gate_calibration)
     random.seed(2)
     p = null_project(tmp_path)
     fp = project_fingerprint(p)
     store = GateLedger(p.workdir)
-    run_gate(p, {"label": 1}, early_stop="off")
-    run_gate(p, {"label": 1}, early_stop="off")  # the same runs, read again
+    run_gate(p, {"label": 1}, early_stop="off", design="paired-v1")
+    run_gate(p, {"label": 1}, early_stop="off", design="paired-v1")  # the same runs, read again
     assert store.uses(fp) == 1
-    run_gate(p, {"label": 1}, early_stop="off", trials=2)  # a second trial per case: fresh evidence
+    run_gate(
+        p, {"label": 1}, early_stop="off", trials=2, design="paired-v1"
+    )  # a second trial per case: fresh evidence
     assert store.uses(fp) == 2
-    run_gate(p, {"label": 1}, early_stop="off", trials=2)
+    run_gate(p, {"label": 1}, early_stop="off", trials=2, design="paired-v1")
     assert store.uses(fp) == 2
     ResultCache(p.workdir).close()
     import sqlite3
 
     with sqlite3.connect(Path(p.workdir) / "cache" / "runs.sqlite") as db:  # the cache is gone
         db.execute("DELETE FROM runs")
-    run_gate(p, {"label": 1}, early_stop="off")
+    run_gate(p, {"label": 1}, early_stop="off", design="paired-v1")
     assert store.uses(fp) == 3
 
 
 def test_b2_an_early_stopped_gate_is_one_look_however_many_batches(tmp_path):
     p = null_project(tmp_path, n=60, build=lambda c: lambda q, i: "right" if c["label"] == 7 else "wrong")
-    run = run_gate(p, {"label": 7})
+    run = run_gate(p, {"label": 7}, design="paired-v1")  # the design that stops early
     assert run.early.stopped and run.early.groups_run < 60 and len(run.early.looks) > 1
     looks = GateLedger(p.workdir).looks(project_fingerprint(p))
     assert len(looks) == 1 and looks[0]["source"] == "gate" and looks[0]["runs"] == run.early.groups_run
@@ -768,7 +774,7 @@ def test_an_interrupted_gate_records_no_look_and_the_next_gate_counts_one(tmp_pa
         run_gate(p, {"label": 1}, early_stop="off")
     assert store.looks(fp) == []  # cancelled: the runs it made are no look
     made = ResultCache(p.workdir).count()
-    assert 40 <= made < 80  # the base's runs, and only the candidate runs finished before the interrupt
+    assert 0 < made < 80  # only the runs (base and candidate, interleaved) finished before the interrupt
     state["interrupt"] = False
     run = run_gate(p, {"label": 1}, early_stop="off")
     assert run.verdict == "ACCEPTED" and store.uses(fp) == 1

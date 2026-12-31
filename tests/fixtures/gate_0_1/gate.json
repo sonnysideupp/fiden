@@ -1,0 +1,605 @@
+{
+  "accepted": false,
+  "verdict": "INCONCLUSIVE",
+  "primary": {
+    "n": 12,
+    "baseline": 0.5,
+    "candidate": 0.5833333333333334,
+    "delta": 0.08333333333333333,
+    "ci_low": -0.25,
+    "ci_high": 0.4166666666666667,
+    "wins": 3,
+    "losses": 2,
+    "p_value": 1.0,
+    "p_better": 0.5
+  },
+  "guards": {},
+  "finding": "inconclusive",
+  "checks": [
+    {
+      "name": "all test cases scored",
+      "passed": true,
+      "detail": "every test case ran and was scored on both sides"
+    },
+    {
+      "name": "test improvement",
+      "passed": false,
+      "detail": "\u0394 +0.083, 95% CI [-0.250, +0.417], n=12; 3 better / 2 worse, one-sided sign-test p=0.5 (must be <= 0.05)"
+    },
+    {
+      "name": "few regressions",
+      "passed": false,
+      "detail": "2 of 12 groups got worse, 3 got better"
+    },
+    {
+      "name": "replay fidelity",
+      "passed": true,
+      "detail": "no replayable calls"
+    },
+    {
+      "name": "infra noise",
+      "passed": true,
+      "detail": "no run hit an infra error"
+    },
+    {
+      "name": "test set fresh",
+      "passed": true,
+      "detail": "this test set has judged 1 candidate(s) (limit 10)"
+    }
+  ],
+  "reason": "not shown better or worse: \u0394 +0.083, 95% CI [-0.250, +0.417] over 12 groups; the smallest gain these 12 test groups can certify is about +50 points (80% of the time, none broken); no test set would show the observed +8.3 points to be better: 17% of the groups are worse, over the gate's limit of 10%; next: no test set of an affordable size would settle it: ship it behind a staged rollout (a share of live traffic, watched with fiden monitor), or drop it",
+  "inconclusive": {
+    "kind": "evidence",
+    "delta": 0.08333333333333333,
+    "ci": [
+      -0.25,
+      0.4166666666666667
+    ],
+    "groups": 12,
+    "smallest_gain": 0.49684794433414936,
+    "groups_needed": {
+      "observed": {
+        "gain": 0.08333333333333333,
+        "groups": null,
+        "to_show": "better"
+      }
+    },
+    "next_step": "no test set of an affordable size would settle it: ship it behind a staged rollout (a share of live traffic, watched with fiden monitor), or drop it",
+    "lines": [
+      "the smallest gain these 12 test groups can certify is about +50 points (80% of the time, none broken)",
+      "no test set would show the observed +8.3 points to be better: 17% of the groups are worse, over the gate's limit of 10%",
+      "next: no test set of an affordable size would settle it: ship it behind a staged rollout (a share of live traffic, watched with fiden monitor), or drop it"
+    ],
+    "why": "not shown better or worse: \u0394 +0.083, 95% CI [-0.250, +0.417] over 12 groups; the smallest gain these 12 test groups can certify is about +50 points (80% of the time, none broken); no test set would show the observed +8.3 points to be better: 17% of the groups are worse, over the gate's limit of 10%; next: no test set of an affordable size would settle it: ship it behind a staged rollout (a share of live traffic, watched with fiden monitor), or drop it"
+  },
+  "power": {
+    "groups": 12,
+    "needed": 5,
+    "fail_share": null,
+    "chance": null,
+    "headroom": 6,
+    "best_ci_low": 0.25,
+    "min_delta": 0.0,
+    "best_p": 0.015625,
+    "confidence": 0.95,
+    "known_from": null,
+    "known_note": null,
+    "basis": null,
+    "share_of": "train/val groups",
+    "possible": true
+  },
+  "costs": {
+    "latency_s": {
+      "n": 12,
+      "baseline": 2.6027361551920574e-05,
+      "candidate": 2.410014470418294e-05,
+      "delta": -1.9272168477376303e-06,
+      "ci_low": -7.64926274617513e-06,
+      "ci_high": 3.6160151163736978e-06,
+      "wins": 3,
+      "losses": 9,
+      "p_value": 0.14599609375,
+      "p_better": 0.980712890625
+    },
+    "llm_calls": {
+      "n": 12,
+      "baseline": 0.0,
+      "candidate": 0.0,
+      "delta": 0.0,
+      "ci_low": 0.0,
+      "ci_high": 0.0,
+      "wins": 0,
+      "losses": 0,
+      "p_value": 1.0,
+      "p_better": 1.0
+    }
+  },
+  "timing": {
+    "phases": [
+      {
+        "name": "gate: base",
+        "wall_s": 0.005760582629591227,
+        "runs_made": 12,
+        "runs_reused": 0,
+        "runs_rescored": 0,
+        "judge_made": 0,
+        "judge_cached": 0,
+        "agent_s": 0.0006497073918581009,
+        "score_s": 4.3001025915145874e-05,
+        "eval_s": 0.0028402083553373814,
+        "waited_s": 0.0,
+        "peak_runs": 1,
+        "peak_scoring": 1,
+        "stale": {},
+        "concurrency": 0.22875342600734083
+      },
+      {
+        "name": "gate: candidate",
+        "wall_s": 0.00527570815756917,
+        "runs_made": 12,
+        "runs_reused": 0,
+        "runs_rescored": 0,
+        "judge_made": 0,
+        "judge_cached": 0,
+        "agent_s": 0.000577832106500864,
+        "score_s": 3.541586920619011e-05,
+        "eval_s": 0.0030575841665267944,
+        "waited_s": 0.0,
+        "peak_runs": 1,
+        "peak_scoring": 1,
+        "stale": {},
+        "concurrency": 0.1889832217299979
+      },
+      {
+        "name": "gate: statistics",
+        "wall_s": 0.013338290620595217,
+        "runs_made": 0,
+        "runs_reused": 0,
+        "runs_rescored": 0,
+        "judge_made": 0,
+        "judge_cached": 0,
+        "agent_s": 0.0,
+        "score_s": 0.0,
+        "eval_s": 0.0,
+        "waited_s": 0.0,
+        "peak_runs": 0,
+        "peak_scoring": 0,
+        "stale": {},
+        "concurrency": null
+      }
+    ],
+    "total": {
+      "name": "total",
+      "wall_s": 0.024374581407755613,
+      "runs_made": 24,
+      "runs_reused": 0,
+      "runs_rescored": 0,
+      "judge_made": 0,
+      "judge_cached": 0,
+      "agent_s": 0.001227539498358965,
+      "score_s": 7.841689512133598e-05,
+      "eval_s": 0.005897792521864176,
+      "waited_s": 0.0,
+      "peak_runs": 1,
+      "peak_scoring": 1,
+      "stale": {},
+      "concurrency": 0.208135415718382
+    },
+    "providers": {}
+  },
+  "errors": {
+    "base": {
+      "runs": 12,
+      "classes": {
+        "ok": 6,
+        "quality": 6
+      },
+      "kinds": {
+        "quality": {
+          "failed": 6
+        }
+      },
+      "failures": 6,
+      "tool_outage_failures": 0,
+      "seen": {},
+      "ungrounded_passes": 0,
+      "infra": 0,
+      "retried": 0,
+      "cases": 12
+    },
+    "candidate": {
+      "runs": 12,
+      "classes": {
+        "ok": 7,
+        "quality": 5
+      },
+      "kinds": {
+        "quality": {
+          "failed": 5
+        }
+      },
+      "failures": 5,
+      "tool_outage_failures": 0,
+      "seen": {},
+      "ungrounded_passes": 0,
+      "infra": 0,
+      "retried": 0,
+      "cases": 12
+    }
+  },
+  "cases": [
+    {
+      "case": "c00",
+      "group": "c00",
+      "base": 1.0,
+      "candidate": 0.0,
+      "change": -1.0,
+      "base_traces": [
+        "ea9746c55d6441cc"
+      ],
+      "candidate_traces": [
+        "b3f6fcdca95348f5"
+      ]
+    },
+    {
+      "case": "c01",
+      "group": "c01",
+      "base": 0.0,
+      "candidate": 1.0,
+      "change": 1.0,
+      "base_traces": [
+        "8ea97fa9b58048a2"
+      ],
+      "candidate_traces": [
+        "33c896cbc2104251"
+      ]
+    },
+    {
+      "case": "c04",
+      "group": "c04",
+      "base": 1.0,
+      "candidate": 0.0,
+      "change": -1.0,
+      "base_traces": [
+        "38986e040b4549c8"
+      ],
+      "candidate_traces": [
+        "3ff0af39e641433a"
+      ]
+    },
+    {
+      "case": "c07",
+      "group": "c07",
+      "base": 0.0,
+      "candidate": 1.0,
+      "change": 1.0,
+      "base_traces": [
+        "7c41fbfcd9294ec8"
+      ],
+      "candidate_traces": [
+        "7b01ee52f2cb41ee"
+      ]
+    },
+    {
+      "case": "c09",
+      "group": "c09",
+      "base": 0.0,
+      "candidate": 1.0,
+      "change": 1.0,
+      "base_traces": [
+        "5d9dbb4b56864a74"
+      ],
+      "candidate_traces": [
+        "9d17d04a38df4c13"
+      ]
+    },
+    {
+      "case": "c02",
+      "group": "c02",
+      "base": 1.0,
+      "candidate": 1.0,
+      "change": 0.0,
+      "base_traces": [
+        "8ef05cbdbb184f6a"
+      ],
+      "candidate_traces": [
+        "d394c3322fea49af"
+      ]
+    },
+    {
+      "case": "c03",
+      "group": "c03",
+      "base": 0.0,
+      "candidate": 0.0,
+      "change": 0.0,
+      "base_traces": [
+        "5c3c390e3917497a"
+      ],
+      "candidate_traces": [
+        "fecc6b22d28d4bda"
+      ]
+    },
+    {
+      "case": "c05",
+      "group": "c05",
+      "base": 1.0,
+      "candidate": 1.0,
+      "change": 0.0,
+      "base_traces": [
+        "dda61537b983415b"
+      ],
+      "candidate_traces": [
+        "2c47235291564cee"
+      ]
+    },
+    {
+      "case": "c06",
+      "group": "c06",
+      "base": 0.0,
+      "candidate": 0.0,
+      "change": 0.0,
+      "base_traces": [
+        "627f6ed8c1b443b8"
+      ],
+      "candidate_traces": [
+        "ca9c1483a09e45a1"
+      ]
+    },
+    {
+      "case": "c08",
+      "group": "c08",
+      "base": 1.0,
+      "candidate": 1.0,
+      "change": 0.0,
+      "base_traces": [
+        "0eeac5df20a648e0"
+      ],
+      "candidate_traces": [
+        "587d5a4014384656"
+      ]
+    },
+    {
+      "case": "c10",
+      "group": "c10",
+      "base": 1.0,
+      "candidate": 1.0,
+      "change": 0.0,
+      "base_traces": [
+        "d9baa9a9e40e4b45"
+      ],
+      "candidate_traces": [
+        "d83fa2a569c94435"
+      ]
+    },
+    {
+      "case": "c11",
+      "group": "c11",
+      "base": 0.0,
+      "candidate": 0.0,
+      "change": 0.0,
+      "base_traces": [
+        "0307431021b64a8b"
+      ],
+      "candidate_traces": [
+        "52f4ac5a8cf44fc7"
+      ]
+    }
+  ],
+  "summary": "INCONCLUSIVE: test mean 0.500 -> 0.583 (delta +0.083, 95% CI -0.250 to +0.417, 12 groups); failed: test improvement, few regressions; not shown better or worse: \u0394 +0.083, 95% CI [-0.250, +0.417] over 12 groups; the smallest gain these 12 test groups can certify is about +50 points (80% of the time, none broken); no test set would show the observed +8.3 points to be better: 17% of the groups are worse, over the gate's limit of 10%; next: no test set of an affordable size would settle it: ship it behind a staged rollout (a share of live traffic, watched with fiden monitor), or drop it",
+  "evidence": {
+    "gate": "01f14bb88f1fcbea",
+    "candidate": {
+      "fix": 0.4
+    },
+    "fingerprint": "cf3a6643cc69b1a2",
+    "test_version": null,
+    "groups": 12,
+    "generation": "cf3a6643cc69b1a2",
+    "identity": "f871928fbc786a9d",
+    "code": "v1",
+    "level": 0.050000000000000044,
+    "base_scores": {
+      "c00": 1.0,
+      "c01": 0.0,
+      "c02": 1.0,
+      "c03": 0.0,
+      "c04": 1.0,
+      "c05": 1.0,
+      "c06": 0.0,
+      "c07": 0.0,
+      "c08": 1.0,
+      "c09": 0.0,
+      "c10": 1.0,
+      "c11": 0.0
+    },
+    "looks": {
+      "gate": "01f14bb88f1fcbea",
+      "alpha": 0.050000000000000044,
+      "fixed_alpha": 0.03125,
+      "spent_alpha": 0.03125,
+      "remaining_alpha": 0.018750000000000044,
+      "threshold": 53.33333333333321,
+      "looks": [
+        {
+          "at": 1798712695.889515,
+          "fingerprint": "cf3a6643cc69b1a2",
+          "test_version": null,
+          "groups": 12,
+          "wins": 3,
+          "losses": 2,
+          "rule": "fixed",
+          "alpha_spent": 0.03125,
+          "verdict": "INCONCLUSIVE",
+          "e_value": null,
+          "threshold": null,
+          "target_effect": null,
+          "evidence": "e17fb03fe1e5f788",
+          "ledger_look": 1,
+          "level": 0.050000000000000044,
+          "code": "v1",
+          "base_code": "v1"
+        }
+      ]
+    },
+    "next_step": {
+      "action": "add 38 targeted groups",
+      "kind": "targeted groups",
+      "amount": 38,
+      "runs": 76,
+      "power": 0.8023465157378284,
+      "command": "fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}",
+      "line": "add 38 targeted groups (~76 runs): fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}",
+      "plan": {
+        "rule": "continue",
+        "alpha": 0.018750000000000044,
+        "groups": 12,
+        "fix": 0.5,
+        "effect": 0.25,
+        "power_now": 0,
+        "power_if_flaky": 0,
+        "target_power": 0.8,
+        "mde": null,
+        "mde_fix": null,
+        "observed": [
+          3,
+          2
+        ],
+        "profile": {
+          "source": "test",
+          "groups": 12,
+          "failing_groups": 6,
+          "cases": 12,
+          "trials": 1,
+          "pass_rate": 0.5,
+          "per_run_variance": 0.08999999999999998,
+          "flaky_share": null,
+          "prior_strength": 0.25,
+          "flakiness_measured": false,
+          "cases_run_more_than_once": 0,
+          "most_runs_per_case": 1
+        },
+        "options": [
+          {
+            "kind": "targeted groups",
+            "amount": 38,
+            "runs": 76,
+            "power": 0.8023465157378284,
+            "command": "fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}",
+            "note": " (new cases like the groups the base fails, one case per group)"
+          },
+          {
+            "kind": "groups like these",
+            "amount": 79,
+            "runs": 158,
+            "power": 0.8016732028487222,
+            "command": "add cases of the current mix to the project, then fiden gate --continue {gate}",
+            "note": " (more cases of the current mix)"
+          }
+        ],
+        "next_step": {
+          "action": "add 38 targeted groups",
+          "kind": "targeted groups",
+          "amount": 38,
+          "runs": 76,
+          "power": 0.8023465157378284,
+          "command": "fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}",
+          "line": "add 38 targeted groups (~76 runs): fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}"
+        },
+        "assumptions": [
+          "new targeted cases fail on the base config about as often as the test groups it fails now; check the base pass rate on them after they run",
+          "one run per case: how flaky the cases are is not measured. The plan assumes they mostly behave the same way run to run; were they as flaky as a real agent's (about 25% of cases flipping between two runs at this pass rate), power now would be 0%. A second run of the base on these cases measures it (~12 runs): fiden eval --split test --spend-test-look --trials 2"
+        ],
+        "summary": [
+          "base config on 12 test groups (test): pass rate 50.0%, per-run variance 0.090; 6 groups not always passed",
+          "target: a change that fixes 50% of the base's failing runs (+25.0 points here); rule: continuation (e-process + CI) at alpha 0.0188",
+          "power now: 0% on 12 groups (0% if the cases are as flaky as a real agent's; not measured); minimum detectable effect at 80% power: none (even a change that fixes every failing run would not reach it)",
+          "  option: add 38 targeted groups (~76 runs): 80% power (new cases like the groups the base fails, one case per group)",
+          "  option: add 79 groups like these (~158 runs): 80% power (more cases of the current mix)",
+          "cheapest: add 38 targeted groups (~76 runs): 80% power (new cases like the groups the base fails, one case per group): fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}",
+          "  assumes: new targeted cases fail on the base config about as often as the test groups it fails now; check the base pass rate on them after they run",
+          "  assumes: one run per case: how flaky the cases are is not measured. The plan assumes they mostly behave the same way run to run; were they as flaky as a real agent's (about 25% of cases flipping between two runs at this pass rate), power now would be 0%. A second run of the base on these cases measures it (~12 runs): fiden eval --split test --spend-test-look --trials 2"
+        ]
+      }
+    }
+  },
+  "next_step": {
+    "action": "add 38 targeted groups",
+    "kind": "targeted groups",
+    "amount": 38,
+    "runs": 76,
+    "power": 0.8023465157378284,
+    "command": "fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}",
+    "line": "add 38 targeted groups (~76 runs): fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}",
+    "plan": {
+      "rule": "continue",
+      "alpha": 0.018750000000000044,
+      "groups": 12,
+      "fix": 0.5,
+      "effect": 0.25,
+      "power_now": 0,
+      "power_if_flaky": 0,
+      "target_power": 0.8,
+      "mde": null,
+      "mde_fix": null,
+      "observed": [
+        3,
+        2
+      ],
+      "profile": {
+        "source": "test",
+        "groups": 12,
+        "failing_groups": 6,
+        "cases": 12,
+        "trials": 1,
+        "pass_rate": 0.5,
+        "per_run_variance": 0.08999999999999998,
+        "flaky_share": null,
+        "prior_strength": 0.25,
+        "flakiness_measured": false,
+        "cases_run_more_than_once": 0,
+        "most_runs_per_case": 1
+      },
+      "options": [
+        {
+          "kind": "targeted groups",
+          "amount": 38,
+          "runs": 76,
+          "power": 0.8023465157378284,
+          "command": "fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}",
+          "note": " (new cases like the groups the base fails, one case per group)"
+        },
+        {
+          "kind": "groups like these",
+          "amount": 79,
+          "runs": 158,
+          "power": 0.8016732028487222,
+          "command": "add cases of the current mix to the project, then fiden gate --continue {gate}",
+          "note": " (more cases of the current mix)"
+        }
+      ],
+      "next_step": {
+        "action": "add 38 targeted groups",
+        "kind": "targeted groups",
+        "amount": 38,
+        "runs": 76,
+        "power": 0.8023465157378284,
+        "command": "fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}",
+        "line": "add 38 targeted groups (~76 runs): fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}"
+      },
+      "assumptions": [
+        "new targeted cases fail on the base config about as often as the test groups it fails now; check the base pass rate on them after they run",
+        "one run per case: how flaky the cases are is not measured. The plan assumes they mostly behave the same way run to run; were they as flaky as a real agent's (about 25% of cases flipping between two runs at this pass rate), power now would be 0%. A second run of the base on these cases measures it (~12 runs): fiden eval --split test --spend-test-look --trials 2"
+      ],
+      "summary": [
+        "base config on 12 test groups (test): pass rate 50.0%, per-run variance 0.090; 6 groups not always passed",
+        "target: a change that fixes 50% of the base's failing runs (+25.0 points here); rule: continuation (e-process + CI) at alpha 0.0188",
+        "power now: 0% on 12 groups (0% if the cases are as flaky as a real agent's; not measured); minimum detectable effect at 80% power: none (even a change that fixes every failing run would not reach it)",
+        "  option: add 38 targeted groups (~76 runs): 80% power (new cases like the groups the base fails, one case per group)",
+        "  option: add 79 groups like these (~158 runs): 80% power (more cases of the current mix)",
+        "cheapest: add 38 targeted groups (~76 runs): 80% power (new cases like the groups the base fails, one case per group): fiden tests generate --to-power --gate {gate} && fiden gate --continue {gate}",
+        "  assumes: new targeted cases fail on the base config about as often as the test groups it fails now; check the base pass rate on them after they run",
+        "  assumes: one run per case: how flaky the cases are is not measured. The plan assumes they mostly behave the same way run to run; were they as flaky as a real agent's (about 25% of cases flipping between two runs at this pass rate), power now would be 0%. A second run of the base on these cases measures it (~12 runs): fiden eval --split test --spend-test-look --trials 2"
+      ]
+    }
+  }
+}

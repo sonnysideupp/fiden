@@ -449,7 +449,7 @@ def report(comp: Comparison, *, scrub: Scrub | None = None, sort: str = "regress
     if comp.timing:
         out += ["## Time", "", *[f"- {t(x, 400)}" for x in comp.timing], ""]
     if comp.fingerprint:
-        test = "stratified permutation test" if comp.design else "sign test"
+        test = "stratified permutation test" if comp.design_name == "paired-v2" else "sign test"
         out += [f"Test fingerprint `{t(comp.fingerprint, 40)}` · {comp.confidence:.0%} confidence · {test} at "
                 f"alpha {comp.alpha:.3g}"]  # fmt: skip
     return "\n".join(out).rstrip() + "\n"

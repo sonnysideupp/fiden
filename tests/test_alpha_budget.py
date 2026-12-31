@@ -57,12 +57,17 @@ def test_the_candidate_is_the_change_from_the_base_config_and_code():
 
 def test_re_gates_after_commits_and_with_more_trials_spend_one_budget(tmp_path):
     random.seed(0)
-    first = run_gate(project(tmp_path), {"label": 1}, early_stop="off")
+    # paired-v1: its sign test spends its exact size, less than the level, and leaves the rest
+    first = run_gate(project(tmp_path), {"label": 1}, early_stop="off", design="paired-v1")
     gid = first.evidence["gate"]
     assert first.evidence["level"] == pytest.approx(0.05)
     for k in range(1, 4):
         again = run_gate(
-            project(tmp_path, code=f"commit-{k}"), {"label": 1}, early_stop="off", trials=1 + k % 2
+            project(tmp_path, code=f"commit-{k}"),
+            {"label": 1},
+            early_stop="off",
+            trials=1 + k % 2,
+            design="paired-v1",
         )
         assert again.evidence["gate"] == gid  # the same candidate on the same test set: the same gate
     looks = gate_looks(Path(tmp_path) / ".fiden", gid)

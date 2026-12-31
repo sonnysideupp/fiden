@@ -495,7 +495,8 @@ def test_an_early_stopped_gate_end_to_end(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
     _project(tmp_path)
-    assert cli.main(["gate", "cmp_proj.py:project", "--candidate", "cand.json", "--quiet", "--out", "g"]) == 0
+    args = ["gate", "cmp_proj.py:project", "--candidate", "cand.json", "--quiet", "--out", "g"]
+    assert cli.main([*args, "--design", "paired-v1"]) == 0  # the design that stops early
     capsys.readouterr()
     comp = load(tmp_path / "g")
     assert comp.coverage.stopped and comp.coverage.not_run

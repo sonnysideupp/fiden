@@ -131,6 +131,7 @@ def assert_gate(
     wait: bool | None = None,
     run_anyway: bool = False,
     early_stop: str = "exact",
+    design: str | None = None,
 ) -> GateRun:
     """Run the held-out gate on `config` (a dict of changes or a full config, or a config.json path,
     e.g. from `fiden optimize --out`) and fail unless the candidate is ACCEPTED.
@@ -144,7 +145,8 @@ def assert_gate(
     already cached are free; the tighter of this and --fiden-max-runs applies). `wait=False` leaves
     runs a usage limit stopped unscored instead of waiting for the limit to reset. `early_stop`:
     "exact" (default; stop once the verdict is certain), "sequential" or "off" (see `fiden.actions.run_gate`).
-    Returns the report."""
+    `design`: the gate design, "paired-v2" (default) or "paired-v1" (`fiden.evals.design`). Returns the
+    report."""
     __tracebackhide__ = True
     s = session()
     project = load(project)
@@ -160,6 +162,7 @@ def assert_gate(
         run_anyway=run_anyway,
         progress=True,
         early_stop=early_stop,
+        **({"design": design} if design is not None else {}),
     )
     s.gates.append((s.current, report))
     # a change shown neither better nor worse is unproven, never "no verdict": allow_inconclusive is for

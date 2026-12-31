@@ -333,7 +333,8 @@ class Comparison:
     has_runs: bool = False  # per-trial data (gate_run.json) was available
     run_id: str | None = None
     models: list[ModelUse] = field(default_factory=list)  # local models in the change (fiden.train)
-    design: list[str] = field(default_factory=list)  # a gate of another design: what it planned and found
+    design: list[str] = field(default_factory=list)  # what the gate's design planned and found
+    design_name: str = "paired-v1"  # the design it was decided by (a record from before 0.2 has none: v1)
     # gate.json's `inconclusive`: why there is no verdict and, for evidence that settles nothing, what
     # the test split could certify and what would settle it (`fiden.evals.gate.undecided_evidence`)
     settle: dict = field(default_factory=dict)
@@ -803,7 +804,14 @@ def build(
         run_id=record.get("run_id"),
         models=_models(gate),
         design=_design(gate.get("design") or record.get("design") or {}),
+        design_name=design_name(gate.get("design") or record.get("design")),
     )
+
+
+def design_name(design: dict | None) -> str:
+    from fiden.evals.design import design_name as name
+
+    return name(design)
 
 
 def _design(design: dict) -> list[str]:

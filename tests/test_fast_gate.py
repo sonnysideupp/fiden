@@ -1,6 +1,10 @@
 """A fast gate: cached base runs reused across gates and optimizers, runs and scoring pipelined under
 per-provider limits, the candidate's test groups stopped once the verdict is certain, and a timing
-breakdown in every report. Scripted agents and judges only."""
+breakdown in every report. Scripted agents and judges only.
+
+Most gates here are paired-v1's: the base phase first, then the candidate stopped early. paired-v2
+(the default) interleaves both arms and runs every group, and a re-gate on fresh runs after it has
+no alpha left."""
 
 import dataclasses
 import json
@@ -19,6 +23,8 @@ from fiden.evals.timing import lines
 from fiden.llm import ScriptedChat
 from fiden.optimize import Optimizer, ResultCache
 from fiden.tracing.span import Trace
+
+V1 = "paired-v1"  # the design these gates are about
 
 CALLS: list[dict] = []
 
@@ -55,10 +61,10 @@ def _clear():
 
 def test_a_gate_reuses_the_base_runs_any_earlier_gate_made(tmp_path):
     p = make_project(tmp_path)
-    first = run_gate(p, {"good": True}, early_stop="off")
+    first = run_gate(p, {"good": True}, early_stop="off", design=V1)
     assert first.verdict == "ACCEPTED" and first.runs == 60 and first.cached == 0
     CALLS.clear()
-    second = run_gate(p, {"good": True, "bad_on": (1, 2)}, early_stop="off")
+    second = run_gate(p, {"good": True, "bad_on": (1, 2)}, early_stop="off", design=V1)
     assert all(c["good"] for c in CALLS)  # not one base run was made again
     base = second.timing["phases"][0]
     assert base["name"] == "gate: base" and base["runs_made"] == 0 and base["runs_reused"] == 30
@@ -130,9 +136,9 @@ def test_cached_runs_are_charged_once_per_optimization(tmp_path):
 
 def test_the_gate_stops_once_its_verdict_is_certain_and_it_is_the_full_gates_verdict(tmp_path):
     p = make_project(tmp_path, n=40)
-    full = run_gate(p, {"good": True}, early_stop="off")
+    full = run_gate(p, {"good": True}, early_stop="off", design=V1)
     CALLS.clear()
-    early = run_gate(make_project(tmp_path / "b", n=40), {"good": True})  # the default: exact
+    early = run_gate(make_project(tmp_path / "b", n=40), {"good": True}, design=V1)  # its default: exact
     assert early.verdict == full.verdict == "ACCEPTED"
     assert early.early.stopped and early.early.decision == "accept" and early.early.mode == "exact"
     assert len([c for c in CALLS if c["good"]]) == early.early.groups_run < 40
@@ -144,7 +150,7 @@ def test_a_gate_that_could_not_pass_skips_the_rest_and_the_guards(tmp_path):
     guard = fd.Suite("e2e", [fd.Case(f"g{i}", {"q": "g", "i": i}) for i in range(5)], exact)
     p = make_project(tmp_path, n=40, guards=[guard])
     CALLS.clear()
-    run = run_gate(p, {"good": False, "bad_on": (1, 2)})
+    run = run_gate(p, {"good": False, "bad_on": (1, 2)}, design=V1)
     # it could not pass, but the groups it ran do not show it worse: can't tell, not rejected
     assert run.verdict == "INCONCLUSIVE" and run.early.decision == "reject" and run.result.undecided
     assert "could not pass on this test set" in run.result.undecided["why"]
@@ -157,7 +163,7 @@ def test_a_gate_that_could_not_pass_skips_the_rest_and_the_guards(tmp_path):
 
 def test_sequential_mode_stops_on_clear_evidence_and_reports_its_boundary(tmp_path):
     p = make_project(tmp_path, n=60)
-    run = run_gate(p, {"good": True}, early_stop="sequential")
+    run = run_gate(p, {"good": True}, early_stop="sequential", design=V1)
     assert run.verdict == "ACCEPTED" and run.early.mode == "sequential" and run.early.stopped
     assert run.early.looks[-1].boundary is not None and run.early.alpha_spent <= 0.05
     assert run.early.groups_run < 60
@@ -165,16 +171,17 @@ def test_sequential_mode_stops_on_clear_evidence_and_reports_its_boundary(tmp_pa
 
 def test_max_runs_counts_what_the_early_stop_will_actually_need(tmp_path):
     p = make_project(tmp_path, n=40)
-    first = run_gate(p, {"good": True})
+    first = run_gate(p, {"good": True}, design=V1)
     assert first.early.stopped
-    again = run_gate(p, {"good": True}, max_runs=0)  # every run it needs is cached
+    again = run_gate(p, {"good": True}, max_runs=0, design=V1)  # every run it needs is cached
     assert again.verdict == "ACCEPTED" and again.runs == 0
 
 
 def test_the_optimizers_gate_is_run_gate(tmp_path):
     p = make_project(tmp_path, n=40)
     p.fractions = (0.3, 0.3, 0.4)
-    report = Optimizer(p, [fd.SweepProposer()], verbose=False, progress=False, preflight="off").run()
+    report = Optimizer(p, [fd.SweepProposer()], verbose=False, progress=False, preflight="off",
+                       design=V1).run()  # fmt: skip
     assert report.gate is not None and report.gate.early is not None
     phases = [ph["name"] for ph in report.cost["timing"]["phases"]]
     assert phases[0] == "base (train + val)" and "gate: base" in phases and "gate: candidate" in phases
@@ -342,7 +349,17 @@ def test_cli_gate_prints_where_the_time_went(tmp_path, monkeypatch, capsys):
         "                      code_version='v1')\n"
     )
     (tmp_path / "cand.json").write_text('{"good": true}')
-    args = ["gate", "fast_proj.py:project", "--candidate", "cand.json", "--quiet", "--out", "g"]
+    args = [
+        "gate",
+        "fast_proj.py:project",
+        "--candidate",
+        "cand.json",
+        "--quiet",
+        "--out",
+        "g",
+        "--design",
+        V1,
+    ]
     assert cli.main([*args, "--sequential", "--concurrency", "3"]) == 0
     out = capsys.readouterr().out
     assert (
@@ -360,30 +377,32 @@ def test_cli_gate_prints_where_the_time_went(tmp_path, monkeypatch, capsys):
 
 def test_raising_trials_reuses_the_trials_already_made_whatever_the_project_is_called(tmp_path):
     p = make_project(tmp_path)
-    first = run_gate(p, {"good": True}, early_stop="off")
+    first = run_gate(p, {"good": True}, early_stop="off", design=V1)
     assert first.runs == 60 and first.cached == 0
     CALLS.clear()
-    more = run_gate(p, {"good": True}, early_stop="off", trials=3)
+    more = run_gate(p, {"good": True}, early_stop="off", trials=3, design=V1)
     assert more.cached == 60 and more.runs == 120  # trial 0 of both sides reused; trials 1-2 made
     assert len(CALLS) == 120
     renamed = dataclasses.replace(make_project(tmp_path, trials=3), name="fast-stratified")
     CALLS.clear()
-    again = run_gate(renamed, {"good": True}, early_stop="off")  # the name is not the config or the cases
+    again = run_gate(
+        renamed, {"good": True}, early_stop="off", design=V1
+    )  # the name is not the config or the cases
     assert again.cached == 180 and again.runs == 0 and CALLS == []
 
 
 def test_a_gate_says_why_earlier_runs_of_the_same_configs_were_not_reused(tmp_path):
     p = make_project(tmp_path)
-    run_gate(p, {"good": True}, early_stop="off")
+    run_gate(p, {"good": True}, early_stop="off", design=V1)
     moved = dataclasses.replace(p, code_version="v2")
-    again = run_gate(moved, {"good": True}, early_stop="off", trials=2)
+    again = run_gate(moved, {"good": True}, early_stop="off", trials=2, design=V1)
     total = again.timing["total"]
     assert total["runs_made"] == 120 and total["runs_reused"] == 0
     assert total["stale"] == {"code version v1, now v2": 60}
     line = next(x for x in lines(again.timing) if x.startswith("gate: base"))
     assert "30 runs made before were not reused: code version v1, now v2" in line
     CALLS.clear()
-    third = run_gate(moved, {"good": True}, early_stop="off", trials=2)
+    third = run_gate(moved, {"good": True}, early_stop="off", trials=2, design=V1)
     assert third.cached == 120 and not third.timing["total"]["stale"]
 
 
@@ -391,9 +410,12 @@ def test_runs_not_reused_across_many_code_versions_read_as_one_count(tmp_path):
     """A search over code versions listed "N runs made before were not reused: code version a, now b"
     once per pair of versions, four times on one line of the tau report. Now: one count."""
     p = make_project(tmp_path)
-    run_gate(p, {"good": True}, early_stop="off", trials=2)  # v1: trials 0 and 1
-    run_gate(dataclasses.replace(p, code_version="v2"), {"good": True}, early_stop="off")  # v2: trial 0
-    third = run_gate(dataclasses.replace(p, code_version="v3"), {"good": True}, early_stop="off", trials=2)
+    run_gate(p, {"good": True}, early_stop="off", trials=2, design=V1)  # v1: trials 0 and 1
+    run_gate(
+        dataclasses.replace(p, code_version="v2"), {"good": True}, early_stop="off", design=V1
+    )  # v2: trial 0
+    third = run_gate(dataclasses.replace(p, code_version="v3"), {"good": True}, early_stop="off", trials=2,
+                     design=V1)  # fmt: skip
     assert third.timing["total"]["stale"] == {"code version v1, now v3": 60, "code version v2, now v3": 60}
     total = next(x for x in lines(third.timing) if x.startswith("total"))
     assert "120 runs made before were not reused (code version changed 2 times)" in total
@@ -408,22 +430,22 @@ def test_after_a_scorer_change_the_stored_runs_are_scored_again_not_made_again(t
     # HOF: a judge that never saw the case's own musts was fixed; making every run again would cost
     # hundreds of agent runs whose outputs do not depend on the judge at all
     p = make_project(tmp_path)
-    run_gate(p, {"good": True}, early_stop="off")
+    run_gate(p, {"good": True}, early_stop="off", design=V1)
     CALLS.clear()
     fixed = dataclasses.replace(p, scorer=strict)
-    again = run_gate(fixed, {"good": True}, early_stop="off")
+    again = run_gate(fixed, {"good": True}, early_stop="off", design=V1)
     total = again.timing["total"]
     assert CALLS == [] and total["runs_made"] == 0 and total["runs_rescored"] == 60
     assert not total["stale"]
     line = next(x for x in lines(again.timing) if x.startswith("gate: base"))
     assert "30 of them re-scored after a scorer change" in line
     fresh = run_gate(dataclasses.replace(make_project(tmp_path / "fresh"), scorer=strict), {"good": True},
-                     early_stop="off")  # fmt: skip
+                     early_stop="off", design=V1)  # fmt: skip
 
     def verdicts(g):
         return sorted((t.case_id, t.passed) for r in (g.base_run, g.candidate_run) for t in r.traces)
 
     assert verdicts(again) == verdicts(fresh) and again.verdict == fresh.verdict  # as if made with it
     CALLS.clear()
-    third = run_gate(fixed, {"good": True}, early_stop="off")
+    third = run_gate(fixed, {"good": True}, early_stop="off", design=V1)
     assert CALLS == [] and third.cached == 60 and third.timing["total"]["runs_rescored"] == 0

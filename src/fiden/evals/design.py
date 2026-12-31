@@ -1,5 +1,14 @@
-"""The paired-v2 gate design: every choice it makes, made before the gate runs (`fiden gate --design
-paired-v2`, or `[gate] design = "paired-v2"` in fiden.toml). The default design is unchanged.
+"""The gate's designs. **paired-v2** is the default (since fiden 0.2): every choice it makes is made
+before the gate runs, as below. **paired-v1** is the design fiden 0.1 used by default, kept for
+reproducing earlier gates (`fiden gate --design paired-v1`, or `[gate] design = "paired-v1"` in
+fiden.toml): the project's trials on both arms, the base config's runs from the result cache when
+it has them, and the bootstrap CI with the exact sign test on group means (`fiden.evals.gate`),
+with early stopping (`fiden.evals.sequential`). Both share the "case regressions" check.
+
+Why paired-v2 is the default: on ~1M simulated gates dealt from four agents' stored runs, it held
+its 5% false-accept level (A/A 5.1-5.4% at its 20,000 relabellings) and needed about half the
+effect paired-v1 needed for 80% power at the sizes measured (docs/concepts/gate-statistics.md, "How
+accurate is the gate").
 
 What paired-v2 changes, in the order the gate does it:
 
@@ -66,7 +75,34 @@ import math
 import random
 from dataclasses import asdict, dataclass, field
 
-DESIGNS = ("default", "paired-v2")
+DESIGNS = ("paired-v2", "paired-v1")
+DEFAULT_DESIGN = "paired-v2"
+# design names fiden no longer takes, and what to say instead: `default` meant paired-v1 until 0.2
+RENAMED = {"default": "`default` is no longer a design name: the default design is paired-v2 since fiden 0.2, "
+                      "and fiden 0.1's default is paired-v1 (pass that to reproduce an earlier gate)"}  # fmt: skip
+
+
+def check_design(name: str) -> str:
+    """`name` if it is a design, else ValueError saying which one was meant."""
+    if name in RENAMED:
+        raise ValueError(RENAMED[name])
+    if name not in DESIGNS:
+        raise ValueError(f"design is one of {', '.join(DESIGNS)}, not {name!r}")
+    return name
+
+
+def design_name(record: dict | None) -> str:
+    """The design a gate record (gate.json's `design`) was decided by: a gate written before fiden 0.2
+    has no `design` unless it was paired-v2, so none means paired-v1."""
+    return (record or {}).get("name") or "paired-v1"
+
+
+V1_RECORD = {
+    "name": "paired-v1",
+    "planned": "the project's trials on both arms; the base config's runs from the result cache when it has them",
+    "test": "paired bootstrap CI and exact one-sided sign test on group means; case regressions by per-case exact "
+    "tests with Benjamini-Hochberg; early stopping on the improvement test only",
+}
 
 
 @dataclass(frozen=True)
@@ -133,13 +169,12 @@ class PairedV2:
 
 def design_args(table: dict | None, name: str | None = None) -> dict:
     """`run_gate`'s (and `Optimizer`'s) design arguments from fiden.toml's `[gate]` table: `name`
-    (a --design flag), else the table's `design`, else the default design (no arguments)."""
+    (a --design flag), else the table's `design`, else the default design, paired-v2."""
     table = dict(table or {})
-    name = name or table.get("design") or "default"
-    if name not in DESIGNS:
-        raise ValueError(f"design is one of {DESIGNS}, not {name!r}")
-    if name == "default":
-        return {}
+    name = check_design(name or table.get("design") or DEFAULT_DESIGN)
+    if name == "paired-v1":
+        PairedV2.from_dict(table)  # the keys are checked all the same: a typo is a typo whatever the design
+        return {"design": name}
     return {"design": name, "paired": PairedV2.from_dict(table)}
 
 
@@ -529,6 +564,8 @@ def design_lines(design: dict) -> list[str]:
     if not design:
         return []
     out = [f"{design.get('name')}: planned {design.get('planned', '')}"]
+    if design.get("test"):
+        out.append(f"test: {design['test']}")
     if st := design.get("settings"):
         out.append("settings: " + ", ".join(f"{k} {v}" for k, v in st.items()))
     if alloc := design.get("allocation"):

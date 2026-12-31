@@ -260,7 +260,7 @@ class Optimizer(EvalRuntime):
         early_stop: str = "exact",  # how the final gate may stop early (fiden.evals.sequential)
         seed: int = 0,  # the final gate's random order of test groups
         checkouts=None,  # fiden.certify.Checkouts, for code candidates (default: a proposer's `checkouts`)
-        design: str = "default",  # the final gate's design (fiden.evals.design): "default" or "paired-v2"
+        design: str = "paired-v2",  # the final gate's design (fiden.evals.design): "paired-v2" or "paired-v1"
         paired=None,  # fiden.evals.design.PairedV2: paired-v2's settings (default: PairedV2())
         gate: bool = True,  # False: search only; no test run is made, and `fiden gate` gives the verdict later
     ):
@@ -296,11 +296,9 @@ class Optimizer(EvalRuntime):
             raise ValueError(f"preflight must be 'warn', 'stop' or 'off', not {preflight!r}")
         self.preflight = preflight
         self.early_stop, self.seed = early_stop, seed
-        from fiden.evals.design import DESIGNS, PairedV2
+        from fiden.evals.design import PairedV2, check_design
 
-        if design not in DESIGNS:
-            raise ValueError(f"design is one of {DESIGNS}, not {design!r}")
-        self.design = design
+        self.design = check_design(design)
         self.paired = (paired or PairedV2()) if design == "paired-v2" else None
         self._full_train: dict[str, RunResult] = {}  # candidate key -> result on every training case
         self.checkouts = checkouts or next(
@@ -905,7 +903,7 @@ class Optimizer(EvalRuntime):
             verdict = gate_result.verdict
             pr = gate_result.primary  # the same per-group average the verdict and its report use
             state.log(f"test gate: {verdict} ({gate_line(pr, base_test, best_test)})")
-            if g.design:  # paired-v2: what it planned (from stored base runs) and found
+            if g.design:  # what the design planned (paired-v2: from stored base runs) and found
                 from fiden.evals.design import design_lines
 
                 for line in design_lines(g.design):

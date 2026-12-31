@@ -38,7 +38,7 @@ from fiden.evals.paired import (
 
 def V2(**kw):
     """paired-v2 settings for the tests of pooling and of the uncapped rule: pooling on (it is off by
-    default) and no budget to speak of (the default is the default design's runs)."""
+    default) and no budget to speak of (the default is paired-v1's runs)."""
     return PairedV2(**{"pool": True, "budget": 10**6, **kw})
 
 
@@ -449,8 +449,8 @@ def make_project(tmp_path, n=40, workers=4, tags=None):
 
 def test_a_paired_v2_gate_records_its_design_and_accepts_a_clear_win(tmp_path):
     p = make_project(tmp_path, tags={0: ["category:adversarial"]})
-    first = run_gate(p, {"good": True}, early_stop="off")  # the default design stores base runs
-    assert "design" not in first.report()
+    first = run_gate(p, {"good": True}, early_stop="off", design="paired-v1")  # it stores base runs
+    assert first.report()["design"]["name"] == "paired-v1"
     r = run_gate(p, {"good": True}, early_stop="off", design="paired-v2",
                  paired=V2(must_pass=("category:adversarial",), draws=2000))  # fmt: skip
     names = [c.name for c in r.checks]
@@ -463,7 +463,7 @@ def test_a_paired_v2_gate_records_its_design_and_accepts_a_clear_win(tmp_path):
     assert d["base"]["stored"] == 40 and d["base"]["pooled"] and d["drift"]["tested"]
     assert d["statistics"]["test"]["test"].startswith("stratified permutation")
     alloc = d["allocation"]
-    # every planned run made or read: the candidate's first trials were cached by the default gate
+    # every planned run made or read: the candidate's first trials were cached by the paired-v1 gate
     assert alloc["fresh_runs"] == r.runs + (r.cached - d["base"]["stored"]) and r.cached - 40 == 40
     assert all(c["candidate"] >= 1 for c in alloc["cases"].values())
     # the only stored runs are the pooled ones, and a run never both classifies and is compared
@@ -578,8 +578,10 @@ def test_the_cli_takes_the_design_from_fiden_toml_and_records_it_everywhere(tmp_
     (tmp_path / "cand.json").write_text('{"good": true}')
     (tmp_path / "fiden.toml").write_text('project = "v2_proj.py:project"\n\n[gate]\ndesign = "paired-v2"\n'
                                          'must_pass = ["category:adversarial"]\ndraws = 2000\n')  # fmt: skip
-    assert cli.main(["gate", "--candidate", "cand.json", "--quiet", "--out", "g", "--design", "default"]) == 0
-    assert "DESIGN" not in capsys.readouterr().out
+    assert (
+        cli.main(["gate", "--candidate", "cand.json", "--quiet", "--out", "g", "--design", "paired-v1"]) == 0
+    )
+    assert "DESIGN paired-v1: planned the project's trials" in capsys.readouterr().out
     code = cli.main(["gate", "--candidate", "cand.json", "--quiet", "--out", "g2"])
     out = capsys.readouterr().out
     assert code == 0, out
@@ -604,7 +606,7 @@ def test_a_bad_gate_table_in_fiden_toml_is_refused(tmp_path):
         settings.load(tmp_path)
 
 
-def test_by_default_nothing_is_pooled_and_the_plan_fits_the_default_designs_runs():
+def test_by_default_nothing_is_pooled_and_the_plan_fits_paired_v1s_runs():
     d = PairedV2()
     assert d.pool is False and d.budget is None
     cases = _cases(20)
