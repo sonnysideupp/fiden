@@ -925,7 +925,7 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
     better = [v["groups"] for v in needs.values() if v["to_show"] == "better" and v["groups"] is not None]
     if spent:  # more evidence on this test set cannot help: the gate has no alpha left to accept with
         step = ("this gate's looks spent all of its alpha, so more evidence on this test set cannot accept it: "
-                "judge it on test cases it has not been judged on")  # fmt: skip
+                "judge it on a new test set, of cases not grown from this one")  # fmt: skip
     elif better:
         step = (f"add test cases (about {max(0, min(better) - n)} more groups: fiden tests generate --to-power "
                 "--gate DIR), then fiden gate --continue DIR")  # fmt: skip

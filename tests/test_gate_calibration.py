@@ -10,6 +10,8 @@ import json
 import random
 import threading
 
+import pytest
+
 import fiden as fd
 from fiden.actions import run_gate
 from fiden.evals.cases import Case
@@ -203,6 +205,8 @@ FLAKY_PROJECT = """
 import hashlib
 import random
 
+import pytest
+
 import fiden as fd
 
 RATES = (0.15, 0.5, 0.85, 1.0, 0.0)
@@ -346,4 +350,22 @@ def test_a_continuation_with_no_alpha_left_is_not_a_rejection():
     accept it with, and paired-v2's fresh look spends the whole budget."""
     r = _continuation_gate(10, 0, 20, 0.05, 0.10)
     assert r.evidence["decision"] == "exhausted" and r.verdict == "INCONCLUSIVE" and not r.harm
-    assert "judge it on test cases it has not been judged on" in r.undecided["next_step"]
+    assert "judge it on a new test set" in r.undecided["next_step"]
+
+
+def test_a_spent_gate_is_refused_before_cases_are_generated_or_runs_made_for_it(tmp_path):
+    """A paired-v2 look that is INCONCLUSIVE spent the whole alpha. `fiden gate --continue` used to
+    answer "fiden tests generate --to-power --gate DIR first": paid generation for a continuation
+    that could never accept."""
+    from fiden.actions import continue_gate, generate_for_power
+
+    project = flaky_project(tmp_path, n=40)
+    run = run_gate(project, {"fix": 0.0}, design="paired-v2")  # A/A
+    assert run.verdict == "INCONCLUSIVE"
+    assert "judge it on a new test set" in run.result.undecided["next_step"]
+    (tmp_path / "g").mkdir()
+    (tmp_path / "g" / "gate.json").write_text(json.dumps(run.report(), default=str))
+    with pytest.raises(ValueError, match="spent all of its 0.05 alpha"):
+        continue_gate(project, tmp_path / "g")
+    with pytest.raises(ValueError, match="spent all of its 0.05 alpha"):
+        generate_for_power(project, None, gate_dir=tmp_path / "g", groups=3, accept=True)

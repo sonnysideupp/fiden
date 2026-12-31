@@ -53,8 +53,9 @@ Three commands follow that path. Each one is safe to run by itself:
   look shows nothing against the change it was planned to be. Otherwise the result is
   INSUFFICIENT_EVIDENCE with a new plan. A gate with no alpha left cannot be continued: paired-v2's
   fresh look decides at the whole alpha, so a paired-v2 gate that is INCONCLUSIVE says to judge the
-  candidate on test cases it has not been judged on instead (one that was INSUFFICIENT_EVIDENCE spent
-  nothing, and continues as above), and `fiden gate --continue` on a spent gate runs nothing. The earlier gate.json is kept as `gate.look<k>.json`. A plain `fiden gate` of the
+  candidate on a new test set, of cases not grown from this one, instead (one that was
+  INSUFFICIENT_EVIDENCE spent nothing, and continues as above). `fiden gate --continue` and `fiden
+  tests generate --to-power --gate` refuse a spent gate before anything runs or is generated. The earlier gate.json is kept as `gate.look<k>.json`. A plain `fiden gate` of the
   same candidate on a descendant test set is refused (INCONCLUSIVE: "continue that gate instead"),
   so the e-process can't be sidestepped by re-gating.
 

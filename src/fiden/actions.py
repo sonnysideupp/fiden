@@ -555,7 +555,7 @@ def run_gate(
                         "the candidate was not run")  # fmt: skip
         what = "a fresh look" if continuation is None else "a continuation"
         run.note = (f"{run.headline}: {what} could not accept it at any evidence, so its runs would say "
-                    "nothing. Judge it on a test set it has not been judged on, or read the earlier look again "
+                    "nothing. Judge it on a new test set, of cases not grown from this one, or read the earlier look again "
                     "(a re-gate on the same code reuses its runs and its verdict)")  # fmt: skip
         _record_look(run, project, policy, None, None, test, test_version, continuation)
         run.record = history_record(verdict="INSUFFICIENT_EVIDENCE", reason=run.note)
@@ -850,7 +850,7 @@ def _next_step(project, policy, base_run, test, looks: GateLooks, result, contin
     if looks.continuation_alpha <= 1e-12:  # paired-v2's test spends the whole level: nothing to continue with
         return {"action": "judge it on a fresh test set", "kind": "alpha", "amount": None, "runs": None,
                 "command": "", "line": "this gate's looks spent all of its alpha, so more evidence here cannot "
-                "accept the candidate: judge it on a test set it has not been judged on"}  # fmt: skip
+                "accept the candidate: judge it on a new test set, of cases not grown from this one"}  # fmt: skip
     groups = {c.id: c.group for c in test}
     runs = _base_repeats(project, test, _per_run_scores(base_run))
     prof = profile(base_run.scores(), groups, project.trials, runs)
@@ -1614,6 +1614,7 @@ def generate_for_power(
     policy = policy or GatePolicy()
     if gate_dir is not None:
         ev = read_gate_dir(gate_dir)["evidence"]
+        _refuse_spent(project, ev, policy, gate_dir)  # cases for a continuation that could never accept
         parent_fp, parent_version = ev["fingerprint"], ev.get("test_version")
     else:
         parent_version = None
@@ -1647,6 +1648,16 @@ def generate_for_power(
     return plan, gen
 
 
+def _refuse_spent(project: Project, ev: dict, policy: GatePolicy, gate_dir: str | Path) -> None:
+    """A gate whose looks spent all of its alpha (a paired-v2 look decides at the whole level) can't
+    accept on any further evidence: say so before cases are generated or runs made for it."""
+    looks = gate_looks(project.workdir, ev["gate"], policy.alpha)
+    if looks.looks and looks.continuation_alpha <= 1e-12:
+        raise ValueError(f"the gate in {gate_dir} spent all of its {policy.alpha:g} alpha on its looks (a paired-v2 "
+                         "look decides at the whole level), so no continuation could accept the candidate: judge it "
+                         "on a new test set, of cases that are not this one's and not grown from it")  # fmt: skip
+
+
 def continue_gate(
     project: Project,
     gate_dir: str | Path,
@@ -1678,6 +1689,7 @@ def continue_gate(
         raise ValueError(
             f"the gate {ev['gate']} has no recorded look in {project.workdir}: is this its work dir?"
         )
+    _refuse_spent(project, ev, policy, gate_dir)
     if trials and looks.candidate_ran:
         raise ValueError("more trials on groups the candidate already ran would re-measure evidence already "
                          "counted; add groups instead (fiden tests generate --to-power)")  # fmt: skip

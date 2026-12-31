@@ -113,8 +113,10 @@ break is listed under "Breaking changes").
   the change was planned or measured to make (`--effect`, the validation gain), is INCONCLUSIVE, with
   a line saying so. A continuation with no alpha left is no longer REJECTED ("no alpha is left"):
   `decide()` returns the new decision `exhausted`, and the verdict is INCONCLUSIVE with the advice to
-  judge the candidate on test cases it has not been judged on; `fiden gate --continue` on such a
-  gate runs nothing (INSUFFICIENT_EVIDENCE). Case regressions still reject: a case shown worse is
+  judge the candidate on a new test set, of cases not grown from this one; `fiden gate --continue`
+  and `fiden tests generate --to-power --gate` refuse such a gate before anything runs or is
+  generated (a spent paired-v2 look used to point at generating cases for a continuation that
+  could never accept). Case regressions still reject: a case shown worse is
   evidence against the change whatever its mean does.
 - **Case classes are score-first.** A case whose score did not change is a tradeoff (latency or cost
   moved) or a tie, never a regression; a case whose score dropped is a regression even if it got
