@@ -1336,9 +1336,38 @@ class PowerCheck:
         }
 
 
-def power_check(project: Project, policy: GatePolicy | None = None) -> PowerCheck:
-    """Could a gate on this project accept anything? Reads only what earlier runs left (the gate's
-    saved base results, the result cache); runs nothing."""
+def power_check(project: Project, policy: GatePolicy | None = None, design: str | None = None) -> PowerCheck:
+    """Could a gate on this project accept anything, and what gain would it detect? Reads only what
+    earlier runs left (the gate's saved base results, the result cache); runs nothing."""
+    check = _power_check(project, policy)
+    _detection(check.power, project, policy or GatePolicy(), design)
+    return check
+
+
+def _detection(power: Power, project: Project, policy: GatePolicy, design: str | None) -> None:
+    """Fill in the smallest gain a gate of `design` detects 80% of the time, from the base config's
+    runs and how flaky they show the cases to be (`plan_power`): fiden 0.1 reported only the
+    noise-free number, which on the calibration study's flaky agents was about half the real one.
+    Nothing to plan from leaves it the floor `Power.detectable`."""
+    from fiden.evals.design import DEFAULT_DESIGN, check_design
+
+    power.design = check_design(design or DEFAULT_DESIGN)
+    if power.possible is False or power.needed is None:
+        return
+    try:
+        plan = plan_power(project, policy, design=power.design)
+    except ValueError:  # no base runs to plan from
+        return
+    power.mde = plan.mde
+    power.flakiness = "measured" if plan.profile.measured else "not measured"
+    if not plan.profile.measured:
+        power.flaky_mde = plan.mde_if_flaky
+        test = len(project.splits().test)
+        power.measure = (f"a second base run on the test cases, fiden eval --split test --spend-test-look "
+                         f"--trials 2 (~{test} runs)")  # fmt: skip
+
+
+def _power_check(project: Project, policy: GatePolicy | None = None) -> PowerCheck:
     opt = Optimizer(project, [], policy=policy, verbose=False, progress=False)
     splits = project.splits()
     test = splits.test
@@ -1460,21 +1489,24 @@ def plan_power(
     gate_dir: str | Path | None = None,
     fix: float | None = None,
     effect: float | None = None,
+    design: str | None = None,
 ):
     """`fiden power --plan`: what it would take for a gate to reach 80% power, from the base
-    config's results on the test set (or, before any test run, on train and validation). With
-    `gate_dir`, the plan is for continuing that gate: its e-process and the alpha it has left, and
-    the candidate's better/worse counts so far when it ran. Runs nothing."""
-    from fiden.evals.plan import make_plan, profile
+    config's results on the test set (or, before any test run, on train and validation), for a fresh
+    gate of `design` (None: the default, paired-v2). With `gate_dir`, the plan is for continuing that
+    gate: its e-process and the alpha it has left, and the candidate's better/worse counts so far when
+    it ran. Runs nothing."""
+    from fiden.evals.plan import Rule, make_plan, profile
 
     policy = policy or GatePolicy()
+    fresh = Rule.for_design(policy, design).kind
     if gate_dir is not None:
         data = read_gate_dir(gate_dir)
         ev = data["evidence"]
         looks = gate_looks(project.workdir, ev["gate"], policy.alpha)
         scores = {k: float(v) for k, v in (ev.get("base_scores") or {}).items()}
         if not scores:  # decided before the base ran (a budget stop): the test split's earlier results
-            return plan_power(project, policy, fix=fix, effect=effect)
+            return plan_power(project, policy, fix=fix, effect=effect, design=design)
         from fiden.evals import testsets
 
         cases = testsets.test_cases(project, ev.get("test_version"))
@@ -1501,12 +1533,12 @@ def plan_power(
     if test and {c.id for c in test} <= set(known):
         prof = profile({c.id: float(known[c.id]) for c in test}, groups, project.trials,
                        _base_repeats(project, test), source="earlier gate")  # fmt: skip
-        return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd)
+        return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd, rule=fresh)
     run = opt.cached(project.primary, project.base_config, test) if test else None
     if run is not None:
         runs = _base_repeats(project, test, _per_run_scores(run))
         prof = profile(run.scores(), groups, project.trials, runs, source="cached test runs")
-        return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd)
+        return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd, rule=fresh)
     seen = [
         r
         for cases in (splits.train, splits.val)
@@ -1520,7 +1552,7 @@ def plan_power(
     runs = _base_repeats(project, [c for c in splits.train + splits.val if c.id in scores], runs)
     prof = profile(scores, groups, project.trials, runs, source="train + validation (test not run yet)")
     cmd["measure"] = "fiden eval --split train --trials 2 && fiden eval --trials 2"
-    return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd,
+    return make_plan(prof, policy, fix=fix, effect=effect, commands=cmd, rule=fresh,
                      groups_now=len({c.group for c in test}))  # fmt: skip
 
 

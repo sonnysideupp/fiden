@@ -253,9 +253,10 @@ def cmd_power(a) -> int:
     """Could a gate on this project accept anything? Reads earlier results only; runs nothing."""
     from fiden.actions import plan_power, power_check
 
+    design = _design(a)["design"]  # a usage error, before the project loads
     if getattr(a, "plan", False) or getattr(a, "gate", None):
         try:
-            plan = plan_power(_project(a), gate_dir=a.gate, fix=a.fix, effect=a.effect)
+            plan = plan_power(_project(a), gate_dir=a.gate, fix=a.fix, effect=a.effect, design=design)
         except ValueError as exc:
             raise SystemExit(f"fiden: {exc}") from None
         if a.json:
@@ -264,7 +265,7 @@ def cmd_power(a) -> int:
             for line in plan.summary():
                 print(line)
         return 0 if plan.cheapest is not None or plan.power_now >= plan.target else 3
-    check = power_check(_project(a))
+    check = power_check(_project(a), design=design)
     for line in check.splits:
         print(line)
     print(check.summary())
@@ -395,5 +396,6 @@ def register(sub) -> None:
     p.add_argument("--gate", metavar="DIR", help="plan for continuing the gate in DIR (implies --plan)")
     p.add_argument("--effect", type=float, help="the change to plan for, in points of pass rate (0..1)")
     p.add_argument("--fix", type=float, help="... or as the share of failing runs it fixes (default 0.5)")
+    _design_flag(p)
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_power)

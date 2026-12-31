@@ -108,7 +108,7 @@ def _one_pilot(args) -> dict:
     policy = GatePolicy()
     rng = random.Random(seed)
     scores = {f"g{i:04d}": _runs(rng, pop.draw(rng), pop.trials) for i in range(n0)}
-    plan = make_plan(profile(scores, {}, pop.trials), policy, fix=pop.fix, allow_trials=False)
+    plan = make_plan(profile(scores, {}, pop.trials), policy, fix=pop.fix, rule="fixed", allow_trials=False)
     out = {}
     for opt in plan.options:
         if opt.amount is None:

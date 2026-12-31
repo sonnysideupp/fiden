@@ -196,3 +196,110 @@ def test_a_paired_v2_re_gate_from_the_cache_fits_any_run_cap(tmp_path):
     first = run_gate(flaky_project(tmp_path, n=40), {"fix": 0.4}, design="paired-v2")
     again = run_gate(flaky_project(tmp_path, n=40), {"fix": 0.4}, design="paired-v2", max_runs=0)
     assert again.stopped is None and again.runs == 0 and again.verdict == first.verdict
+
+
+# -- fiden power: the flakiness-aware number, paired-v2, and clustered flakiness -------------------------
+FLAKY_PROJECT = """
+import hashlib
+import random
+
+import fiden as fd
+
+RATES = (0.15, 0.5, 0.85, 1.0, 0.0)
+CALLS = {}
+
+
+def build(config):
+    fix = float(config.get("fix", 0.0))
+
+    def agent(i):
+        k = CALLS[(fix, i)] = CALLS.get((fix, i), -1) + 1  # every run a fresh draw: a flaky agent
+        seed = int(hashlib.sha256(f"{i}|{k}|{fix}".encode()).hexdigest()[:12], 16)
+        p = RATES[i % 5] + fix * (1 - RATES[i % 5])
+        return "pass" if random.Random(seed).random() < p else "fail"
+
+    return agent
+
+
+def project():
+    cases = [fd.Case(f"c{i:03d}", {"i": i}) for i in range(300)]
+    return fd.Project("flakytoy", build, {"fix": 0.0}, cases, lambda case, out, trace=None: out == "pass",
+                      fd.SearchSpace([fd.Param("fix", [0.0, 0.3])]), fractions=(0.3, 0.3, 0.4),
+                      code_version="v1")
+"""
+
+
+def test_fiden_power_headlines_the_gain_a_flaky_agent_needs_and_says_when_it_cannot_know(
+    tmp_path, monkeypatch, capsys
+):
+    """fiden 0.1's `fiden power` said "the smallest gain it can certify is about +5 points ... noise
+    makes it larger" for this agent (two in five cases a coin flip); a gate on it needs about +12."""
+    from fiden import cli
+    from fiden.evals.power import detectable_lift
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "toy_flaky.py").write_text(FLAKY_PROJECT)
+    spec = "toy_flaky.py:project"
+    assert cli.main(["eval", spec, "--split", "test", "--spend-test-look", "--quiet"]) == 0
+    capsys.readouterr()
+    assert cli.main(["power", spec]) == 0
+    once = capsys.readouterr().out
+    floor = detectable_lift(140)
+    assert f"about +{floor * 100:.0f} points" not in once and "noise makes it larger" not in once
+    assert "how flaky its cases are is not measured" in once
+    assert (
+        "measure it: a second base run on the test cases, fiden eval --split test --spend-test-look --trials 2"
+        in once
+    )
+    assert cli.main(["eval", spec, "--split", "test", "--spend-test-look", "--trials", "2", "--quiet"]) == 0
+    capsys.readouterr()
+    assert cli.main(["power", spec]) == 0
+    measured = capsys.readouterr().out
+    mde = int(measured.split("detects a gain of about +")[1].split(" points")[0])
+    assert 10 <= mde <= 15 and mde >= 2 * floor * 100  # the truth (simulated): +11.5
+    assert "with the cases as flaky as the base config's runs show" in measured
+    assert cli.main(["power", spec, "--design", "paired-v1"]) == 0
+    v1 = int(capsys.readouterr().out.split("detects a gain of about +")[1].split(" points")[0])
+    assert v1 >= mde  # paired-v1's sign test needs at least as much
+
+
+def test_the_power_plan_predicts_paired_v2s_permutation_test():
+    """The plan had no model of paired-v2: it priced every gate as paired-v1's sign test."""
+    from fiden.evals.design import PairedV2, compare
+    from fiden.evals.plan import Rule, group_outcome, mix, power
+
+    rates = [(0.15, 0.5, 0.85)[i % 3] for i in range(60)]
+    policy, fix, sims, accepted = GatePolicy(), 0.35, 150, 0
+    for s in range(sims):
+        rng = random.Random(s)
+        base = {f"c{i}": [float(rng.random() < p) for _ in range(2)] for i, p in enumerate(rates)}
+        cand = {
+            f"c{i}": [float(rng.random() < p + fix * (1 - p)) for _ in range(2)] for i, p in enumerate(rates)
+        }
+        out = compare(base, cand, {c: c for c in base}, {}, PairedV2(draws=1000, seed=s), policy.alpha, 0.0)
+        accepted += out.improved
+    predicted = power(
+        Rule.for_design(policy, "paired-v2"), mix([group_outcome((p,), fix, 2) for p in rates]), 60
+    )
+    assert abs(predicted - accepted / sims) < 0.1, (predicted, accepted / sims)
+
+
+def test_flakiness_that_clusters_within_groups_is_modelled():
+    """AppWorld: 29 of 162 tasks flipped between two runs, in 13 of 54 scenarios where 24 would if they
+    were spread evenly. A case whose group-mates never flip is steadier than the pooled flakiness says."""
+    from fiden.evals.plan import profile
+
+    runs, groups = {}, {}
+    for g in range(30):
+        for c in range(3):
+            cid = f"g{g}c{c}"
+            groups[cid] = f"g{g}"
+            runs[cid] = [1.0, 0.0] if g < 6 else ([1.0, 1.0] if c else [0.0, 0.0])
+    scores = {c: sum(r) / len(r) for c, r in runs.items()}
+    prof = profile(scores, groups, 1, runs)
+    assert prof.cluster > 0.9
+    steady = prof.groups["g10"]  # (0, 0), (1, 1), (1, 1): mates that never flip
+    flaky = prof.groups["g0"]
+    assert min(steady) < 0.05 and max(steady) > 0.95  # near what its runs show
+    assert all(0.3 < p < 0.7 for p in flaky)

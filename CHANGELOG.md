@@ -92,6 +92,22 @@ break is listed under "Breaking changes").
   no longer flags options *fragile*, `cases_needed`/`paired_power` take no `max_loss_share`, and
   `fiden verify --json` has no `too_many_worse`. A change the old gate held back for its share of
   worse groups can now be ACCEPTED.
+- **`fiden power` headlines the gain a gate detects on your agent, not the noise-free floor.** It
+  said "the smallest gain it can certify is about +X points ... noise makes it larger", with X for a
+  change that fixes a share of groups and no case flaky; on the calibration study's flaky agents the
+  real number was about twice that (HOF at 101 test cases: +6.6 said, +13.6 simulated). It now reads
+  the base config's stored runs on the test cases and gives the 80%-power gain for the project's
+  design (`--design` for the other) with the cases as flaky as those runs show; when no case has run
+  twice it says flakiness is not measured, gives the numbers for steady and for typically flaky
+  cases, and names the measurement (a second base run: `fiden eval --split test --spend-test-look
+  --trials 2`); with no base runs it gives the floor, called a floor. The power plan
+  (`fiden.evals.plan`, `--plan`) now models paired-v2's permutation test (rule `perm`, the default
+  for a fresh gate; `make_plan(rule=None)` follows the default design, so `rule="fixed"` is needed for
+  paired-v1's numbers), and flakiness that clusters within groups (`Profile.cluster`). `Power` has
+  `mde`, `flaky_mde`, `flakiness` and `design`; `paired_power`, `cases_needed` and `detectable_lift`
+  take `design` (default paired-v2: +5 pts from fixing 7.5% and breaking 2.5% now needs about 272
+  groups, 291 under paired-v1). A gate's "not shown better or worse" line calls its number the
+  floor it is.
 - **Case classes are score-first.** A case whose score did not change is a tradeoff (latency or cost
   moved) or a tie, never a regression; a case whose score dropped is a regression even if it got
   faster or cheaper, and one whose score rose is an improvement. "N regressions" counts score drops
@@ -157,8 +173,9 @@ break is listed under "Breaking changes").
 - `fiden tests generate --to-power` writes held-out cases aimed at the base's failures into a new
   test-set version. `fiden gate --continue DIR` continues an INCONCLUSIVE or INSUFFICIENT_EVIDENCE
   gate on the added evidence under the same alpha.
-- A power preflight runs before spending: `optimize` estimates from train and val, and `gate` runs
-  the base first and skips the candidate when no change could pass.
+- A power preflight runs before spending: `optimize` estimates from train and val, and `gate` skips
+  the candidate when no change could pass (paired-v1 runs the base first to know; paired-v2 knows only
+  from stored base runs).
 - A stratified bootstrap by design strata, reported in `gate.json`.
 - `fiden verify A B` recomputes an A/B test you already ran: paired CI, sign test and power.
 - Splits warn when val or test is tiny or lopsided. `fiden splits --list` lists them.

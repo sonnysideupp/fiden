@@ -805,7 +805,7 @@ def gate(
     if continuation is not None and evidence.get("decision") == "reject":
         harm.append(f"continuation: {evidence.get('reason', '')}")  # the e-process rules it out
     settle = functools.partial(undecided_evidence, primary, power, b_scores, c_scores, _groups(cases), policy,
-                               scale, effect, early)  # fmt: skip
+                               scale, effect, early, "paired-v1" if paired is None else "paired-v2")  # fmt: skip
     from fiden.evals.costs import cost_compare
 
     # an unverified check (a model whose training data can't be checked) never lets the candidate be
@@ -861,8 +861,10 @@ def _harm(primary: PairedResult, policy: GatePolicy, early: EarlyStop | None) ->
 
 def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dict, c_scores: dict,
                        groups: dict, policy: GatePolicy, scale: tuple[float, float],
-                       effect: float | None = None, early: EarlyStop | None = None) -> dict:  # fmt: skip
-    """For a candidate shown neither better nor worse: the smallest gain the test split could certify,
+                       effect: float | None = None, early: EarlyStop | None = None,
+                       design: str = "paired-v1") -> dict:  # fmt: skip
+    """For a candidate shown neither better nor worse, under the gate's `design`: the noise-free floor
+    of what the test split could certify,
     about how many groups would settle the observed change (show a gain better, or a loss worse, 80% of
     the time, with groups that come out as the observed ones did) and a gain of `effect` (measured
     elsewhere: the validation split's, with the observed share of groups worse), and the next step."""
@@ -873,7 +875,9 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
     _, diffs, _, _ = paired_diffs(b_scores, c_scores, groups)
     observed = outcome_of([d / width for d in diffs])
     n, gain = primary.n, primary.delta / width
-    kw = dict(confidence=policy.confidence, min_delta=policy.min_delta)
+    kw = dict(confidence=policy.confidence, min_delta=policy.min_delta, design=design)
+    if power is not None:
+        power.design = design
     smallest = power.detectable if power is not None else None
     head = (f"not shown better or worse: Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI "
             f"[{primary.ci_low:+.3f}, {primary.ci_high:+.3f}] over {n} groups")  # fmt: skip
@@ -881,8 +885,9 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
         head += f" of {early.total_groups} (the improvement test could not pass on this test set)"
     lines: list[str] = []  # what would settle it; `head` says what was found
     if smallest is not None:
-        lines.append(f"the smallest gain these {power.groups} test groups can certify is about "
-                     f"+{smallest * 100:.0f} points (80% of the time, none broken)")  # fmt: skip
+        lines.append(f"even if no case were flaky, these {power.groups} test groups certify a gain 80% of the time "
+                     f"only from about +{smallest * 100:.0f} points (none broken); flaky cases raise that, often "
+                     "to about twice: fiden power --plan reads it from the base config's runs")  # fmt: skip
     needs: dict = {}
     if gain > 1e-9:  # to show it better: the gate's own improvement rule
         k = cases_needed(observed.win, observed.loss, group=observed, **kw)

@@ -449,14 +449,19 @@ def test_fiden_power_says_whether_a_gate_could_decide_from_earlier_runs_only(
     assert "can the gate decide? yes (earlier gate)" in capsys.readouterr().out
 
 
-def test_the_summary_says_the_smallest_gain_the_split_can_certify():
+def test_with_no_base_runs_the_summary_gives_the_noise_free_number_as_a_floor():
+    """fiden 0.1 headlined the noise-free number ("the smallest gain it can certify is about +24
+    points ... noise makes it larger"): on the calibration study's flaky agents the real one was about
+    twice that. With nothing to read flakiness from, it is now called what it is: a floor."""
     from fiden.evals.power import Power, detectable_lift
 
     p = Power(groups=27, needed=5, fail_share=0.32, chance=0.96)
     lift = detectable_lift(27)
     assert 0.2 < lift < 0.3 and p.detectable == lift  # NFL's test split: only a ~+24-point change shows
-    assert f"about +{lift * 100:.0f} points" in p.summary()
-    assert "can certify" not in Power(groups=3, needed=None).summary()  # no number would do: said already
+    line = p.summary()
+    assert f"the noise-free floor: a gain under +{lift * 100:.0f} points is not detected" in line
+    assert "can certify" not in line and "twice" in line
+    assert "floor" not in Power(groups=3, needed=None).summary()  # no number would do: said already
 
 
 def _cached_test_project(tmp_path, cached: str = "all"):
@@ -537,7 +542,7 @@ def test_a_wide_interval_is_inconclusive_with_what_would_settle_it():
     assert observed["to_show"] == "better" and observed["groups"] > 30
     assert effect["gain"] == 0.10 and effect["groups"] > 30
     assert inc["next_step"].startswith("add test cases") and d["reason"] == inc["why"]
-    assert "smallest gain these 30 test groups can certify" in inc["why"]
+    assert "even if no case were flaky, these 30 test groups certify a gain" in inc["why"]
 
 
 def test_integrity_and_guards_still_reject_and_unscored_runs_stay_no_verdict():

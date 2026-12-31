@@ -319,7 +319,9 @@ def judge_metric(p: Pairing, metric: str, confidence: float = 0.95) -> MetricVer
     )
     if r.delta > 0 and not v.helps:
         _, diffs, _, _ = paired_diffs(a, b)
-        v.needed = cases_needed(r.wins / r.n, r.losses / r.n, confidence=confidence, group=outcome_of(diffs))
+        v.needed = cases_needed(
+            r.wins / r.n, r.losses / r.n, confidence=confidence, group=outcome_of(diffs), design="paired-v1"
+        )  # its rule: the CI and sign test above
     return v
 
 

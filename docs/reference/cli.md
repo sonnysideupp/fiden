@@ -242,6 +242,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--gate DIR` | plan for continuing the gate in DIR (implies --plan) |
 | `--effect EFFECT` | the change to plan for, in points of pass rate (0..1) |
 | `--fix FIX` | ... or as the share of failing runs it fixes (default 0.5) |
+| `--design {paired-v2,paired-v1}` | the gate's design (default: [gate] design in fiden.toml, else paired-v2). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; paired-v1, fiden 0.1's default, decides with the bootstrap CI and sign test and stops early; see docs/guides/fast-gates.md |
 | `--json` |  |
 
 ## fiden mcp

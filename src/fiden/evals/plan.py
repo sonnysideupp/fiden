@@ -70,7 +70,10 @@ def _poisson_binomial(ps: tuple[float, ...]) -> list[float]:
 @dataclass(frozen=True)
 class Outcome:
     """A group's paired difference (candidate - base, on the 0..1 scale): the chance it is better or
-    worse, and E[D 1{better}], E[D^2 1{better}], E[|D| 1{worse}], E[D^2 1{worse}]."""
+    worse, and E[D 1{better}], E[D^2 1{better}], E[|D| 1{worse}], E[D^2 1{worse}]. `vw`, `vl`, `vt`
+    are E[V 1{better}], E[V 1{worse}], E[V 1{tied}] for V the variance of D over paired-v2's
+    relabellings of each case's runs (None: one run a side and one case a group, where relabelling
+    flips the sign of D, so V = D^2 and a tied group has none)."""
 
     win: float
     loss: float
@@ -78,6 +81,9 @@ class Outcome:
     s2w: float = 0.0
     s1l: float = 0.0
     s2l: float = 0.0
+    vw: float | None = None
+    vl: float | None = None
+    vt: float | None = None
 
     @property
     def tie(self) -> float:
@@ -87,6 +93,71 @@ class Outcome:
     def mean(self) -> float:
         return self.s1w - self.s1l
 
+    @property
+    def relabel(self) -> tuple[float, float, float]:
+        """(vw, vl, vt), with their default."""
+        if self.vw is None:
+            return self.s2w, self.s2l, 0.0
+        return self.vw, self.vl or 0.0, self.vt or 0.0
+
+
+def _binom(t: int, p: float) -> list[float]:
+    return [math.comb(t, k) * p**k * (1 - p) ** (t - k) for k in range(t + 1)]
+
+
+def _convolve(a: list[float], b: list[float]) -> list[float]:
+    out = [0.0] * (len(a) + len(b) - 1)
+    for i, x in enumerate(a):
+        if x:
+            for j, y in enumerate(b):
+                out[i + j] += x * y
+    return out
+
+
+def _relabel_moments(
+    rates: tuple[float, ...], cands: tuple[float, ...], trials: int
+) -> tuple[float, float, float]:
+    """E[V 1{D > 0}], E[V 1{D < 0}], E[V 1{D = 0}] for a group whose cases run `trials` times a side.
+    Relabelling a case's 2T runs gives its mean difference the variance 4 q (1 - q) / (2T - 1), q the
+    share of the 2T that passed; each case is relabelled on its own, so the group's V (D the mean of
+    m cases' differences) is the sum of theirs over m^2. Exact: per case, its runs against the
+    distribution of the other cases' summed difference."""
+    m, t = len(rates), trials
+    diffs, weights = [], []
+    for p, c in zip(rates, cands, strict=True):
+        b, k = _binom(t, p), _binom(t, c)
+        h = [0.0] * (2 * t + 1)  # P(sc - sb = x - t)
+        g = [0.0] * (2 * t + 1)  # E[V_c 1{sc - sb = x - t}]
+        for sb, pb in enumerate(b):
+            for sc, pc in enumerate(k):
+                q = (sb + sc) / (2 * t)
+                h[sc - sb + t] += pb * pc
+                g[sc - sb + t] += pb * pc * 4 * q * (1 - q) / (2 * t - 1) / (m * m)
+        diffs.append(h)
+        weights.append(g)
+    vw = vl = vt = 0.0
+    for c in range(m):
+        rest = [1.0]
+        for j in range(m):
+            if j != c:
+                rest = _convolve(rest, diffs[j])
+        off = (m - 1) * t  # rest[i] is P(the others' summed difference = i - off)
+        above = [0.0] * (len(rest) + 1)  # above[i] = P(rest index >= i)
+        for i in range(len(rest) - 1, -1, -1):
+            above[i] = above[i + 1] + rest[i]
+        for x, w in enumerate(weights[c]):
+            if not w:
+                continue
+            own = x - t
+            # D > 0 when own + other > 0: other >= 1 - own, i.e. rest index >= 1 - own + off
+            hi = min(len(rest), max(0, 1 - own + off))
+            lo = min(len(rest), max(0, -own + off))  # other >= -own: D >= 0
+            gt, ge = above[hi], above[lo]
+            vw += w * gt
+            vt += w * (ge - gt)
+            vl += w * (1 - ge)
+    return vw, vl, vt
+
 
 @lru_cache(maxsize=4096)
 def group_outcome(rates: tuple[float, ...], fix: float, trials: int, harm: float = 0.0) -> Outcome:
@@ -94,8 +165,9 @@ def group_outcome(rates: tuple[float, ...], fix: float, trials: int, harm: float
     in `rates`) runs `trials` times on each side and the candidate fixes `fix` of the failing runs
     (and breaks `harm` of the passing ones)."""
     trials = max(1, trials)
+    cands = tuple(min(1.0, max(0.0, (p + fix * (1 - p)) * (1 - harm))) for p in rates)
     base = tuple(p for p in rates for _ in range(trials))
-    cand = tuple(min(1.0, max(0.0, (p + fix * (1 - p)) * (1 - harm))) for p in base)
+    cand = tuple(c for c in cands for _ in range(trials))
     db, dc = _poisson_binomial(base), _poisson_binomial(cand)
     n = len(base)
     win = loss = s1w = s2w = s1l = s2l = 0.0
@@ -111,17 +183,25 @@ def group_outcome(rates: tuple[float, ...], fix: float, trials: int, harm: float
                 win, s1w, s2w = win + q, s1w + q * d, s2w + q * d * d
             else:
                 loss, s1l, s2l = loss + q, s1l - q * d, s2l + q * d * d
-    return Outcome(win, loss, s1w, s2w, s1l, s2l)
+    return Outcome(win, loss, s1w, s2w, s1l, s2l, *_relabel_moments(rates, cands, trials))
+
+
+_FIELDS = ("win", "loss", "s1w", "s2w", "s1l", "s2l")
+
+
+def _average(parts: list[tuple[Outcome, float]]) -> Outcome:
+    """The outcome of a group drawn from these, each with its weight."""
+    tot = sum(w for _, w in parts)
+    vals = [sum(getattr(o, f) * w for o, w in parts) / tot for f in _FIELDS]
+    rel = [sum(o.relabel[i] * w for o, w in parts) / tot for i in range(3)]
+    return Outcome(*vals, *rel)
 
 
 def mix(outcomes: list[Outcome]) -> Outcome:
     """A group drawn at random from these."""
     if not outcomes:
         return Outcome(0.0, 0.0)
-    k = len(outcomes)
-    return Outcome(
-        *(sum(getattr(o, f) for o in outcomes) / k for f in ("win", "loss", "s1w", "s2w", "s1l", "s2l"))
-    )
+    return _average([(o, 1.0) for o in outcomes])
 
 
 # -- the gate's rule on counts --------------------------------------------------------------------
@@ -129,15 +209,28 @@ def mix(outcomes: list[Outcome]) -> Outcome:
 class Rule:
     """The gate's accept rule, on the numbers of better (W) and worse (L) groups of n."""
 
-    kind: str = "fixed"  # "fixed" or "continue"
-    alpha: float = 0.05  # the sign test's level, or the alpha left for the e-process
+    kind: str = "fixed"  # "fixed" (paired-v1), "perm" (paired-v2) or "continue"
+    alpha: float = 0.05  # the sign test's or permutation test's level, or the alpha left for the e-process
     min_delta: float = 0.0
     confidence: float = 0.95
 
     @classmethod
     def of(cls, policy, kind: str = "fixed", alpha: float | None = None) -> Rule:
-        return cls(kind, sign_alpha(policy.confidence) if alpha is None else alpha, policy.min_delta,
-                   policy.confidence)  # fmt: skip
+        if alpha is None:
+            alpha = policy.alpha if kind == "perm" else sign_alpha(policy.confidence)
+        return cls(kind, alpha, policy.min_delta, policy.confidence)
+
+    @classmethod
+    def for_design(cls, policy, design: str | None) -> Rule:
+        """A fresh gate's rule under this design (`fiden.evals.design`; None: the default)."""
+        from fiden.evals.design import DEFAULT_DESIGN, check_design
+
+        return cls.of(policy, "perm" if check_design(design or DEFAULT_DESIGN) == "paired-v2" else "fixed")
+
+    @property
+    def label(self) -> str:
+        return {"fixed": "paired-v1 gate (sign test + CI)", "perm": "paired-v2 gate (stratified permutation test)",
+                "continue": "continuation (e-process + CI)"}[self.kind]  # fmt: skip
 
 
 @lru_cache(maxsize=262144)
@@ -165,9 +258,38 @@ def _ci_low(w: int, lose: int, n: int, o: Outcome, z: float) -> float:
     return mean - z * math.sqrt(var / n)
 
 
+def _perm_passes(rule: Rule, w: int, lose: int, n: int, o: Outcome) -> bool:
+    """paired-v2's stratified permutation test on the counts, in the normal approximation with a
+    continuity correction: the sum of the groups' differences (each better group the mean better
+    difference, each worse one the mean worse one), less the margin and half a step of the
+    relabelling distribution (the mean nonzero |D|), against z_(1 - alpha) times its relabelling
+    standard deviation (each group's expected relabelling variance given whether it was better,
+    worse or tied). With one run a side and one case a group it is the sign test's normal
+    approximation; tests/test_gate_calibration.py and the calibration study (docs/concepts/gate-statistics.md)
+    check it against the real test."""
+    a = o.s1w / o.win if o.win > 0 else 1.0
+    b = o.s1l / o.loss if o.loss > 0 else 1.0
+    vw, vl, vt = o.relabel
+    cw = vw / o.win if o.win > 0 else a * a
+    cl = vl / o.loss if o.loss > 0 else b * b
+    ct = vt / o.tie if o.tie > 1e-12 else 0.0
+    var = w * cw + lose * cl + (n - w - lose) * ct
+    if var <= 0:
+        return False
+    step = (w * a + lose * b) / (w + lose)
+    return (w * a - lose * b - n * rule.min_delta - step) / math.sqrt(var) >= _z(rule.alpha)
+
+
+@lru_cache(maxsize=64)
+def _z(alpha: float) -> float:
+    return NormalDist().inv_cdf(1 - alpha)
+
+
 def _passes(rule: Rule, w: int, lose: int, n: int, o: Outcome, z: float) -> bool:
     if w == 0:
         return False
+    if rule.kind == "perm":
+        return _perm_passes(rule, w, lose, n, o)
     if rule.kind == "fixed":
         if _log_sign_p(w, lose) > math.log(rule.alpha + 1e-12):
             return False
@@ -278,12 +400,10 @@ def power(
 
 def _pooled(a: Outcome | None, na: int, b: Outcome | None, nb: int) -> Outcome:
     """Moments for the CI over a mix of groups: weighted by how many of each."""
-    parts = [(o, k) for o, k in ((a, na), (b, nb)) if o is not None and k]
+    parts = [(o, float(k)) for o, k in ((a, na), (b, nb)) if o is not None and k]
     if not parts:
         return a or b or Outcome(0, 0)
-    tot = sum(k for _, k in parts)
-    return Outcome(*(sum(getattr(o, f) * k for o, k in parts) / tot
-                     for f in ("win", "loss", "s1w", "s2w", "s1l", "s2l")))  # fmt: skip
+    return _average(parts)
 
 
 def smallest(fn, target: float = TARGET_POWER, cap: int = MAX_GROUPS) -> tuple[int | None, float]:
@@ -332,6 +452,9 @@ class Profile:
     measured: bool = True  # whether the prior's strength (how flaky cases are) was measured
     repeated: int = 0  # cases with 2+ runs, which measure it
     most_runs: int = 0  # the most runs any case had
+    # how far flakiness clusters within groups: the intra-group correlation of "this case flipped
+    # between its runs" (0: a case's group-mates say nothing about how flaky it is; see `profile`)
+    cluster: float = 0.0
     data: tuple = field(default=(), repr=False, compare=False)  # profile()'s inputs, for `with_prior`
 
     def with_prior(self, k: float) -> Profile:
@@ -372,6 +495,7 @@ class Profile:
             "flakiness_measured": self.measured,
             "cases_run_more_than_once": self.repeated,
             "most_runs_per_case": self.most_runs,
+            "flakiness_cluster": self.cluster,
         }
 
 
@@ -390,6 +514,56 @@ def _prior_strength(counts: list[tuple[float, int]], mean: float) -> float | Non
     return (1 - rho) / rho
 
 
+def _flip_cluster(per: dict[str, list[float]], groups: dict[str, str]) -> float:
+    """The intra-group correlation of the cases' flip indicators (a case with 2+ runs flipped if it
+    both passed and failed), by the one-way ANOVA estimator over the groups with 2+ such cases; 0 when
+    fewer than 3 groups have them, or nothing flipped. Clipped to [0, 0.95]."""
+    by: dict[str, list[float]] = {}
+    for cid, rs in per.items():
+        if len(rs) >= 2:
+            by.setdefault(groups.get(cid, cid), []).append(float(0 < sum(rs) < len(rs)))
+    multi = [v for v in by.values() if len(v) >= 2]
+    flips = [x for v in by.values() for x in v]
+    if len(multi) < 3 or not 0 < sum(flips) < len(flips):
+        return 0.0
+    big, n = len(by), len(flips)
+    mean = sum(flips) / n
+    if n <= big:
+        return 0.0
+    between = sum(len(v) * (sum(v) / len(v) - mean) ** 2 for v in by.values()) / (big - 1)
+    within = sum((x - sum(v) / len(v)) ** 2 for v in by.values() for x in v) / (n - big)
+    size = (n - sum(len(v) ** 2 for v in by.values()) / n) / (big - 1)
+    denom = between + (size - 1) * within
+    return min(0.95, max(0.0, (between - within) / denom)) if denom > 0 else 0.0
+
+
+def _case_strengths(
+    per: dict[str, list[float]], groups: dict[str, str], k: float, icc: float
+) -> dict[str, float]:
+    """Each case's prior strength when flakiness clusters within groups: its group-mates' flips (cases
+    with 2+ runs) predict its own flip rate by the best linear predictor phi + w (mates' share - phi),
+    w = m icc / (1 + (m - 1) icc) for m mates, and the rate maps to a strength through the
+    beta-binomial's flip rate, proportional to k / (k + 1): a case whose mates never flip is steadier
+    than the pooled k says, one whose mates flip flakier. Without mates (or icc 0) a case keeps k."""
+    flips = {c: float(0 < sum(rs) < len(rs)) for c, rs in per.items() if len(rs) >= 2}
+    phi = sum(flips.values()) / len(flips) if flips else 0.0
+    if icc <= 0 or not 0 < phi < 1:
+        return {}
+    by: dict[str, list[str]] = {}
+    for c in flips:
+        by.setdefault(groups.get(c, c), []).append(c)
+    out = {}
+    for cid in per:
+        mates = [m for m in by.get(groups.get(cid, cid), []) if m != cid]
+        if not mates:
+            continue
+        w = len(mates) * icc / (1 + (len(mates) - 1) * icc)
+        rate = phi + w * (sum(flips[m] for m in mates) / len(mates) - phi)
+        x = min(0.99, max(0.01, rate * k / (phi * (k + 1))))
+        out[cid] = x / (1 - x)
+    return out
+
+
 def profile(
     scores: dict[str, float],
     groups: dict[str, str],
@@ -406,7 +580,10 @@ def profile(
     (passes + k * pooled) / (runs + k). When 3+ cases ran 2+ times, k is estimated from how much the
     cases differ (`_prior_strength`). Otherwise it is not identifiable and k = STEADY_PRIOR: cases that
     mostly behave the same way run to run (k = 1 would treat a case seen failing once as passing 40%
-    of the time), with `measured` False so the plan says its power is an upper bound. `prior` fixes k."""
+    of the time), with `measured` False so the plan says its power is an upper bound. `prior` fixes k.
+    When flakiness clusters within groups (`_flip_cluster`: on AppWorld, 29 of 162 tasks flipped
+    between two runs, in 13 of 54 scenarios where 24 would if they were spread evenly), each case's
+    strength follows its group-mates' flips (`_case_strengths`)."""
     runs = {c: list(runs[c]) for c in scores if runs and runs.get(c)} if runs else {}
     per = {c: runs.get(c) or [scores[c]] * max(1, trials) for c in scores}  # a mean over `trials` runs
     mean = {c: sum(v) / len(v) for c, v in per.items()}
@@ -414,12 +591,15 @@ def profile(
     counts = [(sum(v), len(v)) for v in per.values()]
     measured = _prior_strength(counts, pooled)
     k = prior if prior is not None else (STEADY_PRIOR if measured is None else measured)
+    icc = _flip_cluster(per, groups)
+    strength = _case_strengths(per, groups, k, icc)
     by: dict[str, list[float]] = {}
     seen: dict[str, list[float]] = {}
     flaky, repeated, var = 0, 0, 0.0
     for cid in sorted(scores):
         rs = per[cid]
-        p = (sum(rs) + k * pooled) / (len(rs) + k)
+        kc = strength.get(cid, k)
+        p = (sum(rs) + kc * pooled) / (len(rs) + kc)
         g = groups.get(cid, cid)
         by.setdefault(g, []).append(p)
         seen.setdefault(g, []).append(mean[cid])
@@ -440,6 +620,7 @@ def profile(
         measured is not None or prior is not None,
         repeated,
         max((len(v) for v in per.values()), default=0),
+        icc,
         (dict(scores), dict(groups), runs),
     )
 
@@ -468,7 +649,7 @@ class Option:
 
 @dataclass
 class Plan:
-    rule: str  # "fixed" or "continue"
+    rule: str  # "fixed" (paired-v1), "perm" (paired-v2) or "continue"
     alpha: float
     groups: int  # test groups now
     fix: float  # the target change fixes this share of the base's failing runs
@@ -484,6 +665,7 @@ class Plan:
     # with flakiness not measured (power_now then assumes steady cases, an upper bound): the power now if
     # the cases are as flaky as a real agent's (FLAKY_PRIOR)
     power_if_flaky: float | None = None
+    mde_if_flaky: float | None = None  # ... and the minimum detectable effect then (None: none, or measured)
 
     @property
     def upper_bound(self) -> bool:
@@ -510,10 +692,10 @@ class Plan:
                 if p.flaky_share is not None
                 else ""
             )
+            + (f" (clustered within groups: correlation {p.cluster:.2f})" if p.cluster > 0.005 else "")
             + f"; {len(p.failing)} groups not always passed",
             f"target: a change that fixes {self.fix:.0%} of the base's failing runs (+{self.effect * 100:.1f} "
-            f"points here); rule: {'fresh gate (sign test + CI)' if self.rule == 'fixed' else 'continuation (e-process + CI)'}"
-            f" at alpha {self.alpha:.3g}",
+            f"points here); rule: {Rule(self.rule).label} at alpha {self.alpha:.3g}",
             f"power now: {'at most ' if self.upper_bound else ''}{self.power_now:.0%} on "
             f"{self.groups} groups"
             + (
@@ -522,12 +704,7 @@ class Plan:
                 else ""
             )
             + f"; minimum detectable effect at "
-            f"{self.target:.0%} power: "
-            + (
-                f"+{self.mde * 100:.1f} points (fixes {self.mde_fix:.0%} of failures)"
-                if self.mde is not None
-                else "none (even a change that fixes every failing run would not reach it)"
-            ),  # fmt: skip
+            f"{self.target:.0%} power: " + self._mde_text(),
         ]
         lines += [f"  option: {o.line()}" for o in self.options]
         best = self.cheapest
@@ -537,6 +714,17 @@ class Plan:
             lines.append(f"cheapest: {best.line()}" + (f": {best.command}" if best.command else ""))
         lines += [f"  assumes: {a}" for a in self.assumptions]
         return lines
+
+    def _mde_text(self) -> str:
+        if self.mde is None:
+            return "none (even a change that fixes every failing run would not reach it)"
+        text = f"+{self.mde * 100:.1f} points (fixes {self.mde_fix:.0%} of failures)"
+        if self.power_if_flaky is None:  # measured, or nothing to measure
+            return text
+        flaky = f"+{self.mde_if_flaky * 100:.1f}" if self.mde_if_flaky is not None else "none"
+        return (
+            f"{text} if the cases are steady, {flaky} if they are as flaky as a real agent's (not measured)"
+        )
 
     def next_step(self) -> dict | None:
         best = self.cheapest
@@ -557,6 +745,7 @@ class Plan:
             "effect": self.effect,
             "power_now": self.power_now,
             "power_if_flaky": self.power_if_flaky,
+            "mde_if_flaky": self.mde_if_flaky,
             "target_power": self.target,
             "mde": self.mde,
             "mde_fix": self.mde_fix,
@@ -569,13 +758,25 @@ class Plan:
         }
 
 
+def _mde_fix(r: Rule, prof: Profile, n: int, target: float) -> float | None:
+    """The smallest share of the base's failing runs a change must fix for `r` to accept it with
+    chance `target` on `n` groups like `prof`'s; None when fixing all of them would not do."""
+    if not n or power(r, prof.outcome(1.0), n) < target:
+        return None
+    lo, hi = 0.0, 1.0
+    for _ in range(20):
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if power(r, prof.outcome(mid), n) >= target else (mid, hi)
+    return hi
+
+
 def make_plan(
     prof: Profile,
     policy,
     *,
     fix: float | None = None,
     effect: float | None = None,
-    rule: str = "fixed",
+    rule: str | None = None,
     alpha: float | None = None,
     observed: tuple[int, int] | None = None,
     target: float = TARGET_POWER,
@@ -601,17 +802,15 @@ def make_plan(
             assumptions.append(f"an effect of {effect:+.3f} is more than the base's failure rate allows; "
                                "planned for fixing every failing run")  # fmt: skip
     fix = min(1.0, max(1e-6, 0.5 if fix is None else fix))
+    if rule is None:  # a fresh gate of the default design
+        from fiden.evals.design import DEFAULT_DESIGN
+
+        rule = Rule.for_design(policy, DEFAULT_DESIGN).kind
     r = Rule.of(policy, rule, alpha)
     n = len(prof.groups) if groups_now is None else groups_now
     here = prof.outcome(fix)
     now = power(r, here, n, observed=observed) if n else 0.0
-    mde_fix = None
-    if n and power(r, prof.outcome(1.0), n) >= target:
-        lo, hi = 0.0, 1.0
-        for _ in range(20):
-            mid = (lo + hi) / 2
-            lo, hi = (lo, mid) if power(r, prof.outcome(mid), n) >= target else (mid, hi)
-        mde_fix = hi
+    mde_fix = _mde_fix(r, prof, n, target)
     plan = Plan(rule, r.alpha, n, fix, fix * head, now, mde_fix * head if mde_fix is not None else None,
                 mde_fix, prof, target=target, observed=observed, assumptions=assumptions)  # fmt: skip
     if not n:
@@ -648,6 +847,8 @@ def make_plan(
     if not prof.measured and prof.repeated < 3:  # not measured for want of repeats (not: all passed)
         flaky = prof.with_prior(FLAKY_PRIOR)
         plan.power_if_flaky = power(r, flaky.outcome(fix), n, observed=observed)
+        flaky_fix = _mde_fix(r, flaky, n, target)
+        plan.mde_if_flaky = flaky_fix * flaky.headroom() if flaky_fix is not None else None
         flips = 2 * prof.pass_rate * (1 - prof.pass_rate) * FLAKY_PRIOR / (FLAKY_PRIOR + 1)
         measure = commands.get("measure", "fiden eval --split test --spend-test-look --trials 2")
         few = "one run per case" if not prof.repeated else f"only {prof.repeated} cases ran more than once"

@@ -1,7 +1,11 @@
 # Gate statistics
 
-A gate accepts a change only when two tests agree, both computed on **case groups**: a case and its
-variants and near-duplicates count as one unit, so copies are not independent evidence.
+Every test is computed on **case groups**: a case and its variants and near-duplicates count as one
+unit, so copies are not independent evidence. The default design, **paired-v2** (since fiden 0.2;
+[the paired-v2 design](../guides/fast-gates.md#the-paired-v2-design)), accepts a change when a
+stratified permutation test (each case's runs relabelled between the arms) shows the mean group
+difference above the margin at alpha 0.05, and no more than one case regressed significantly.
+**paired-v1**, fiden 0.1's default (`--design paired-v1`), accepts only when two tests agree:
 
 - **A paired, cluster bootstrap CI** on the per-group difference (candidate − base). Its lower bound
   must clear the margin (`GatePolicy.min_delta`, 0 by default).
@@ -10,7 +14,7 @@ variants and near-duplicates count as one unit, so copies are not independent ev
   test gives p = 1/16. So at the default policy at least 5 test groups must improve with none worse
   (p = 1/32), however many groups the split has.
 
-There is no limit on the share of groups that got worse. On a flaky agent that share is mostly
+In both designs there is no limit on the share of groups that got worse. On a flaky agent that share is mostly
 chance, a property of the agent rather than of the change, so fiden 0.1's "at most 10% of groups
 worse" blocked real gains, and blocked them more often the more groups and trials a gate had. What protects against a change that breaks
 cases is a significance test per case, **case regressions**: for each case, an exact one-sided test
@@ -37,16 +41,32 @@ runs on either side the verdict is **INCONCLUSIVE**. The same holds on every loo
 ## How many cases a gate needs
 
 `fiden.evals.power` answers "how many paired cases to show a change of this size, 80% of the time".
-The answer is an exact sum over the numbers of better and worse groups (`fiden.evals.plan`, the
-engine of `fiden power --plan`), with the gate's improvement rule: the sign test and the CI's lower
-bound.
+The answer is a sum over the numbers of better and worse groups (`fiden.evals.plan`, the engine of
+`fiden power --plan`) with the design's improvement rule: for paired-v2 its permutation test in a
+normal approximation (with a continuity correction, and each group's expected relabelling variance),
+for paired-v1 the exact sign test and the CI's lower bound.
 
-- **A change that breaks nothing.** +5 pts needs about 134 groups at the default policy.
+- **A change that breaks nothing.** +5 pts needs about 134 groups under either design.
 - **A change that also breaks cases** (it fixes a share `win` and breaks `loss`; net lift
-  `win − loss`). The churn costs power: +5 pts from fixing 7.5% and breaking 2.5% needs about 291
-  groups; +6 pts from 14% better and 8% worse (the `fiden verify --demo` case), about 470. A change
-  that wins 16% of groups and loses 10% gets there too, at about 560 groups: the gate has no limit on
-  the share worse, only the evidence that the change is better.
+  `win − loss`). The churn costs power: +5 pts from fixing 7.5% and breaking 2.5% needs about 272
+  groups (paired-v1: 291); +6 pts from 14% better and 8% worse (the `fiden verify --demo` case), about
+  405 (470). A change that wins 16% of groups and loses 10% gets there too, at about 474 groups (558):
+  neither design limits the share worse, only the evidence that the change is better.
+
+These are for groups that come out better or worse at a fixed rate. A flaky agent's groups also
+come out better or worse by chance, so a real test set needs more: **`fiden power`** reads the base
+config's stored runs on the test cases and says what gain a gate of the project's design detects 80%
+of the time with the cases as flaky as those runs show (`--design` for the other one). Each case's
+pass rate is shrunk toward the pooled rate by an empirical-Bayes prior whose strength is measured
+from the cases that ran more than once, and when flakiness clusters within groups (AppWorld: 29 of
+162 tasks flipped between two runs, in 13 of 54 scenarios, where 24 would if flips were spread
+evenly) a case's group-mates' flips set how flaky it is taken to be. When no test case has run more
+than once, how flaky they are is not measured: `fiden power` says so, gives the number for steady
+cases and for cases as flaky as a real agent's, and names the measurement, a second base run on the
+test cases (`fiden eval --split test --spend-test-look --trials 2`). With no base runs at all it
+gives only the noise-free floor, called a floor. fiden 0.1 headlined that floor ("the smallest gain
+it can certify ... noise makes it larger"), which on the calibration study's flaky agents was about
+half the real number.
 
 `cases_needed(win, loss)` and `detectable_lift(n)` are the two directions; `fiden start` prints both
 for your traces, and `fiden verify` prints the cases needed when a result is not shown.

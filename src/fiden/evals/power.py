@@ -96,6 +96,15 @@ class Power:
         None  # where `headroom` comes from, when not a gate: "its cached runs on the test split"
     )
     share_of: str = "train/val groups"  # what `fail_share` is the share of
+    design: str | None = None  # the gate design the numbers are for (None: the default, paired-v2)
+    # the smallest gain a gate detects 80% of the time with the cases as flaky as the base config's
+    # stored runs show (`fiden.evals.plan`), when there are base runs to plan from; `flaky_mde` when how
+    # flaky they are is not measured (each case ran once): the same, were they as flaky as a real
+    # agent's, with `mde` then for steady cases (a lower bound)
+    mde: float | None = None
+    flaky_mde: float | None = None
+    flakiness: str | None = None  # "measured", "not measured", or None (no base runs to plan from)
+    measure: str | None = None  # how to measure it, when not measured
 
     @property
     def possible(self) -> bool | None:
@@ -109,11 +118,33 @@ class Power:
 
     @property
     def detectable(self) -> float | None:
-        """The smallest gain this test split can certify: the share of its groups a change must fix, none
-        breaking, for the gate to accept it 80% of the time (`detectable_lift`). Noise makes it larger."""
+        """The noise-free floor: the share of this test split's groups a change must fix, none breaking
+        and no case flaky, for the gate to accept it 80% of the time (`detectable_lift`). On a flaky
+        agent the real number is larger, often twice this (`mde`, from the base config's runs)."""
         if self.needed is None:
             return None
-        return detectable_lift(self.groups, confidence=self.confidence, min_delta=self.min_delta)
+        return detectable_lift(self.groups, confidence=self.confidence, min_delta=self.min_delta,
+                               design=self.design)  # fmt: skip
+
+    def detection_line(self) -> str | None:
+        """The smallest gain a gate on this split detects, as honest as the evidence allows: from the
+        base config's runs and their flakiness when there are some, else the noise-free floor, said
+        to be one."""
+        if self.mde is not None and self.flakiness == "measured":
+            return (f"a gate on it detects a gain of about +{self.mde * 100:.0f} points 80% of the time (with the "
+                    "cases as flaky as the base config's runs show)")  # fmt: skip
+        if self.mde is not None:
+            line = f"how flaky its cases are is not measured: a gain of +{self.mde * 100:.0f} points is detected 80% of the time if they are steady"
+            if self.flaky_mde is not None:
+                line += f", +{self.flaky_mde * 100:.0f} if they are as flaky as a real agent's"
+            elif self.flakiness == "not measured":
+                line += ", and no gain is if they are as flaky as a real agent's"
+            return line + (f"; measure it: {self.measure}" if self.measure else "")
+        if (floor := self.detectable) is not None:
+            return (f"with no base runs on it to read flakiness from, the noise-free floor: a gain under "
+                    f"+{floor * 100:.0f} points is not detected 80% of the time even if no case is flaky "
+                    "(on a flaky agent it is often about twice that)")  # fmt: skip
+        return None
 
     @property
     def unlikely(self) -> bool:
@@ -142,9 +173,8 @@ class Power:
                 f"{self.fail_share * self.groups:.1f} test groups are expected to fail "
                 f"(chance of {self.needed}+: {self.chance:.0%})"
             )
-        if self.possible is not False and (lift := self.detectable) is not None:
-            line += (f"; the smallest gain it can certify is about +{lift * 100:.0f} points ({lift:.0%} of the "
-                     f"groups fixed, none broken, 80% of the time; noise makes it larger)")  # fmt: skip
+        if self.possible is not False and (detect := self.detection_line()) is not None:
+            line += f"; {detect}"
         return line
 
     def advice(self, total_groups: int | None = None, pinned: bool = False) -> str:
@@ -171,7 +201,7 @@ class Power:
         return hint + "; or add cases the base config fails"
 
     def to_dict(self) -> dict:
-        return {**self.__dict__, "possible": self.possible}
+        return {**self.__dict__, "possible": self.possible, "noise_free_floor": self.detectable}
 
 
 @dataclass
@@ -220,17 +250,17 @@ def best_case(base_scores: dict[str, float], groups: dict[str, str], policy, top
 # asks before building a test set, or after an A/B elsewhere: if a change makes a share `win` of the
 # groups better and `loss` of them worse (each group independently), how likely is the gate to accept
 # it on `n` groups, and how many groups would make that likely? They are `fiden.evals.plan`'s exact
-# sums over the numbers of better and worse groups, with the gate's improvement rule: the exact sign
-# test and the bootstrap CI's lower bound.
+# sums over the numbers of better and worse groups, with the gate's improvement rule: paired-v2's
+# permutation test (the default), or paired-v1's exact sign test and bootstrap CI lower bound.
 
 MAX_CASES = 4096  # cases_needed searches up to here; past it the answer is "more than this"
 
 
-def _rule(confidence: float, min_delta: float):
+def _rule(confidence: float, min_delta: float, design: str | None = None):
     from fiden.evals.gate import GatePolicy
     from fiden.evals.plan import Rule
 
-    return Rule.of(GatePolicy(min_delta=min_delta, confidence=confidence))
+    return Rule.for_design(GatePolicy(min_delta=min_delta, confidence=confidence), design)
 
 
 def outcome(win: float, loss: float = 0.0):
@@ -260,15 +290,16 @@ def paired_power(
     confidence: float = 0.95,
     min_delta: float = 0.0,
     group=None,
+    design: str | None = None,
 ) -> float:
     """P(the gate accepts a change on `n` paired groups) when each group comes out better with
     probability `win` and worse with probability `loss` (or like `group`, an `outcome_of` observed
-    differences)."""
+    differences), under the gate `design` (None: the default, paired-v2)."""
     from fiden.evals.plan import power
 
     if n <= 0:
         return 0.0
-    return power(_rule(confidence, min_delta), group or outcome(win, loss), n)
+    return power(_rule(confidence, min_delta, design), group or outcome(win, loss), n)
 
 
 def cases_needed(
@@ -280,6 +311,7 @@ def cases_needed(
     min_delta: float = 0.0,
     group=None,
     max_n: int = MAX_CASES,
+    design: str | None = None,
 ) -> int | None:
     """The fewest paired groups on which `paired_power` reaches `power`; None when none up to `max_n`
     does: the change is too small for its noise (it breaks nearly as many groups as it fixes)."""
@@ -287,23 +319,24 @@ def cases_needed(
 
     if win <= loss and group is None:
         return None
-    kw = dict(confidence=confidence, min_delta=min_delta, group=group)
+    kw = dict(confidence=confidence, min_delta=min_delta, group=group, design=design)
     n, _ = smallest(lambda k: paired_power(k, win, loss, **kw), target=power, cap=max_n)
     return n
 
 
 def detectable_lift(
-    n: int, *, power: float = 0.8, confidence: float = 0.95, min_delta: float = 0.0
+    n: int, *, power: float = 0.8, confidence: float = 0.95, min_delta: float = 0.0, design: str | None = None
 ) -> float | None:
-    """The smallest share of `n` pass/fail groups a change must fix (none breaking) for the gate to
-    accept it with probability `power`: the smallest improvement this many groups can certify. None
-    when even fixing every group would not do (fewer than 5 groups at the default policy)."""
-    if paired_power(n, 1.0, confidence=confidence, min_delta=min_delta) < power:
+    """The smallest share of `n` pass/fail groups a change must fix (none breaking, no case flaky) for
+    the gate to accept it with probability `power`: the noise-free floor of what this many groups can
+    certify. None when even fixing every group would not do (fewer than 5 groups at the default policy)."""
+    kw = dict(confidence=confidence, min_delta=min_delta, design=design)
+    if paired_power(n, 1.0, **kw) < power:
         return None
     lo, hi = 0.0, 1.0
     for _ in range(30):
         mid = (lo + hi) / 2
-        if paired_power(n, mid, confidence=confidence, min_delta=min_delta) >= power:
+        if paired_power(n, mid, **kw) >= power:
             hi = mid
         else:
             lo = mid
