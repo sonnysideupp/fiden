@@ -30,8 +30,12 @@ class Budget:
     calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
-    usd: float = 0.0
+    usd: float = 0.0  # what the calls billed per token cost (never a plan's)
     estimated: bool = False  # some tokens were estimated from text length (the adapter reported none)
+    # calls made on a subscription plan (Claude Code on the signed-in claude.ai plan): not billed per
+    # token, so not dollars spent and not against llm_usd; they count toward the plan's usage limits
+    plan_calls: int = 0
+    plan_list_usd: float = 0.0  # the list-price equivalent the CLI reports for them, for reference only
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def check(self) -> None:
@@ -40,26 +44,39 @@ class Budget:
         if self.llm_usd is not None and self.usd >= self.llm_usd:
             raise Unavailable(f"budget: ${self.usd:.2f} of ${self.llm_usd:.2f} spent (budget.llm_usd)")
 
-    def add(self, input_tokens: int, output_tokens: int, cost_usd: float, estimated: bool) -> None:
+    def add(
+        self, input_tokens: int, output_tokens: int, cost_usd: float, estimated: bool, plan: bool = False
+    ) -> None:
+        """Count one call. `plan`: it ran on a subscription plan, whose `cost_usd` is a list-price
+        equivalent, not a charge."""
         with self._lock:
             self.calls += 1
             self.input_tokens += input_tokens
             self.output_tokens += output_tokens
+            self.estimated |= estimated
+            if plan:
+                self.plan_calls += 1
+                self.plan_list_usd += cost_usd or 0.0
+                return
             if cost_usd:
                 self.usd += cost_usd
             elif self.price_input is not None or self.price_output is not None:
                 self.usd += (
                     input_tokens * (self.price_input or 0) + output_tokens * (self.price_output or 0)
                 ) / 1e6
-            self.estimated |= estimated
 
     def summary(self) -> str:
         tokens = f"{self.input_tokens + self.output_tokens:,} tokens" + (
             " (partly estimated)" if self.estimated else ""
         )
-        priced = self.usd or self.price_input is not None or self.price_output is not None
+        billed = self.calls - self.plan_calls
+        priced = billed and (self.usd or self.price_input is not None or self.price_output is not None)
         cost = f", ${self.usd:.2f}" if priced else ""
-        return f"spent: {self.calls} model calls, {tokens}{cost}"
+        if not self.plan_calls:
+            return f"spent: {self.calls} model calls, {tokens}{cost}"
+        on_plan = "on the Claude plan" if not billed else f"{self.plan_calls} of them on the Claude plan"
+        return (f"spent: {self.calls} model calls ({on_plan}: not billed per token, they count toward the plan's "
+                f"usage limits), {tokens}{cost + ' billed' if cost else ''}")  # fmt: skip
 
 
 class BudgetChat:
@@ -83,7 +100,9 @@ class BudgetChat:
         if estimated:  # ~4 characters a token: good enough for a budget, marked as estimated
             d_in = sum(len(str(m.get("content", ""))) for m in messages) // 4
             d_out = len(reply) // 4
-        self.budget.add(d_in, d_out, d_usd, estimated)
+        self.budget.add(
+            d_in, d_out, d_usd, estimated, plan=getattr(self.inner, "billed_per_token", True) is False
+        )
         return reply
 
     def __getattr__(self, name: str):

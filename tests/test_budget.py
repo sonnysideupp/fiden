@@ -8,6 +8,7 @@ from fiden.errors import Unavailable
 from fiden.llm import ScriptedChat
 from fiden.optimize.engine import Optimizer
 from fiden.optimize.proposers import SweepProposer
+from fiden.redact import RedactingChat
 
 llm_mod = importlib.import_module("fiden.llm")
 
@@ -39,6 +40,36 @@ def test_tokens_are_estimated_when_an_adapter_reports_none():
     assert "partly estimated" in budget.summary()
     with pytest.raises(Unavailable, match="1 model calls"):
         b.complete([{"role": "user", "content": "again"}])
+
+
+class _PlanChat(ScriptedChat):
+    """A Claude Code-like adapter: on a plan, reporting a list-price cost for each call."""
+
+    billed_per_token = False
+
+    def last_usage(self):
+        return (1000, 50, 0.05)
+
+
+def test_plan_calls_are_counted_but_not_billed_or_charged_to_llm_usd():
+    budget = Budget(llm_usd=0.01, price_input=3.0, price_output=15.0)
+    b = BudgetChat(
+        RedactingChat(_PlanChat(lambda p: "ok"), ["email"]), budget
+    )  # through the privacy filter too
+    for _ in range(3):  # $0.15 at list price: past llm_usd, were it billed
+        b.complete([{"role": "user", "content": "hi"}])
+    assert budget.calls == budget.plan_calls == 3 and budget.usd == 0.0
+    assert budget.plan_list_usd == pytest.approx(0.15)
+    assert budget.summary() == ("spent: 3 model calls (on the Claude plan: not billed per token, they count toward "
+                                "the plan's usage limits), 3,150 tokens")  # fmt: skip
+    BudgetChat(ScriptedChat(lambda p: "x" * 400), budget).complete([{"role": "user", "content": "y" * 800}])
+    assert "4 model calls (3 of them on the Claude plan:" in budget.summary()
+    assert budget.summary().endswith(", $0.00 billed")  # the priced call, billed; the plan's are not
+
+
+def test_claude_code_is_on_the_plan():
+    assert llm_mod.ClaudeCodeChat.billed_per_token is False
+    assert getattr(llm_mod.AnthropicChat, "billed_per_token", True) is True
 
 
 def _project():

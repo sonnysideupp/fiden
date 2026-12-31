@@ -274,6 +274,8 @@ class ClaudeCodeChat(_Usage):
     provider error, so the run it was part of is left out and run again rather than failed, and the
     slot it held goes to the next call. `idle_timeout=None` turns the inactivity check off."""
 
+    billed_per_token = False  # the plan pays: what the CLI reports as cost is a list-price equivalent
+
     def __init__(
         self,
         model: str = "haiku",
