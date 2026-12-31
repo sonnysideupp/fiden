@@ -46,8 +46,9 @@ What paired-v2 changes, in the order the gate does it:
 4. **The tests** (`fiden.evals.paired`): a seeded Monte Carlo stratified permutation test of the
    groups' mean differences (each case's runs relabelled between the arms; the sign-flip test when
    each arm has one run, and unlike it exact when the base has more runs than the candidate, as
-   pooling gives it), one-sided at the gate's alpha, with confidence bounds from the same test; per-case exact permutation tests (Fisher's on pass/fail scores) in place of the default's
-   "few regressions" share: over every case, Benjamini-Hochberg at false discovery rate
+   pooling gives it), one-sided at the gate's alpha, with confidence bounds from the same test; per-case exact
+   permutation tests (Fisher's on pass/fail scores), the "case regressions" check the default design
+   shares: over every case, Benjamini-Hochberg at false discovery rate
    `regression_q` flags the cases that got worse, and the candidate is rejected when more than
    `max_regressions` cases (or `max_regression_share` of them) are flagged; and must-pass strata
    (cases with any of `must_pass` tags, e.g. `category:adversarial`), each its own Holm family at the
@@ -471,6 +472,27 @@ def group_diffs(
     return {g: sum(v) / len(v) for g, v in acc.items()}
 
 
+def regression_pvalues(
+    base: dict[str, list[float]], cand: dict[str, list[float]], draws: int, seed: int
+) -> dict[str, float]:
+    """Per case scored on both sides: the exact one-sided p-value that the candidate's trials score
+    lower than the base's (`fiden.evals.paired.case_regression_p`; Fisher's on pass/fail). What both
+    designs' "case regressions" check flags cases from, with Benjamini-Hochberg over every case. A
+    case with one run per arm can never be flagged on its own (its p is at least 1/2): a per-case
+    regression needs repeated trials to show."""
+    from fiden.evals.paired import case_regression_p
+
+    shared = [c for c in sorted(set(base) & set(cand)) if base[c] and cand[c]]
+    return {c: case_regression_p(cand[c], base[c], draws, seed) for c in shared}
+
+
+def regression_limit(max_regressions: int, max_share: float | None, compared: int) -> int:
+    """Flagged cases allowed: `max_regressions`, or fewer when `max_share` of the cases compared is."""
+    if max_share is None:
+        return max_regressions
+    return min(max_regressions, math.floor(max_share * compared))
+
+
 def compare(
     base: dict[str, list[float]],
     cand: dict[str, list[float]],
@@ -483,18 +505,16 @@ def compare(
 ) -> Outcome:
     """The test checks on each case's trial scores (base: stored and fresh as the drift check
     decided; candidate: its fresh runs)."""
-    from fiden.evals.paired import benjamini_hochberg, case_regression_p, group_nulls, holm, relabel_test
+    from fiden.evals.paired import benjamini_hochberg, group_nulls, holm, relabel_test
 
     diffs = group_diffs(base, cand, groups)
     nulls = group_nulls(base, cand, groups, design.draws, design.seed)
     test = relabel_test([nulls[g] for g in sorted(nulls)], alpha=alpha, margin=margin, seed=design.seed,
                         scale=scale[1] - scale[0])  # fmt: skip
     shared = [c for c in sorted(set(base) & set(cand)) if base[c] and cand[c]]
-    pvalues = {c: case_regression_p(cand[c], base[c], design.draws, design.seed) for c in shared}
+    pvalues = regression_pvalues(base, cand, design.draws, design.seed)
     regressions = benjamini_hochberg(pvalues, design.regression_q)
-    limit = design.max_regressions
-    if design.max_regression_share is not None:
-        limit = min(limit, math.floor(design.max_regression_share * len(pvalues)))
+    limit = regression_limit(design.max_regressions, design.max_regression_share, len(pvalues))
     strata = {}
     for tag in design.must_pass:
         mine = {c: p for c, p in pvalues.items() if tag in (tags.get(c) or ())}

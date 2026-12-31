@@ -25,7 +25,7 @@ else that was observed (which groups differ, which went unscored, the base's sco
   1 / (alpha - alpha_1) is at most alpha - alpha_1, whatever the number of looks, the batch sizes,
   and whether the user chose to continue after seeing the data.
 - A look accepts only if the e-value has reached that threshold AND the gate's other checks pass
-  (the bootstrap CI's lower bound clears the margin, few regressions, guards, fidelity); the extra
+  (the bootstrap CI's lower bound clears the margin, case regressions, guards, fidelity); the extra
   checks can only remove accepts.
 So P(any look accepts | null) <= alpha_1 + (alpha - alpha_1) = alpha.
 

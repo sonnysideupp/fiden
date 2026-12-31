@@ -2,8 +2,11 @@
 stop once the verdict is clear.
 
 The fixed gate runs the candidate on every test group, then accepts when the paired bootstrap CI's
-lower bound clears the margin, the exact one-sided sign test is significant at alpha (0.05 at 95%
-confidence) and no more than `max_loss_share` of the groups got worse (`fixed_rule`). The base
+lower bound clears the margin and the exact one-sided sign test is significant at alpha (0.05 at 95%
+confidence): its improvement test (`fixed_rule`). Stopping reads that test only. The gate's other
+test check, "case regressions", is a significance test per case, decided on the cases that ran;
+a share of groups worse is not a reason to stop (fiden 0.1 stopped on it, and on a flaky agent that
+stopped real gains: the share of groups worse by chance is the agent's, not the change's). The base
 config's test runs are known before the candidate starts (cached, or run first: the power check needs
 them), so after each batch only the candidate's remaining groups are unknown. Two ways to stop:
 
@@ -12,11 +15,11 @@ decided. Every unknown candidate score lies in the scorer's declared scale [lo, 
 difference (`stats.bootstrap_interval` resamples positions that do not depend on the values; more
 wins and fewer losses never raise the sign test's p), so filling the unknown groups with the worst
 case and the best case bounds every possible completion:
-- if even the best completion fails the rule, the test checks could not pass: stop (REJECTED when the
-  groups run show the candidate worse, else INCONCLUSIVE: not shown better, not shown worse);
-- if even the worst completion passes it, the full gate must accept the test check: stop, and run the
-  guards as usual.
-So the decision is always the one the fixed gate would reach on the full data. Nothing about the
+- if even the best completion fails the rule, the improvement test could not pass: stop (REJECTED when
+  the groups run show the candidate worse, else INCONCLUSIVE: not shown better, not shown worse);
+- if even the worst completion passes it, the full gate must pass the improvement test: stop, and run
+  the guards as usual.
+So the improvement test's decision is always the one the fixed gate would reach on the full data. Nothing about the
 error rates changes; only runs that could not change the verdict are skipped. (A stopped rejection
 is reported REJECTED where the full run might have been INCONCLUSIVE, had a later run failed to
 score or replay: it could not have been accepted either way.)
@@ -25,16 +28,16 @@ score or replay: it could not have been accepted either way.)
 group-sequential version of the gate's own sign test.
 - Looks come after every batch, at information time t = groups seen / test groups (fixed in advance
   by the batch size, not by the data).
-- Accept at a look when the wins so far reach that look's boundary, and the CI lower bound over the
-  groups seen clears the margin, and at most `max_loss_share` of them got worse.
+- Accept at a look when the wins so far reach that look's boundary and the CI lower bound over the
+  groups seen clears the margin.
 - The boundaries come from an O'Brien-Fleming-type alpha-spending function (Lan and DeMets, 1983),
   computed exactly: under the null that each disagreeing group is as likely to be a win as a loss
   (the sign test's own null), wins grow by Binomial(new disagreeing groups, 1/2) at each look, and
   each boundary is the smallest count that keeps the chance of ever crossing, up to that look, at or
   under the alpha spent by then. At the last look the whole alpha is spent, and the boundary is never
   below the fixed sign test's critical count. So the false-accept rate is at most alpha, the same
-  level as the fixed gate's sign test; the CI and loss conditions only make accepting harder.
-- Stop early when the exact rule above says the test checks could not pass, or when the e-process of
+  level as the fixed gate's sign test; the CI condition only makes accepting harder.
+- Stop early when the exact rule above says the improvement test could not pass, or when the e-process of
   `stats.sequential_decision` shows the candidate is worse (its "loss" side: wrongly stopping a
   candidate that is no worse has probability at most alpha / 2). Stopping to reject never adds false
   accepts.
@@ -120,9 +123,9 @@ def fixed_rule(
     policy,
     strata: dict[str, str] | None = None,
 ) -> bool:
-    """The fixed gate's test checks ("test improvement" and "few regressions"), computed the same way
-    as `fiden.evals.gate.gate` computes them (the same bootstrap, seed and sign test), with the cheap
-    checks first. `strata` (group -> stratum) makes the bootstrap stratified, as the gate does on a
+    """The fixed gate's improvement test ("test improvement"), computed the same way as
+    `fiden.evals.gate.gate` computes it (the same bootstrap, seed and sign test), the cheap sign test
+    first. `strata` (group -> stratum) makes the bootstrap stratified, as the gate does on a
     test-set version (`fiden.evals.testsets.design_strata`)."""
     keys, diffs, _, _ = paired_diffs(baseline, candidate, groups)
     n = len(diffs)
@@ -130,8 +133,6 @@ def fixed_rule(
         return False
     wins = sum(d > 1e-9 for d in diffs)
     losses = sum(d < -1e-9 for d in diffs)
-    if losses > policy.max_loss_share * n:
-        return False
     if sign_test_greater(wins, losses) > sign_alpha(policy.confidence) + 1e-12:
         return False
     labels = [strata.get(k, "") for k in keys] if strata else None
@@ -280,7 +281,7 @@ class GroupSequential:
         if not fixed_rule(self.base, self._filled(cand, known, top), self.groups, self.policy):
             decision, reason = (
                 "reject",
-                "the test checks could not pass, even if every remaining group scored perfectly",
+                "the improvement test could not pass, even if every remaining group scored perfectly",
             )
         elif (
             self.mode == "exact"  # sequential mode accepts only at its boundaries: alpha is theirs
@@ -290,7 +291,7 @@ class GroupSequential:
             decision, reason = (
                 "accept",
                 (
-                    "the fixed gate's test checks must pass: they pass even if every remaining group "
+                    "the fixed gate's improvement test must pass: it passes even if every remaining group "
                     "scored zero"
                 ),
             )
@@ -325,12 +326,10 @@ class GroupSequential:
         return decision
 
     def _observed_rule(self, pairs: list[tuple[str, float]]) -> bool:
-        """The CI and loss conditions on the groups run so far (the sign test is the boundary's job),
-        the CI over the groups in sorted order, as `paired_compare` takes them."""
+        """The CI condition on the groups run so far (the sign test is the boundary's job), the CI over
+        the groups in sorted order, as `paired_compare` takes them."""
         diffs = [d for _, d in sorted(pairs)]
-        n = len(diffs)
-        losses = sum(d < -1e-9 for d in diffs)
-        if not n or losses > self.policy.max_loss_share * n:
+        if not diffs:
             return False
         return bootstrap_interval(diffs, confidence=self.policy.confidence)[0] > self.policy.min_delta
 

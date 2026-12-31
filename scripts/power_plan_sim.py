@@ -6,8 +6,8 @@ Two tables:
    probability is drawn from a mix) and a change that fixes a share of the base's failing runs, the
    plan's exact formula predicts the chance of acceptance at n groups. Each prediction is compared
    with `--sims` simulated gates decided by the gate's own code: `fixed_rule` (paired bootstrap CI,
-   exact one-sided sign test, few regressions) for a fresh gate, and the continuation rule (mixture
-   e-value at alpha, the same bootstrap CI and loss check) for `fiden gate --continue`.
+   exact one-sided sign test) for a fresh gate, and the continuation rule (mixture e-value at alpha,
+   the same bootstrap CI) for `fiden gate --continue`.
 2. The plan's recommendation. A small pilot test set is drawn and the base config's runs on it are
    observed; the plan is made from that pilot alone (as `fiden power --plan` does), and its
    recommended number of added groups is then tried in a simulated gate. Over `--pilots` pilots the
@@ -90,7 +90,7 @@ def continuation_rule(base: dict, cand: dict, policy: GatePolicy, alpha: float) 
     _, diffs, _, _ = paired_diffs(base, cand, {})
     wins = sum(d > 1e-9 for d in diffs)
     losses = sum(d < -1e-9 for d in diffs)
-    if losses > policy.max_loss_share * len(diffs) or mixture_evalue(wins, losses) < 1 / alpha:
+    if mixture_evalue(wins, losses) < 1 / alpha:
         return False
     return bootstrap_interval(diffs, confidence=policy.confidence)[0] > policy.min_delta
 

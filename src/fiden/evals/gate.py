@@ -4,7 +4,13 @@ A candidate passes only if every check holds:
 - it improves the test score: the paired confidence interval's lower bound is above the margin AND
   the exact one-sided sign test on groups better vs worse is significant at 1 - confidence (a bootstrap
   interval alone is lenient on few groups: 4 better and 0 worse can clear it, at p = 0.0625);
-- it does not lose more test case groups than allowed;
+- no test case is shown worse: per case, an exact one-sided test that the candidate's trials score
+  lower than the base's (Fisher's on pass/fail), Benjamini-Hochberg over every case at
+  `regression_q`, and at most `max_regressions` cases flagged ("case regressions"). A significance
+  test, not a share: on a flaky agent the share of groups worse by chance is a property of the agent,
+  not of the change, so a limit on that share blocked real gains and grew stricter as the test set
+  grew. With one run per case on a side no single case can be flagged; the improvement test (and
+  `harm`) is then what rejects a net loss;
 - every guard suite (other components, end-to-end, safety) is non-inferior;
 - the cases and scorers it was judged on are byte-for-byte the ones fixed before optimizing
   (an optimizer that can rewrite its tests will "pass" them);
@@ -34,9 +40,9 @@ The gate answers one of three things (`GateResult.finding`), decided in one plac
   a case), a guard is not shown non-inferior, or an integrity check fails (the tests changed, the
   test set is used up, a model trained on the cases that judge it, a continuation that rejects);
 - inconclusive (INCONCLUSIVE, or INSUFFICIENT_EVIDENCE when no change could have been accepted):
-  neither. A change that is not shown better but not shown worse either (a wide interval, a few more
-  groups worse than allowed without significance, an early stop because the test checks could not
-  pass) is no evidence against it: `GateResult.undecided` says so, with the smallest gain the test
+  neither. A change that is not shown better but not shown worse either (a wide interval, an early
+  stop because the improvement test could not pass, a confidence interval that still holds the gain
+  the change was planned or measured to make) is no evidence against it: `GateResult.undecided` says so, with the smallest gain the test
   split could certify, about how many groups would settle a gain the size of the observed one (and
   of `effect`, when one was measured elsewhere), and the next step. So are runs that left test cases
   unscored, ran live or hit infra errors: re-running them finishes the gate.
@@ -49,6 +55,7 @@ import functools
 import hashlib
 import inspect
 import json
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -274,7 +281,10 @@ def fingerprint(cases: list[Case], scorer: Scorer) -> str:
 class GatePolicy:
     min_delta: float = 0.0  # test improvement the CI's lower bound must exceed
     confidence: float = 0.95
-    max_loss_share: float = 0.10  # at most this share of test groups may get worse
+    # the "case regressions" check: Benjamini-Hochberg false discovery rate over every test case's
+    # one-sided exact test, and the flagged cases allowed (two or more reject, as in paired-v2)
+    regression_q: float = 0.10
+    max_regressions: int = 1
     guard_margin: float = 0.02  # guards may drop by at most this much (CI lower bound)
     # share of replayable calls that may fall back to live execution (replay fidelity >= 90%); above
     # it, on either side, the verdict is INCONCLUSIVE
@@ -448,7 +458,8 @@ class GateResult:
 
 
 # the checks a failure of which says nothing against the candidate by itself: the evidence was too
-# weak to show it better (`harm` says when it shows it worse)
+# weak to show it better (`harm` says when it shows it worse). "few regressions" is the share-based
+# limit fiden 0.1 had: kept here so a GateResult rebuilt from an old record reads as it did
 _STATISTICAL = ("test improvement", "few regressions")
 
 
@@ -691,16 +702,17 @@ def gate(
     primary = paired_compare(b_scores, c_scores, _groups(cases), confidence=policy.confidence, strata=strata)
     variance = _variance(b_scores, c_scores, cases, policy, strata, primary) if strata else {}
     improved = shows_improvement(primary, policy.min_delta, policy.confidence)
-    few = primary.losses <= policy.max_loss_share * max(primary.n, 1)
+    regressions = (
+        _regression_check(baseline, candidate, test, policy, primary, scale) if paired is None else None
+    )
     evidence: dict = {}
     detail = (
         f"Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI [{primary.ci_low:+.3f}, {primary.ci_high:+.3f}], "
         f"n={primary.n}; {primary.wins} better / {primary.losses} worse, one-sided sign-test "
         f"p={primary.p_better:.3g} (must be <= {policy.alpha:.3g})"
     )
-    if early is not None and early.stopped:  # its decision is the test checks' (see the docstring)
+    if early is not None and early.stopped:  # its decision is the improvement test's (see the docstring)
         improved = early.decision == "accept"
-        few = few or improved  # an early accept has checked the losses (on every completion, or so far)
         detail = f"{detail}; {early.summary()}"
     elif early is not None and early.mode == "sequential" and early.final_decision is not None:
         # (with no final decision, the boundaries never applied: the fixed rule above decides)
@@ -715,21 +727,14 @@ def gate(
         from fiden.evals.continuation import decide
 
         looks = continuation["looks"]
-        d = decide(primary.wins, primary.losses, looks, (primary.ci_low, primary.ci_high), few,
+        d = decide(primary.wins, primary.losses, looks, (primary.ci_low, primary.ci_high), regressions.passed,
                    policy.min_delta, continuation.get("target_effect"))  # fmt: skip
         improved = d.decision == "accept"
         detail = (f"Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI [{primary.ci_low:+.3f}, "
                   f"{primary.ci_high:+.3f}], n={primary.n}; {primary.wins} better / {primary.losses} worse; "
                   f"continuation look {len(looks.looks) + 1}: {d.reason}")  # fmt: skip
         evidence = {**d.to_dict(), "looks": looks.to_dict()}
-    checks = [
-        Check("test improvement", improved, detail),
-        Check(
-            "few regressions",
-            few,
-            f"{primary.losses} of {primary.n} groups got worse, {primary.wins} got better",
-        ),
-    ]
+    checks = [Check("test improvement", improved, detail), regressions] if regressions is not None else []
     design: dict = {}
     if paired is not None:
         checks, design = _paired_checks(paired, baseline, candidate, test, cases, policy, primary, scale)
@@ -873,33 +878,28 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
     head = (f"not shown better or worse: Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI "
             f"[{primary.ci_low:+.3f}, {primary.ci_high:+.3f}] over {n} groups")  # fmt: skip
     if early is not None and early.stopped:
-        head += f" of {early.total_groups} (the test checks could not pass on this test set)"
+        head += f" of {early.total_groups} (the improvement test could not pass on this test set)"
     lines: list[str] = []  # what would settle it; `head` says what was found
     if smallest is not None:
         lines.append(f"the smallest gain these {power.groups} test groups can certify is about "
                      f"+{smallest * 100:.0f} points (80% of the time, none broken)")  # fmt: skip
     needs: dict = {}
-    if gain > 1e-9:  # to show it better: the gate's own rule, its limit on worse groups included
-        k = cases_needed(
-            observed.win, observed.loss, group=observed, max_loss_share=policy.max_loss_share, **kw
-        )
+    if gain > 1e-9:  # to show it better: the gate's own improvement rule
+        k = cases_needed(observed.win, observed.loss, group=observed, **kw)
         needs["observed"] = {"gain": gain, "groups": k, "to_show": "better"}
-        lines.append(
-            _settle_line(f"the observed {gain * 100:+.1f} points", k, n, "better", observed.loss, policy)
-        )
-    elif gain < -1e-9:  # to show it worse: the harm rule (CI and sign test, mirrored), no loss limit
+        lines.append(_settle_line(f"the observed {gain * 100:+.1f} points", k, n, "better"))
+    elif gain < -1e-9:  # to show it worse: the harm rule (CI and sign test, mirrored)
         flipped = outcome_of([-d / width for d in diffs])
-        k = cases_needed(flipped.win, flipped.loss, group=flipped, max_loss_share=1.0, **kw)
+        k = cases_needed(flipped.win, flipped.loss, group=flipped, **kw)
         needs["observed"] = {"gain": gain, "groups": k, "to_show": "worse"}
-        lines.append(
-            _settle_line(f"the observed {gain * 100:+.1f} points", k, n, "worse", observed.loss, policy)
-        )
+        lines.append(_settle_line(f"the observed {gain * 100:+.1f} points", k, n, "worse"))
     if effect is not None and effect > 1e-9:
         g = outcome(min(1.0, effect + observed.loss), observed.loss)
-        k = cases_needed(g.win, g.loss, max_loss_share=policy.max_loss_share, **kw)
+        k = cases_needed(g.win, g.loss, **kw)
         needs["effect"] = {"gain": effect, "groups": k, "to_show": "better"}
-        lines.append(_settle_line(f"the {effect * 100:+.1f}-point gain measured before the gate", k, n,
-                                  "better", observed.loss, policy))  # fmt: skip
+        lines.append(
+            _settle_line(f"the {effect * 100:+.1f}-point gain measured before the gate", k, n, "better")
+        )
     better = [v["groups"] for v in needs.values() if v["to_show"] == "better" and v["groups"] is not None]
     if better:
         step = (f"add test cases (about {max(0, min(better) - n)} more groups: fiden tests generate --to-power "
@@ -919,13 +919,10 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
             "why": "; ".join([head, *lines])}  # fmt: skip
 
 
-def _settle_line(what: str, k: int | None, n: int, show: str, loss: float, policy: GatePolicy) -> str:
+def _settle_line(what: str, k: int | None, n: int, show: str) -> str:
     if k is not None:
         return (f"about {k} groups ({max(0, k - n)} more than these) would show {what} to be {show}, 80% of "
                 "the time")  # fmt: skip
-    if show == "better" and loss > policy.max_loss_share:
-        return (f"no test set would show {what} to be better: {loss:.0%} of the groups are worse, over the "
-                f"gate's limit of {policy.max_loss_share:.0%}")  # fmt: skip
     return f"no test set of up to 4096 groups would show {what} to be {show}"
 
 
@@ -937,6 +934,45 @@ def _trial_scores(traces, ids) -> dict[str, list[float]]:
     return out
 
 
+def _compared_trials(baseline, candidate, test, scale) -> tuple[dict, dict]:
+    """Each compared case's trial scores on both sides, as the gate compared them: a case kept out on
+    the candidate's side only (`fiden.evals.exclusion`) has each of its planned runs at the bottom."""
+    base = _trial_scores(baseline.traces, set(test.base))
+    cand = _trial_scores(candidate.traces, set(test.candidate))
+    for cid in test.as_losses:
+        n = sum(1 for t in candidate.traces if t.case_id == cid)
+        cand[cid] = [scale[0]] * max(1, n)
+    return base, cand
+
+
+def _regression_check(baseline, candidate, test, policy: GatePolicy, primary: PairedResult, scale) -> Check:
+    """paired-v1's "case regressions": the per-case tests paired-v2 uses, on each case's trials."""
+    from fiden.evals.design import regression_limit, regression_pvalues
+    from fiden.evals.paired import DRAWS, benjamini_hochberg
+
+    base, cand = _compared_trials(baseline, candidate, test, scale)
+    pvalues = regression_pvalues(base, cand, DRAWS, 0)
+    limit = regression_limit(policy.max_regressions, None, len(pvalues))
+    trials = {c: [len(base[c]), len(cand[c])] for c in pvalues}
+    return _regression_result(benjamini_hochberg(pvalues, policy.regression_q), pvalues, limit, policy.regression_q,
+                              trials, primary)  # fmt: skip
+
+
+def _regression_result(regs: list[str], pvalues: dict, limit: int, q: float, trials: dict,
+                       primary: PairedResult) -> Check:  # fmt: skip
+    """The "case regressions" check of either design: at most `limit` cases flagged."""
+    detail = (f"{len(regs)} of {len(pvalues)} cases flagged worse (per-case exact permutation test, Fisher's on "
+              f"pass/fail; Benjamini-Hochberg at q={q:g}; at most {limit} allowed)")  # fmt: skip
+    if regs:
+        detail += ": " + ", ".join(regs[:5]) + (" ..." if len(regs) > 5 else "")
+    if pvalues and all(1 / math.comb(sum(t), t[1]) > q for t in trials.values()):
+        # the smallest p a case can have (every base trial passed, every candidate trial failed)
+        detail += ("; with this few runs of a case per side no single case can be shown worse (more trials let "
+                   "this check flag one)")  # fmt: skip
+    detail += f"; on the means {primary.losses} of {primary.n} groups got worse, {primary.wins} better"
+    return Check("case regressions", len(regs) <= limit, detail)
+
+
 def _paired_checks(
     paired: dict, baseline, candidate, test, cases, policy, primary, scale
 ) -> tuple[list, dict]:
@@ -944,11 +980,7 @@ def _paired_checks(
     from fiden.evals.design import compare
 
     design = paired["design"]
-    base = _trial_scores(baseline.traces, set(test.base))
-    cand = _trial_scores(candidate.traces, set(test.candidate))
-    for cid in test.as_losses:  # kept out on the candidate's side only: each planned run at the bottom
-        n = sum(1 for t in candidate.traces if t.case_id == cid)
-        cand[cid] = [scale[0]] * max(1, n)
+    base, cand = _compared_trials(baseline, candidate, test, scale)
     tags = paired.get("tags") or {c.id: list(c.tags) for c in cases}
     out = compare(base, cand, _groups(cases), tags, design, policy.alpha, policy.min_delta, scale)
     ft = out.test
@@ -966,15 +998,9 @@ def _paired_checks(
         detail += (f"; group-sequential: look {last.look} of {seq.looks} ({last.groups} groups), sum of "
                    f"differences {last.stat:+.3f} against boundary {bound} (z {last.z:+.2f}): "
                    f"{paired.get('decision') or 'no decision'}")  # fmt: skip
-    regs = out.regressions
-    compared = len(out.pvalues)
-    reg_detail = (f"{len(regs)} of {compared} cases flagged worse (per-case exact permutation test, Fisher's on "
-                  f"pass/fail; Benjamini-Hochberg at q={design.regression_q:g}; at most {out.limit} allowed)")  # fmt: skip
-    if regs:
-        reg_detail += ": " + ", ".join(regs[:5]) + (" ..." if len(regs) > 5 else "")
-    reg_detail += f"; on the means {primary.losses} of {primary.n} groups got worse, {primary.wins} better"
     checks = [Check("test improvement", improved, detail),
-              Check("case regressions", not out.too_many_regressions, reg_detail)]  # fmt: skip
+              _regression_result(out.regressions, out.pvalues, out.limit, design.regression_q, out.trials,
+                                 primary)]  # fmt: skip
     for tag, st in out.strata.items():
         bad = st["regressions"]
         if not st["cases"]:

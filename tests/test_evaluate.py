@@ -178,9 +178,9 @@ def test_gate_accepts_real_improvement_and_rejects_noise():
 def test_gate_rejects_regressions_guards_and_tampering():
     cases = [Case(f"c{i}", {}) for i in range(40)]
     base = _run({c.id: 1.0 if i >= 30 else 0.0 for i, c in enumerate(cases)})
-    mixed = _run({c.id: 1.0 if i < 30 else 0.0 for i, c in enumerate(cases)})  # +30 / -10
-    res = gate(base, mixed, cases)
-    assert not res.accepted and not next(c for c in res.checks if c.name == "few regressions").passed
+    mixed = _run({c.id: 1.0 if i < 30 else 0.0 for i, c in enumerate(cases)})  # +30 / -10: a net gain
+    res = gate(base, mixed, cases)  # one run a case: no case alone is shown worse, the gain is shown
+    assert res.accepted and next(c for c in res.checks if c.name == "case regressions").passed
 
     better = _run({c.id: 1.0 for c in cases})
     g_cases = [Case(f"g{i}", {}) for i in range(30)]

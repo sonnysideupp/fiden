@@ -78,9 +78,7 @@ def one(args) -> dict:
     policy = GatePolicy()
     wins = sum(x > 1e-9 for x in diffs)
     losses = sum(x < -1e-9 for x in diffs)
-    sign = sign_test_greater(wins, losses) <= policy.alpha + 1e-12 and losses <= policy.max_loss_share * len(
-        diffs
-    )
+    sign = sign_test_greater(wins, losses) <= policy.alpha + 1e-12
     out = {}
     for name, strata in (("plain", None), ("design", design), ("own", own)):
         lo, hi = bootstrap_interval(diffs, resamples=2000, strata=strata)

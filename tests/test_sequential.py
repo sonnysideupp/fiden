@@ -90,7 +90,7 @@ def _gate_test_checks(base, cand, groups):
         for side, scores in (("b", base), ("c", cand))
     }  # fmt: skip
     r = gate(traces["b"], traces["c"], cases, POLICY)
-    return all(c.passed for c in r.checks if c.name in ("test improvement", "few regressions"))
+    return next(c for c in r.checks if c.name == "test improvement").passed
 
 
 def test_fixed_rule_is_the_gates_own_test_checks():

@@ -10,6 +10,15 @@ variants and near-duplicates count as one unit, so copies are not independent ev
   test gives p = 1/16. So at the default policy at least 5 test groups must improve with none worse
   (p = 1/32), however many groups the split has.
 
+There is no limit on the share of groups that got worse. On a flaky agent that share is mostly
+chance, a property of the agent rather than of the change, so fiden 0.1's "at most 10% of groups
+worse" blocked real gains, and blocked them more often the more groups and trials a gate had. What protects against a change that breaks
+cases is a significance test per case, **case regressions**: for each case, an exact one-sided test
+that the candidate's trials score lower than the base's (Fisher's on pass/fail), with
+Benjamini-Hochberg over every case at `GatePolicy.regression_q` (0.10), and at most
+`GatePolicy.max_regressions` (1) case flagged. A case run once on a side cannot be flagged on its
+own; the improvement test, and the harm rule below, are what reject a net loss then.
+
 Both live in `fiden.evals.stats` (`paired_compare`, `shows_improvement`, `sign_test_greater`), and
 `fiden verify` applies the same rule to experiments run elsewhere: "shown to help" is exactly what
 the gate would accept. A change that is shown to help on neither test is "not shown to help", which
@@ -29,16 +38,15 @@ runs on either side the verdict is **INCONCLUSIVE**. The same holds on every loo
 
 `fiden.evals.power` answers "how many paired cases to show a change of this size, 80% of the time".
 The answer is an exact sum over the numbers of better and worse groups (`fiden.evals.plan`, the
-engine of `fiden power --plan`), with the gate's whole rule: the sign test, the CI's lower bound, and
-at most `GatePolicy.max_loss_share` (10%) of the groups worse.
+engine of `fiden power --plan`), with the gate's improvement rule: the sign test and the CI's lower
+bound.
 
 - **A change that breaks nothing.** +5 pts needs about 134 groups at the default policy.
 - **A change that also breaks cases** (it fixes a share `win` and breaks `loss`; net lift
   `win − loss`). The churn costs power: +5 pts from fixing 7.5% and breaking 2.5% needs about 291
-  groups; +6 pts from 14% better and 8% worse (the `fiden verify --demo` case), about 480.
-- **A change that breaks 10% of groups or more** never reaches 80% power, however many cases: as the
-  test set grows, the share of worse groups lands over the gate's limit at least half the time.
-  `fiden verify` says so instead of printing a number.
+  groups; +6 pts from 14% better and 8% worse (the `fiden verify --demo` case), about 470. A change
+  that wins 16% of groups and loses 10% gets there too, at about 560 groups: the gate has no limit on
+  the share worse, only the evidence that the change is better.
 
 `cases_needed(win, loss)` and `detectable_lift(n)` are the two directions; `fiden start` prints both
 for your traces, and `fiden verify` prints the cases needed when a result is not shown.

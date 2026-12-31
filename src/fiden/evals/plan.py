@@ -24,11 +24,11 @@ Poisson-binomial of its runs on both sides) come the chances that a group is bet
 and the moments of the difference. The number of better and worse groups is multinomial, and the
 chance of acceptance is summed exactly over it with the gate's own rule:
 
-- `fixed` (a fresh gate): the exact one-sided sign test at alpha, no more than `max_loss_share`
-  worse, and the bootstrap CI's lower bound above the margin (the one approximation: the CI is
-  computed from the counts and the moments, with a normal quantile);
+- `fixed` (a fresh gate): the exact one-sided sign test at alpha and the bootstrap CI's lower bound
+  above the margin (the one approximation: the CI is computed from the counts and the moments, with
+  a normal quantile);
 - `continue` (`fiden gate --continue`): the mixture e-value at the alpha the gate has left
-  (`fiden.evals.continuation`), with the same CI and loss conditions.
+  (`fiden.evals.continuation`), with the same CI condition.
 
 `scripts/power_plan_sim.py` checks the predicted power against simulated gates run with the real
 rule (bootstrap and sign test), and docs/guides/to-a-verdict.md has the table."""
@@ -133,12 +133,11 @@ class Rule:
     alpha: float = 0.05  # the sign test's level, or the alpha left for the e-process
     min_delta: float = 0.0
     confidence: float = 0.95
-    max_loss_share: float = 0.10
 
     @classmethod
     def of(cls, policy, kind: str = "fixed", alpha: float | None = None) -> Rule:
         return cls(kind, sign_alpha(policy.confidence) if alpha is None else alpha, policy.min_delta,
-                   policy.confidence, policy.max_loss_share)  # fmt: skip
+                   policy.confidence)  # fmt: skip
 
 
 @lru_cache(maxsize=262144)
@@ -167,7 +166,7 @@ def _ci_low(w: int, lose: int, n: int, o: Outcome, z: float) -> float:
 
 
 def _passes(rule: Rule, w: int, lose: int, n: int, o: Outcome, z: float) -> bool:
-    if lose > rule.max_loss_share * n + 1e-9 or w == 0:
+    if w == 0:
         return False
     if rule.kind == "fixed":
         if _log_sign_p(w, lose) > math.log(rule.alpha + 1e-12):
@@ -178,12 +177,12 @@ def _passes(rule: Rule, w: int, lose: int, n: int, o: Outcome, z: float) -> bool
 
 
 def wins_needed(rule: Rule, n: int, o: Outcome) -> list[int | None]:
-    """For each number of worse groups L the rule allows (at most max_loss_share * n): the fewest
-    better groups that pass, or None."""
+    """For each number of worse groups L = 0, 1, ...: the fewest better groups that pass, up to the
+    first L no number of better groups passes at (more losses never help), which is None."""
     z = NormalDist().inv_cdf(1 - (1 - rule.confidence) / 2)
     out: list[int | None] = []
     lo = 1
-    for lose in range(int(rule.max_loss_share * n + 1e-9) + 1):
+    for lose in range(n + 1):
         w = lo
         while w <= n - lose and not _passes(rule, w, lose, n, o, z):
             w += 1
@@ -289,9 +288,9 @@ def _pooled(a: Outcome | None, na: int, b: Outcome | None, nb: int) -> Outcome:
 
 def smallest(fn, target: float = TARGET_POWER, cap: int = MAX_GROUPS) -> tuple[int | None, float]:
     """The smallest k >= 0 with fn(k) >= target, and fn there; (None, the best fn seen) when no k up to
-    `cap` reaches it. fn is a chance of acceptance: it rises with k until the gate's limit on worse
-    groups starts to bind, then may fall, so the search doubles k and gives up once fn has fallen
-    twice in a row below the target."""
+    `cap` reaches it. fn is a chance of acceptance: it rises with k, though not strictly (the sign
+    test is discrete, and a change that loses more groups than it wins never gets there), so the
+    search doubles k and gives up once fn has fallen twice in a row below the target."""
     best = fn(0)
     if best >= target:
         return 0, best
@@ -592,10 +591,7 @@ def make_plan(
     to the command that carries it out. `groups_now`: the test groups there are, when the profile
     comes from other groups (the base's train and validation runs, before any test run).
 
-    An option is marked fragile when the share of groups expected to get worse by chance is at least
-    half the gate's limit on worse groups: power then falls off quickly if the cases are flakier
-    than the base's runs so far suggest, and the plan's number is optimistic more often than not
-    (`scripts/power_plan_sim.py`). More trials per case make fewer groups worse by chance."""
+    """
     commands = commands or {}
     head = prof.headroom()
     assumptions = []
@@ -620,13 +616,6 @@ def make_plan(
                 mde_fix, prof, target=target, observed=observed, assumptions=assumptions)  # fmt: skip
     if not n:
         return plan
-    limit = 0.5 * policy.max_loss_share
-
-    def fragile(o_new: Outcome, add: int, o_here: Outcome = here) -> str:
-        share = _pooled(o_here, n, o_new, add).loss
-        return (f"; fragile: {share:.0%} of groups are expected to get worse by chance, near the gate's "
-                f"{policy.max_loss_share:.0%} limit") if share >= limit else ""  # fmt: skip
-
     trials = prof.trials
     cases_per_group = sum(len(v) for v in prof.groups.values()) / max(len(prof.groups), 1)
     if prof.failing:
@@ -634,12 +623,11 @@ def make_plan(
         k, pw = smallest(lambda add: power(r, here, n, hard, add, observed), target)
         plan.options.append(Option("targeted groups", k, None if k is None else k * trials * 2, pw,
                                    commands.get("targeted groups", ""),
-                                   " (new cases like the groups the base fails, one case per group)"
-                                   + fragile(hard, k or 0)))  # fmt: skip
+                                   " (new cases like the groups the base fails, one case per group)"))  # fmt: skip
     k, pw = smallest(lambda add: power(r, here, n, here, add, observed), target)
     runs = None if k is None else round(k * cases_per_group * trials * 2)
     plan.options.append(Option("groups like these", k, runs, pw, commands.get("groups like these", ""),
-                               " (more cases of the current mix)" + fragile(here, k or 0)))  # fmt: skip
+                               " (more cases of the current mix)"))  # fmt: skip
     if allow_trials and observed is None:
         best, found = 0.0, None
         t = trials * 2
@@ -651,10 +639,9 @@ def make_plan(
                 break
             t *= 2
         cases = round(cases_per_group * n)
-        note = fragile(prof.outcome(fix, found), 0, prof.outcome(fix, found)) if found else ""
         plan.options.append(Option("trials", found, None if found is None else (found - trials) * cases * 2,
                                    best, commands.get("trials", ""),
-                                   (note if found else f" (up to {max_trials} trials per case)")))  # fmt: skip
+                                   ("" if found else f" (up to {max_trials} trials per case)")))  # fmt: skip
     if prof.failing:
         assumptions.append("new targeted cases fail on the base config about as often as the test groups it "
                            "fails now; check the base pass rate on them after they run")  # fmt: skip

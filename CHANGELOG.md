@@ -57,6 +57,21 @@ break is listed under "Breaking changes").
   GitHub templates now default `FIDEN_UNDECIDED` to `fail`, and `assert_gate(allow_inconclusive=True)`
   no longer passes a gate whose runs were made and settled nothing. `fiden gate --continue` reruns an
   INCONCLUSIVE gate without new data only when some runs could not be used.
+- **No limit on the share of test groups worse; a per-case significance test instead.** The gate's
+  "few regressions" check (at most 10% of groups worse, `GatePolicy.max_loss_share`) is gone. On a
+  flaky agent the share of groups worse by chance is the agent's, not the change's: a calibration on
+  ~1M simulated gates from four agents' stored runs found it rejected no planted regression the
+  improvement test let through, but blocked a real +7.3-point gain 69% of the time at 101 test cases
+  (88% at 2 trials) and failed 82-100% of 2-trial A/A gates on flaky suites. In its place, "case
+  regressions" (paired-v2's check, now in both designs): per case, an exact one-sided test that the
+  candidate's trials score lower (Fisher's on pass/fail), Benjamini-Hochberg over every case at
+  `GatePolicy.regression_q` (0.10), at most `GatePolicy.max_regressions` (1) flagged; failing it is
+  REJECTED. Early stopping reads only the improvement test, so a gate no longer stops ("could not
+  pass") because a share of its groups were worse. `GatePolicy(max_loss_share=...)` is a TypeError,
+  gate.json's checks say "case regressions" where they said "few regressions", `fiden power --plan`
+  no longer flags options *fragile*, `cases_needed`/`paired_power` take no `max_loss_share`, and
+  `fiden verify --json` has no `too_many_worse`. A change the old gate held back for its share of
+  worse groups can now be ACCEPTED.
 - **Case classes are score-first.** A case whose score did not change is a tradeoff (latency or cost
   moved) or a tie, never a regression; a case whose score dropped is a regression even if it got
   faster or cheaper, and one whose score rose is an improvement. "N regressions" counts score drops

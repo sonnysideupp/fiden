@@ -40,9 +40,11 @@ A gate on a cached base and an early stop takes seconds of fiden's time; the res
   judge's fingerprint and exactly what it was given.
 - **The gate stops once its verdict is certain** (the default, `exact`). The candidate's test
   groups run in a random order fixed by a seed, 4 groups at a time. After each batch fiden asks
-  whether the full gate's test checks (CI lower bound, exact sign test, few regressions) would pass
-  even if every remaining group scored zero, or fail even if every one scored perfectly. Every check
-  can only improve as a difference rises (the bootstrap's resampled positions do not depend on the
+  whether the full gate's improvement test (CI lower bound and exact sign test) would pass even if
+  every remaining group scored zero, or fail even if every one scored perfectly. Nothing else stops
+  a gate: not the share of groups worse (fiden 0.1 stopped on it, which on a flaky agent stopped real
+  gains), and not "case regressions", which is decided on the cases that ran. Both tests can only
+  improve as a difference rises (the bootstrap's resampled positions do not depend on the
   values), so filling the rest with the worst or best case bounds every possible completion. When
   either holds, the rest are not run. When the checks could not pass, the guards are skipped too,
   and the verdict is INCONCLUSIVE ("could not pass"), unless the groups run already show the change
@@ -53,12 +55,11 @@ A gate on a cached base and an early stop takes seconds of fiden's time; the res
   when the wins among the groups run reach a boundary. The boundary is an O'Brien-Fleming
   alpha-spending sign test: exact under the null that each group that changed is a fair coin, with
   the boundaries at the looks chosen so that crossing any of them has chance at most `alpha` in all.
-  The CI over the groups run must also clear the margin, and losses must stay under the policy's
-  share of the groups run. It rejects when an always-valid e-process shows the candidate is worse.
+  The CI over the groups run must also clear the margin. It rejects when an always-valid e-process shows the candidate is worse.
   It stops as INCONCLUSIVE when the exact rule above says the full gate could not pass. **What it guarantees:** a false
   accept (a candidate no better than the base) has chance at most `alpha`, the same as the fixed
-  gate. **What it does not:** it can accept a candidate the full-data gate would reject, mostly
-  because it reads "few regressions" over the groups run. `--no-early-stop` runs every group.
+  gate. **What it does not:** it can accept a candidate the full-data gate would reject: later groups
+  could have been losses. `--no-early-stop` runs every group.
 
   Simulated with `scripts/sequential_sim.py` (paired binary scores, 2 trials, 75% hard cases, batches
   of 4; A/A is the candidate equal to the base config):
@@ -81,8 +82,8 @@ A gate on a cached base and an early stop takes seconds of fiden's time; the res
   (n = 10 to 80, effects 0.1 to 0.7) is `python scripts/sequential_sim.py`.
 
   **Use `--sequential` for changes that mostly help.** On a change that helps some cases and hurts
-  others, it accepts much more often than the full gate (the mixed rows), because "few regressions"
-  is read over the groups run, and a few early wins can clear the boundary before the losses show.
+  others, it accepts more often than the full gate (the mixed rows): a few early wins can clear the
+  boundary before the losses show.
   A/A false accepts stay under `alpha` all the same.
 
   Replayed from the cache of a CrewAI case study's three head-to-head gates (37 test groups, 2
@@ -224,7 +225,7 @@ wall time per phase, runs made and reused, judge calls made and cached, runs at 
 provider's calls, peak and throttles:
 
 ```
-STOP  stopped after 8 of 20 test groups: the fixed gate's test checks must pass: they pass even if every remaining group scored zero (order seed 0, 4 groups per look)
+STOP  stopped after 8 of 20 test groups: the fixed gate's improvement test must pass: it passes even if every remaining group scored zero (order seed 0, 4 groups per look)
 TIME  gate: base: 0.0 s; 20 runs (0 made, 20 reused)
 TIME  gate: candidate: 5.6 s; 8 runs (8 made, 0 reused); 2.0 runs at once on average (peak 2)
 TIME  model calls via claude-code: 8, at most 2 at once (limit 2)

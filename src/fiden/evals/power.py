@@ -220,20 +220,17 @@ def best_case(base_scores: dict[str, float], groups: dict[str, str], policy, top
 # asks before building a test set, or after an A/B elsewhere: if a change makes a share `win` of the
 # groups better and `loss` of them worse (each group independently), how likely is the gate to accept
 # it on `n` groups, and how many groups would make that likely? They are `fiden.evals.plan`'s exact
-# sums over the numbers of better and worse groups, with the gate's whole rule: the exact sign test,
-# the bootstrap CI's lower bound, and at most `max_loss_share` of the groups worse.
+# sums over the numbers of better and worse groups, with the gate's improvement rule: the exact sign
+# test and the bootstrap CI's lower bound.
 
 MAX_CASES = 4096  # cases_needed searches up to here; past it the answer is "more than this"
 
 
-def _rule(confidence: float, min_delta: float, max_loss_share: float | None):
+def _rule(confidence: float, min_delta: float):
     from fiden.evals.gate import GatePolicy
     from fiden.evals.plan import Rule
 
-    policy = GatePolicy(min_delta=min_delta, confidence=confidence)
-    if max_loss_share is not None:
-        policy.max_loss_share = max_loss_share
-    return Rule.of(policy)
+    return Rule.of(GatePolicy(min_delta=min_delta, confidence=confidence))
 
 
 def outcome(win: float, loss: float = 0.0):
@@ -262,7 +259,6 @@ def paired_power(
     *,
     confidence: float = 0.95,
     min_delta: float = 0.0,
-    max_loss_share: float | None = None,
     group=None,
 ) -> float:
     """P(the gate accepts a change on `n` paired groups) when each group comes out better with
@@ -272,7 +268,7 @@ def paired_power(
 
     if n <= 0:
         return 0.0
-    return power(_rule(confidence, min_delta, max_loss_share), group or outcome(win, loss), n)
+    return power(_rule(confidence, min_delta), group or outcome(win, loss), n)
 
 
 def cases_needed(
@@ -282,18 +278,16 @@ def cases_needed(
     power: float = 0.8,
     confidence: float = 0.95,
     min_delta: float = 0.0,
-    max_loss_share: float | None = None,
     group=None,
     max_n: int = MAX_CASES,
 ) -> int | None:
     """The fewest paired groups on which `paired_power` reaches `power`; None when none up to `max_n`
-    does: the change is too small, or breaks so many groups that the gate's limit on worse groups
-    binds as the test set grows."""
+    does: the change is too small for its noise (it breaks nearly as many groups as it fixes)."""
     from fiden.evals.plan import smallest
 
     if win <= loss and group is None:
         return None
-    kw = dict(confidence=confidence, min_delta=min_delta, max_loss_share=max_loss_share, group=group)
+    kw = dict(confidence=confidence, min_delta=min_delta, group=group)
     n, _ = smallest(lambda k: paired_power(k, win, loss, **kw), target=power, cap=max_n)
     return n
 

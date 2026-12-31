@@ -552,15 +552,16 @@ def test_the_reports_say_can_t_tell_and_what_would_settle_it():
     assert lines[0].startswith("! INCONCLUSIVE (can't tell)") and any("to settle" in x for x in lines)
 
 
-def test_more_groups_worse_than_allowed_is_not_harm_by_itself():
+def test_many_groups_worse_is_not_harm_and_more_groups_would_settle_it():
     cases = _cases(30)
     base = {c.id: (0.0 if i < 15 else 1.0) for i, c in enumerate(cases)}
     cand = {**base, **{f"c{i}": 1.0 for i in range(6)}, **{f"c{i}": 0.0 for i in range(20, 24)}}
-    r = gate(_run(base), _run(cand), cases)  # 6 better, 4 worse: too many worse to accept, not shown worse
-    assert any(c.name == "few regressions" and not c.passed for c in r.checks)
+    r = gate(_run(base), _run(cand), cases)  # 6 better, 4 worse: not shown better, not shown worse
+    assert "few regressions" not in {c.name for c in r.checks}
     assert r.verdict == "INCONCLUSIVE" and not r.harm
-    assert r.undecided["groups_needed"]["observed"]["groups"] is None  # 13% of groups worse: never accepted
-    assert "staged rollout" in r.undecided["next_step"]
+    # 13% of groups worse is no bar of its own: a test set this mix grows to would settle the gain
+    k = r.undecided["groups_needed"]["observed"]["groups"]
+    assert k is not None and k > 30 and "add test cases" in r.undecided["next_step"]
 
 
 def test_error_counts_compare_only_the_cases_both_sides_ran():

@@ -4,11 +4,11 @@ Each simulated gate starts on a small test set and, whenever it has not accepted
 groups and looks again, up to `looks` times: the most aggressive use of continuation (an honest
 user would stop on a rejection; here every non-accept is continued). Two ways to decide at each look:
 
-- naive: re-run the fixed gate (paired bootstrap CI, exact one-sided sign test at alpha, few
-  regressions: `fixed_rule`) on everything so far, as if each bigger test set were a fresh one;
+- naive: re-run the fixed gate's improvement test (paired bootstrap CI, exact one-sided sign test at
+  alpha: `fixed_rule`) on everything so far, as if each bigger test set were a fresh one;
 - fiden: look 1 is the fixed gate; every later look accepts only when the mixture e-value over all
   groups so far reaches 1 / (alpha - alpha_1), alpha_1 being the exact size of what look 1 could
-  have accepted (0 when it could not accept at all), and the same CI and regression checks pass
+  have accepted (0 when it could not accept at all), and the same CI check passes
   (`fiden.evals.continuation`).
 
 Groups are one case each, run `trials` times per side; the base passes a case with probability 0.05
@@ -103,9 +103,8 @@ def one(args: tuple[Scenario, int]) -> dict:
             spent = fixed_size(wins + losses, alpha) if possible else 0.0
             looks.looks.append(Look(0, "", None, n, wins, losses, "fixed", spent, ""))
             continue
-        few = losses <= policy.max_loss_share * n
-        ci = bootstrap_interval(diffs, confidence=policy.confidence) if few else (0.0, 0.0)
-        if decide(wins, losses, looks, ci, few, policy.min_delta, None).decision == "accept":
+        ci = bootstrap_interval(diffs, confidence=policy.confidence)
+        if decide(wins, losses, looks, ci, True, policy.min_delta, None).decision == "accept":
             fiden_at = n
     return {"naive": naive_at, "fiden": fiden_at, "alpha_1": looks.fixed_alpha, "max_groups": len(base)}
 

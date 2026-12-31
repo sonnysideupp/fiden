@@ -103,7 +103,9 @@ def test_power_without_regressions_is_the_gates_exact_rule():
     assert detectable_lift(4) is None  # under 5 groups nothing can be accepted
     assert cases_needed(0.05) < cases_needed(0.075, 0.025) < cases_needed(0.04, 0.02)  # churn costs cases
     assert cases_needed(0.10, 0.10) is None  # no net improvement: no number of cases shows one
-    assert cases_needed(0.16, 0.10) is None  # 10% worse is the gate's limit: more cases never get to 80%
+    # 10% of groups worse is no limit of its own (the gate tests significance, not a share): more cases
+    # of a noisy net gain get there, just later than for a clean one
+    assert cases_needed(0.06) < cases_needed(0.16, 0.10) < 1000
 
 
 def test_power_matches_a_simulation_of_the_gate():
@@ -183,23 +185,27 @@ def test_verify_a_naive_gain_that_is_not_shown(tmp_path, capsys):
     assert "your dashboard says +6.0 pts (54.0 -> 60.0" in out
     assert "fiden: not shown to help (+6.0 pts, 95% CI [\u22126.0, +18.0], sign test p = 0.27)" in out
     assert "7 cases better, 4 worse, 39 the same, of 50 paired" in out
-    assert "about 480 paired cases (you have 50)" in out
+    assert "about 470 paired cases (you have 50)" in out
     data = json.loads(run_cli(capsys, "verify", a, b, "--json")[1])
     m = data["metrics"][0]
-    assert m["verdict"] == "not shown to help" and m["paired"]["wins"] == 7 and m["cases_needed_80"] == 480
+    assert m["verdict"] == "not shown to help" and m["paired"]["wins"] == 7 and m["cases_needed_80"] == 470
     assert abs(m["dashboard"]["delta"] - 0.06) < 1e-9
 
 
-def test_verify_applies_the_gates_limit_on_cases_made_worse(tmp_path, capsys):
-    # CI and sign test both pass, but 8 of 60 cases (13%) got worse: the gate would not accept it
+def test_verify_has_no_limit_on_the_share_of_cases_made_worse(tmp_path, capsys):
+    # CI and sign test both pass with 8 of 60 cases (13%) worse: a net gain on a noisy agent, shown, as
+    # the gate shows it (fiden 0.1's "at most 10% worse" blocked it, whatever the evidence)
     a, b = ab(tmp_path, [(1, 1)] * 10 + [(0, 0)] * 12 + [(0, 1)] * 30 + [(1, 0)] * 8)
     code, out, _ = run_cli(capsys, "verify", a, b, "--quiet")
-    assert code == 2 and "fiden: not shown to help" in out
-    assert "13% of cases got worse, at or over the gate's limit (10%)" in out
-    # 8 better and 5 worse of 50: 10% worse, at the limit, so more such cases never reach 80% power
+    assert code == 0 and "fiden: shown to help" in out and "the gate's limit" not in out
+    # 8 better and 5 worse of 50: not shown, and more such cases would show it
     a, b = ab(tmp_path, [(1, 1)] * 22 + [(0, 0)] * 15 + [(0, 1)] * 8 + [(1, 0)] * 5)
     code, out, _ = run_cli(capsys, "verify", a, b, "--quiet")
-    assert code == 2 and "10% of cases got worse, at or over the gate's limit" in out
+    assert (
+        code == 2
+        and "to show a change this size at 80% power: about" in out
+        and "the gate's limit" not in out
+    )
 
 
 def test_verify_shown_to_help_and_shown_to_hurt(tmp_path, capsys):

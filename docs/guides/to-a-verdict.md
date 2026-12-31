@@ -23,9 +23,7 @@ Three commands follow that path. Each one is safe to run by itself:
   steady plan said 86% power, the measured one 64%). It also names the cheap measurement: a second
   run of the base on the test cases (`fiden eval --split test --spend-test-look --trials 2`, which
   reuses the first run and spends no look). Power is an exact sum
-  over the counts of better and worse groups, using the gate's own rule (sign test, CI and the
-  few-regressions limit). A plan whose expected share of groups made worse by chance is near the
-  gate's 10% limit is flagged *fragile*.
+  over the counts of better and worse groups, using the gate's own improvement rule (sign test and CI).
 - **`fiden tests generate --to-power [--gate DIR] [--groups N] [--accept]`** writes held-out cases
   aimed at the base's failure clusters, as many as the plan needs. The aim comes from the clusters'
   content, never from which test cases failed: choosing cases by the base's own gate runs would
