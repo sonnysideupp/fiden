@@ -310,7 +310,10 @@ def test_must_pass_cases_are_never_cut_the_budget_is_exceeded_by_what_they_need(
     )
     fits = allocate(cases, history, {}, V2(budget=40, **d), trials=1)
     assert fits.fresh_runs <= 40 and [fits.cases[f"c{i}"].candidate for i in (0, 1)] == [5, 5]
-    assert fits.notes[-1] == "cut to the budget of 40 runs"
+    assert (
+        fits.notes[-1].startswith("the plan's ")
+        and "cut to the budget of 40 ([gate] budget)" in fits.notes[-1]
+    )
     from fiden.evals.design import design_lines
 
     lines = design_lines({"name": "paired-v2", "allocation": plan.to_dict()})

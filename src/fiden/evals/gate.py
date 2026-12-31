@@ -1,9 +1,12 @@
 """The merge gate: is a candidate config really better than the baseline, on cases it never saw?
 
 A candidate passes only if every check holds:
-- it improves the test score: the paired confidence interval's lower bound is above the margin AND
-  the exact one-sided sign test on groups better vs worse is significant at 1 - confidence (a bootstrap
-  interval alone is lenient on few groups: 4 better and 0 worse can clear it, at p = 0.0625);
+- it improves the test score, by the design's improvement test. paired-v2 (the default): a stratified
+  permutation test (each case's runs relabelled between the arms) shows the mean group difference
+  above the margin at alpha (the bootstrap CI is reported, not decided on). paired-v1: the paired
+  confidence interval's lower bound is above the margin AND the exact one-sided sign test on groups
+  better vs worse is significant at 1 - confidence (a bootstrap interval alone is lenient on few
+  groups: 4 better and 0 worse can clear it, at p = 0.0625);
 - no test case is shown worse: per case, an exact one-sided test that the candidate's trials score
   lower than the base's (Fisher's on pass/fail), Benjamini-Hochberg over every case at
   `regression_q`, and at most `max_regressions` cases flagged ("case regressions"). A significance
@@ -34,9 +37,11 @@ be worse, the test split could not show anything (see `fiden.evals.power`).
 The gate answers one of three things (`GateResult.finding`), decided in one place
 (`GateResult.verdict`):
 - better (ACCEPTED): every check above holds;
-- worse, or not safe (REJECTED): the test split shows harm (the CI's upper bound is below 0 and the
-  one-sided sign test on worse vs better groups is significant, the same standard of evidence an
-  acceptance needs; or a must-pass or per-case regression test, which are significance tests, flags
+- worse, or not safe (REJECTED): the test split shows harm (`_harm`: the design's improvement test
+  mirrored, at the same level, the same standard of evidence an acceptance needs. paired-v2: the
+  stratified permutation test's one-sided upper bound below 0, i.e. its p-value for "worse" at most
+  alpha; paired-v1: the CI's upper bound below 0 and the one-sided sign test on worse vs better groups
+  significant. Or a must-pass or per-case regression test, which are significance tests, flags
   a case), a guard is not shown non-inferior, or an integrity check fails (the tests changed, the
   test set is used up, a model trained on the cases that judge it, a continuation that shows it
   worse or rules out the effect it was planned for);
@@ -45,7 +50,8 @@ The gate answers one of three things (`GateResult.finding`), decided in one plac
   stop because the improvement test could not pass, a confidence interval that still holds the gain
   the change was planned or measured to make, even when an early look or the e-process read the
   groups so far as worse, or a continuation with no alpha left to accept with) is no evidence against
-  it: `GateResult.undecided` says so, with the noise-free floor of what the test split could certify, about how many groups would settle a gain the size of the observed one (and
+  it: `GateResult.undecided` says so, with the smallest gain the test split detects (the plan `fiden power
+  --plan` makes, from the base config's runs), about how many groups would settle a gain the size of the observed one (and
   of `effect`, when one was measured elsewhere), and the next step. So are runs that left test cases
   unscored, ran live or hit infra errors: re-running them finishes the gate.
 Only ACCEPTED exits 0, so nothing unproven merges by default."""
@@ -722,8 +728,8 @@ def gate(
         improved = early.final_decision == "accept"
         if look is not None and look.boundary is not None:
             detail += (
-                f"; group-sequential sign test: {look.wins} better needed {look.boundary} at the last look "
-                f"(alpha {policy.alpha:.3g} over {len(early.looks)} looks)"
+                f"; group-sequential sign test: {look.wins} better needed {look.boundary} at the last stage "
+                f"(alpha {policy.alpha:.3g} over {len(early.looks)} stages)"
             )
     if continuation is not None:
         from fiden.evals.continuation import decide
@@ -738,8 +744,11 @@ def gate(
         evidence = {**d.to_dict(), "looks": looks.to_dict()}
     checks = [Check("test improvement", improved, detail), regressions] if regressions is not None else []
     design: dict = {}
+    perm = None  # paired-v2's permutation test: what its improvement and harm rules decide on
     if paired is not None:
-        checks, design = _paired_checks(paired, baseline, candidate, test, cases, policy, primary, scale)
+        checks, design, perm = _paired_checks(
+            paired, baseline, candidate, test, cases, policy, primary, scale
+        )
     guard_results = {}
     empty = []
     for name, (_, _, g_cases) in (guards or {}).items():
@@ -803,7 +812,7 @@ def gate(
         for c in checks:
             if c.name == "test improvement":
                 c.detail += f"; {power.summary()}"
-    harm = _harm(primary, policy, early)
+    harm = _harm(primary, policy, early, perm)
     if continuation is not None and evidence.get("decision") == "reject":
         harm.append(f"continuation: {evidence.get('reason', '')}")  # the e-process rules it out
     notes: list[str] = []
@@ -813,15 +822,20 @@ def gate(
     # paired-v2 decides a fresh look at the gate's whole alpha: no continuation of it could accept
     spent = exhausted or (paired is not None and continuation is None)
     planned = effect if effect is not None and effect > 1e-9 else (continuation or {}).get("target_effect")
-    if harm and planned is not None and planned > 1e-9 and primary.ci_low <= planned <= primary.ci_high:
+    # the interval the design decides on: paired-v2's one-sided bounds, paired-v1's bootstrap CI
+    lo, hi, what = ((perm.low, perm.high, f"one-sided {1 - policy.alpha:.0%} bounds") if perm is not None
+                    else (primary.ci_low, primary.ci_high, f"{policy.confidence:.0%} CI"))  # fmt: skip
+    if harm and planned is not None and planned > 1e-9 and lo <= planned <= hi:
         # an early look or the e-process read the groups so far as worse, but the interval still holds the
         # gain the change was planned for: an underpowered look, not evidence against it
-        notes.append(f"{harm[0]}; but the {policy.confidence:.0%} CI [{primary.ci_low:+.3f}, {primary.ci_high:+.3f}] "
-                     f"still contains the {planned:+.3f} the change was planned for, so it is not shown worse "
-                     "than that")  # fmt: skip
+        notes.append(f"{harm[0]}; but [{lo:+.3f}, {hi:+.3f}] ({what}) still contains the {planned:+.3f} the "
+                     "change was planned for, so it is not shown worse than that")  # fmt: skip
         harm = []
+    # the project's trials per case, what `fiden power --plan` plans a fresh gate with
+    plan_trials = trials or ((paired or {}).get("plan") or {}).get("allocation", {}).get("trials") or 1
     settle = functools.partial(undecided_evidence, primary, power, b_scores, c_scores, _groups(cases), policy,
-                               scale, effect, early, "paired-v1" if paired is None else "paired-v2", notes, spent)  # fmt: skip
+                               scale, effect, early, "paired-v1" if paired is None else "paired-v2", notes, spent,
+                               perm, _trial_scores(baseline.traces, set(b_scores)), plan_trials)  # fmt: skip
     from fiden.evals.costs import cost_compare
 
     # an unverified check (a model whose training data can't be checked) never lets the candidate be
@@ -858,12 +872,21 @@ def _paired_errors(baseline: RunResult, candidate: RunResult, rules: ErrorRules 
     return out
 
 
-def _harm(primary: PairedResult, policy: GatePolicy, early: EarlyStop | None) -> list[str]:
+def _harm(primary: PairedResult, policy: GatePolicy, early: EarlyStop | None, perm=None) -> list[str]:
     """What shows the candidate worse on the test split, by the standard an acceptance needs the other
-    way: the CI's upper bound below 0 and the one-sided sign test on worse vs better groups significant
-    (or the group-sequential e-process's loss side, when it stopped the gate)."""
+    way: the design's improvement test mirrored, at the same level. paired-v2 (`perm`, its
+    `fiden.evals.paired.PermTest`): the stratified permutation test's one-sided upper bound below 0,
+    i.e. its p-value for "worse" at most alpha. paired-v1: the CI's upper bound below 0 and the
+    one-sided sign test on worse vs better groups significant (or the group-sequential e-process's loss
+    side, when it stopped the gate)."""
     from fiden.evals.stats import sign_test_greater
 
+    if perm is not None:
+        if not perm.shows_worse:
+            return []
+        return [f"worse on the test split: Δ {perm.mean:+.3f} over {perm.n} groups, one-sided "
+                f"{1 - perm.alpha:.0%} upper bound {perm.high:+.3f} < 0; stratified permutation p={perm.p_worse:.3g} "
+                f"that it is worse (<= {perm.alpha:.3g}); {primary.losses} worse / {primary.wins} better"]  # fmt: skip
     out = []
     p_worse = sign_test_greater(primary.losses, primary.wins)
     if primary.n and primary.ci_high < 0 and p_worse <= policy.alpha + 1e-12:
@@ -879,9 +902,11 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
                        groups: dict, policy: GatePolicy, scale: tuple[float, float],
                        effect: float | None = None, early: EarlyStop | None = None,
                        design: str = "paired-v1", notes: list[str] | None = None,
-                       spent: bool = False) -> dict:  # fmt: skip
-    """For a candidate shown neither better nor worse, under the gate's `design`: the noise-free floor
-    of what the test split could certify,
+                       spent: bool = False, perm=None, runs: dict[str, list[float]] | None = None,
+                       trials: int = 1) -> dict:  # fmt: skip
+    """For a candidate shown neither better nor worse, under the gate's `design`: the smallest gain a
+    gate on this test split detects 80% of the time (`detectable_gain`: the plan `fiden power --plan`
+    makes, from the base config's runs here, `runs`: case -> per-run scores),
     about how many groups would settle the observed change (show a gain better, or a loss worse, 80% of
     the time, with groups that come out as the observed ones did) and a gain of `effect` (measured
     elsewhere: the validation split's, with the observed share of groups worse), and the next step."""
@@ -895,13 +920,20 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
     kw = dict(confidence=policy.confidence, min_delta=policy.min_delta, design=design)
     if power is not None:
         power.design = design
-    smallest = power.detectable if power is not None else None
-    head = (f"not shown better or worse: Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI "
-            f"[{primary.ci_low:+.3f}, {primary.ci_high:+.3f}] over {n} groups")  # fmt: skip
+    mde = detectable_gain(b_scores, runs or {}, groups, policy, scale, design, trials) if b_scores else None
+    smallest = mde["steady"] if mde is not None else (power.detectable if power is not None else None)
+    if perm is not None:  # paired-v2: the interval its permutation test decides on
+        head = (f"not shown better or worse: Δ {perm.mean:+.3f}, one-sided {1 - perm.alpha:.0%} bounds "
+                f"[{perm.low:+.3f}, {perm.high:+.3f}] over {perm.n} groups")  # fmt: skip
+    else:
+        head = (f"not shown better or worse: Δ {primary.delta:+.3f}, {policy.confidence:.0%} CI "
+                f"[{primary.ci_low:+.3f}, {primary.ci_high:+.3f}] over {n} groups")  # fmt: skip
     if early is not None and early.stopped:
         head += f" of {early.total_groups} (the improvement test could not pass on this test set)"
     lines: list[str] = list(notes or [])  # what would settle it; `head` says what was found
-    if smallest is not None:
+    if mde is not None:
+        lines.append(mde["line"])
+    elif smallest is not None:
         lines.append(f"even if no case were flaky, these {power.groups} test groups certify a gain 80% of the time "
                      f"only from about +{smallest * 100:.0f} points (none broken); flaky cases raise that, often "
                      "to about twice: fiden power --plan reads it from the base config's runs")  # fmt: skip
@@ -910,7 +942,7 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
         k = cases_needed(observed.win, observed.loss, group=observed, **kw)
         needs["observed"] = {"gain": gain, "groups": k, "to_show": "better"}
         lines.append(_settle_line(f"the observed {gain * 100:+.1f} points", k, n, "better"))
-    elif gain < -1e-9:  # to show it worse: the harm rule (CI and sign test, mirrored)
+    elif gain < -1e-9:  # to show it worse: the harm rule, the design's improvement rule mirrored
         flipped = outcome_of([-d / width for d in diffs])
         k = cases_needed(flipped.win, flipped.loss, group=flipped, **kw)
         needs["observed"] = {"gain": gain, "groups": k, "to_show": "worse"}
@@ -944,8 +976,52 @@ def undecided_evidence(primary: PairedResult, power: Power | None, b_scores: dic
                 "of live traffic, watched with fiden monitor), or drop it")  # fmt: skip
     lines.append(f"next: {step}")
     return {"delta": primary.delta, "ci": [primary.ci_low, primary.ci_high], "groups": n,
-            "smallest_gain": smallest, "groups_needed": needs, "next_step": step, "lines": lines,
+            "smallest_gain": smallest, **({"smallest_gain_if_flaky": mde["flaky"]} if mde and mde["flaky"] else {}),
+            "groups_needed": needs, "next_step": step, "lines": lines,
             "why": "; ".join([head, *lines])}  # fmt: skip
+
+
+def detectable_gain(b_scores: dict[str, float], runs: dict[str, list[float]], groups: dict[str, str], policy,
+                    scale: tuple[float, float], design: str, trials: int = 1) -> dict | None:  # fmt: skip
+    """The minimum detectable effect `fiden power --plan` reports for a fresh gate of `design` on these
+    test groups, from the base config's per-run scores (`runs`, else its case means): {"steady",
+    "flaky" (None when how flaky the cases are was measured), "measured", "line"}. One engine for both
+    (`fiden.evals.plan`), so the gate's "what would settle it" and `fiden power` quote one number."""
+    from fiden.evals.plan import FLAKY_PRIOR, TARGET_POWER, Rule, _mde_fix, profile
+
+    lo, width = scale[0], (scale[1] - scale[0]) or 1.0
+    norm = {c: (float(v) - lo) / width for c, v in b_scores.items()}
+    per = {c: [(float(x) - lo) / width for x in v] for c, v in runs.items() if c in norm and v}
+    prof = profile(norm, groups, trials, per, source="this gate's base runs")
+    r = Rule.of(policy, Rule.for_design(policy, design).kind)
+    n = len(prof.groups)
+    if not n:
+        return None
+    fix = _mde_fix(r, prof, n, TARGET_POWER)
+    steady = fix * prof.headroom() if fix is not None else None
+    flaky = None
+    measured = prof.measured or prof.repeated >= 3
+    if not measured:
+        other = prof.with_prior(FLAKY_PRIOR)
+        f = _mde_fix(r, other, n, TARGET_POWER)
+        flaky = f * other.headroom() if f is not None else None
+
+    def pts(x: float | None) -> str:
+        return "no gain" if x is None else f"+{x * 100:.1f} points"
+
+    if measured:
+        line = (f"a gate on these {n} test groups detects a gain of about {pts(steady)} 80% of the time, with the "
+                "cases as flaky as the base config's runs show (fiden power --plan: the same plan)")  # fmt: skip
+    elif steady is not None and flaky is not None and round(steady * 1000) == round(flaky * 1000):
+        line = (f"a gate on these {n} test groups detects a gain of about {pts(steady)} 80% of the time, steady "
+                "cases or flaky (fiden power --plan: the same plan)")  # fmt: skip
+    else:
+        line = (f"a gate on these {n} test groups detects a gain of about {pts(steady)} 80% of the time if the "
+                f"cases are steady, {pts(flaky)} if they are as flaky as a real agent's (each ran once here: "
+                "fiden power --plan says how to measure it)")  # fmt: skip
+    if steady is None:
+        line = f"no gain is detected 80% of the time on these {n} test groups, even fixing every failing run"
+    return {"steady": steady, "flaky": flaky, "measured": measured, "line": line}
 
 
 def _settle_line(what: str, k: int | None, n: int, show: str) -> str:
@@ -1004,8 +1080,9 @@ def _regression_result(regs: list[str], pvalues: dict, limit: int, q: float, tri
 
 def _paired_checks(
     paired: dict, baseline, candidate, test, cases, policy, primary, scale
-) -> tuple[list, dict]:
-    """paired-v2's test checks (see `gate`'s `paired`), and what gate.json records of them."""
+) -> tuple[list, dict, object]:
+    """paired-v2's test checks (see `gate`'s `paired`), what gate.json records of them, and the
+    permutation test they decided on (`fiden.evals.paired.PermTest`)."""
     from fiden.evals.design import compare
 
     design = paired["design"]
@@ -1024,7 +1101,7 @@ def _paired_checks(
         last = seq.history[-1]
         improved = paired.get("decision") == "accept"
         bound = "unreachable" if last.boundary is None else f"{last.boundary:+.3f}"
-        detail += (f"; group-sequential: look {last.look} of {seq.looks} ({last.groups} groups), sum of "
+        detail += (f"; group-sequential: stage {last.look} of {seq.looks} ({last.groups} groups), sum of "
                    f"differences {last.stat:+.3f} against boundary {bound} (z {last.z:+.2f}): "
                    f"{paired.get('decision') or 'no decision'}")  # fmt: skip
     checks = [Check("test improvement", improved, detail),
@@ -1044,7 +1121,7 @@ def _paired_checks(
     if seq is not None:
         record["sequential"] = seq.to_dict()
         record["decision"] = paired.get("decision")
-    return checks, record
+    return checks, record, ft
 
 
 def _variance(b_scores: dict, c_scores: dict, cases, policy, strata, primary: PairedResult) -> dict:

@@ -700,7 +700,7 @@ class Plan:
             f"{self.groups} groups"
             + (
                 f" ({self.power_if_flaky:.0%} if the cases are as flaky as a real agent's; not measured)"
-                if self.power_if_flaky is not None
+                if self.power_if_flaky is not None and f"{self.power_if_flaky:.0%}" != f"{self.power_now:.0%}"
                 else ""
             )
             + f"; minimum detectable effect at "
@@ -712,7 +712,13 @@ class Plan:
             lines.append(f"cheapest: nothing to add; the test set has {best.power:.0%} power as it is")
         elif best is not None:
             lines.append(f"cheapest: {best.line()}" + (f": {best.command}" if best.command else ""))
-        lines += [f"  assumes: {a}" for a in self.assumptions]
+        # with nothing to add, an assumption about cases to add assumes nothing
+        targeted = best is not None and best.amount == 0
+        lines += [
+            f"  assumes: {a}"
+            for a in self.assumptions
+            if not (targeted and a.startswith("new targeted cases"))
+        ]
         return lines
 
     def _mde_text(self) -> str:
@@ -722,6 +728,8 @@ class Plan:
         if self.power_if_flaky is None:  # measured, or nothing to measure
             return text
         flaky = f"+{self.mde_if_flaky * 100:.1f}" if self.mde_if_flaky is not None else "none"
+        if flaky == f"+{self.mde * 100:.1f}":  # flakiness would not change it: say it once
+            return f"{text}, steady cases or as flaky as a real agent's"
         return (
             f"{text} if the cases are steady, {flaky} if they are as flaky as a real agent's (not measured)"
         )
@@ -853,13 +861,21 @@ def make_plan(
         measure = commands.get("measure", "fiden eval --split test --spend-test-look --trials 2")
         few = "one run per case" if not prof.repeated else f"only {prof.repeated} cases ran more than once"
         bound = ", so its power is an upper bound and its amounts a lower bound" if plan.upper_bound else ""
-        assumptions.append(
-            f"{few}: how flaky the cases are is not measured. The plan assumes they mostly behave "
-            f"the same way run to run{bound}; were they "
-            f"as flaky as a real agent's (about {flips:.0%} of cases flipping between two runs at this pass "
-            f"rate), power now would be {plan.power_if_flaky:.0%}. A second run of the base on these cases "
-            f"measures it (~{prof.cases} runs): {measure}"
-        )
+        same = (f"{plan.power_if_flaky:.0%}" == f"{now:.0%}"
+                and (plan.mde_if_flaky is None) == (plan.mde is None)
+                and (plan.mde is None or plan.mde_if_flaky is None or round(plan.mde_if_flaky * 1000) == round(plan.mde * 1000)))  # fmt: skip
+        if same:  # flakiness would not move this plan: nothing worth measuring
+            assumptions.append(
+                f"{few}: how flaky the cases are is not measured, and it would not change this plan"
+            )
+        else:
+            assumptions.append(
+                f"{few}: how flaky the cases are is not measured. The plan assumes they mostly behave "
+                f"the same way run to run{bound}; were they "
+                f"as flaky as a real agent's (about {flips:.0%} of cases flipping between two runs at this pass "
+                f"rate), power now would be {plan.power_if_flaky:.0%}. A second run of the base on these cases "
+                f"measures it (~{prof.cases} runs): {measure}"
+            )
     elif prof.repeated and prof.most_runs > prof.trials:
         assumptions.append(f"how flaky the cases are is measured from {prof.repeated} cases run more than once "
                            "(this gate's trials and the base config's runs in earlier gates and evals)")  # fmt: skip

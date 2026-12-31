@@ -135,7 +135,11 @@ class Power:
                     "cases as flaky as the base config's runs show)")  # fmt: skip
         if self.mde is not None:
             line = f"how flaky its cases are is not measured: a gain of +{self.mde * 100:.0f} points is detected 80% of the time if they are steady"
-            if self.flaky_mde is not None:
+            if self.flaky_mde is not None and round(self.flaky_mde * 100) == round(self.mde * 100):
+                # how flaky they are is not measured, and would not change it: nothing worth measuring
+                return (f"a gain of +{self.mde * 100:.0f} points is detected 80% of the time, the cases steady or as "
+                        "flaky as a real agent's")  # fmt: skip
+            elif self.flaky_mde is not None:
                 line += f", +{self.flaky_mde * 100:.0f} if they are as flaky as a real agent's"
             elif self.flakiness == "not measured":
                 line += ", and no gain is if they are as flaky as a real agent's"

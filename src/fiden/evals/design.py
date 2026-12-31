@@ -207,6 +207,8 @@ class Allocation:
     pooled_rate: float | None
     budget: int | None
     notes: list[str] = field(default_factory=list)
+    trials: int = 1  # the project's runs per case: what the default budget is made of
+    default_budget: bool = True  # the budget is the default (cases x trials x 2), not `[gate] budget`
 
     @property
     def fresh_runs(self) -> int:
@@ -227,16 +229,42 @@ class Allocation:
         return dict(sorted(out.items()))
 
     def summary(self) -> str:
+        if not self.cases:
+            return "no test case to plan runs for"
         k = self.counts()
-        parts = ", ".join(f"{n} {name}" for name, n in k.items())
+        names = {"steady": "steady", "mixed": "flaky", "must-pass": "must-pass",
+                 "unknown": "unclassified (no stored base run to say how flaky)"}  # fmt: skip
+        n = len(self.cases)
+        if len(k) == 1:
+            kind = f"all {names.get(next(iter(k)), next(iter(k)))}"
+        else:
+            kind = ", ".join(f"{m} {names.get(name, name)}" for name, m in k.items())
         stored = sum(len(c.stored) for c in self.cases.values())
-        return (f"{len(self.cases)} cases ({parts}); {self.fresh_runs} fresh runs planned: {self.candidate_runs} "
-                f"candidate, {self.base_runs} base (+{stored} stored base runs to pool)")  # fmt: skip
+        per = sorted({c.candidate for c in self.cases.values()})
+        trials = (
+            f"{per[0]} trial{'s' * (per[0] != 1)} each"
+            if len(per) == 1
+            else f"{per[0]} to {per[-1]} trials each"
+        )
+        pool = f" (+{stored} stored base runs to pool)" if stored else ""
+        return (f"{n} cases, {kind}; {self.fresh_runs} fresh runs planned: {self.candidate_runs} candidate "
+                f"({trials}), {self.base_runs} base{pool}")  # fmt: skip
+
+    @property
+    def budget_text(self) -> str:
+        """ "26 (13 cases x 1 trial x 2 arms)": the budget in effect and where it came from."""
+        if self.budget is None:
+            return "none"
+        if not self.default_budget:
+            return f"{self.budget} ([gate] budget)"
+        return (f"{self.budget} (the default: {len(self.cases)} cases x {self.trials} "
+                f"trial{'s' * (self.trials != 1)} x 2 arms)")  # fmt: skip
 
     def to_dict(self) -> dict:
         return {"cases": {k: v.to_dict() for k, v in sorted(self.cases.items())}, "classes": self.counts(),
                 "prior_strength": self.prior_strength, "pooled_rate": self.pooled_rate, "budget": self.budget,
                 "fresh_runs": self.fresh_runs, "candidate_runs": self.candidate_runs, "base_runs": self.base_runs,
+                "trials": self.trials, "default_budget": self.default_budget, "budget_text": self.budget_text,
                 "sentinel_cases": sorted(k for k, v in self.cases.items() if v.sampled),
                 "notes": list(self.notes), "summary": self.summary()}  # fmt: skip
 
@@ -294,8 +322,8 @@ def allocate(
     _fill_base(out)
     budget = design.budget if design.budget is not None else len(cases) * max(1, trials) * 2
     if _total(out) > budget:
-        _cut(out, design, budget, notes)
-    return Allocation(out, k, pooled, budget, notes)
+        _cut(out, design, budget, notes, default=design.budget is None, trials=max(1, trials))
+    return Allocation(out, k, pooled, budget, notes, max(1, trials), design.budget is None)
 
 
 def _fill_base(plans: dict[str, CasePlan]) -> None:
@@ -312,11 +340,13 @@ def _total(plans: dict[str, CasePlan]) -> int:
     return sum(c.runs for c in plans.values())
 
 
-def _cut(plans: dict[str, CasePlan], design: PairedV2, budget: int, notes: list[str]) -> None:
+def _cut(plans: dict[str, CasePlan], design: PairedV2, budget: int, notes: list[str], default: bool = False,
+         trials: int = 1) -> None:  # fmt: skip
     """Fit the plan into the budget: mixed (and unknown) cases first, the largest first, down to
     `min_trials`; then every other case down to one candidate trial. Must-pass cases are never cut:
     a budget that cannot pay for them is exceeded by what they need, and a note says so (a safety
     check a budget could switch off silently would be no check)."""
+    wanted = _total(plans)
     order = [("mixed", "unknown"), ("steady", "mixed", "unknown")]
     for stage, classes in enumerate(order):
         floor = design.min_trials if stage == 0 else 1
@@ -330,7 +360,10 @@ def _cut(plans: dict[str, CasePlan], design: PairedV2, budget: int, notes: list[
     total = _total(plans)
     must = sum(c.runs for c in plans.values() if c.klass == "must-pass")
     if total <= budget:
-        notes.append(f"cut to the budget of {budget} runs")
+        where = (f"the default, {len(plans)} cases x the project's {trials} trial{'s' * (trials != 1)} x 2 arms"
+                 if default else "[gate] budget")  # fmt: skip
+        notes.append(f"the plan's {wanted} runs cut to the budget of {budget} ({where}); set [gate] budget, or "
+                     "the project's trials, to run them all")  # fmt: skip
     elif total - must <= budget:
         notes.append(f"budget {budget}, planned {total}: must-pass cases are never cut ({must} runs)")
     else:
@@ -356,7 +389,7 @@ class Drift:
 
     def summary(self) -> str:
         if not self.tested:
-            return "no stored base runs to pool: every base run is fresh"
+            return "no stored base runs to pool: the base is compared on the runs this gate scheduled"
         verdict = ("drift: the stored base runs are not pooled; the base is its fresh runs other than the sentinels"
                    if self.drifted else "no drift: the stored base runs are pooled with the fresh ones")  # fmt: skip
         return (f"{verdict} (sentinels vs stored runs on {self.cases} cases: mean shift {self.shift:+.3f}, "
@@ -566,22 +599,36 @@ def design_lines(design: dict) -> list[str]:
     out = [f"{design.get('name')}: planned {design.get('planned', '')}"]
     if design.get("test"):
         out.append(f"test: {design['test']}")
+    alloc = design.get("allocation") or {}
     if st := design.get("settings"):
-        out.append("settings: " + ", ".join(f"{k} {v}" for k, v in st.items()))
-    if alloc := design.get("allocation"):
+        st = dict(st)
+        if alloc.get("budget_text"):  # the budget in effect, not the setting's None
+            st["budget"] = alloc["budget_text"]
+        # `looks` is the --sequential design's stages within this one gate, not the gate's looks at the test set
+        out.append("settings: " + ", ".join(f"{k} {v}" + (" (--sequential stages)" if k == "looks" else "")
+                                            for k, v in st.items()))  # fmt: skip
+    if alloc:
         out.append(alloc.get("summary", ""))
         out += [f"plan: {n}" for n in alloc.get("notes") or []]
     if drift := design.get("drift"):
         out.append(drift.get("summary", ""))
     if base := design.get("base"):
-        out.append(f"base: {base['stored']} stored + {base['fresh']} fresh runs, {base['compared']} compared "
-                   f"({'pooled' if base['pooled'] else 'fresh only'}; {base['sentinels']} sentinels)")  # fmt: skip
+        # `fresh` counts the base runs this gate's schedule asked for; `reused` (when recorded) those of them the
+        # result cache answered: read again, not made
+        reused = int(base.get("reused") or 0)
+        made = (
+            f"{base['fresh'] - reused} fresh + {reused} reused from the cache"
+            if "reused" in base
+            else f"{base['fresh']} fresh"
+        )
+        out.append(f"base: {base['stored']} stored + {made} runs, {base['compared']} compared "
+                   f"({'pooled' if base['pooled'] else 'not pooled'}; {base['sentinels']} sentinels)")  # fmt: skip
     if pool := design.get("pool"):
         out.append(f"interleaved: base and candidate runs of each case side by side, at most {pool.get('peak', 0)} "
                    f"at once; {pool.get('throttled', 0)} runs rate-limited and made again, "
                    f"{pool.get('gave_up', 0)} left unscored")  # fmt: skip
     if seq := design.get("sequential"):
-        out.append(f"group-sequential: {seq['looks']} looks at {seq['planned_groups']} groups, {seq['spending']} "
+        out.append(f"group-sequential: {seq['looks']} stages at {seq['planned_groups']} groups, {seq['spending']} "
                    f"spending, {seq['futility']} futility at z {seq['futility_z']}; decision: "
                    f"{design.get('decision') or 'none'}")  # fmt: skip
     if stats := design.get("statistics"):

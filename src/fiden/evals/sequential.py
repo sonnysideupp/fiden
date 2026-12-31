@@ -306,7 +306,7 @@ class GroupSequential:
                 decision, reason = (
                     "accept",
                     (
-                        f"{wins} better / {losses} worse reaches this look's boundary of {bounds[-1]} "
+                        f"{wins} better / {losses} worse reaches this stage's boundary of {bounds[-1]} "
                         f"(group-sequential sign test, alpha {self.alpha:.3g}) and the CI over the "
                         "groups run clears the margin"
                     ),

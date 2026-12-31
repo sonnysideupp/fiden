@@ -542,7 +542,8 @@ def test_a_wide_interval_is_inconclusive_with_what_would_settle_it():
     assert observed["to_show"] == "better" and observed["groups"] > 30
     assert effect["gain"] == 0.10 and effect["groups"] > 30
     assert inc["next_step"].startswith("add test cases") and d["reason"] == inc["why"]
-    assert "even if no case were flaky, these 30 test groups certify a gain" in inc["why"]
+    # the plan `fiden power --plan` makes, not the noise-free floor fiden 0.1 quoted
+    assert "a gate on these 30 test groups detects a gain of about" in inc["why"]
 
 
 def test_integrity_and_guards_still_reject_and_unscored_runs_stay_no_verdict():

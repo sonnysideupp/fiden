@@ -181,16 +181,26 @@ class PermTest:
     margin: float = 0.0
     draws: int = 0
     seed: int = 0
+    # the mirrored one-sided p-value: that the mean difference is below 0 (the candidate worse), at the
+    # same draws; p_worse <= alpha is the same as high < 0. What paired-v2's harm rule decides on
+    p_worse: float = 1.0
 
     @property
     def rejects(self) -> bool:
         """The candidate is better by more than the margin: p <= alpha, which is the same as low > margin."""
         return self.p <= self.alpha + _EPS
 
+    @property
+    def shows_worse(self) -> bool:
+        """The mirrored test at the same level: the candidate is worse than the base, p_worse <= alpha
+        (the same as the one-sided upper bound below 0)."""
+        return self.n > 0 and self.p_worse <= self.alpha + _EPS
+
     def to_dict(self) -> dict:
         return {"test": "stratified permutation (runs relabelled within each case)", "groups": self.n,
                 "mean": self.mean, "p": self.p, "ci_low": self.low, "ci_high": self.high, "alpha": self.alpha,
-                "margin": self.margin, "method": "monte carlo", "draws": self.draws, "seed": self.seed}  # fmt: skip
+                "margin": self.margin, "method": "monte carlo", "draws": self.draws, "seed": self.seed,
+                "p_worse": self.p_worse}  # fmt: skip
 
 
 def _crossings(t0: float, a: list[float], b: list[float], n: int) -> tuple[list[float], int]:
@@ -215,7 +225,9 @@ def relabel_test(
 
     p at delta is (1 + #{draws whose crossing point is <= delta}) / (1 + draws); the lower bound is
     the largest delta still rejected, an order statistic of the crossing points, and the upper bound
-    the mirror image (draws with T*(delta) <= T(delta))."""
+    the mirror image (draws with T*(delta) <= T(delta)). `p_worse` is that mirror's p at 0: (1 +
+    #{draws whose crossing point is >= 0}) / (1 + draws), so p_worse <= alpha exactly when the upper
+    bound is below 0."""
     n = len(nulls)
     if n == 0:
         return PermTest(0, 0.0, 1.0, -scale, scale, alpha, margin, 0, seed)
@@ -224,11 +236,23 @@ def relabel_test(
     points, fixed = _crossings(t0, a, b, n)
     below = sum(1 for x in points if x <= margin + _EPS)
     p = (1 + fixed + below) / (1 + draws)
+    p_worse = (1 + fixed + sum(1 for x in points if x >= -_EPS)) / (1 + draws)
     m = math.floor(alpha * (1 + draws) + _EPS) - 1 - fixed
     ordered = sorted(points)
     low = ordered[m] if 0 <= m < len(ordered) else (-scale if m < 0 else scale)
     high = ordered[-1 - m] if 0 <= m < len(ordered) else (scale if m < 0 else -scale)
-    return PermTest(n, t0 / n, min(1.0, p), max(-scale, low), min(scale, high), alpha, margin, draws, seed)
+    return PermTest(
+        n,
+        t0 / n,
+        min(1.0, p),
+        max(-scale, low),
+        min(scale, high),
+        alpha,
+        margin,
+        draws,
+        seed,
+        min(1.0, p_worse),
+    )
 
 
 # -- the regression rule -----------------------------------------------------------------------------------
