@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from dataclasses import dataclass, field
 
 DEFAULTS = {"claude-code": 4, "anthropic": 16, "openai": 16, "fiden": 16, "local": 8}
@@ -125,6 +126,13 @@ def configure(limits: dict[str, int]) -> None:
         if provider == "runs" or os.environ.get(_env_name(provider)):
             continue
         provider_limit(provider).set_maximum(int(n))
+
+
+def backoff_sleep(seconds: float) -> None:
+    """Wait `seconds` before a run that a transient error (a rate limit, an overload, the network)
+    spoiled is made again: the one sleep the evaluation's retries take (`fiden.evals.runner`,
+    `EvalRuntime.run_schedule`), so a test can stand in a clock for it and see each wait."""
+    time.sleep(seconds)
 
 
 def is_rate_limit(text: str) -> bool:

@@ -32,6 +32,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 
+from fiden import concurrency
 from fiden.evals.cases import Case
 from fiden.evals.evidence import EvidenceStore
 from fiden.evals.identity import Candidate
@@ -322,7 +323,7 @@ class EvalRuntime:
                         counts["gave_up"] += 1
                 if attempt == retries:
                     break
-                time.sleep(backoff * 2**attempt)
+                concurrency.backoff_sleep(backoff * 2**attempt)
             with lock:
                 st["stats"].append(part.stats or {})
                 if t is not None:

@@ -585,9 +585,11 @@ def test_a_continuation_look_past_the_infra_floor_is_inconclusive_and_says_to_re
     assert run.evidence["looks"]["looks"][-1]["wins"] < 12  # the spoiled runs were never counted
 
 
-def test_the_power_plan_counts_only_runs_that_ran(tmp_path, noise):
+def test_the_power_plan_counts_only_runs_that_ran(tmp_path, noise, monkeypatch):
     from fiden.actions import plan_power
 
+    waits: list[float] = []  # the rate-limited runs' backoff, on a stand-in clock
+    monkeypatch.setattr("fiden.concurrency.backoff_sleep", waits.append)
     noise[False].update({"question number 0 about topic 0", "question number 5 about topic 35"})
     p = noisy_project(tmp_path)
     run = run_gate(p, {"good": True})
@@ -595,3 +597,5 @@ def test_the_power_plan_counts_only_runs_that_ran(tmp_path, noise):
     _save(run, tmp_path / "g")
     plan = plan_power(p, gate_dir=tmp_path / "g")
     assert plan.groups == 10 and sum(len(v) for v in plan.profile.groups.values()) == 10
+    # the two rate-limited base runs were each made again 4 times (2, 4, 8, 16 s) before they were kept out
+    assert sorted(waits) == [2.0, 2.0, 4.0, 4.0, 8.0, 8.0, 16.0, 16.0]

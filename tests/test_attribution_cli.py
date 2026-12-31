@@ -93,6 +93,8 @@ def test_gate_reports_error_classes_per_side_in_its_output_gate_json_and_history
     tmp_path, monkeypatch, capsys
 ):
     _setup(tmp_path, monkeypatch)
+    waits: list[float] = []  # the rate-limited runs' backoff, on a stand-in clock
+    monkeypatch.setattr("fiden.concurrency.backoff_sleep", waits.append)
     (tmp_path / "cand.json").write_text('{"good": true}')
     code = cli.main(["gate", "shop_proj.py:project", "--candidate", "cand.json", "--quiet", "--out", "g",
                      "--no-early-stop"])  # fmt: skip
@@ -117,6 +119,9 @@ def test_gate_reports_error_classes_per_side_in_its_output_gate_json_and_history
     assert {"tool/raised", "infra/rate_limit", None} <= classes
     rec = [r for r in history.load(tmp_path / ".fiden") if r["kind"] == "gate"][-1]
     assert rec["errors"]["base"]["classes"]["quality"] == 17
+    # each side's rate-limited run was made again 4 times by the schedule (2, 4, 8, 16 s) before it was
+    # kept out (the project's own error rules retry it in place with no backoff)
+    assert sorted(w for w in waits if w) == [2.0, 2.0, 4.0, 4.0, 8.0, 8.0, 16.0, 16.0]
 
 
 def test_clusters_and_blame_by_error_class(tmp_path, monkeypatch, capsys):

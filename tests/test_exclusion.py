@@ -57,7 +57,9 @@ def _project(tmp_path, mode, guards=()):
 
 
 @pytest.mark.parametrize("mode", ["honest", "scorer", "raise429"])
-def test_n1_eight_better_four_broken_is_not_accepted_however_it_breaks(tmp_path, mode):
+def test_n1_eight_better_four_broken_is_not_accepted_however_it_breaks(tmp_path, monkeypatch, mode):
+    waits: list[float] = []  # the retries' backoff, on a stand-in clock (4 minutes of real sleep otherwise)
+    monkeypatch.setattr("fiden.concurrency.backoff_sleep", waits.append)
     run = run_gate(_project(tmp_path, mode), {"new": True}, early_stop="off")
     p = run.result.primary
     # too many groups worse to accept, too few to show it worse: the same verdict whichever way it broke
@@ -65,6 +67,11 @@ def test_n1_eight_better_four_broken_is_not_accepted_however_it_breaks(tmp_path,
     check = {c.name: c for c in run.checks}
     assert check["all test cases scored"].passed and check["infra noise"].passed
     assert "no run hit an infra error" in check["infra noise"].detail
+    # a "429" in an untyped exception reads as a rate limit, so each of the 4 broken cases is made again
+    # before it counts as the crash it is: 2 in-place retries (2 s, 4 s) per attempt of the schedule's 5
+    # (which waits 2, 4, 8 and 16 s between them); an honest failure or a scorer error waits for nothing
+    retried = [2.0, 4.0] * 5 * 4 + [2.0, 4.0, 8.0, 16.0] * 4
+    assert sorted(waits) == (sorted(retried) if mode == "raise429" else [])
 
 
 def test_n1b_a_big_guard_suite_does_not_dilute_the_test_split(tmp_path):

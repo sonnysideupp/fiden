@@ -15,7 +15,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from fiden import attribution
+from fiden import attribution, concurrency
 from fiden.attribution import ErrorRules
 from fiden.errors import last_raised_since, unavailable_cause
 from fiden.evals import exclusion
@@ -586,7 +586,7 @@ def evaluate(
             ):
                 break
             retried.append({"kind": kind, "detail": str(t.outcome.get("detail", ""))[:200]})
-            time.sleep(rules.backoff * 2 ** (len(retried) - 1))
+            concurrency.backoff_sleep(rules.backoff * 2 ** (len(retried) - 1))
         if retried:
             out[0].meta["infra_retries"] = retried
         if on_ran is not None:
