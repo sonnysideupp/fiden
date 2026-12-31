@@ -103,7 +103,7 @@ def _v2_payload(verdict: str, harm: list[str], improved: bool, mean: float, low:
 
 def test_a_rejected_paired_v2_report_shows_the_permutation_test_and_a_shown_worse_card():
     harm = ["worse on the test split: Δ -0.468 over 47 groups, one-sided 95% upper bound -0.333 < 0; stratified "
-            "permutation p=1.49e-06 that it is worse (<= 0.05); 23 worse / 1 better"]  # fmt: skip
+            "permutation p<0.0001 that it is worse (<= 0.05); 23 worse / 1 better"]  # fmt: skip
     gate = _v2_payload("REJECTED", harm, False, -0.468, -0.600, -0.333, 1.0, 1.49e-06)
     gate["checks"][0]["detail"] = "Δ -0.468 over 47 groups ... (reported, not decided on)"
     comp = build(gate, {"fingerprint": "fp"})

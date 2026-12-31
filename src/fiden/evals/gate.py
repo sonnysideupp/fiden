@@ -889,8 +889,10 @@ def _harm(
     if perm is not None:
         if not perm.shows_worse:
             return []
+        from fiden.compare.fmt import pvalue  # the card's format: one p, written one way
+
         return [f"worse on the test split: Δ {perm.mean:+.3f} over {perm.n} groups, one-sided "
-                f"{1 - perm.alpha:.0%} upper bound {perm.high:+.3f} < 0; stratified permutation p={perm.p_worse:.3g} "
+                f"{1 - perm.alpha:.0%} upper bound {perm.high:+.3f} < 0; stratified permutation {pvalue(perm.p_worse)} "
                 f"that it is worse (<= {perm.alpha:.3g}); {primary.losses} worse / {primary.wins} better"]  # fmt: skip
     out = []
     p_worse = sign_test_greater(primary.losses, primary.wins)
