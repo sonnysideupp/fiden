@@ -3,7 +3,8 @@
 Traces hold customer data, and drafting, clustering, proposing and judging all send parts of traces
 to an LLM. `RedactingChat` wraps any chat model adapter: before a prompt leaves the machine, emails,
 phone numbers, card numbers (Luhn-checked), US social security numbers, IP addresses and secrets (API
-keys, bearer tokens, JWTs, private keys) are replaced with placeholders such as `<email_1>`. The same
+keys, bearer and basic credentials, JWTs, private keys, the password in a URL, the value of a
+`password=` / `api_key:` style field) are replaced with placeholders such as `<email_1>`. The same
 value gets the same placeholder throughout a conversation, so the model can still tell that two
 mentions are the same customer. Placeholders in the model's reply are mapped back locally, so a
 drafted test keeps the real values while the model never saw them.
@@ -12,8 +13,12 @@ Pattern matching is a floor, not a guarantee: names and street addresses are not
 own patterns (account ids, internal hostnames) with `extra={"account": r"ACC-\\d{8}"}`, and prefer
 a model you can run inside your own infrastructure for data that must not leave it.
 
-    [privacy]
-    redact = ["email", "phone", "card", "ssn", "ip", "secret"]   # in fiden.toml
+    [privacy]                                                    # in fiden.toml
+    pii = ["secret", "email", "card", "ssn", "phone", "ip"]      # the default: all of them; [] turns it off
+    patterns = { account = "ACC-\\d{8}" }                       # your own formats
+
+A pattern with a group named `value` replaces only that group (`password=<secret_1>` keeps the name of
+the field); any other replaces the whole match.
 """
 
 from __future__ import annotations
@@ -24,21 +29,40 @@ from collections.abc import Iterable
 
 from fiden.llm import ChatModel
 
-_PATTERNS: dict[str, str] = {
-    # secrets first: a key may contain digit runs that look like other kinds
-    "secret": r"(?:-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----"
-    r"|\b(?:sk|pk|rk)-(?:[a-z]+-)?[A-Za-z0-9_\-]{16,}"
-    r"|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}"
-    r"|\bxox[abposr]-[A-Za-z0-9-]{10,}|\bhf_[A-Za-z0-9]{30,}\b|\bAIza[0-9A-Za-z_\-]{35}\b"
-    r"|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
-    r"|(?i:bearer)\s+[A-Za-z0-9._~+/\-]{16,}=*)",
-    "email": r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b",
-    "card": r"\b(?:\d[ \-]?){12,18}\d\b",
-    "ssn": r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b",
+# Secret-shaped key names: the value after `name=` / `name:` is a secret, whatever it looks like.
+_REDACTED_FIELDS = (
+    r"pass(?:word|wd|phrase)?|pwd|secret|client[_-]?secret|api[_-]?key|apikey|access[_-]?key(?:[_-]?id)?"
+    r"|secret[_-]?key|private[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token"
+    r"|token|credentials?"
+)
+_PATTERNS: dict[str, list[str]] = {
+    # secrets first (whatever order fiden.toml lists the kinds in): a key may contain digit runs that
+    # look like other kinds, and a URL's password sits right before an `@`
+    "secret": [
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----",
+        r"\b(?:sk|pk|rk)-(?:[a-z]+-)?[A-Za-z0-9_\-]{16,}",
+        r"\b(?:sk|pk|rk|whsec)_(?:live|test)_[A-Za-z0-9]{16,}",  # Stripe
+        r"\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}",
+        r"\bglpat-[A-Za-z0-9_\-]{20,}",  # GitLab
+        r"\bxox[abposr]-[A-Za-z0-9-]{10,}|\bhf_[A-Za-z0-9]{30,}\b|\bAIza[0-9A-Za-z_\-]{35}\b",
+        r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+        # an Authorization header's credentials, whatever the scheme (Bearer, Basic, Token, ...)
+        r"(?i:\bauthorization\b)[\"']?\s*[:=]\s*[\"']?(?P<value>(?:[A-Za-z]+\s+)?[A-Za-z0-9._~+/\-]{8,}=*)",
+        r"(?i:\bbearer)\s+[A-Za-z0-9._~+/\-]{16,}=*",
+        # the password in a URL: scheme://user:PASSWORD@host
+        r"\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]+:(?P<value>[^\s/@]+)@",
+        # password=..., "api_key": "...", token: ... (a value of 6 characters or more)
+        rf"(?i:\b(?:{_REDACTED_FIELDS})\b)[\"']?\s*[:=]\s*[\"']?(?P<value>[^\s\"',;&<>]{{6,}})",
+    ],
+    "email": [r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"],
+    "card": [r"\b(?:\d[ \-]?){12,18}\d\b"],
+    "ssn": [r"\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b"],
     # not inside a longer run of digit groups (a card number that failed Luhn, an id)
-    "phone": r"(?<![\w.])(?<!\d[\s.\-])(?:\+\d{1,3}[\s.\-]?)?(?:\(\d{2,4}\)[\s.\-]?|\d{2,4}[\s.\-])\d{3,4}[\s.\-]?\d{3,4}"
-    r"(?![\w.]|[\s.\-]\d)",
-    "ip": r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b",
+    "phone": [
+        r"(?<![\w.])(?<!\d[\s.\-])(?:\+\d{1,3}[\s.\-]?)?(?:\(\d{2,4}\)[\s.\-]?|\d{2,4}[\s.\-])\d{3,4}[\s.\-]?\d{3,4}"
+        r"(?![\w.]|[\s.\-]\d)"
+    ],
+    "ip": [r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b"],
 }
 DEFAULT_KINDS = ("secret", "email", "card", "ssn", "phone", "ip")
 
@@ -61,7 +85,8 @@ class Redactor:
         unknown = [k for k in kinds if k not in _PATTERNS]
         if unknown:
             raise ValueError(f"unknown redaction kinds {unknown}; known: {sorted(_PATTERNS)}")
-        self.rules = [(k, re.compile(_PATTERNS[k])) for k in kinds]
+        chosen = [k for k in _PATTERNS if k in kinds]  # in fiden's order: secrets first
+        self.rules = [(k, re.compile(p)) for k in chosen for p in _PATTERNS[k]]
         self.rules += [(k, re.compile(p)) for k, p in (extra or {}).items()]
         self._to_placeholder: dict[str, str] = {}
         self._to_value: dict[str, str] = {}
@@ -85,6 +110,12 @@ class Redactor:
                     return value  # an order number, a timestamp: not a card
                 if kind == "phone" and len(re.sub(r"\D", "", value)) < 7:
                     return value
+                if (
+                    "value" in m.re.groupindex and m.group("value") is not None
+                ):  # only the value: keep the name
+                    start, end = m.span("value")
+                    lo = m.start()
+                    return value[: start - lo] + self._placeholder(kind, m.group("value")) + value[end - lo :]
                 return self._placeholder(kind, value)
 
             text = rx.sub(sub, text)

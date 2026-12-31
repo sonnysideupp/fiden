@@ -76,3 +76,45 @@ def test_redacting_chat_never_sends_pii_and_restores_the_reply():
     assert sent[0][1]["content"] == "<email_1>, <phone_1>" and sent[0][0]["content"] == "You draft tests."
     assert reply == '{"facts": ["refund sent to ava@example.com"], "phone": "555-123-4567"}'
     assert chat.redacted == {"email": 1, "phone": 1}
+
+
+# every value below is fake: made-up keys and passwords in the shapes real ones have. Key prefixes
+# are joined at run time so no key-shaped literal sits in the repo for secret scanners to flag.
+_STRIPE, _RESTRICTED, _GITLAB = "sk_" + "live_", "rk_" + "test_", "glp" + "at-"
+
+
+@pytest.mark.parametrize(
+    "text, kept, gone",
+    [
+        (f"stripe key {_STRIPE}51FAKEFAKEFAKEFAKEFAKE00 in env", "stripe key ", f"{_STRIPE}51FAKE"),
+        (f"restricted {_RESTRICTED}FAKEFAKEFAKEFAKEFAKE11", "restricted ", _RESTRICTED),
+        (f"gitlab {_GITLAB}FAKEfakeFAKEfake12345", "gitlab ", _GITLAB),
+        ("Authorization: Basic ZmFrZXVzZXI6ZmFrZXBhc3M=", "Authorization: ", "ZmFrZXVzZXI6"),
+        ("password=n0t-a-real-pass&next=1", "password=", "n0t-a-real-pass"),
+        ("api_key: 0123456789abcdef0123456789abcdef", "api_key: ", "0123456789abcdef"),
+        ('{"client_secret": "fake-secret-value-9"}', '{"client_secret": "', "fake-secret-value-9"),
+    ],
+)
+def test_more_secret_shapes_are_redacted_and_restored(text, kept, gone):
+    r = Redactor()
+    out = r.redact(text)
+    assert gone not in out and out.startswith(kept) and "<secret_1>" in out
+    assert r.restore(out) == text
+
+
+def test_a_urls_password_is_a_secret_not_an_email():
+    r = Redactor()
+    text = "connect to https://user:pa55word@db.example.com/app"
+    out = r.redact(text)
+    assert out == "connect to https://user:<secret_1>@db.example.com/app"  # was user:<email_1>
+    assert r.restore(out) == text
+
+
+def test_secrets_are_found_before_emails_whatever_order_the_kinds_are_listed_in():
+    out = Redactor(["email", "secret"]).redact("postgres://app:fakepass99@db.example.com/x")
+    assert out == "postgres://app:<secret_1>@db.example.com/x"
+
+
+def test_words_near_secret_field_names_are_left_alone():
+    prose = "The token count is 5; a password: is required; see the api_key docs."
+    assert Redactor().redact(prose) == prose
