@@ -17,12 +17,17 @@ def _load(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text())
 
 
-@pytest.mark.parametrize("name", ["ci.yml", "release.yml"])
-def test_every_action_is_pinned_by_sha_with_its_version(name):
-    uses = re.findall(r"uses: (\S+)(.*)", (WORKFLOWS / name).read_text())
+@pytest.mark.parametrize(
+    "path",
+    [WORKFLOWS / "ci.yml", WORKFLOWS / "release.yml", *sorted((ROOT / "templates" / "github").glob("*.yml"))],
+    ids=lambda p: p.name,
+)
+def test_every_action_is_pinned_by_sha_with_its_version(path):
+    # the CI templates too: a copied workflow runs a moved tag's new code with the model keys
+    uses = re.findall(r"uses: (\S+)(.*)", path.read_text())
     assert uses
     for action, rest in uses:
-        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", action), action
+        assert re.fullmatch(r"[\w.-]+/[\w.-]+(/[\w.-]+)*@[0-9a-f]{40}", action), action
         assert re.search(r"# v\d+\.\d+\.\d+", rest), f"{action}: say the version in a comment"
 
 

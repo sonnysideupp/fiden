@@ -335,8 +335,8 @@ def test_b3_the_cli_says_it_spends_a_look(tmp_path, monkeypatch, capsys):
 def test_b4_ci_caches_the_directory_the_evidence_store_lives_in_and_saves_it_always(name, tmp_path):
     text = (ROOT / "templates" / "github" / name).read_text()
     assert EvidenceStore(tmp_path / ".fiden").path == tmp_path / ".fiden" / "cache" / "runs.sqlite"
-    assert "actions/cache/restore@v4" in text and "actions/cache/save@v4" in text
-    save = text[text.index("actions/cache/save@v4") - 300 :]
+    assert "actions/cache/restore@" in text and "actions/cache/save@" in text
+    save = text[text.index("actions/cache/save@") - 300 :]
     assert "if: always()" in save[:300] and "path: .fiden/cache" in text
     assert "github.run_id" in text  # a key of its own each run: an existing key is never saved again
 
