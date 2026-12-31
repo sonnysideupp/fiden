@@ -8,9 +8,23 @@ locally without publishing anything.
 
 1. On pypi.org, under the `fiden` project (or "pending publishers" before the first upload), add a
    trusted publisher: owner `sonnysideupp`, repository `fiden`, workflow `release.yml`, environment
-   `pypi`.
-2. In the GitHub repository settings, create the environment `pypi`. Add required reviewers to it, so
-   a pushed tag waits for a person to approve the upload.
+   `pypi`. Do the same on test.pypi.org with environment `testpypi`, for rehearsals.
+2. In the GitHub repository settings, create the environments `pypi` and `testpypi`. Add required
+   reviewers to `pypi`, so a pushed tag waits for a person to approve the upload.
+3. Turn on private vulnerability reporting (Settings > Code security), which SECURITY.md points
+   reporters to.
+
+## Rehearse on TestPyPI
+
+Actions > release > Run workflow (on main, or on the release branch) runs everything a release
+does, the tag checks aside, and uploads to TestPyPI instead of PyPI. A version already on TestPyPI
+is skipped, not an error. Then, in a fresh environment:
+
+```bash
+uv venv /tmp/fiden-test && VIRTUAL_ENV=/tmp/fiden-test uv pip install \
+  --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ fiden
+/tmp/fiden-test/bin/fiden --version
+```
 
 ## Each release
 
@@ -19,8 +33,10 @@ The version lives in one place, `src/fiden/__init__.py` (`pyproject.toml` reads 
 ```bash
 # 1. bump the version, date its CHANGELOG.md section, then check everything the release job checks
 $EDITOR src/fiden/__init__.py                       # __version__ = "0.2.0"
-$EDITOR CHANGELOG.md                                # "## [0.2.0] - unreleased" -> "## [0.2.0] - YYYY-MM-DD"
+$EDITOR CHANGELOG.md                                # "## [0.2.0] - unreleased" -> "## [0.2.0] - YYYY-MM-DD",
+                                                    # and its link at the bottom: ...compare/<0.1.0>...v0.2.0
 uv sync && uv run ruff check . && uv run ruff format --check . && uv run pytest -q
+uv run python scripts/check_types.py                # mypy, against the baseline
 uv run python scripts/gen_cli_reference.py          # if a command changed (tests fail otherwise)
 
 # 2. build, and check what would be uploaded
@@ -41,14 +57,13 @@ git tag -a v0.2.0 -m "fiden 0.2.0"
 git push origin main v0.2.0
 ```
 
-The release workflow then checks that the tag matches `__version__`, runs ruff and the tests, builds,
-runs `twine check`, `scripts/check_wheel.py` and the fresh-install smoke test, and uploads (after the
-`pypi` environment's approval).
+The release workflow then checks that the tag matches `__version__`, that the tagged commit is on
+main and that its CHANGELOG section is dated; runs ruff, mypy and the tests on Python 3.12, 3.13 and
+3.14; builds, runs `twine check`, `scripts/check_wheel.py` and the fresh-install smoke test; uploads
+(after the `pypi` environment's approval); and creates the GitHub release for the tag, its notes the
+version's CHANGELOG section (`scripts/changelog_section.py`), the wheel and sdist attached.
 Then:
 
-- Create the GitHub release for the tag, with the version's `CHANGELOG.md` section as its notes
-  (`gh release create v0.2.0 --title "fiden 0.2.0" --notes-file notes.md`, notes.md holding that
-  section). The `Changelog` URL in the package metadata points at `CHANGELOG.md`.
 - Replace `pip install git+https://github.com/sonnysideupp/fiden` with `pip install fiden` in
   `README.md`, `docs/`, the messages fiden prints and the CI templates after the first release
   (`grep -rn "git+https" README.md llms.txt docs src templates skills`).

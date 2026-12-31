@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/sonnysideupp/fiden/security/advisories/new
+    about: Privately, please (see SECURITY.md); never in a public issue.
+  - name: Documentation
+    url: https://github.com/sonnysideupp/fiden/tree/main/docs
+    about: Guides, concepts and the CLI reference.

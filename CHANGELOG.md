@@ -43,7 +43,6 @@ break is listed under "Breaking changes").
   accepted.
 - **Console script.** `fiden.cli` is now a package, and the script entry point is `fiden.cli:run`
   (it was `fiden.cli:main`). `fiden.cli.main` still exists but does not map errors to exit codes.
-
 - **Three findings: better, worse, or can't tell.** REJECTED now means the change was shown worse
   (the CI's upper bound is below 0 with a significant sign test, or early stopping's e-process showed
   it worse) or is not safe (a guard, must-pass or case-regression check failed, the test set was
@@ -377,11 +376,9 @@ break is listed under "Breaking changes").
   instead of showing only "simplify (val): 0.0 s".
 - Runs not reused from the cache read as one count, by what changed ("104 runs made before were not
   reused (code version changed 4 times)"), instead of one clause per pair of code versions.
-
 - A code candidate's runs that could not be made in its checkout (a server it needs is down, a usage
   limit) are no longer scored as crashes and cached: they stay unscored, and the search stops instead of
   judging, and pruning, a candidate on an outage. Re-running resumes.
-
 - Error classes no longer leak between traces. The attribution memo was keyed on `id()`, so a new
   trace that took a freed trace's address (same id and span count) could get the old trace's error
   class and land in the wrong failure type. An error edited in place on a span also went unseen.
@@ -393,3 +390,6 @@ break is listed under "Breaking changes").
 
 First version: replayed-trace evaluation, the held-out gate, the sweep and reflect optimizer,
 deterministic checks, ground-truth drafting and review, and OTLP, LangSmith and Langfuse imports.
+
+[0.2.0]: https://github.com/sonnysideupp/fiden/compare/a437d48012bede8f74e31b4b56e5ac9dd71243e5...HEAD
+[0.1.0]: https://github.com/sonnysideupp/fiden/tree/a437d48012bede8f74e31b4b56e5ac9dd71243e5

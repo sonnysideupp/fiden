@@ -1,0 +1,10 @@
+# Keep the workflows' actions (pinned by commit SHA, with the version in a comment) up to date.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

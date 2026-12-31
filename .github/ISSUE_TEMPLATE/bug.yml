@@ -1,0 +1,44 @@
+name: Bug report
+description: fiden did something wrong or crashed
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. A security problem? Report it privately instead (SECURITY.md).
+        Paste no real keys or customer data: fiden's own output may hold trace text.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran, what it printed (with the exit code, `echo $?`), and what you expected.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The smallest project, trace file or steps that show it. `examples/tiny_sql_agent` is a good start.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: fiden doctor
+      description: The output of `fiden doctor` in the project (it shows versions, extras and configuration, never key values).
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: fiden version
+      description: "`fiden --version`, and how you installed it (pip, uv, from a git commit)"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and Python
+      placeholder: macOS 15, Python 3.13
