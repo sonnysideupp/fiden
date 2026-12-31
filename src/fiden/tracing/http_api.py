@@ -28,10 +28,13 @@ exception or repr, and one a server echoes back in an error is masked.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import json
 import math
+import socket
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -157,6 +160,31 @@ RETRY_STATUSES = (429, 500, 502, 503, 504, 529)
 CONNECTION_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException, OSError)
 
 
+_UNREACHABLE_ERRNOS = {errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EHOSTDOWN}
+
+
+def unreachable(exc: BaseException) -> bool:
+    """Whether `exc` says the host could not be reached at all: the connection was refused, the name
+    does not resolve, or there is no route to it. Unlike a reset or a timeout, sending again a few
+    seconds later almost never helps, so clients here retry it once, not with the full backoff."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, socket.gaierror | ConnectionRefusedError):
+        return True
+    return isinstance(reason, OSError) and reason.errno in _UNREACHABLE_ERRNOS
+
+
+def describe(exc: BaseException) -> str:
+    """A failed request's reason, in a few words (no URL, so no credential in a query string)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code}"
+    reason = getattr(exc, "reason", None) or exc
+    if isinstance(reason, socket.gaierror):
+        return f"could not resolve the host ({reason.strerror or reason})"
+    return getattr(reason, "strerror", None) or str(reason) or type(reason).__name__
+
+
 class RetryAfterTooLong(Exception):
     """The server asked to wait `asked` seconds (Retry-After), more than the client waits out by
     itself; the HTTP error it came with is `__cause__`."""
@@ -180,11 +208,13 @@ def retrying[T](
     retry_on: Callable[[Exception], bool],
     max_retry_after: float = MAX_RETRY_AFTER,
     sleep: Callable[[float], None] | None = None,
+    on_retry: Callable[[int, float, Exception], None] | None = None,
 ) -> T:
     """`call(attempt)`, sent again up to `retries` times while it raises an exception `retry_on`
     accepts, after `backoff` (honoring an HTTP error's Retry-After). The last exception is raised
     as it is; a Retry-After over `max_retry_after` is not waited out but raised at once as
     `RetryAfterTooLong` (from the HTTP error), so a long limit is the caller's to report or wait for.
+    `on_retry(attempt, wait, exc)` is told before each wait, so a caller can say why it is waiting.
     This is fiden's one retry loop: `JSONAPI.send` and the model adapters (`fiden.llm`) use it."""
     for attempt in range(retries + 1):
         try:
@@ -195,7 +225,10 @@ def retrying[T](
             asked = retry_after_seconds(exc.headers) if isinstance(exc, urllib.error.HTTPError) else None
             if asked is not None and asked > max_retry_after:
                 raise RetryAfterTooLong(asked) from exc
-            (sleep or time.sleep)(backoff(attempt, asked))
+            wait = backoff(attempt, asked)
+            if on_retry is not None:
+                on_retry(attempt, wait, exc)
+            (sleep or time.sleep)(wait)
     raise AssertionError("unreachable")
 
 
@@ -253,6 +286,7 @@ class JSONAPI:
         clock: Callable[[], float] = time.monotonic,
         secrets: tuple[str, ...] = (),
         max_retry_after: float = MAX_RETRY_AFTER,
+        notify: Callable[[str], None] | None = None,
     ):
         self.host = check_url(host.rstrip("/")) if "://" in host else host.rstrip("/")
         from fiden import __version__  # here: fiden/__init__ imports modules that import this one
@@ -261,6 +295,7 @@ class JSONAPI:
         self.interval = 60.0 / per_minute if per_minute and per_minute > 0 else 0.0
         self.retries, self.timeout, self.max_retry_after = retries, timeout, max_retry_after
         self._urlopen, self._sleep, self._clock = urlopen, sleep, clock
+        self._notify = notify or (lambda line: print(line, file=sys.stderr, flush=True))
         self._last: float | None = None
         self.requests = 0
         self._secrets = tuple(sorted({s for s in secrets if s}, key=len, reverse=True))
@@ -312,12 +347,22 @@ class JSONAPI:
                 got = {k.lower(): v for k, v in (getattr(resp, "headers", None) or {}).items()}
             return status, raw, got
 
+        unreached = [0]  # tries that could not reach the host at all
+
         def retry_on(exc: Exception) -> bool:
             if isinstance(exc, urllib.error.HTTPError):  # refused, not applied: a 429 is always sent again
                 return exc.code == 429 or (idempotent and exc.code in RETRY_STATUSES)
-            # refused, reset, timed out, or a body cut short (IncompleteRead): the request may or
-            # may not have been applied, so only an idempotent one is sent again
+            if unreachable(exc):  # refused, no such host, no route: never applied, and retried once
+                unreached[0] += 1
+                return unreached[0] <= 1
+            # reset, timed out, or a body cut short (IncompleteRead): the request may or may not
+            # have been applied, so only an idempotent one is sent again
             return idempotent and isinstance(exc, CONNECTION_ERRORS)
+
+        def on_retry(attempt: int, wait: float, exc: Exception) -> None:
+            of = 1 if unreachable(exc) else self.retries
+            self._notify(f"[fiden] {self.name} {path}: {describe(exc)}; retrying ({min(attempt + 1, of)}/{of}) "
+                         f"in {wait:.0f}s…")  # fmt: skip
 
         try:
             status, raw, got = retrying(
@@ -326,6 +371,7 @@ class JSONAPI:
                 retry_on=retry_on,
                 max_retry_after=self.max_retry_after,
                 sleep=self._sleep,
+                on_retry=on_retry,
             )
         except RetryAfterTooLong as long:
             code = getattr(long.__cause__, "code", None)

@@ -465,12 +465,14 @@ def test_usage_errors_and_crashes_never_exit_with_a_verdicts_code(tmp_path):
 
     bad_flag = _fiden("gate", "--max-runs", "many", cwd=tmp_path)
     assert bad_flag.returncode == exit_codes.USAGE == 64, bad_flag.stderr
+    (tmp_path / "c.json").write_text("{}")
     missing = _fiden("gate", "nosuch.py:project", "--candidate", "c.json", cwd=tmp_path)
     assert missing.returncode == 64 and "no project" in missing.stderr
     (tmp_path / "broken.py").write_text("import fiden as fd\nraise RuntimeError('the project crashed')\n")
     crash = _fiden("gate", "broken.py:project", "--candidate", "c.json", cwd=tmp_path)
     assert crash.returncode == exit_codes.INTERNAL == 70
     assert "the project crashed" in crash.stderr and "Traceback" in crash.stderr
+    assert "error importing your project broken.py" in crash.stderr and "internal error" not in crash.stderr
     assert set(exit_codes.VERDICT_EXIT.values()) == {0, 1, 2, 3}
     assert not {exit_codes.USAGE, exit_codes.INTERNAL} & set(exit_codes.VERDICT_EXIT.values())
 
@@ -605,3 +607,55 @@ def test_the_exit_code_reference_page_lists_every_code():
     listed = {int(c) for c in re.findall(r"^\| (\d+) \|", page, flags=re.M)}
     codes = {v for k, v in vars(exit_codes).items() if k.isupper() and isinstance(v, int)}
     assert codes | {4} == listed
+
+
+# -- unreachable hosts: retried once, out loud ------------------------------------------------------
+def _refused_port() -> int:
+    import socket
+
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()  # nothing listens there now: connecting is refused
+    return port
+
+
+def test_a_refused_connection_is_retried_once_and_says_so():
+    said, slept = [], []
+    api = JSONAPI(
+        f"http://127.0.0.1:{_refused_port()}", {}, per_minute=0, sleep=slept.append, notify=said.append
+    )
+    with pytest.raises(APIError, match="could not connect"):
+        api.request("GET", "/x")
+    assert api.requests == 2 and slept == [1.0]  # was 7 tries and about a minute of silence
+    assert said == ["[fiden] API /x: Connection refused; retrying (1/1) in 1s…"]
+
+
+def test_a_name_that_does_not_resolve_is_retried_once():
+    import socket
+
+    def no_dns(req, timeout):
+        raise urllib.error.URLError(socket.gaierror(8, "nodename nor servname provided, or not known"))
+
+    said = []
+    api = JSONAPI(
+        "http://example.invalid", {}, per_minute=0, urlopen=no_dns, sleep=lambda s: None, notify=said.append
+    )
+    with pytest.raises(APIError):
+        api.request("GET", "/x")
+    assert api.requests == 2 and len(said) == 1 and "could not resolve the host" in said[0]
+
+
+def test_a_dropped_connection_still_gets_every_retry_each_announced():
+    def reset(req, timeout):
+        raise ConnectionResetError(54, "Connection reset by peer")
+
+    said, slept = [], []
+    api = JSONAPI(
+        "http://example.test", {}, per_minute=0, urlopen=reset, sleep=slept.append, notify=said.append
+    )
+    with pytest.raises(APIError):
+        api.request("GET", "/x")
+    assert api.requests == 7 and slept == [1, 2, 4, 8, 16, 32]
+    assert said[0] == "[fiden] API /x: Connection reset by peer; retrying (1/6) in 1s…"
+    assert said[-1].endswith("retrying (6/6) in 32s…")
