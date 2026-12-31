@@ -152,7 +152,10 @@ def test_a_metric_needs_a_threshold_and_a_test_case_it_can_grade(de):
 
 
 def test_without_deepeval_the_error_says_how_to_install_it(monkeypatch):
-    monkeypatch.setitem(sys.modules, "deepeval", None)
+    # every deepeval module, not only the package: with deepeval installed, a submodule imported
+    # earlier (deepeval.test_case) is found in sys.modules without its parent being looked at
+    for name in [m for m in sys.modules if m == "deepeval" or m.startswith("deepeval.")] + ["deepeval"]:
+        monkeypatch.setitem(sys.modules, name, None)
     from fiden.integrations.deepeval import metric_scorer
 
     with pytest.raises(ImportError, match=r"pip install 'fiden\[deepeval\]'"):

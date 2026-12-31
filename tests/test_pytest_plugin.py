@@ -78,7 +78,8 @@ def _run(pytester, *args):
     """Run the inner pytest with fiden's plugin, whether or not this environment's install
     registered its entry point (a stale editable install would not have)."""
     extra = () if _plugin_registered() else ("-p", "fiden.pytest_plugin")
-    return pytester.runpytest(*extra, *args)
+    # the inner run has no pyproject.toml: the loop scope ours sets, or pytest-asyncio warns about it
+    return pytester.runpytest(*extra, "-o", "asyncio_default_fixture_loop_scope=function", *args)
 
 
 @pytest.fixture
