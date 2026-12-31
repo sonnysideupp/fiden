@@ -640,3 +640,67 @@ def test_sigterm_stops_a_code_gate_and_its_sides_instead_of_leaving_them_running
         return True
 
     assert not [c for c in children if alive(c)]
+
+
+# The base side's last test run waits until the gate has scored and cached the others (or 60 s): a
+# gate that scores a side's runs only once the side is done never gets there.
+HOLD_AGENT = _agent().replace(
+    "def make(config):",
+    """import os, time
+from pathlib import Path
+
+
+def make(config):
+    inner = _make(config)
+
+    def held(question):
+        hold = Path(os.environ["FIDEN_TEST_HOLD"])
+        if question.split()[-1] == (hold / "case").read_text():
+            deadline = time.monotonic() + 60
+            while not (hold / "release").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            (hold / ("released" if (hold / "release").exists() else "timed-out")).write_text("x")
+        return inner(question)
+
+    return held
+
+
+def _make(config):""",
+)
+
+
+def test_a_sides_runs_are_scored_cached_and_counted_as_each_finishes(repo, tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from fiden.evals import runner as runner_mod
+    from fiden.project import load_project
+
+    hold = tmp_path / "hold"
+    hold.mkdir()
+    monkeypatch.setenv("FIDEN_TEST_HOLD", str(hold))
+    _branch(repo, "held", "main", {"agent.py": HOLD_AGENT})
+    test = load_project("fiden_project.py:project").splits().test
+    last = test[-1]
+    (hold / "case").write_text(last.inputs["question"].split()[-1])
+    stored, ticks = [], []
+    store, tick = ResultCache.store, runner_mod.Progress.tick
+    monkeypatch.setattr(
+        ResultCache, "store", lambda self, keys, traces: stored.extend(traces) or store(self, keys, traces)
+    )
+    monkeypatch.setattr(runner_mod.Progress, "tick", lambda self, t: ticks.append(t) or tick(self, t))
+
+    def release() -> None:  # once every other base run is cached and counted, let the last one finish
+        deadline = time.monotonic() + 60
+        while len(stored) < len(test) - 1 or len(ticks) < len(test) - 1:
+            if time.monotonic() > deadline:
+                return
+            time.sleep(0.05)
+        (hold / "release").write_text("x")
+
+    waiter = threading.Thread(target=release, daemon=True)
+    waiter.start()
+    run = certify("held", "fix", "fiden_project.py:project", progress=True)
+    waiter.join(timeout=5)
+    assert (hold / "released").exists(), "the base side's runs were scored and cached only once it finished"
+    assert run.verdict == "ACCEPTED", run.summary()

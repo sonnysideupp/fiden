@@ -345,6 +345,8 @@ class WorktreeRunner:
         self._server: _Server | None = None
         self._serving = 0  # nested serving() blocks
         self._serving_lock = threading.Lock()
+        self._scorer: _Server | None = None  # scoring() blocks: a subprocess for `score` calls only
+        self._scoring = 0
 
     @contextlib.contextmanager
     def serving(self) -> Iterator[None]:
@@ -364,6 +366,27 @@ class WorktreeRunner:
                 server = self._server if self._serving == 0 else None
                 if server is not None:
                     self._server = None
+            if server is not None:
+                server.close()
+
+    @contextlib.contextmanager
+    def scoring(self) -> Iterator[None]:
+        """Keep one subprocess up in the checkout for `score` calls only, while the block runs: each
+        run's output is scored as its run finishes (`fiden.evals.runtime`), one request per run, without
+        loading the project once per run. Evaluations (`__call__`) are not sent to it, so they still
+        stream each run back as it finishes. Inside `serving()` that process scores too."""
+        with self._serving_lock:
+            if self._scoring == 0 and self._server is None:
+                self._scorer = _Server(self)
+            self._scoring += 1
+        try:
+            yield
+        finally:
+            with self._serving_lock:
+                self._scoring -= 1
+                server = self._scorer if self._scoring == 0 else None
+                if server is not None:
+                    self._scorer = None
             if server is not None:
                 server.close()
 
@@ -395,7 +418,7 @@ class WorktreeRunner:
         runs: every outcome they report is discarded (`fiden.evals.runner.score_outputs`)."""
         request = {"mode": "score", "suite": suite.name, "cases": [c.id for c in cases], "name": name,
                    "score_workers": score_workers, "trust_outcomes": trust_outcomes}  # fmt: skip
-        server = self._server
+        server = self._server or self._scorer
         if server is not None:
             return server.call(request, result.config, on_trace, traces=result.traces)
         return self._spawn(request, result.config, on_trace, traces=result.traces)

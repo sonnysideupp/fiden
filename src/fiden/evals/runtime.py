@@ -30,7 +30,7 @@ import dataclasses
 import threading
 import time
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from fiden.evals.cases import Case
 from fiden.evals.evidence import EvidenceStore
@@ -483,7 +483,7 @@ class EvalRuntime:
         total = len(jobs) if jobs is not None else len(cases) * trials
         own = progress is None and self.progress and total
         if own:
-            progress = Progress(name, total, wait=self.usage_wait)
+            progress = Progress(name, total, wait=self.usage_wait, workers=self.project.workers)
         on_trace = self._on_trace(progress)
         if keys and store and self.cache is not None:
             cache, inner = self.cache, on_trace
@@ -499,20 +499,9 @@ class EvalRuntime:
         runner = self.project.runner
         if runner is not None and callable(getattr(runner, "score", None)):
             # elsewhere (fiden.certify): the runs come back unscored, and the scoring side scores them
-            ran = (lambda t: progress.ran()) if progress is not None else None
-            part = runner(suite, config, cases, trials=trials, name=label, on_trace=ran, wait=self.usage_wait,
-                          jobs=jobs, score_workers=self.score_workers, score=False)  # fmt: skip
-            judge = (self.scorers or self.project).runner
-            # runs another side made (a code change's head) come back with no say in their outcomes:
-            # the scoring side discards whatever they report and scores each from its output
-            trust = self.scorers is None or self.scorers is self.project
-            if judge is not None and callable(getattr(judge, "score", None)):
-                part = judge.score(scoring, part, cases, name=label, on_trace=on_trace,
-                                   score_workers=self.score_workers, trust_outcomes=trust)  # fmt: skip
-            else:
-                workers = self.score_workers or self.project.workers
-                part = RunResult(config, score_outputs(part.traces, cases, scoring.scorer, workers, on_trace,
-                                                       errors=self._rules, trust_outcomes=trust))  # fmt: skip
+            part = self._made_elsewhere(
+                suite, scoring, config, cases, trials, label, jobs, progress, on_trace
+            )
         elif runner is not None:  # a runner of the project's own, scoring its own runs
             part = runner(suite, config, cases, trials=trials, name=label, on_trace=on_trace, wait=self.usage_wait,
                           jobs=jobs, score_workers=self.score_workers)  # fmt: skip
@@ -546,6 +535,63 @@ class EvalRuntime:
             self.judged += sum(t.meta.get("verdict") == "judged" for t in part.traces)
             self.verdict_hits += sum(t.meta.get("verdict") == "cached" for t in part.traces)
         return part
+
+    def _made_elsewhere(self, suite: Suite, scoring: Suite, config: dict, cases: list[Case], trials: int,
+                        label: str, jobs, progress: Progress | None, on_trace) -> RunResult:  # fmt: skip
+        """Runs made by the project's runner (a checkout in a subprocess, `fiden.certify`), each scored by
+        the scoring side as soon as it comes back: progress moves and the result cache keeps every run
+        as it finishes, so an interrupted evaluation loses only the runs still in flight. Runs another
+        side made (a code change's head) have no say in their outcomes: the scoring side discards
+        whatever they report and scores each from its output (`score_outputs(trust_outcomes=False)`)."""
+        by_id = {c.id: c for c in cases}
+        judge = (self.scorers or self.project).runner
+        trust = self.scorers is None or self.scorers is self.project
+        remote = judge is not None and callable(getattr(judge, "score", None))
+
+        def score(t: Trace) -> Trace:
+            # (a run of a case not in this request is scored against them all, which refuses it)
+            case_list = [by_id[t.case_id]] if t.case_id in by_id else cases
+            if remote:
+                part = judge.score(scoring, RunResult(config, [t]), case_list, name=label, on_trace=on_trace,
+                                   score_workers=1, trust_outcomes=trust)  # fmt: skip
+                return part.traces[0]
+            return score_outputs([t], case_list, scoring.scorer, 1, on_trace, errors=self._rules,
+                                 trust_outcomes=trust)[0]  # fmt: skip
+
+        pool = ThreadPoolExecutor(max(1, self.score_workers or self.project.workers or 1),
+                                  thread_name_prefix="fiden-score")  # fmt: skip
+        scored: dict[str, Future] = {}  # trace id -> the future scoring it
+        lock = threading.Lock()
+
+        def came_back(t: Trace) -> None:
+            if progress is not None:
+                progress.ran()
+            with lock:
+                scored[t.trace_id] = pool.submit(score, t)
+
+        with contextlib.ExitStack() as up:
+            if remote and callable(getattr(judge, "scoring", None)):
+                up.enter_context(judge.scoring())  # one scoring process for every run, not one per run
+            try:
+                made = self.project.runner(suite, config, cases, trials=trials, name=label, on_trace=came_back,
+                                           wait=self.usage_wait, jobs=jobs, score_workers=self.score_workers,
+                                           score=False)  # fmt: skip
+                out = []
+                for t in made.traces:
+                    with lock:
+                        f = scored.pop(t.trace_id, None)
+                    # a run the runner did not stream (it should have): scored now, as the others were
+                    done = f.result() if f is not None else score(t)
+                    if "eval_started" in t.meta:
+                        done.meta.setdefault("eval_started", t.meta["eval_started"])
+                    out.append(done)
+            except BaseException:
+                # Ctrl-C, or a side that failed: runs not yet scored are dropped (the few being scored
+                # finish, and are cached: each is a whole, scored run); every run scored so far is cached
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+            pool.shutdown()
+        return RunResult(config, out)
 
     @property
     def _rules(self):
