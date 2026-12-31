@@ -3,9 +3,10 @@
 Traces hold customer data, and drafting, clustering, proposing and judging send parts of them to a
 model. By default every model call goes through a filter: emails, phone numbers, card numbers
 (Luhn-checked), US social security numbers, IP addresses and secrets (API keys, bearer tokens,
-JWTs, private keys) become placeholders such as `<email_1>` before the prompt leaves your machine.
-The same value keeps the same placeholder, so the model can still tell two mentions of one customer
-apart, and placeholders in the reply are put back locally, so a drafted test keeps the real values.
+JWTs, private keys, Stripe keys and webhook signing secrets) become placeholders such as
+`<email_1>` before the prompt leaves your machine. The same value keeps the same placeholder, so the
+model can still tell two mentions of one customer apart, and placeholders in the reply are put back
+locally, so a drafted test keeps the real values.
 
 ```toml
 [privacy]
