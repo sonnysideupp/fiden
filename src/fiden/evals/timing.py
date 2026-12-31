@@ -38,7 +38,9 @@ class Phase:
     def to_dict(self) -> dict:
         return {**self.__dict__, "concurrency": self.concurrency}
 
-    def line(self) -> str:
+    def line(self, shown: set[str] | None = None) -> str:
+        """The phase in one line. `shown`: the moved files already named on an earlier line (each is
+        named once; `_once`)."""
         parts = [f"{self.name}: {_secs(self.wall_s)}"]
         runs = self.runs_made + self.runs_reused
         if runs:
@@ -49,7 +51,7 @@ class Phase:
             )
             parts.append(f"{runs} runs ({self.runs_made} made, {self.runs_reused} reused{rescored})")
         if self.stale:
-            parts.append(_stale_line(self.stale))
+            parts.append(_stale_line(_once(self.stale, shown if shown is not None else set())))
         if self.judge_made or self.judge_cached:
             parts.append(f"judge calls {self.judge_made} made, {self.judge_cached} cached")
         if self.concurrency is not None:
@@ -60,6 +62,24 @@ class Phase:
 
 
 _WHAT = ("code version", "scorer", "suite", "error rules", "fiden")  # what `fiden.optimize.cache` names
+
+
+def _once(stale: dict[str, int], shown: set[str]) -> dict[str, int]:
+    """`stale` with the files a code version change moved (`code version a, now b (README.md
+    changed)`, `fiden.evals.runtime`) left out where an earlier line named them, and recorded in
+    `shown` where this one does."""
+    import re
+
+    out: dict[str, int] = {}
+    for why, n in stale.items():
+        m = re.match(r"(code version \S+, now \S+) \((.*?)\)(;.*)?$", why)
+        if m is not None:
+            if m.group(2) in shown:
+                why = m.group(1) + (m.group(3) or "")
+            else:
+                shown.add(m.group(2))
+        out[why] = out.get(why, 0) + n
+    return out
 
 
 def _stale_line(stale: dict[str, int]) -> str:
@@ -177,9 +197,10 @@ def lines(timing: dict) -> list[str]:
     """Report lines from a `Timing.to_dict()` (as saved in gate.json / run.json)."""
     phases = [Phase(**{k: v for k, v in p.items() if k != "concurrency"}) for p in timing.get("phases", [])]
     t = Timing({p.name: p for p in phases})
-    out = [p.line() for p in phases]
+    shown: set[str] = set()  # the moved files are named on the first line that has them
+    out = [p.line(shown) for p in phases]
     if len(phases) > 1:
-        out.append(t.total.line())
+        out.append(t.total.line(shown))
     for name, r in (timing.get("providers") or {}).items():
         out.append(
             f"model calls via {name}: {r['calls']}, at most {r['peak']} at once (limit {r['max']}"

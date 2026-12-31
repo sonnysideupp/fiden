@@ -40,6 +40,9 @@ Tables:
   generation: the reference an evaluation's code version is compared with (`fiden.evals.identity`).
 - `split_cases(scheme, case_id, split, grp)`: the split each case was first assigned to
   (`fiden.evals.cases.split`), so adding cases never moves one.
+- `code_manifests(code, manifest, at)`: each code version's files and their hashes
+  (`fiden.provenance.code_manifest`), so a run not reused or a verdict carried across a commit can
+  name the files that moved (`fiden.evals.carry`).
 - `meta(key, value)`: schema version and which legacy files were migrated.
 
 The JSON files earlier versions kept in the work dir (`test_ledger.json`, `gate_base.json`,
@@ -130,6 +133,7 @@ CREATE TABLE IF NOT EXISTS split_cases (
     at REAL NOT NULL,
     PRIMARY KEY (scheme, case_id)
 );
+CREATE TABLE IF NOT EXISTS code_manifests (code TEXT PRIMARY KEY, manifest TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -343,6 +347,19 @@ class EvidenceStore:
         where, args = ("WHERE fingerprint = ?", (test_fingerprint,)) if test_fingerprint else ("", ())
         rows = self._read(f"SELECT record FROM gates {where} ORDER BY at", args)  # noqa: S608 - only ? placeholders and fixed SQL are interpolated
         return [json.loads(r[0]) for r in rows]
+
+    # -- code versions' files ------------------------------------------------------------------
+    def save_manifest(self, code: str, manifest: dict[str, dict[str, str]]) -> None:
+        """Keep code version `code`'s files (`fiden.provenance.code_manifest`), once."""
+        if self.manifest(code) is not None:
+            return
+        with self._write() as db:
+            db.execute("INSERT OR IGNORE INTO code_manifests VALUES (?, ?, ?)",
+                       (code, json.dumps(manifest, sort_keys=True), time.time()))  # fmt: skip
+
+    def manifest(self, code: str) -> dict[str, dict[str, str]] | None:
+        rows = self._read("SELECT manifest FROM code_manifests WHERE code = ?", (code,))
+        return json.loads(rows[0][0]) if rows else None
 
     # -- the looks of one gate, and test-set lineage (`fiden.evals.continuation`) ---------------
     @staticmethod

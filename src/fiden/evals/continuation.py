@@ -130,7 +130,8 @@ class Look:
     wins: int
     losses: int
     # "fixed" (a gate, the first or a re-gate), "e-process" (a continuation), "eval" (the test split
-    # shown by `fiden eval`) or "not run"
+    # shown by `fiden eval`), "carried" (an ACCEPTED verdict carried across a commit that cannot have
+    # changed the agent: `fiden.evals.carry`; no runs, no alpha) or "not run"
     rule: str
     alpha_spent: float  # the most this look's accept could have added to the false-accept rate
     verdict: str
@@ -143,6 +144,13 @@ class Look:
     code: str | None = None  # the candidate's code version
     base_code: str | None = None  # the base side's
     runs: list[str] | None = None  # the candidate's runs it saw (trace ids): reading them again is this look
+    # what its process read of the project's files while it ran (`fiden.evals.carry.footprint_of`):
+    # whether its ACCEPTED verdict can carry to a later commit. None: not watched
+    footprint: dict | None = None
+    recordings: str | None = None  # the recordings' digest (`fiden.provenance`) its runs replayed
+    carried: dict | None = (
+        None  # rule "carried": the look whose verdict it carries ({"evidence", "at", "code"})
+    )
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -218,7 +226,9 @@ class GateLooks:
             "spent_alpha": self.spent,
             "remaining_alpha": self.remaining,
             "threshold": self.threshold,
-            "looks": [{k: v for k, v in x.to_dict().items() if k != "runs"} for x in self.looks],
+            "looks": [
+                {k: v for k, v in x.to_dict().items() if k not in ("runs", "footprint")} for x in self.looks
+            ],
         }
 
 

@@ -8,14 +8,18 @@ A gate on a cached base and an early stop takes seconds of fiden's time; the res
   `code_version`, or else a digest of the content of the source your build and scorers load: every
   file git tracks or would track (untracked files that are not ignored included) in their
   repositories, wherever fiden runs from (`fiden.provenance`). So an edited prompt file or helper
-  makes new runs, committed or not. The model is part of the config or the code, so put it in one
+  makes new runs, committed or not. Untracked logs and editor or OS litter are left out (`*.log`,
+  `nohup.out`, `.DS_Store`, `Thumbs.db`, swap and backup files such as `*.swp` and `*~`, `.idea/`,
+  `.vscode/`), so `fiden gate ... > gate.log` in the project does not drop the cache; a file you
+  commit always counts, whatever its name. The model is part of the config or the code, so put it in one
   of them; installed packages and environment variables are not, so pin them in the config or a
   declared `code_version`. A gate's base side reuses the base runs any earlier gate, `eval` or
   optimizer made, and a test set with one new case runs only that case. Runs that did not happen (a
   usage limit, a scorer error) are never cached. Raising `--trials` reuses the trials already made
   and makes only the new ones; the project's name is not part of any key. When a run of the same
   config, case and trial was cached but something it is keyed on moved since, the timing line says
-  so: `303 runs made before were not reused: code version 918887a…, now 2355bbd…`. A declared
+  so, and names the files that moved, once: `303 runs made before were not reused: code version
+  918887a…, now 2355bbd… (README.md changed)`. A declared
   `code_version` built from `git_head()` moves with every commit, a docs edit included; declare
   one from the agent's own source if commits elsewhere in the repository should keep its runs. Within `fiden optimize`, a reused run is still
   charged to `--max-runs`, once per run, so a search's reach does not depend on what the cache held.
@@ -38,7 +42,9 @@ A gate on a cached base and an early stop takes seconds of fiden's time; the res
   back by one after as many successes as the limit. Usage limits still wait for their reset
   ([Usage limits](cost.md#usage-limits)). Judge verdicts are cached in `.fiden/verdicts.sqlite` by the
   judge's fingerprint and exactly what it was given.
-- **The gate stops once its verdict is certain** (the default, `exact`). The candidate's test
+- **A paired-v1 gate stops once its verdict is certain** (`exact`, paired-v1's default; a paired-v2
+  gate stops early only with its own `--sequential` looks, see [the paired-v2
+  design](#the-paired-v2-design)). The candidate's test
   groups run in a random order fixed by a seed, 4 groups at a time. After each batch fiden asks
   whether the full gate's improvement test (CI lower bound and exact sign test) would pass even if
   every remaining group scored zero, or fail even if every one scored perfectly. Nothing else stops
@@ -106,9 +112,9 @@ stopping (`exact`, `--sequential` above) is paired-v1's; paired-v2 stops only wi
 `--sequential` looks. Two other differences from paired-v1: with no stored base runs, paired-v2 runs
 both arms before it can tell that no change could pass the test split (paired-v1 runs the base first
 and then skips the candidate), and its test spends the gate's whole alpha, so a re-gate of the same
-candidate on fresh runs (new code, more trials) has none left. fiden then runs nothing and says so
-(INSUFFICIENT_EVIDENCE); a re-gate on the same code reads the earlier runs, and that look's verdict,
-from the cache. Every choice below is made before the first run, and `gate.json`, `gate_run.json`,
+candidate on fresh runs (new code, more trials) has none left. A re-gate on the same code reads the
+earlier runs, and that look's verdict, from the cache; after a commit, see [Re-gating after a
+commit](#re-gating-after-a-commit). Every choice below is made before the first run, and `gate.json`, `gate_run.json`,
 `report.md` (its Design section) and the `DESIGN` lines record it: the settings, each case's class
 and trials, the sentinel cases, the group order, the looks, and what the drift check found.
 
@@ -244,3 +250,39 @@ TIME  gate: base: 0.0 s; 20 runs (0 made, 20 reused)
 TIME  gate: candidate: 5.6 s; 8 runs (8 made, 0 reused); 2.0 runs at once on average (peak 2)
 TIME  model calls via claude-code: 8, at most 2 at once (limit 2)
 ```
+
+## Re-gating after a commit
+
+A config change re-gated after a commit is the same candidate on the same test set, and it spends
+from the same alpha budget: if a commit bought a fresh look, a stream of trivial commits would buy
+fresh chances at the threshold. Under paired-v2 one look spends all of it. The code version is the
+whole repository, though, so a README fix, a CI edit or a rebase onto a docs commit is new code, and
+in the CI template (which keeps `.fiden/cache` between pushes) every push of a pull request is such
+a re-gate. fiden tells the cases apart by what the accepted look's runs read (`fiden.evals.carry`):
+
+- **Nothing the runs read moved: the verdict carries.** While a gate runs, fiden watches which of
+  the project's files the process opens, imports and lists (an audit hook, from before the project
+  loads). When the candidate's latest decided look was ACCEPTED and every file that moved since is
+  one those runs did not read, on the same test set, recordings and fiden version, the gate is
+  ACCEPTED without a run, spends nothing, and says what moved: `ACCEPTED: carried from this
+  candidate's ACCEPTED look of 2026-12-31 14:29 UTC (Δ +1.000 over 13 groups, CI [+1.000, +1.000]):
+  what moved since (README.md changed, docs/usage.md added) is nothing its runs read; nothing was
+  run`. A file added or removed counts when it is an entry of a directory the runs listed (an
+  agent that globs `prompts/*.md`), or a name the import system looked a module up by (a new
+  `json.py` beside the agent).
+- **Something the runs read moved: it does not.** An edited agent module, a prompt file the agent
+  reads, or a rebase that brings either is the change on new code, which no look has judged. The
+  gate is INSUFFICIENT_EVIDENCE (exit 3) and names the files. The honest options: take those edits
+  out of the change, and the earlier verdict carries again; or judge the change on a new test set,
+  of cases not grown from this one. Merging on the earlier verdict anyway is a person's call, not
+  the gate's.
+- **fiden could not watch: nothing carries.** Runs that started a subprocess or a fork (a tool that
+  calls git, the `claude` CLI behind a claude-code model, a worker in another language), runs read
+  from the cache instead of made in that look, a gate run from Python rather than the `fiden`
+  command, or another fiden version: what those runs read is not known, and the gate says which of
+  these stopped it. Not seen either: a compiled library that opens files itself (a Rust tokenizer,
+  a memory-mapped weights file) and a bare `os.path.exists` check; pin such files in the config or
+  a declared `code_version`.
+
+Under paired-v1, whose looks spend less than the whole alpha, the same rule comes first: an ACCEPTED
+look that carries is carried, not looked at again (`--run-anyway` looks again).

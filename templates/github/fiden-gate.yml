@@ -18,6 +18,19 @@
 #   - Not a sandbox against a hostile author: the head's code runs with the model keys. Run it on
 #     branches of this repository, from people and agents you let run code here.
 #
+# Later pushes. The evidence store in .fiden/cache is kept between pushes, so every push of the pull
+# request is a look at the same test set, and the candidate config has one alpha budget across them
+# (a stream of pushes must not buy fresh chances at the threshold). Under the default design,
+# paired-v2, one look spends all of it. So once a push is ACCEPTED:
+#   - a push that moves nothing the agent's and scorer's runs read (a README or docs fix, this
+#     workflow, a new file elsewhere) keeps the verdict: the gate carries it forward without running
+#     anything, ACCEPTED, and its comment names the files that moved (fiden.evals.carry);
+#   - a push that edits what the runs read (the agent's code or prompts, a rebase that brings such
+#     edits) is the change on new code, which no look has judged: INSUFFICIENT_EVIDENCE, with the
+#     options (take those edits out of the pull request, or judge it on a new test set). Runs that
+#     started a subprocess (the claude CLI, a worker) or were read from the cache were not watched:
+#     fiden cannot tell what they read, and carries nothing. See docs/guides/fast-gates.md.
+#
 # The verdict is posted on the pull request as one comment that later pushes update in place, the
 # full gate output is uploaded as an artifact, and the `verdict` job passes on ACCEPTED, fails on
 # REJECTED, and fails on INCONCLUSIVE or INSUFFICIENT_EVIDENCE too, so nothing unproven merges
@@ -210,12 +223,15 @@ jobs:
           verdict=""
           summary=""
           next_step=""
+          spent=""
           if [ -f .fiden/gate/gate.json ]; then
             # one word or nothing: a verdict with a newline in it would be read as a workflow command below
             verdict=$(python3 -c 'import json, re, sys; v = str(json.load(open(sys.argv[1])).get("verdict") or ""); print(v if re.fullmatch("[A-Z_]{1,40}", v) else "MALFORMED")' .fiden/gate/gate.json)
             summary=$(python3 -c 'import json, sys; print(" ".join(str(json.load(open(sys.argv[1])).get("summary") or "").split()))' .fiden/gate/gate.json)
             # for a change shown neither better nor worse: what would settle it (more cases, a staged rollout)
             next_step=$(python3 -c 'import json, sys; i = json.load(open(sys.argv[1])).get("inconclusive") or {}; print(" ".join(str(i.get("next_step") or "").split()) if i.get("kind") == "evidence" else "")' .fiden/gate/gate.json)
+            # a candidate whose earlier looks spent its alpha: why (an ACCEPTED verdict that does not carry) and the options
+            spent=$(python3 -c 'import json, sys; i = json.load(open(sys.argv[1])).get("inconclusive") or {}; print(" ".join(str(i.get("why") or "").split()) if i.get("kind") == "alpha" else "")' .fiden/gate/gate.json)
           fi
           if [ -f .fiden/gate/comment.md ] && [ -n "$GITHUB_STEP_SUMMARY" ]; then
             cat .fiden/gate/comment.md >> "$GITHUB_STEP_SUMMARY"
@@ -246,7 +262,11 @@ jobs:
               fi
               echo "fiden gate: ${summary}: ${why}"; result=undecided ;;
             *)
-              why="the test split could not have shown any change to be better (too few test cases the base fails). Add test cases; this is not evidence against the change"
+              if [ -n "$spent" ]; then
+                why="$spent"
+              else
+                why="the test split could not have shown any change to be better (too few test cases the base fails). Add test cases; this is not evidence against the change"
+              fi
               echo "fiden gate: ${summary}: ${why}"; result=undecided ;;
           esac
           echo "::fiden-$GITHUB_RUN_ID::"

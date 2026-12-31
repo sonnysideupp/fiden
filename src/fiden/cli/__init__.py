@@ -34,6 +34,9 @@ __all__ = [
 
 
 def main(argv: list[str] | None = None) -> int:
+    from fiden import footprint
+
+    footprint.start()  # before the project loads: what its runs read, for carrying a verdict (fiden.evals.carry)
     a = build().parse_args(argv)
     try:
         return a.fn(a)

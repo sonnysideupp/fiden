@@ -226,12 +226,15 @@ jobs:
           verdict=""
           summary=""
           next_step=""
+          spent=""
           if [ -f .fiden/gate/gate.json ]; then
             # one word or nothing: a verdict with a newline in it would be read as a workflow command below
             verdict=$(python3 -c 'import json, re, sys; v = str(json.load(open(sys.argv[1])).get("verdict") or ""); print(v if re.fullmatch("[A-Z_]{1,40}", v) else "MALFORMED")' .fiden/gate/gate.json)
             summary=$(python3 -c 'import json, sys; print(" ".join(str(json.load(open(sys.argv[1])).get("summary") or "").split()))' .fiden/gate/gate.json)
             # for a change shown neither better nor worse: what would settle it (more cases, a staged rollout)
             next_step=$(python3 -c 'import json, sys; i = json.load(open(sys.argv[1])).get("inconclusive") or {}; print(" ".join(str(i.get("next_step") or "").split()) if i.get("kind") == "evidence" else "")' .fiden/gate/gate.json)
+            # a candidate whose earlier looks spent its alpha: why (an ACCEPTED verdict that does not carry) and the options
+            spent=$(python3 -c 'import json, sys; i = json.load(open(sys.argv[1])).get("inconclusive") or {}; print(" ".join(str(i.get("why") or "").split()) if i.get("kind") == "alpha" else "")' .fiden/gate/gate.json)
           fi
           if [ -f .fiden/gate/comment.md ] && [ -n "$GITHUB_STEP_SUMMARY" ]; then
             cat .fiden/gate/comment.md >> "$GITHUB_STEP_SUMMARY"
@@ -262,7 +265,11 @@ jobs:
               fi
               echo "fiden gate: ${summary}: ${why}"; result=undecided ;;
             *)
-              why="the test split could not have shown any change to be better (too few test cases the base fails). Add test cases; this is not evidence against the change"
+              if [ -n "$spent" ]; then
+                why="$spent"
+              else
+                why="the test split could not have shown any change to be better (too few test cases the base fails). Add test cases; this is not evidence against the change"
+              fi
               echo "fiden gate: ${summary}: ${why}"; result=undecided ;;
           esac
           echo "::fiden-$GITHUB_RUN_ID::"

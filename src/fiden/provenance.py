@@ -12,8 +12,13 @@
   the files of its directory, recursively (at most 5,000; beyond that the code is unversioned and
   nothing is cached). Left out: git-ignored files, the project's work dir, directories fiden wrote
   as output (`fiden gate --out`, `optimize --out`, ...: they hold an `OUTPUT_MARKER` file, so
-  writing a gate's report next to the code does not change the code), and `.git`, `.fiden`,
-  `__pycache__`, virtualenvs and tool caches. A project that sets `code_version` declares its code
+  writing a gate's report next to the code does not change the code), `.git`, `.fiden`,
+  `__pycache__`, virtualenvs and tool caches, and untracked logs and editor or OS litter (`*.log`,
+  `nohup.out`, `.DS_Store`, `Thumbs.db`, `desktop.ini`, swap and backup files, `.idea/`, `.vscode/`;
+  `JUNK`): `fiden gate ... > gate.log` must not make the next gate see new code. A tracked file is
+  always counted, whatever its name: a committed log the agent reads is part of what it runs on.
+  (A directory in no repository has no tracked files, so there the litter is left out by name.)
+  `code_manifest` keeps every file's hash, so what moved the digest can be named (`manifest_changes`). A project that sets `code_version` declares its code
   version instead, and that string is used as is.
   Not covered: installed dependencies, environment variables, git-ignored files the agent reads, and
   data behind a connection. Pin those in the config or the declared code version.
@@ -64,6 +69,40 @@ SKIP_DIRS = frozenset({".git", ".fiden", "__pycache__", ".venv", "venv", "node_m
                        ".ruff_cache", ".mypy_cache", ".tox", ".nox"})  # fmt: skip
 MAX_WALK_FILES = 5000
 OUTPUT_MARKER = ".fiden-output"  # in a directory fiden wrote as a command's output: not code
+# untracked files that are never code: logs a command's output was redirected to, editor and OS litter
+JUNK_NAMES = frozenset({".DS_Store", "Thumbs.db", "desktop.ini", "nohup.out", ".directory"})
+JUNK_SUFFIXES = (".log", ".swp", ".swo", ".swx", "~", ".orig", ".rej", ".bak")
+JUNK_DIRS = frozenset({".idea", ".vscode"})
+
+
+def junk(rel: str) -> bool:
+    """An untracked file at `rel` that is litter, not code (see the module doc): a log, an editor's
+    swap or backup file, an OS's folder metadata, an IDE's settings."""
+    parts = Path(rel).parts
+    if not parts:
+        return False
+    name = parts[-1]
+    return (name in JUNK_NAMES or name.endswith(JUNK_SUFFIXES) or name.startswith(".#")
+            or (name.startswith("#") and name.endswith("#")) or any(d in JUNK_DIRS for d in parts[:-1]))  # fmt: skip
+
+
+_internal = threading.local()
+
+
+class internal:
+    """`with internal():` around what fiden does for itself (hashing the code's files, git to read the
+    code version): `fiden.footprint` does not count it as something the agent's runs read or started."""
+
+    def __enter__(self):
+        _internal.depth = getattr(_internal, "depth", 0) + 1
+        return self
+
+    def __exit__(self, *exc) -> None:
+        _internal.depth -= 1
+
+
+def in_internal() -> bool:
+    return getattr(_internal, "depth", 0) > 0
 
 
 def output_dir(path: str | Path) -> Path:
@@ -98,12 +137,18 @@ class Provenance:
 def provenance(project: Project) -> Provenance:
     from fiden.evals.gate import project_fingerprint
 
-    suites = [project.primary, *project.guards]
+    return Provenance(
+        project.code(), project_fingerprint(project), recordings_digest(project), fiden_version()
+    )
+
+
+def recordings_digest(project: Project) -> str:
+    """The `recordings` part of the provenance: every suite's recording of every case, hashed."""
     rec = hashlib.sha256()
-    for s in suites:
+    for s in [project.primary, *project.guards]:
         for c in sorted(s.cases, key=lambda c: c.id):
             rec.update(f"{s.name}|{c.id}|{recording_digest(s, c) or '-'}\n".encode())
-    return Provenance(project.code(), project_fingerprint(project), rec.hexdigest()[:16], fiden_version())
+    return rec.hexdigest()[:16]
 
 
 def config_identity(config: Any) -> Any:
@@ -312,7 +357,8 @@ def _repo(directory: Path) -> Path | None:
             top = _repos[key]
             return Path(top) if top else None
     git = ["git", "rev-parse", "--show-toplevel"]  # git from PATH, as the user's shell finds it
-    out = subprocess.run(git, cwd=directory, capture_output=True, text=True)  # noqa: S603
+    with internal():
+        out = subprocess.run(git, cwd=directory, capture_output=True, text=True)  # noqa: S603
     top = str(Path(out.stdout.strip()).resolve()) if out.returncode == 0 and out.stdout.strip() else None
     with _lock:
         _repos[key] = top
@@ -347,43 +393,91 @@ def _skipped(rel: str, root: Path, exclude: list[Path]) -> bool:
     return bool(exclude) and any(_within(root / rel, e) for e in exclude)
 
 
-def repo_files(root: Path) -> list[str] | None:
-    """The files of `root` git tracks or would track (tracked, plus untracked files not ignored),
-    relative to it; None when `root` is not a git checkout's top level."""
-    out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],  # noqa: S607 - git from PATH, as the user's shell finds it
-                         cwd=root, capture_output=True)  # fmt: skip
+def _ls_files(root: Path, *which: str) -> set[str] | None:
+    with internal():
+        out = subprocess.run(["git", "ls-files", "-z", *which],  # noqa: S603, S607 - git from PATH, as the user's shell finds it
+                             cwd=root, capture_output=True)  # fmt: skip
     if out.returncode != 0:
         return None
-    return sorted({p for p in out.stdout.decode("utf-8", "surrogateescape").split("\0") if p})
+    return {p for p in out.stdout.decode("utf-8", "surrogateescape").split("\0") if p}
+
+
+def repo_files(root: Path) -> list[str] | None:
+    """The files of `root` git tracks or would track (tracked, plus untracked files not ignored and
+    not litter, `junk`), relative to it; None when `root` is not a git checkout's top level."""
+    tracked = _ls_files(root, "--cached")
+    untracked = _ls_files(root, "--others", "--exclude-standard")
+    if tracked is None or untracked is None:
+        return None
+    return sorted(tracked | {p for p in untracked if not junk(p)})
 
 
 def _walk(root: Path) -> list[str] | None:
     paths: list[str] = []
     for d, dirs, names in os.walk(root):
         dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS)
-        paths += [str((Path(d) / f).relative_to(root)) for f in names]
+        paths += [rel for f in names if not junk(rel := str((Path(d) / f).relative_to(root)))]
         if len(paths) > MAX_WALK_FILES:
             return None
     return sorted(paths)
 
 
-def tree_digest(root: Path, exclude: list[Path] | None = None) -> str | None:
-    """A hash of the content of `root`'s files (see the module doc): its git files when it is a
-    repository's top level, else every file under it; None when there are too many to hash."""
+def tree_manifest(root: Path, exclude: list[Path] | None = None) -> dict[str, str] | None:
+    """Each of `root`'s files the code digest reads (see the module doc), relative to it, and the
+    sha256 of its bytes; None when there are too many to hash."""
+    with internal():  # reading every file to hash it is fiden's, not the agent's (fiden.footprint)
+        return _tree_manifest(root, exclude)
+
+
+def _tree_manifest(root: Path, exclude: list[Path] | None) -> dict[str, str] | None:
     exclude = [e.resolve() for e in exclude or []]
     paths = repo_files(root) if _repo(root) == root else _walk(root)
     if paths is None:
         return None
     outputs = [root / Path(rel).parent for rel in paths if Path(rel).name == OUTPUT_MARKER]
     exclude += [o.resolve() for o in outputs]
-    h = hashlib.sha256()
+    out: dict[str, str] = {}
     for rel in paths:
         if _skipped(rel, root, exclude):
             continue
         digest = file_hash(root / rel)
         if digest is not None:  # a tracked file deleted from the checkout is left out: that is a change
-            h.update(f"{rel}\0{digest}\n".encode("utf-8", "surrogateescape"))
+            out[rel] = digest
+    return out
+
+
+def _manifest_hash(files: dict[str, str]) -> str:
+    h = hashlib.sha256()
+    for rel in sorted(files):
+        h.update(f"{rel}\0{files[rel]}\n".encode("utf-8", "surrogateescape"))
     return h.hexdigest()
+
+
+def tree_digest(root: Path, exclude: list[Path] | None = None) -> str | None:
+    """A hash of the content of `root`'s files (`tree_manifest`): its git files when it is a
+    repository's top level, else every file under it; None when there are too many to hash."""
+    files = tree_manifest(root, exclude)
+    return None if files is None else _manifest_hash(files)
+
+
+def code_roots(project: Project) -> list[Path]:
+    """The repositories (or directories) holding the source the project's builds and scorers reach:
+    what the code digest reads."""
+    objs: list[Any] = [project.build, project.scorer]
+    objs += [x for g in project.guards for x in (g.build, g.scorer) if x is not None]
+    files = _source_files(objs)
+    roots = {(_repo(f.parent) or f.parent) for f in files}
+    if not roots:  # nothing of the user's reached (a notebook, a built-in agent): the working directory's
+        roots = {_repo(Path.cwd()) or Path.cwd()}
+    return sorted(roots)
+
+
+def code_manifest(project: Project) -> dict[str, dict[str, str]] | None:
+    """Every file the code digest reads, by root: {root: {path relative to it: sha256}}; None when a
+    root has too many files to hash (the code is unversioned). Computed with `code_digest`, once per
+    Project object."""
+    code_digest(project)
+    return project.__dict__.get("_code_manifest")
 
 
 def code_digest(project: Project) -> str:
@@ -393,25 +487,67 @@ def code_digest(project: Project) -> str:
     known = project.__dict__.get("_code_digest")
     if known is not None:
         return known
-    objs: list[Any] = [project.build, project.scorer]
-    objs += [x for g in project.guards for x in (g.build, g.scorer) if x is not None]
-    files = _source_files(objs)
-    roots = {(_repo(f.parent) or f.parent) for f in files}
-    if not roots:  # nothing of the user's reached (a notebook, a built-in agent): the working directory's
-        roots = {_repo(Path.cwd()) or Path.cwd()}
-    parts = []
-    for root in roots:
-        digest = tree_digest(root, exclude=[Path(project.workdir)])
-        if digest is None:
-            parts = None
-            break
-        parts.append(digest)
-    if parts is None:
+    manifest: dict[str, dict[str, str]] | None = {}
+    for root in code_roots(project):
+        files = tree_manifest(root, exclude=[Path(project.workdir)])
+        if files is None or manifest is None:
+            manifest = None
+            continue
+        manifest[str(root)] = files
+    if manifest is None:
         out = f"unversioned-{time.time_ns()}"  # never matches a cached run
     else:
-        out = "src-" + hashlib.sha256("|".join(sorted(parts)).encode()).hexdigest()[:16]
+        out = (
+            "src-"
+            + hashlib.sha256(
+                "|".join(sorted(_manifest_hash(f) for f in manifest.values())).encode()
+            ).hexdigest()[:16]
+        )
     project.__dict__["_code_digest"] = out
+    project.__dict__["_code_manifest"] = manifest
     return out
+
+
+@dataclass(frozen=True)
+class ManifestChange:
+    """What moved between two code manifests, as paths (with the root's name when there are several
+    roots): files whose bytes changed, files added, files removed."""
+
+    changed: list[str]
+    added: list[str]
+    removed: list[str]
+    roots_moved: bool = False  # the roots themselves differ: nothing per file can be said
+
+    @property
+    def paths(self) -> list[str]:
+        return sorted({*self.changed, *self.added, *self.removed})
+
+    def line(self, limit: int = 5) -> str:
+        """`README.md changed, notes.txt added`, at most `limit` paths, then how many more."""
+        if self.roots_moved:
+            return "the code is in other directories now"
+        parts = ([f"{p} changed" for p in self.changed] + [f"{p} added" for p in self.added]
+                 + [f"{p} removed" for p in self.removed])  # fmt: skip
+        more = len(parts) - limit
+        return ", ".join(parts[:limit]) + (f" and {more} more" if more > 0 else "")
+
+
+def manifest_changes(old: dict[str, dict[str, str]], new: dict[str, dict[str, str]]) -> ManifestChange:
+    """What changed from code manifest `old` to `new` (`code_manifest`)."""
+    if set(old) != set(new):
+        return ManifestChange([], [], [], roots_moved=True)
+    several = len(new) > 1
+
+    def show(root: str, rel: str) -> str:
+        return f"{Path(root).name}/{rel}" if several else rel
+
+    changed, added, removed = [], [], []
+    for root in sorted(new):
+        a, b = old[root], new[root]
+        changed += [show(root, r) for r in sorted(set(a) & set(b)) if a[r] != b[r]]
+        added += [show(root, r) for r in sorted(set(b) - set(a))]
+        removed += [show(root, r) for r in sorted(set(a) - set(b))]
+    return ManifestChange(changed, added, removed)
 
 
 # -- recordings ------------------------------------------------------------------------------------
@@ -456,4 +592,19 @@ def recording_digest(suite: Suite, case) -> str | None:
     return cassette_digest(rec)
 
 
-__all__ = ["Provenance", "cassette_digest", "code_digest", "provenance", "recording_digest", "tree_digest"]
+__all__ = [
+    "ManifestChange",
+    "Provenance",
+    "cassette_digest",
+    "code_digest",
+    "code_manifest",
+    "code_roots",
+    "internal",
+    "junk",
+    "manifest_changes",
+    "provenance",
+    "recording_digest",
+    "recordings_digest",
+    "tree_digest",
+    "tree_manifest",
+]

@@ -216,8 +216,10 @@ class GateRun:
             return self.result.to_dict()
         from fiden.evals.gate import finding_of
 
-        out: dict = {"accepted": False, "verdict": self.verdict, "finding": finding_of(self.verdict)}
-        if self.verdict == "INCONCLUSIVE":  # decided before the candidate ran: no evidence to weigh
+        out: dict = {"accepted": self.accepted, "verdict": self.verdict, "finding": finding_of(self.verdict)}
+        if "carried" in self.evidence:  # an earlier look's ACCEPTED verdict: carried to this code, or why not
+            out["carried"] = {**self.evidence["carried"], "why": self.note or ""}
+        if self.verdict == "INCONCLUSIVE" or self.stopped == "alpha":  # decided before the candidate ran
             out["inconclusive"] = {"kind": self.stopped or "runs", "why": self.note or self.headline or ""}
         if self.power is not None and self.verdict == "INSUFFICIENT_EVIDENCE":
             out["power"] = self.power.to_dict()
@@ -240,7 +242,7 @@ class GateRun:
     def summary(self) -> str:
         if self.result is None and self.verdict == "INSUFFICIENT_EVIDENCE" and self.power is not None:
             return f"INSUFFICIENT_EVIDENCE: {self.power.summary()}; the candidate was not run"
-        if self.result is None and self.headline and self.stopped == "budget":
+        if self.result is None and self.headline and self.stopped in ("budget", "carried", "alpha"):
             return f"{self.verdict}: {self.headline}"
         if self.result is None:
             failed = next((c for c in self.checks if not c.passed), None)
@@ -438,6 +440,9 @@ def run_gate(
         project = dataclasses.replace(project, workers=concurrency)
         head = dataclasses.replace(head, workers=concurrency) if head is not None else None
     side = head or project  # whose code the candidate runs on
+    # this command's own snapshot of the code, as EvalRuntime takes: files edited since the last count
+    for proj in {id(project): project, id(side): side}.values():
+        proj.__dict__.pop("_code_digest", None)
     candidate = full_config(side, candidate)
     policy = policy or GatePolicy()
     test = list(test) if test is not None else project.splits().test
@@ -512,6 +517,14 @@ def run_gate(
         run.record = history_record(verdict="REJECTED", checks=[c.to_dict() for c in run.checks])
         return run
     budget = continuation_looks(project.workdir, gid, policy.alpha)
+    carry = None
+    if continuation is None and head is None and budget.looks and not run_anyway:
+        carry = _judge_carry(project, store, budget, who, actual)
+        if carry is not None and carry.ok:  # an ACCEPTED verdict holds across a commit the runs never read
+            return _carried_run(run, carry, budget, who, project, policy, history_record, store, candidate)
+        if carry is not None:
+            run.warnings.append(f"this candidate's earlier ACCEPTED verdict does not carry to this code: "
+                                f"{_carry_why(carry)}; this is a fresh look, at the alpha it has left")  # fmt: skip
     if continuation is not None:
         # a continuation adds groups to the evidence the gate has; it never runs the earlier groups again.
         # On other code it would (the cache keys runs on the code): that is a new look, not a continuation
@@ -557,6 +570,14 @@ def run_gate(
         run.note = (f"{run.headline}: {what} could not accept it at any evidence, so its runs would say "
                     "nothing. Judge it on a new test set, of cases not grown from this one, or read the earlier look again "
                     "(a re-gate on the same code reuses its runs and its verdict)")  # fmt: skip
+        if carry is not None:  # it was ACCEPTED on other code: say what moved and what can be done
+            from fiden.evals.carry import blocked_note
+
+            run.headline = ("this candidate was ACCEPTED on earlier code, and that verdict does not carry to this "
+                            "code; the candidate was not run")  # fmt: skip
+            run.note = blocked_note(carry, policy.alpha)
+            run.evidence["carried"] = carry.to_dict()
+            run.warnings = [w for w in run.warnings if "does not carry" not in w]  # the note says it
         _record_look(run, project, policy, None, None, test, test_version, continuation)
         run.record = history_record(verdict="INSUFFICIENT_EVIDENCE", reason=run.note)
         return run
@@ -692,9 +713,10 @@ def run_gate(
     run.early = early
     if result.design:
         run.design = result.design
+    reused = sum(p.runs_reused for p in list(opt.timing.phases.values())[started:])
     looks = _record_look(run, project, policy, base_run, cand_run, test, test_version, continuation,
                          ledger_looks.get(actual), level=level, reread=reread, code=who.code,
-                         base_code=who.base_code)  # fmt: skip
+                         base_code=who.base_code, reused=reused if head is None else None)  # fmt: skip
     if result.verdict in ("INSUFFICIENT_EVIDENCE", "INCONCLUSIVE"):
         run.evidence["next_step"] = _next_step(project, policy, base_run, test, looks, result, continuation)
     finish_timing()
@@ -774,6 +796,7 @@ def continuation_looks(workdir, gid: str, alpha: float) -> GateLooks:
 def _record_look(
     run: GateRun, project, policy, base_run, cand_run, test, test_version, continuation, ledger_look=None, *,
     level: float | None = None, reread: Look | None = None, code: str | None = None, base_code: str | None = None,
+    reused: int | None = None,
 ) -> GateLooks:  # fmt: skip
     """Record this look of the gate (one per distinct set of test-split evidence) and what it could
     have spent from the candidate's alpha budget: 0 when the candidate did not run or could not have
@@ -810,9 +833,77 @@ def _record_look(
                 spent, run.verdict, ev.get("e_value"), ev.get("threshold"),
                 (continuation or {}).get("target_effect"), digest, level=level, code=code, base_code=base_code,
                 runs=sorted(t.trace_id for t in cand_run.traces) if cand_run is not None else None)  # fmt: skip
+    if reused is not None and cand_run is not None and run.verdict == "ACCEPTED" and reread is None:
+        # what its runs read: whether this verdict can carry to a later commit (fiden.evals.carry)
+        from fiden import footprint
+        from fiden.evals.carry import footprint_of
+        from fiden.provenance import recordings_digest
+
+        look.footprint = footprint_of(project, footprint.observed(), reused)
+        look.recordings = recordings_digest(project)
     looks = record_continuation(project.workdir, run.evidence["gate"], look, policy.alpha, ledger_look)
     run.evidence["looks"] = looks.to_dict()
     return looks
+
+
+def _judge_carry(project, store, budget: GateLooks, who: Candidate, fingerprint: str):
+    """Whether this candidate's earlier ACCEPTED verdict carries to the code as it is now
+    (`fiden.evals.carry`), or None when there is no such verdict to carry."""
+    import contextlib
+    import sqlite3
+
+    from fiden.evals.carry import judge
+    from fiden.provenance import code_manifest, recordings_digest
+
+    if project.code_version is None:
+        manifest = code_manifest(project)
+        if manifest is not None:
+            with contextlib.suppress(sqlite3.Error, OSError):  # a read-only work dir: nothing to name later
+                store.save_manifest(project.code(), manifest)
+    return judge(
+        budget, code=who.code, fingerprint=fingerprint, recordings=recordings_digest(project), store=store
+    )
+
+
+def _carry_why(carry) -> str:
+    if carry.read:
+        return (
+            "files the runs read changed: "
+            + ", ".join(carry.read[:5])
+            + (" ..." if len(carry.read) > 5 else "")
+        )
+    return carry.why
+
+
+def _carried_run(run: GateRun, carry, budget: GateLooks, who: Candidate, project, policy, history_record, store,
+                 candidate: dict) -> GateRun:  # fmt: skip
+    """An earlier ACCEPTED verdict, carried to this code: nothing run, nothing spent, and said so."""
+    from datetime import UTC, datetime
+
+    from fiden.evals.carry import DECIDING, carried_look
+
+    latest = [x for x in budget.looks if x.rule in DECIDING][-1]
+    look = carried_look(carry.look, latest, code=who.code, base_code=who.base_code, at=time.time())
+    looks = record_continuation(project.workdir, run.evidence["gate"], look, policy.alpha)
+    when = datetime.fromtimestamp(carry.look.at, UTC).strftime("%Y-%m-%d %H:%M UTC")
+    moved = carry.moved[0] if carry.moved else "files the runs did not read"
+    earlier = next((g for g in reversed(store.gates(run.fingerprint)) if g.get("verdict") == "ACCEPTED"
+                    and g.get("candidate") == _candidate_name(candidate, None) and g.get("delta") is not None), None)  # fmt: skip
+    shown = ""
+    if earlier is not None:
+        lo, hi = (earlier.get("ci") or [None, None])[:2]
+        shown = (f" (Δ {earlier['delta']:+.3f} over {earlier.get('groups')} groups"
+                 + (f", CI [{lo:+.3f}, {hi:+.3f}]" if lo is not None and hi is not None else "") + ")")  # fmt: skip
+    run.verdict, run.stopped = "ACCEPTED", "carried"
+    run.headline = (f"carried from this candidate's ACCEPTED look of {when}{shown}: what moved since ({moved}) is "
+                    "nothing its runs read; nothing was run")  # fmt: skip
+    run.note = (f"{run.headline}. The verdict is that look's, on code {carry.look.code}: the test set, recordings and "
+                f"fiden version are the same, and every file that moved since is one the agent's and scorer's runs "
+                f"did not open, import or list (fiden.evals.carry). It spends no alpha")  # fmt: skip
+    run.evidence["carried"] = carry.to_dict()
+    run.evidence["looks"] = looks.to_dict()
+    run.record = history_record(verdict="ACCEPTED", reason=run.note, carried=carry.to_dict())
+    return run
 
 
 def _next_step(project, policy, base_run, test, looks: GateLooks, result, continuation) -> dict | None:

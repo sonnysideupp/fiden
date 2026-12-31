@@ -151,9 +151,12 @@ def git_head(cwd: str | None = None) -> str:
     """HEAD plus a hash of uncommitted changes to tracked files: what run history records as the code
     a run was on. (Runs are keyed on `Project.code()`, which also sees untracked files.)"""
     try:
+        from fiden.provenance import internal
 
         def git(*args: str) -> str:
-            return subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd, check=True).stdout  # noqa: S603, S607 - argument list, no shell; the program is fiden's own choice; git/claude from PATH, as the user's shell finds them
+            with internal():  # fiden's own subprocess, not one the agent started (fiden.footprint)
+                out = subprocess.run(["git", *args], capture_output=True, text=True, cwd=cwd, check=True)  # noqa: S603, S607 - argument list, no shell; git from PATH, as the user's shell finds it
+            return out.stdout
 
         sha = git("rev-parse", "HEAD").strip()[:12]
         changes = git("diff", "HEAD")

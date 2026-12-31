@@ -280,3 +280,14 @@ def test_actionlint_accepts_the_workflow():
         pytest.skip("actionlint is not installed")
     out = subprocess.run([actionlint, str(TEMPLATE)], capture_output=True, text=True)
     assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_a_candidate_whose_alpha_is_spent_says_why_not_that_the_test_split_is_too_small(workflow, tmp_path):
+    """An ACCEPTED candidate whose agent code changed since (fiden.evals.carry): the gate's own reason
+    and options, not the "too few test cases the base fails" that a power stop means."""
+    why = "this candidate was ACCEPTED on this test set ...; since then agent.py changed. Options: (1) ..."
+    gate = {"verdict": "INSUFFICIENT_EVIDENCE", "summary": "INSUFFICIENT_EVIDENCE: not carried",
+            "inconclusive": {"kind": "alpha", "why": why}}  # fmt: skip
+    out, _ = _run(workflow, "Verdict", tmp_path, {"GATE_CODE": "3"}, gate_json=gate, job="verdict")
+    assert out.returncode != 0 and "since then agent.py changed. Options: (1)" in out.stdout
+    assert "too few test cases" not in out.stdout

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -91,6 +92,8 @@ class EvalRuntime:
         self.cache = ResultCache(project.workdir) if cache else None
         self._keying = self.cache or ResultCache(project.workdir)  # run keys, for looks, with no cache
         self.store = EvidenceStore(project.workdir)
+        self._save_manifest()
+        self._named: dict[tuple[str, str], str] = {}  # (code then, code now) -> the files that moved
         self.on_trace = on_trace
         self.evaluations = 0  # target runs actually executed (cache hits excluded)
         self.reused = 0  # runs read from the result cache: charged to max_runs like fresh ones
@@ -388,7 +391,43 @@ class EvalRuntime:
         reasons = self.cache.superseded(keys)
         if self.base_code is not None and self.base_code != self.project.code():
             reasons.pop(f"code version {self.base_code}, now {self.project.code()}", None)
-        self.timing.stale(reasons)
+        self.timing.stale({self._name_files(why): n for why, n in reasons.items()})
+
+    def _save_manifest(self) -> None:
+        """Keep this code version's files, so a later command can say which of them moved."""
+        if self.project.code_version is not None:
+            return
+        from fiden.provenance import code_manifest
+
+        try:
+            manifest = code_manifest(self.project)
+            if manifest is not None:
+                self.store.save_manifest(self.project.code(), manifest)
+        except (sqlite3.Error, OSError):  # a read-only work dir: the runs say what moved, not which files
+            pass
+
+    def _name_files(self, why: str) -> str:
+        """`code version a, now b` with the files that moved between them (`README.md changed`): when a
+        stray file or a commit drops the cache, say which (`fiden.evals.timing` prints it once)."""
+        import re
+
+        m = re.match(r"code version (\S+), now (\S+?)(;|$)", why)
+        if m is None:
+            return why
+        pair = (m.group(1), m.group(2))
+        if pair not in self._named:
+            self._named[pair] = ""
+            try:
+                old, new = self.store.manifest(pair[0]), self.store.manifest(pair[1])
+            except (sqlite3.Error, OSError):
+                old = new = None
+            if old is not None and new is not None:
+                from fiden.provenance import manifest_changes
+
+                moved = manifest_changes(old, new)
+                self._named[pair] = moved.line() if moved.paths or moved.roots_moved else ""
+        files = self._named[pair]
+        return f"{why[: m.end(2)]} ({files}){why[m.end(2) :]}" if files else why
 
     def _observe(self, result: RunResult) -> None:
         """Called with every suite result (the optimizer learns which cases are settled)."""
