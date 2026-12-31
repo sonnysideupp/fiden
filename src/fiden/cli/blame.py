@@ -15,6 +15,7 @@ from fiden.cli._common import (
     _settings,
     _usage_wait,
     _wait_flags,
+    existing_file,
     make_llm,
 )
 from fiden.cluster import cluster_failures
@@ -136,7 +137,7 @@ def cmd_blame(a) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("clusters", help="group failed traces into failure types")
-    p.add_argument("traces")
+    p.add_argument("traces", type=existing_file)
     p.add_argument("--llm")
     p.add_argument("--min-fail-rate", type=float, help="only cases failing at least this share of their runs")
     p.add_argument(

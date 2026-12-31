@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from fiden.attribution import CLASSES as ERROR_CLASSES
-from fiden.cli._common import _path, _project, _settings, _when
+from fiden.cli._common import _path, _project, _settings, _when, existing_file
 from fiden.tracing.otel import to_otlp
 from fiden.tracing.store import TraceStore
 
@@ -163,14 +163,14 @@ def register(sub) -> None:
 
     p = sub.add_parser("rescore", help="apply the current scorer to recorded runs (no agent runs)")
     p.add_argument("project", nargs="?")
-    p.add_argument("traces")
+    p.add_argument("traces", type=existing_file)
     p.add_argument("--out", help="default: TRACES.rescored.jsonl")
     p.add_argument("--in-place", action="store_true", help="rewrite TRACES")
     p.add_argument("--limit", type=int, default=20, help="changed verdicts to list")
     p.set_defaults(fn=cmd_rescore)
 
     p = sub.add_parser("show", help="print readable trace summaries")
-    p.add_argument("traces")
+    p.add_argument("traces", type=existing_file)
     p.add_argument("--failed", action="store_true")
     p.add_argument("--limit", type=int, default=20)
     p.add_argument("--error-class", action="append", choices=("ok", *ERROR_CLASSES), metavar="CLASS",
@@ -267,6 +267,6 @@ def register(sub) -> None:
     p.set_defaults(fn=cmd_collect)
 
     p = sub.add_parser("otlp", help="export traces as OTLP/JSON")
-    p.add_argument("traces")
+    p.add_argument("traces", type=existing_file)
     p.add_argument("out")
     p.set_defaults(fn=cmd_otlp)

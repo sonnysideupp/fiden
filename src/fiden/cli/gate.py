@@ -17,6 +17,9 @@ from fiden.cli._common import (
     _timing_lines,
     _usage_wait,
     _wait_flags,
+    existing_dir,
+    existing_file,
+    read_json,
 )
 from fiden.evals.gate import project_fingerprint
 
@@ -70,7 +73,7 @@ def cmd_gate(a) -> int:
     if a.trials:
         project.trials = a.trials
     # a candidate file may hold only the changes: the rest is the base config
-    candidate = json.loads(Path(a.candidate).read_text())
+    candidate = read_json(a.candidate, "--candidate")
     expected = a.expect_fingerprint
     if expected is None:  # a candidate from `fiden optimize --out`: its own record
         expected = fingerprint_beside(a.candidate)
@@ -149,7 +152,7 @@ def _gate_change(a) -> int:
     from fiden.sinks.cli import gate_sink, gate_writeback
 
     # with --base/--head the candidate is the head's own config, or --candidate run on the head's code
-    candidate = json.loads(Path(a.candidate).read_text()) if a.candidate else None
+    candidate = read_json(a.candidate, "--candidate") if a.candidate else None
     if getattr(a, "component", None):
         raise SystemExit("fiden gate: --component does not take --base/--head yet")
     if not a.base:
@@ -325,7 +328,7 @@ def register(sub) -> None:
         help="accept or reject a candidate config or a code change (exit 1 rejected, 2 inconclusive, 3 insufficient evidence)",
     )
     p.add_argument("project", nargs="?")
-    p.add_argument("--candidate",
+    p.add_argument("--candidate", type=existing_file,
                    help="a config change: config.json (only the changed keys, or all of them); with --base/--head, "
                         "the config the head's code runs (default: the head's own)")  # fmt: skip
     p.add_argument("--base", metavar="REF",
@@ -353,7 +356,7 @@ def register(sub) -> None:
                    help="pass the training-data check for a local model served at a URL (whose training data "
                         "can't be checked) as trusted, not verified; without it such a gate is never ACCEPTED")  # fmt: skip
     p.add_argument("--quiet", action="store_true", help="no progress lines")
-    p.add_argument("--continue", dest="continue_dir", metavar="DIR",
+    p.add_argument("--continue", dest="continue_dir", metavar="DIR", type=existing_dir,
                    help="continue the INSUFFICIENT_EVIDENCE / INCONCLUSIVE gate in DIR on added evidence: its "
                         "looks share one alpha (an e-process; see docs/guides/to-a-verdict.md)")  # fmt: skip
     p.add_argument("--test-set", metavar="VERSION",

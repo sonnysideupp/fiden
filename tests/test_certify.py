@@ -453,6 +453,7 @@ def test_git_ignored_runtime_files_are_copied_only_when_named(repo):
     with pytest.raises(ChangeError, match="not ignored by git"):
         certify("main", "data", "fiden_project.py:project", copy_ignored=["notes.txt"])
     assert _worktrees(repo) == [f"worktree {repo.resolve()}"]
+    (repo / "c.json").write_text("{}")
     with pytest.raises(SystemExit, match="--copy-ignored is for --base/--head"):
         cli.main(["gate", "fiden_project.py:project", "--candidate", "c.json", "--copy-ignored", "data"])
 

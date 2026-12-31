@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-import json
 import sys
-from pathlib import Path
 
-from fiden.cli._common import _project, _sanity, _speed_flags, _usage_wait, _wait_flags
+from fiden.cli._common import (
+    _project,
+    _sanity,
+    _speed_flags,
+    _usage_wait,
+    _wait_flags,
+    existing_file,
+    read_json,
+)
 from fiden.evals.stats import wilson
 from fiden.tracing.store import TraceStore
 
@@ -17,7 +23,7 @@ def cmd_eval(a) -> int:
     project = _project(a)
     if a.trials:
         project.trials = a.trials
-    config = json.loads(Path(a.config).read_text()) if a.config else project.base_config
+    config = read_json(a.config, "--config") if a.config else project.base_config
     store = TraceStore(a.traces) if a.traces else None
     saved: set[str] = set()
 
@@ -119,7 +125,7 @@ def _cost_line(traces) -> str:
 def register(sub) -> None:
     p = sub.add_parser("eval", help="score a config and summarize its failures")
     p.add_argument("project", nargs="?")
-    p.add_argument("--config")
+    p.add_argument("--config", type=existing_file)
     p.add_argument("--split", choices=["val", "train", "test", "all"], default="val",
                    help="the cases to run (default val; test and all include the gate's test split)")  # fmt: skip
     p.add_argument("--spend-test-look", action="store_true",

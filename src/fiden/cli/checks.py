@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 from fiden import history
-from fiden.cli._common import _held_out, _path, _private, _project, _settings, make_llm
+from fiden.cli._common import (
+    _held_out,
+    _path,
+    _private,
+    _project,
+    _settings,
+    existing_file,
+    make_llm,
+    read_json,
+)
 from fiden.tracing.store import TraceStore
 
 
@@ -57,7 +63,7 @@ def cmd_checks_ci(a) -> int:
         import hashlib  # a fixed pseudo-random subset, not the alphabetically first groups
 
         cases = sorted(cases, key=lambda c: hashlib.sha256(c.group.encode()).hexdigest())[: a.limit]
-    config = json.loads(Path(a.config).read_text()) if a.config else None
+    config = read_json(a.config, "--config") if a.config else None
     result = run_ci(project, checks, cases, config, reruns=a.reruns)
     print(result.render())
     history.record(
@@ -89,7 +95,7 @@ def register(sub) -> None:
     p = csub.add_parser("ci", help="run the agent with checks only; exit 1 on new failures")
     p.add_argument("project", nargs="?")
     p.add_argument("--checks")
-    p.add_argument("--config")
+    p.add_argument("--config", type=existing_file)
     p.add_argument("--split", choices=["val", "train", "test", "all"], default="val",
                    help="the cases to run (default val; test and all need --allow-test)")  # fmt: skip
     p.add_argument("--allow-test", action="store_true",

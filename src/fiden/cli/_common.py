@@ -3,6 +3,7 @@ budget), the flags several commands take, and the checks before a run."""
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
 from fiden import settings as settings_mod
@@ -58,19 +59,17 @@ def _settings(a) -> settings_mod.Settings:
 
 def _project(a):
     from fiden.actions import configured_project
+    from fiden.project import NotLoadable
 
     st = _settings(a)
     spec = getattr(a, "project", None)
     try:
         project = configured_project(st, spec)
     except ValueError as exc:  # no project named anywhere
-        raise SystemExit(str(exc)) from None
-    except (FileNotFoundError, ModuleNotFoundError) as exc:  # the name is wrong, not the project's code
-        named = (spec or st.project or "").partition(":")[0]
-        missing = getattr(exc, "name", None) or getattr(exc, "filename", None) or ""
-        if not named or (missing and missing not in (named, named.removesuffix(".py"), str(Path(named)))):
-            raise  # something the project imports is missing: its own error, with the traceback
-        raise SystemExit(f"fiden: no project at {named!r}: {exc}") from None
+        raise SystemExit(f"fiden: {exc}") from None
+    except NotLoadable as exc:  # the name is wrong, not the project's code: say where it was named
+        where = "" if spec or st.path is None else f" (`project` in {st.path})"
+        raise SystemExit(f"{exc}{where}") from None
     if getattr(a, "concurrency", None):
         if a.concurrency < 1:
             raise SystemExit("fiden: --concurrency must be at least 1")
@@ -79,6 +78,38 @@ def _project(a):
 
     local.set_root(Path(project.workdir) / "models")  # local:NAME models are the project's
     return project
+
+
+def existing_file(value: str) -> str:
+    """argparse type for an input file: one that is not there is a usage error (exit 64) naming it,
+    before anything runs, not a crash halfway through."""
+    path = Path(value)
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(
+            f"not a file: {value}" if path.exists() else f"no such file: {value}"
+        )
+    return value
+
+
+def existing_dir(value: str) -> str:
+    """argparse type for an input directory (see existing_file)."""
+    path = Path(value)
+    if not path.is_dir():
+        raise argparse.ArgumentTypeError(
+            f"not a directory: {value}" if path.exists() else f"no such directory: {value}"
+        )
+    return value
+
+
+def read_json(path: str | Path, flag: str):
+    """A JSON file the user named with `flag`: one that does not parse is a usage error (exit 64)
+    saying where, not a crash."""
+    import json
+
+    try:
+        return json.loads(Path(path).read_text())
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"fiden: {flag} {path}: not valid JSON: {exc}") from None
 
 
 def _path(value, default, what: str) -> Path:
@@ -206,7 +237,7 @@ def _component_project(a, project):
 def _component_flags(p, optimize: bool = True) -> None:
     p.add_argument("--component", metavar="NAME",
                    help="optimize/gate one component: its own calls, upstream replayed, end-to-end test set as a guard")  # fmt: skip
-    p.add_argument("--component-traces", metavar="FILE",
+    p.add_argument("--component-traces", metavar="FILE", type=existing_file,
                    help="recorded runs of the base config on every split: the component's cases come from them")  # fmt: skip
     p.add_argument("--judge", metavar="SPEC", help="the component judge's model (default: --llm)")
     p.add_argument("--rubric", metavar="FILE",

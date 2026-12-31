@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from fiden.cli._common import _path, _private, _project, _settings, make_llm
+from fiden.cli._common import _path, _private, _project, _settings, existing_file, make_llm
 from fiden.tracing.store import TraceStore
 
 
@@ -258,7 +258,7 @@ def register(sub) -> None:
     p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_tests_draft)
     p = tsub.add_parser("spec", help="expected outcomes for known intents, derived from the architecture")
-    p.add_argument("intents", help="a text file with one intent per line")
+    p.add_argument("intents", type=existing_file, help="a text file with one intent per line")
     p.add_argument("--project")
     p.add_argument("--tests")
     p.add_argument("--llm")

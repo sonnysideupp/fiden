@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from fiden.attribution import ErrorRules
+from fiden.errors import Refused
 from fiden.evals.cases import Case, Splits, assignments, case_text, scheme, split
 from fiden.evals.gate import fingerprint
 from fiden.evals.scoring import Scorer
@@ -161,13 +162,52 @@ def git_head(cwd: str | None = None) -> str:
         return f"unversioned-{time.time_ns()}"  # never matches a cached result
 
 
-def load_attr(spec: str, default: str, fresh: bool = False):
+class NotLoadable(Refused, ImportError):
+    """A spec (`file.py:attr`, `package.module:attr`) names a file, module or attribute that is not
+    there, or an object of the wrong kind: a mistake in the name, not in the code it names. The
+    command line prints the message and exits 64 (`fiden.exit_codes.USAGE`). An ImportError too, so
+    callers that catch import failures catch it."""
+
+
+class ImportFailed(ImportError):
+    """The user's own module raised while it was imported (a SyntaxError, a missing dependency of
+    theirs, an exception at module level). `__cause__` is that exception: the command line prints its
+    traceback, then "error importing your project x.py: <exc>", and exits 70 (`fiden.exit_codes`),
+    without calling it an internal error of fiden's."""
+
+    def __init__(self, target: str, what: str, exc: BaseException):
+        super().__init__(f"error importing your {what} {target}: {type(exc).__name__}: {exc}")
+        self.target, self.what = target, what
+
+
+def _shown(target: str) -> str:
+    """A file target as the user would write it: relative to the working directory when inside it."""
+    try:
+        return str(Path(target).resolve().relative_to(Path.cwd().resolve()))
+    except ValueError:
+        return target
+
+
+def _missing(exc: ModuleNotFoundError, name: str) -> bool:
+    """Whether `exc` says the module `name` itself (or a package on its path) is not there, rather
+    than something it imports."""
+    missing = exc.name or ""
+    return bool(missing) and (name == missing or name.startswith(missing + "."))
+
+
+def load_attr(spec: str, default: str, fresh: bool = False, what: str = "code"):
     """The object at `package.module:attr` or `path/to/file.py:attr` (attr defaults to `default`).
-    `fresh` re-imports the module, so a long-running process (fiden loop) sees new code."""
+    `fresh` re-imports the module, so a long-running process (fiden loop) sees new code.
+
+    A file, module or attribute that is not there raises NotLoadable; the module raising while it is
+    imported raises ImportFailed (from the module's exception). `what` names it in those messages."""
     target, _, attr = spec.partition(":")
     attr = attr or default
+    shown = _shown(target) if target.endswith(".py") else target
     if target.endswith(".py"):
         path = Path(target).resolve()
+        if not path.is_file():
+            raise NotLoadable(f"fiden: no {what} at {shown}: no such file")
         with contextlib.suppress(ValueError):
             sys.path.remove(str(path.parent))
         sys.path.insert(0, str(path.parent))  # first, so this file wins over same-named modules
@@ -179,17 +219,29 @@ def load_attr(spec: str, default: str, fresh: bool = False):
         if str(Path.cwd()) not in sys.path:
             sys.path.insert(0, str(Path.cwd()))
         name = target
-    module = importlib.import_module(name)
-    if fresh:
-        module = importlib.reload(module)
-    return getattr(module, attr)
+    try:
+        module = importlib.import_module(name)
+        if fresh:
+            module = importlib.reload(module)
+    except ModuleNotFoundError as exc:
+        if _missing(exc, name):
+            raise NotLoadable(f"fiden: no {what} at {shown}: no module named {exc.name!r}") from None
+        raise ImportFailed(shown, what, exc) from exc
+    except Exception as exc:  # noqa: BLE001 - whatever the user's module raised, reported as theirs
+        raise ImportFailed(shown, what, exc) from exc
+    try:
+        return getattr(module, attr)
+    except AttributeError:
+        raise NotLoadable(
+            f"fiden: {shown} has no {attr!r}: define {attr} there, or name it as {shown}:NAME"
+        ) from None
 
 
 def load_project(spec: str, fresh: bool = False) -> Project:
     """`package.module:attr` or `path/to/file.py:attr`; attr may be a Project or a zero-arg factory.
     `fresh` re-imports the module, so a long-running process (fiden loop) sees new cases."""
-    obj = load_attr(spec, "project", fresh)
+    obj = load_attr(spec, "project", fresh, what="project")
     project = obj() if callable(obj) and not isinstance(obj, Project) else obj
     if not isinstance(project, Project):
-        raise TypeError(f"{spec} is not a fiden Project")
+        raise NotLoadable(f"fiden: {spec} is a {type(project).__name__}, not a fiden Project")
     return project

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from fiden import history
-from fiden.cli._common import _path, _project, _settings
+from fiden.cli._common import _path, _project, _settings, existing_file, read_json
 from fiden.cluster import cluster_failures
 from fiden.tracing.store import TraceStore
 
@@ -32,7 +32,7 @@ def _graph_input(path: str, a=None):
             pass  # a traces file after all
     traces = TraceStore(file).load()
     if a is not None and getattr(a, "config", None):
-        want = json.loads(Path(a.config).read_text())
+        want = read_json(a.config, "--config")
         traces = [
             t for t in traces if all(plain(t.meta.get("config") or {}).get(k) == v for k, v in want.items())
         ]
@@ -105,8 +105,18 @@ def register(sub) -> None:
         dest="project",
         help="PROJECT: show which parameters tune each node, and accepted changes",
     )
-    p.add_argument("--blame", metavar="FILE", help="a blame.json: each component's blame share and CI")
-    p.add_argument("--config", metavar="FILE", help="only runs whose config has these values (a config.json)")
+    p.add_argument(
+        "--blame",
+        metavar="FILE",
+        type=existing_file,
+        help="a blame.json: each component's blame share and CI",
+    )
+    p.add_argument(
+        "--config",
+        metavar="FILE",
+        type=existing_file,
+        help="only runs whose config has these values (a config.json)",
+    )
     p.add_argument("--format", choices=["text", "json", "mermaid"], default="text")
     p.add_argument(
         "--clusters", action="store_true", help="text: also list the failure types through each node"

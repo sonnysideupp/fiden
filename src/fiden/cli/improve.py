@@ -16,6 +16,7 @@ from fiden.cli._common import (
     _speed_flags,
     _usage_wait,
     _wait_flags,
+    existing_file,
     make_llm,
 )
 from fiden.cli.blame import _stronger
@@ -106,7 +107,12 @@ def register(sub) -> None:
     p.add_argument(
         "--traces", help="recorded runs of the base config on every split (e.g. fiden eval --traces)"
     )
-    p.add_argument("--blame", metavar="FILE", help="a blame.json of these runs: reused for the first ranking")
+    p.add_argument(
+        "--blame",
+        metavar="FILE",
+        type=existing_file,
+        help="a blame.json of these runs: reused for the first ranking",
+    )
     p.add_argument("--llm", help="the proposers' model (and the component judges', unless --judge)")
     p.add_argument("--judge", metavar="SPEC", help="the component judges' model")
     p.add_argument(

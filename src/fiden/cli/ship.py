@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from fiden.cli._common import existing_file
+
 
 def cmd_comment(a) -> int:
     """Post (or update) the gate's comment on the pull request this CI run is for."""
@@ -26,7 +28,7 @@ def cmd_comment(a) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("comment", help="post or update the gate's comment on this CI run's pull request")
-    p.add_argument("file", help="markdown written by `fiden gate --comment FILE`")
+    p.add_argument("file", type=existing_file, help="markdown written by `fiden gate --comment FILE`")
     p.add_argument("--repo", help="owner/repo (default: from the GitHub Actions environment)")
     p.add_argument("--pr", type=int, help="pull-request number (default: from the Actions event)")
     p.add_argument("--token-env", default="GITHUB_TOKEN")

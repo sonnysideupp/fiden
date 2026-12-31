@@ -21,7 +21,9 @@ from fiden.cli._common import (
     _timing_lines,
     _usage_wait,
     _wait_flags,
+    existing_file,
     make_llm,
+    read_json,
 )
 from fiden.optimize.engine import Optimizer
 from fiden.optimize.fewshot import FewShotProposer
@@ -198,7 +200,7 @@ def cmd_simplify(a) -> int:
     """The optimizer's simplification on its own, for a candidate whose run had no budget left for it:
     validation runs only. The simplified config still needs `fiden gate`."""
     project = _project(a)
-    candidate = json.loads(Path(a.candidate).read_text())
+    candidate = read_json(a.candidate, "--candidate")
     opt = Optimizer(project, [], max_runs=_budget(a).agent_runs, verbose=not a.quiet, progress=not a.quiet,
                     usage_wait=_usage_wait(a))  # fmt: skip
     try:
@@ -283,7 +285,9 @@ def register(sub) -> None:
         "simplify", help="revert the parts of a candidate config it doesn't need (validation runs only)"
     )
     p.add_argument("project", nargs="?")
-    p.add_argument("--candidate", required=True, help="a config.json, e.g. from fiden optimize --out")
+    p.add_argument(
+        "--candidate", required=True, type=existing_file, help="a config.json, e.g. from fiden optimize --out"
+    )
     p.add_argument("--max-runs", type=int, help="agent runs for the simplification (cached ones count)")
     p.add_argument("--out", default=".fiden/simplified")
     p.add_argument("--quiet", action="store_true", help="no progress lines")
