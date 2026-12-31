@@ -23,9 +23,10 @@ A dataset run compares two prompts and the dashboard shows a gain. Check it:
 fiden verify "langfuse:prompt v4" "langfuse:prompt v5"   # experiment names, or experiment ids
 ```
 
-Runs are paired by dataset item. Every score both experiments carry is checked, with the gate's
-bootstrap CI and exact sign test; the verdict says whether the gain is shown, and how many items an
-experiment would need to show a gain that size.
+Runs are paired by dataset item. Every score both experiments carry is checked with the default
+gate's own test (paired-v2's one-sided permutation test, per-case regression checks); the verdict
+says whether the gain is shown, and how many items an experiment would need to show a gain that
+size.
 
 ## Next
 

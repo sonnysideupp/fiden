@@ -18,8 +18,8 @@ Include what you can of:
 - steps or a proof of concept, with fake data only: never a real key or real customer data.
 
 fiden has one maintainer, who aims to acknowledge a report within a week and to say what will be
-done about it soon after. A fix is released as a new version, with a GitHub security advisory crediting you (unless you would rather
-not be named), once users have a version to upgrade to.
+done about it soon after. A fix is released as a new version, with a GitHub security advisory
+crediting you (unless you would rather not be named), once users have a version to upgrade to.
 
 ## Supported versions
 

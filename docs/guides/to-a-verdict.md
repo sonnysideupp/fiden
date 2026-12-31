@@ -9,21 +9,22 @@ NEXT  add 6 targeted groups (~24 runs): fiden tests generate --to-power --gate g
 
 Three commands follow that path. Each one is safe to run by itself:
 
-- **`fiden power --plan [--gate DIR] [--effect E | --fix F] [--json]`** works from the base
-  config's per-case scores (the gate's own, with `--gate`) and runs nothing. It prints the power now,
-  the minimum detectable effect at 80% power, and for each way to add evidence the amount needed for
-  80% power and its cost in runs: *targeted groups* (new cases like the ones the base fails),
-  *groups like these* (the current mix), and *trials* (only before the candidate has run). Each case's
-  base pass rate is a beta-binomial empirical-Bayes estimate over every stored run of the base config
-  on that case: its trials, and the runs of earlier gates and evals (two single-trial gates are two
+- **`fiden power --plan [--gate DIR] [--effect E | --fix F] [--json]`** works from the base config's
+  per-case scores (the gate's own, with `--gate`) and runs nothing. It prints the power now, the
+  minimum detectable effect at 80% power, and for each way to add evidence the amount needed for 80%
+  power and its cost in runs: *targeted groups* (new cases like the ones the base fails), *groups
+  like these* (the current mix), and *trials* (only before the candidate has run). Each case's base
+  pass rate is a beta-binomial empirical-Bayes estimate over every stored run of the base config on
+  that case: its trials, and the runs of earlier gates and evals (two single-trial gates are two
   runs of each case), scored by the same scorer. How flaky cases are is measured from the cases that
   ran more than once. When each case ran once it is not known: the plan assumes they mostly behave
   the same way run to run and says so. It prints its power as *at most* that, next to the power if
   the cases were as flaky as a real agent's (23 of 101 cases flipped between two of its gates; the
   steady plan said 86% power, the measured one 64%). It also names the cheap measurement: a second
   run of the base on the test cases (`fiden eval --split test --spend-test-look --trials 2`, which
-  reuses the first run and spends no look). Power is an exact sum
-  over the counts of better and worse groups, using the gate's own improvement rule (sign test and CI).
+  reuses the first run and spends no look). Power is a sum over the counts of better and worse
+  groups, using the improvement rule of the gate's design: paired-v2's permutation test (in a normal
+  approximation), or paired-v1's sign test and CI.
 - **`fiden tests generate --to-power [--gate DIR] [--groups N] [--accept]`** writes held-out cases
   aimed at the base's failure clusters, as many as the plan needs. The aim comes from the clusters'
   content, never from which test cases failed: choosing cases by the base's own gate runs would
@@ -60,14 +61,14 @@ Three commands follow that path. Each one is safe to run by itself:
   so the e-process can't be sidestepped by re-gating.
 
   At alpha 0.05 with nothing spent by the first look, a continuation needs 7 of 7 groups better
-  (the fixed gate needs 5 of 5), 10 of 10, 16 of 20, 23 of 30, 36 of 50 or 65 of 100. That is the
-  price of being allowed to look again.
+  (paired-v1's fixed sign test needs 5 of 5), 10 of 10, 16 of 20, 23 of 30, 36 of 50 or 65 of 100.
+  That is the price of being allowed to look again.
 
 **Error control**, from `uv run python scripts/continuation_sim.py` (2,000 gates per row, fixed
 seeds). Each gate starts small and, adversarially, is continued after *every* look that did not
-accept. Groups are one case with 2 trials. The base passes 75% of cases with probability 0.05 and the
-rest with probability 0.8. "naive" re-runs the fixed gate on the grown test set each time, as if it
-were fresh:
+accept. Groups are one case with 2 trials. The base passes 75% of cases with probability 0.05 and
+the rest with probability 0.8. "naive" re-runs the fixed gate (paired-v1's sign test) on the grown
+test set each time, as if it were fresh:
 
 | scenario | gates | naive rerun: accepts (95% upper) | fiden --continue: accepts (95% upper) | mean alpha_1 | groups at accept: naive / fiden |
 |---|---|---|---|---|---|
@@ -97,20 +98,21 @@ profiles: CrewAI-like (75% of cases pass 5% of the time, 2 trials), mostly passi
 | middling flaky | 40 | 47.5% | 48.7% | – | – |
 | middling flaky | 80 | 42.7% | 41.7% | – | – |
 
-The middling profile loses power as it grows. About 11.5% of its groups get worse by chance, past
-the gate's 10% few-regressions limit, so no size works. The plan says so ("no amount reaches the
-target") instead of naming a number. Plans built from a 10-group pilot reach 73 to 87% of their 80%
-target when not flagged fragile, and 64% or less when flagged. From a 30-group pilot they reach
-97 to 99%.
+These were run with fiden 0.1's limit on the share of groups worse (10%), since removed from both
+designs. Under it the middling profile lost power as it grew: about 11.5% of its groups get worse by
+chance, past the limit, so no size worked, and the plan said so ("no amount reaches the target")
+instead of naming a number. Plans built from a 10-group pilot reach 73 to 87% of their 80% target
+when not flagged fragile, and 64% or less when flagged. From a 30-group pilot they reach 97 to 99%.
 
-**Variance reduction: a stratified bootstrap, only by design.** On a test-set version, the gate
-resamples within strata: the parent test set, and each aim's quota of new cases. Each stratum's size
-was fixed before any of its cases ran, so the version is a stratified sample by design. The spread
-between strata is not sampling noise, and the plain mean stays the point estimate. Strata taken from
-the gate's own outcomes (for example "the base passed this group") are not used. Neither is CUPED on
-the base's runs in the same gate. Both condition on the outcomes being compared, and on paired data,
-CUPED with a sample-centered covariate leaves the estimate unchanged anyway. gate.json reports both
-intervals under `variance_reduction` (`ci_plain`, `ci_stratified`, `width_ratio`, `used`, `why`).
+**Variance reduction: a stratified bootstrap, only by design.** On a test-set version, the gate's
+bootstrap CI (paired-v1 decides on it; paired-v2 reports it) resamples within strata: the parent
+test set, and each aim's quota of new cases. Each stratum's size was fixed before any of its cases
+ran, so the version is a stratified sample by design. The spread between strata is not sampling
+noise, and the plain mean stays the point estimate. Strata taken from the gate's own outcomes (for
+example "the base passed this group") are not used. Neither is CUPED on the base's runs in the same
+gate. Both condition on the outcomes being compared, and on paired data, CUPED with a
+sample-centered covariate leaves the estimate unchanged anyway. gate.json reports both intervals
+under `variance_reduction` (`ci_plain`, `ci_stratified`, `width_ratio`, `used`, `why`).
 From `uv run python scripts/stratified_sim.py` (1,000 gates per row):
 
 | design | gates | CI width: plain | design strata | (ratio) | coverage: plain | design strata | own-run strata | accepts: plain | design strata |
@@ -121,11 +123,12 @@ From `uv run python scripts/stratified_sim.py` (1,000 gates per row):
 | A/A, 30 + 2 x 20 | 1,000 | 0.151 | 0.149 | (0.98) | 95.7% | 95.6% | 92.6% | 1.3% | 1.6% |
 | fix 0.3, 30 + 2 x 20 | 1,000 | 0.190 | 0.186 | (0.98) | 94.2% | 93.8% | 90.1% | 69.4% | 69.4% |
 
-The shrink is modest: 2 to 4% narrower when strata differ as much as these. Coverage stays near
-95%, and accept rates do not change, because the sign test decides the close calls. Strata from the
-gate's own runs would cover only about 90%, which is why fiden does not use them. When the strata
-differ more, for example a new aim the base never passes alongside a parent set it mostly passes, the
-CI narrows more: 40% in the test suite's example and 11% in the CrewAI replay below.
+The shrink is modest: 2 to 4% narrower when strata differ as much as these. Coverage stays near 95%,
+and accept rates do not change, because the sign test decides the close calls (these rows are
+paired-v1's rule). Strata from the gate's own runs would cover only about 90%, which is why fiden
+does not use them. When the strata differ more, for example a new aim the base never passes
+alongside a parent set it mostly passes, the CI narrows more: 40% in the test suite's example and
+11% in the CrewAI replay below.
 
 **On CrewAI, replayed from cache (no model calls, no agent runs).** The test set starts as 4 groups of
 the head-to-head's fresh test set, the base fails all 4, and the GEPA candidate is judged:

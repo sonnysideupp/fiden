@@ -59,8 +59,11 @@ fiden improve --traces runs.jsonl --llm SPEC --plan        # a multi-agent syste
 
 - **Train / validation / test, each with one job**, with near-duplicates kept in one split.
   Proposers never see validation or test.
-- **A paired bootstrap CI and an exact sign test** on case groups; both must agree. Before spending
-  runs, fiden checks whether the test split could show any change at all.
+- **A stratified permutation test** on case groups (each case's runs relabelled between the two
+  sides), decided in one look at the full 5% level, and **per-case regression tests**
+  (Benjamini-Hochberg): a change that breaks cases is not accepted for its average. The design fiden
+  0.1 used (a bootstrap CI and a sign test that must agree) is kept as `--design paired-v1`. Before
+  spending runs, fiden checks whether the test split could show any change at all.
   [Gate statistics](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/gate-statistics.md)
 - **"Can't tell" comes with a plan**: the cheapest added evidence that would decide, with its cost,
   and a continuation that keeps the error rate. [To a verdict](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/to-a-verdict.md)
@@ -104,10 +107,10 @@ and the [CLI reference](https://github.com/sonnysideupp/fiden/blob/main/docs/ref
 ## Status
 
 Early (0.2; what changed is in the
-[changelog](https://github.com/sonnysideupp/fiden/blob/main/CHANGELOG.md)). What has been measured is
-in the docs, including what did not work: on τ-bench retail, an agent's failures turned out to be
-chance or quirks of the answer key, and the gate rejected the only candidate change. Issues and reports of runs on real agents, good or bad, are the most useful
-contribution.
+[changelog](https://github.com/sonnysideupp/fiden/blob/main/CHANGELOG.md)). What has been measured
+is in the docs, including what did not work: on τ-bench retail, an agent's failures turned out to be
+chance or quirks of the answer key, and the gate rejected the only candidate change. Issues and
+reports of runs on real agents, good or bad, are the most useful contribution.
 
 ## License
 

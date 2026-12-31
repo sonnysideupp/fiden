@@ -29,8 +29,9 @@ fiden verify A B          # recheck an A/B you already ran: is that +6 pts real?
 
 ## What fiden checks before it says "better"
 
-- [Gate statistics](concepts/gate-statistics.md): a paired bootstrap CI and an exact sign test, on
-  case groups, never single runs; and power, before anything is spent.
+- [Gate statistics](concepts/gate-statistics.md): a stratified permutation test on case groups,
+  never single runs, decided in one look at the full alpha, with per-case regression tests beside
+  it; and power, before anything is spent.
 - [The test-set ledger](concepts/test-set-ledger.md): a test set is good for a limited number of
   looks.
 - [Replay fidelity](concepts/replay-fidelity.md): runs replay recorded tool calls, and a gate with

@@ -107,11 +107,11 @@ fiden eval fiden_project.py:project --repeat-failures 2
 fiden gate fiden_project.py:project --candidate my_change.json
 ```
 
-`fiden eval` shows the base config failing on validation (its replies are too long for the
-scorer); the gate runs the change on the held-out test split and prints ACCEPTED (exit 0) with the
-interval and sign test behind it. With fewer cases it would say INSUFFICIENT_EVIDENCE (exit 3) rather
-than guess: `fiden power fiden_project.py:project` says whether a gate can decide, and `fiden tests
-generate` / `fiden tests draft` help write more cases.
+`fiden eval` shows the base config failing on validation (its replies are too long for the scorer);
+the gate runs the change on the held-out test split and prints ACCEPTED (exit 0) with the
+permutation test and its bounds behind it. With fewer cases it would say INSUFFICIENT_EVIDENCE (exit
+3) rather than guess: `fiden power fiden_project.py:project` says whether a gate can decide, and
+`fiden tests generate` / `fiden tests draft` help write more cases.
 
 A worked project with no keys: `examples/tiny_sql_agent/project.py`. Next:
 [Your own agent](../guides/your-agent.md), [Optimize and gate](../guides/optimize.md).

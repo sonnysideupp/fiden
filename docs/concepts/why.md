@@ -16,12 +16,14 @@ evidence-backed change, and the evidence is built to be hard to fool:
   command made them. Re-reading runs an earlier look counted is free. Past the limit the gate fails
   until the test set is refreshed (pick the best of enough candidates on a fixed test set and one
   passes by chance).
-- **Paired statistics.** A cluster bootstrap CI and an exact sign test are computed on per-case
-  differences. Variants count as one unit, not as independent evidence. The gate needs both: the
-  CI's lower bound above the margin, and the exact one-sided sign test on groups better vs worse at
-  1 − confidence (0.05 by default). A bootstrap alone is lenient on few groups (4 better and 0 worse
-  can clear it, while the sign test gives p = 1/16), so at the default policy at least 5 test groups
-  must improve with none worse (p = 1/32), however many groups the split has.
+- **Paired statistics.** The gate compares the two configs case by case, on case groups: variants
+  count as one unit, not as independent evidence. The default design, paired-v2, accepts when a
+  stratified permutation test (each case's runs relabelled between the two sides) shows the mean
+  group difference above the margin, one-sided at 1 − confidence (0.05 by default), decided in one
+  look at that whole level, and per-case exact tests with Benjamini-Hochberg's correction flag at
+  most one case worse. It rejects as worse on the same test mirrored. paired-v1, fiden 0.1's design
+  (`--design paired-v1`), needs a cluster bootstrap CI's lower bound above the margin and an exact
+  one-sided sign test on groups better vs worse to agree; it is kept to reproduce earlier gates.
 - **Guard suites.** Other components, end-to-end tasks and safety cases must stay non-inferior.
 - **Tamper check.** The test cases, the scorer (its source and the plain data and helpers it reads),
   and every guard suite are fingerprinted before optimizing and checked again at the gate. In CI,

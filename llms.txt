@@ -1,6 +1,6 @@
 # fiden
 
-> fiden improves production AI agents with changes proven before they merge: it records what an agent does, finds the failures that repeat, proposes config and prompt changes, and accepts one only if a paired bootstrap CI and an exact sign test on held-out test cases show it helps, with tool calls replayed from recordings. Python, stdlib-only core, Apache-2.0. Runs locally or in CI; traces stay in the user's storage.
+> fiden improves production AI agents with changes proven before they merge: it records what an agent does, finds the failures that repeat, proposes config and prompt changes, and accepts one only if a stratified permutation test on held-out test cases shows it helps at the full 5% level, in one look, with no case shown worse on its own (per-case exact tests, Benjamini-Hochberg), with tool calls replayed from recordings. Python, stdlib-only core, Apache-2.0. Runs locally or in CI; traces stay in the user's storage.
 
 Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmith, Phoenix or Braintrust keys in the environment, or `--traces FILE`), `fiden doctor`, and `fiden verify A B` to recheck an A/B already run. Exit codes matter: `fiden gate` and `fiden verify` exit 0 accepted/shown to help, 1 rejected/shown to hurt, 2 inconclusive.
 
