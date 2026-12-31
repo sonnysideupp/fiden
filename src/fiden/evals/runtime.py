@@ -382,6 +382,7 @@ class EvalRuntime:
             out[arm] = result
         made_n = sum(len(st["made"]) for st in side.values())
         return out, {"jobs": len(jobs), "made": made_n, "reused": len(jobs) - len(todo), "workers": workers,
+                     "reused_by_arm": {arm: len(st["hits"]) for arm, st in side.items()},
                      "peak": limit.peak, "limit_at_end": limit.limit, **counts}  # fmt: skip
 
     def _stale(self, keys: list[str]) -> None:

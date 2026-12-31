@@ -485,6 +485,38 @@ def test_a_paired_v2_gate_on_no_stored_runs_makes_every_base_run_fresh(tmp_path)
     assert r.runs == r.design["allocation"]["fresh_runs"] == 20 * 2 * 2
 
 
+def test_base_runs_the_cache_answered_are_counted_reused_not_fresh(tmp_path):
+    """The same gate again (--run-anyway): the base runs the first one made are in the result cache."""
+    from fiden.evals.design import design_lines
+
+    p = make_project(tmp_path, n=20)
+    first = run_gate(
+        p, {"good": True}, early_stop="off", design="paired-v2", paired=V2(draws=1000, pool=False)
+    )
+    r = run_gate(
+        p,
+        {"good": True},
+        early_stop="off",
+        design="paired-v2",
+        paired=V2(draws=1000, pool=False),
+        run_anyway=True,
+    )
+    base = r.design["base"]
+    assert first.design["base"]["reused"] == 0
+    assert base["reused"] == 40 and base["fresh"] > 40, base  # the first gate's 40, and the runs it adds
+    made = base["fresh"] - base["reused"]
+    assert f"{made} fresh + 40 reused from the cache" in "\n".join(design_lines(r.design))
+
+
+def test_the_one_line_verdict_quotes_the_test_the_design_decided_on(tmp_path):
+    """pytest's summary and GateFailed: paired-v2's permutation test, not paired-v1's CI."""
+    p = make_project(tmp_path, n=20)
+    v2 = run_gate(p, {"good": True}, early_stop="off", design="paired-v2", paired=V2(draws=1000))
+    assert "one-sided 95% bounds [" in v2.line and "permutation p" in v2.line and "CI" not in v2.line
+    v1 = run_gate(make_project(tmp_path / "v1", n=20), {"good": True}, early_stop="off", design="paired-v1")
+    assert "95% CI [" in v1.line and "permutation" not in v1.line
+
+
 def test_a_drifted_base_falls_back_to_fresh_runs_without_the_sentinels(tmp_path, monkeypatch):
     p = make_project(tmp_path, n=30)
     run_gate(p, {"good": True}, early_stop="off")

@@ -198,9 +198,18 @@ class GateRun:
         p = r.primary
         if p.n == 0:
             return f"{self.verdict}: no test case was scored on both sides"
+        from fiden.compare.fmt import pvalue
+        from fiden.compare.model import Perm
+
+        perm = Perm.from_design(self.design)
+        if perm is not None:  # paired-v2: the statistic the verdict was decided on
+            stat = (f"{perm.level} bounds [{perm.low:+.3f}, {perm.high:+.3f}], permutation {pvalue(perm.shown_p)} "
+                    f"(one-sided, {perm.side})")  # fmt: skip
+        else:
+            stat = f"{self.confidence:.0%} CI [{p.ci_low:+.3f}, {p.ci_high:+.3f}]"
         line = (
-            f"{self.verdict}: test {p.baseline:.1%} -> {p.candidate:.1%}, Δ {p.delta:+.3f}, {self.confidence:.0%} "
-            f"CI [{p.ci_low:+.3f}, {p.ci_high:+.3f}] over {p.n} case groups; {p.wins} better, {p.losses} worse"
+            f"{self.verdict}: test {p.baseline:.1%} -> {p.candidate:.1%}, Δ {p.delta:+.3f}, {stat} "
+            f"over {p.n} case groups; {p.wins} better, {p.losses} worse"
         )
         if self.early is not None and self.early.stopped:
             line += f" (stopped early after {self.early.groups_run} of {self.early.total_groups} groups)"
@@ -1220,6 +1229,7 @@ def _paired_runs(
     record = plan.to_dict()
     record["drift"] = drift.to_dict() if drift is not None else Drift(False).to_dict()
     record["base"] = {"stored": len(stored_run.traces), "fresh": len(fresh), "compared": len(base_run.traces),
+                      "reused": sum(x.get("reused_by_arm", {}).get("base", 0) for x in pool_stats),
                       "pooled": bool(stored_run.traces) and not (drift is not None and drift.drifted),
                       "sentinels": len(sentinels)}  # fmt: skip
     record["pool"] = {"blocks": pool_stats, "throttled": sum(x.get("throttled", 0) for x in pool_stats),

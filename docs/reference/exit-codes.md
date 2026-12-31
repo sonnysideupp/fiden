@@ -19,7 +19,9 @@ gate.json's `finding` reads the verdict in one word: `better` (ACCEPTED), `worse
 step that only checks for 0 never merges a change that was not shown better. For an INCONCLUSIVE
 gate, `inconclusive` holds `kind` (`runs`: some runs could not be used, so rerun them; `power`: no
 change could pass; `evidence`: the runs were made and did not settle it), and for `evidence` also
-`smallest_gain` (the least gain this test set could certify), `groups_needed` (about how many groups
+`smallest_gain` (the gain a gate on this test set detects 80% of the time if the cases are steady, the
+number `fiden power --plan` gives), `smallest_gain_if_flaky` (the same if they are as flaky as a real
+agent's, when it differs), `groups_needed` (about how many groups
 would settle a gain the size of the one observed, or the one measured on validation) and
 `next_step` (add cases and `fiden gate --continue`, or check it in a staged rollout).
 

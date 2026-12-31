@@ -252,7 +252,9 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
     for line in [] if quiet else design_lines(getattr(run, "design", None) or {}):
         print(f"DESIGN {line}")
     if run.early is not None and not quiet:
-        print(f"STOP  {run.early.summary()} (order seed {run.early.seed}, {run.early.batch} groups per look)")
+        print(
+            f"STOP  {run.early.summary()} (order seed {run.early.seed}, {run.early.batch} groups per stage)"
+        )
     for line in [] if quiet else _timing_lines(run.timing):
         print(f"TIME  {line}")
     print(f"{result.verdict}: {result.reason}" if result.reason else result.verdict)

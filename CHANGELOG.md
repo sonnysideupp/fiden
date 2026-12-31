@@ -148,9 +148,9 @@ break is listed under "Breaking changes").
   test mirrored at the gate's level (its one-sided upper bound below 0), not paired-v1's bootstrap
   CI and sign test; a REJECTED gate gives that one reason.
 - **Reports headline the test that decided.** Under paired-v2 the CLI, report.md, report.html, the
-  score card, the PR comment and the write-back summaries show the permutation p and its one-sided
-  bounds, and the card (shown better, shown worse, not shown better or worse) follows the verdict
-  and the harm rule. paired-v1 reports are unchanged.
+  score card, the PR comment, pytest's summary and `GateFailed`, and the write-back summaries show the
+  permutation p and its one-sided bounds, and the card (shown better, shown worse, not shown better
+  or worse) follows the verdict and the harm rule. paired-v1 reports are unchanged.
 - **One plan for the gate and `fiden power`.** An undecided gate's "what would settle it" quotes
   the plan `fiden power --plan` makes, not the noise-free floor. The DESIGN lines give the effective
   budget and trials ("94 (the default: 47 cases x 1 trial x 2 arms)") and call cached base runs
