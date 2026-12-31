@@ -41,7 +41,8 @@ _PATTERNS: dict[str, list[str]] = {
     "secret": [
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]+?-----END [A-Z ]*PRIVATE KEY-----",
         r"\b(?:sk|pk|rk)-(?:[a-z]+-)?[A-Za-z0-9_\-]{16,}",
-        r"\b(?:sk|pk|rk|whsec)_(?:live|test)_[A-Za-z0-9]{16,}",  # Stripe
+        r"\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}",  # Stripe API keys
+        r"\bwhsec_[A-Za-z0-9+/=]{16,}",  # a Stripe webhook signing secret (no live/test part)
         r"\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}",
         r"\bglpat-[A-Za-z0-9_\-]{20,}",  # GitLab
         r"\bxox[abposr]-[A-Za-z0-9-]{10,}|\bhf_[A-Za-z0-9]{30,}\b|\bAIza[0-9A-Za-z_\-]{35}\b",

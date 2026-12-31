@@ -81,6 +81,7 @@ def test_redacting_chat_never_sends_pii_and_restores_the_reply():
 # every value below is fake: made-up keys and passwords in the shapes real ones have. Key prefixes
 # are joined at run time so no key-shaped literal sits in the repo for secret scanners to flag.
 _STRIPE, _RESTRICTED, _GITLAB = "sk_" + "live_", "rk_" + "test_", "glp" + "at-"
+_WEBHOOK = "whs" + "ec_"  # a Stripe webhook signing secret: whsec_ and 32 characters, no live/test part
 
 
 @pytest.mark.parametrize(
@@ -89,6 +90,8 @@ _STRIPE, _RESTRICTED, _GITLAB = "sk_" + "live_", "rk_" + "test_", "glp" + "at-"
         (f"stripe key {_STRIPE}51FAKEFAKEFAKEFAKEFAKE00 in env", "stripe key ", f"{_STRIPE}51FAKE"),
         (f"restricted {_RESTRICTED}FAKEFAKEFAKEFAKEFAKE11", "restricted ", _RESTRICTED),
         (f"gitlab {_GITLAB}FAKEfakeFAKEfake12345", "gitlab ", _GITLAB),
+        (f"signing key {_WEBHOOK}FakeFakeFakeFake0123456789abcdEF set", "signing key ", _WEBHOOK),
+        (f"STRIPE_WEBHOOK_SECRET={_WEBHOOK}FAKEfake0123456789FAKEfake", "STRIPE_WEBHOOK_SECRET=", _WEBHOOK),
         ("Authorization: Basic ZmFrZXVzZXI6ZmFrZXBhc3M=", "Authorization: ", "ZmFrZXVzZXI6"),
         ("password=n0t-a-real-pass&next=1", "password=", "n0t-a-real-pass"),
         ("api_key: 0123456789abcdef0123456789abcdef", "api_key: ", "0123456789abcdef"),
