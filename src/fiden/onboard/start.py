@@ -402,7 +402,7 @@ def _label(c) -> str:
     label = c.label.removeprefix("labelled: ")
     if label.startswith("wrong: ") and c.example:
         label = "wrong: " + c.example
-    return clip(label, 110, one_line=False)
+    return clip(label, 110, words=True)
 
 
 def render(r: Report) -> str:

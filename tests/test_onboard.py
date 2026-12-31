@@ -429,6 +429,12 @@ def test_platform_reasons_are_imported():
 # -- start ----------------------------------------------------------------------------------------------
 
 
+def test_start_cuts_a_long_failure_type_at_a_word(capsys):
+    _, out, _ = run_cli(capsys, "start", "--demo")
+    assert "the billing policy it retrieved says 30 days…" in out  # was "... says 30 days. Wro…"
+    assert "is not supported by the tool…" in out
+
+
 def test_start_demo_reports_every_section(tmp_path, capsys):
     code, out, err = run_cli(capsys, "start", "--demo")
     assert code == 0
