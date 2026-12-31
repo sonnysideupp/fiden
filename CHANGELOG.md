@@ -50,9 +50,9 @@ break is listed under "Breaking changes").
 - **Console script.** `fiden.cli` is now a package, and the script entry point is `fiden.cli:run`
   (it was `fiden.cli:main`). `fiden.cli.main` still exists but does not map errors to exit codes.
 - **Three findings: better, worse, or can't tell.** REJECTED now means the change was shown worse
-  (under paired-v2, the mirrored one-sided permutation test at the gate's level; under paired-v1, the
-  CI's upper bound below 0 with a significant sign test, or early stopping's e-process showing it
-  worse) or is not safe (a guard, must-pass or case-regression check failed, the test set was
+  (under paired-v2, the mirrored one-sided permutation test at the harm level, half of alpha; under
+  paired-v1, the CI's upper bound below 0 with a significant sign test, or early stopping's e-process
+  showing it worse) or is not safe (a guard, must-pass or case-regression check failed, the test set was
   changed, used up or shared with training). A change shown neither better nor worse is INCONCLUSIVE
   (exit 2), where it used to be REJECTED (exit 1): a small test split no longer reads as proof of
   harm. Early stopping that finds the checks "could not pass" is INCONCLUSIVE too, unless the groups
@@ -144,9 +144,12 @@ break is listed under "Breaking changes").
   the agent's own files moved, the gate stays INSUFFICIENT_EVIDENCE, names the files, and lists the
   options (take those edits out, a new test set, or a person's call with `FIDEN_UNDECIDED`). See
   [Re-gating after a commit](docs/guides/fast-gates.md#re-gating-after-a-commit).
-- **paired-v2 rejects on its own test.** REJECTED under paired-v2 is the stratified permutation
-  test mirrored at the gate's level (its one-sided upper bound below 0), not paired-v1's bootstrap
-  CI and sign test; a REJECTED gate gives that one reason.
+- **paired-v2 rejects on its own test, at a stricter level.** REJECTED under paired-v2 is the
+  stratified permutation test mirrored, with its p-value for "worse" at most `[gate] harm_alpha`
+  (default: half the gate's alpha, 0.025), not paired-v1's bootstrap CI and sign test; a REJECTED
+  gate gives that one reason. A false "worse" kills a change that may be fine, and INCONCLUSIVE
+  already fails a CI gate. Calibration: an unchanged agent is REJECTED 1.9% of the time (4.1% at
+  alpha, up to 7.1%), a −10-point regression 88%.
 - **Reports headline the test that decided.** Under paired-v2 the CLI, report.md, report.html, the
   score card, the PR comment, pytest's summary and `GateFailed`, and the write-back summaries show the
   permutation p and its one-sided bounds, and the card (shown better, shown worse, not shown better
@@ -156,7 +159,7 @@ break is listed under "Breaking changes").
   budget and trials ("94 (the default: 47 cases x 1 trial x 2 arms)") and call cached base runs
   reused.
 - **`fiden verify` decides as the default gate does**: paired-v2's permutation test, the per-case
-  regression check and the mirrored test for harm, where it used the sign test.
+  regression check and the mirrored test for harm (at the harm level), where it used the sign test.
 - **Stray files no longer change the code version.** Untracked logs (`*.log`), editor and OS files
   (`.DS_Store`, swap and backup files, `.idea/`, `.vscode/`) are left out of the code digest, so
   they no longer drop the run cache; a committed file always counts. When the code version moved,

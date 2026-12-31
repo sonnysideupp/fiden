@@ -23,14 +23,18 @@ Benjamini-Hochberg over every case at `GatePolicy.regression_q` (0.10), and at m
 `GatePolicy.max_regressions` (1) case flagged. A case run once on a side cannot be flagged on its
 own; the improvement test, and the harm rule below, are what reject a net loss then.
 
-**The harm rule.** The test split shows a change worse (REJECTED) by the same standard of evidence an
-acceptance needs the other way: the design's improvement test, mirrored, at the same level.
+**The harm rule.** The test split shows a change worse (REJECTED) on the design's improvement test,
+mirrored.
 
-- **paired-v2**: the stratified permutation test shows the mean group difference below 0 at alpha
-  0.05: its one-sided 95% upper bound is below 0, which is the same as its p-value for "worse" being
-  at most 0.05. Its bootstrap CI is reported and decides nothing, harm included.
+- **paired-v2**: the stratified permutation test's p-value for "worse" is at most the harm level,
+  `[gate] harm_alpha`, half the gate's alpha by default (0.025). That is stricter than acceptance on
+  purpose: a false "worse" kills a change that may well be fine, and a change shown neither better
+  nor worse already fails a CI gate (INCONCLUSIVE, `FIDEN_UNDECIDED` defaults to `fail`), so the
+  stricter level costs no safety. A change whose 95% upper bound is below 0 but whose p for "worse"
+  is above 0.025 is INCONCLUSIVE, and its line says so. Its bootstrap CI is reported and decides
+  nothing, harm included.
 - **paired-v1**: the bootstrap CI's upper bound is below 0 and the exact one-sided sign test on worse
-  vs better groups is significant at 0.05.
+  vs better groups is significant at 0.05 (the reproduction design keeps its rule).
 
 The reports show the p-value of the side the change moved to ("permutation p=0.0001 (one-sided,
 worse)"). A look whose interval still holds the gain the change was planned for (`--effect`, or a
@@ -49,14 +53,15 @@ evidence that it does nothing; the power line says how many cases would tell.
 Measured by resampling the stored runs of seven real test sets (three HOF agents, AppWorld challenge
 and normal, tau-bench retail, an NFL RAG agent; 34 to 136 case groups) through the gate's own
 decision code, 194,800 simulated gates in all (the calibration study's `gate-design` rerun; its
-paired-v2 cells rerun under paired-v2's own harm rule, 45,300 gates, in `gate-design/audit2`):
+paired-v2 cells rerun under paired-v2's own harm rule at half of alpha, 45,300 gates, in
+`gate-design/audit2_harm`):
 
 | | paired-v2, 2 trials (the default design, at trials = 2) | paired-v1, 1 trial | paired-v1, 2 trials |
 |---|---|---|---|
 | A/A (no change) accepted, pooled | 3.8% | 1.8% | 1.8% |
 | A/A accepted, worst test set | 6.2% (HOF, 79 groups; CI 4.9 to 7.9) | 2.7% | 2.5% |
-| A/A REJECTED | 4.1% pooled (0.2 to 7.1%) | 0 to 2.5% | 0.1 to 2.4% |
-| a planted regression REJECTED: −5 / −10 points | 33 to 96% / 77 to 100% | 23 to 91% / 39 to 99% | |
+| A/A REJECTED | 1.9% pooled (0 to 3.4%) | 0 to 2.5% | 0.1 to 2.4% |
+| a planted regression REJECTED: −5 / −10 points | 24 to 90% / 66 to 100% | 23 to 91% / 39 to 99% | |
 | a planted regression (−5 or −10 points) accepted | 2 of 8,700 | 4 of 14,000 | 0 of 14,000 |
 | HOF `clarify_policy` (+7.3 points, real) accepted at 101 groups | 78% | 35% | 44% |
 | a change fixing 20 points and breaking 10 (net +10), accepted, on the six sets with the headroom | 68 to 97% | 23 to 66% | 25 to 78% |
@@ -73,17 +78,18 @@ power of the sign test.
   agree and stays near 2%. At the gate's own 20,000 relabellings it is 5.8% (CI 4.7 to 7.1) on HOF
   luna at 101 groups and 4.8% on tau-bench at 54: the 5% level, within simulation error.
 - **Regressions are not accepted.** 6 planted regressions in 36,400 gates were accepted (at most
-  0.3% in any cell). Under paired-v2 a −10-point change is REJECTED 77 to 100% of the time
-  (60% pooled for −5 points, 92% for −10), depending on the test set's size and flakiness
-  (paired-v1 at 1 trial: 39 to 99%), and is otherwise INCONCLUSIVE.
-- **paired-v2's harm rule is its own test, mirrored, so its A/A REJECTED rate is about alpha.** An
-  unchanged agent is REJECTED 4.1% of the time pooled (608 of 15,000; 0.2% on the steady NFL set,
-  5.8% on tau-bench at 53 groups, 7.1% on AppWorld with its aligned runs dealt together, where flips
-  cluster within a scenario), the mirror image of its 3.9% false accepts. Under fiden 0.2.0's first
-  rule, paired-v1's CI and sign test applied to paired-v2's gates, it was 1.8%, and −5 / −10-point
-  regressions were REJECTED 50% / 87% of the time pooled where they now are 60% / 92%. REJECTED
-  says "shown worse at the gate's level", not "certainly worse": a REJECTED change whose effect you
-  expected to be small is worth a second gate.
+  0.3% in any cell). Under paired-v2 a −10-point change is REJECTED 66 to 100% of the time
+  (49% pooled for −5 points, 88% for −10), depending on the test set's size and flakiness
+  (paired-v1 at 1 trial: 39 to 99%), and is otherwise INCONCLUSIVE, which fails a CI gate too.
+- **paired-v2 shows harm at half its alpha, so an unchanged agent is rarely REJECTED.** At the harm
+  level 0.025 an unchanged agent is REJECTED 1.9% of the time pooled (291 of 15,000; 0 to 0.1% on
+  the steady NFL set, 3.4% at most, on AppWorld with its aligned runs dealt together and on
+  tau-bench at 101 groups, where flips cluster within a group). The same test at alpha 0.05 rejected
+  4.1% (up to 7.1%), beyond its nominal level where flips cluster; paired-v1's CI and sign test
+  applied to paired-v2's gates (fiden 0.2.0's first rule) rejected 1.8%. The cost: −5 / −10-point
+  regressions are REJECTED 49% / 88% of the time pooled (60% / 92% at alpha), and the rest are
+  INCONCLUSIVE, which a CI gate fails as well. REJECTED says "shown worse", not "certainly worse":
+  a REJECTED change whose effect you expected to be small is worth a second gate.
 - **Real gains get through.** fiden 0.1's default (paired-v1 with the share limit) blocked
   `clarify_policy` 69% of the time at 1 trial and 88% at 2 (at 136 groups and 2 trials, 99.9%: more
   evidence, more blocks). Without the share limit paired-v1 blocks it 65% and 56%, and the default
