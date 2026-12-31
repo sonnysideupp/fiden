@@ -26,6 +26,10 @@ uv run python scripts/check_types.py                    # mypy, against scripts/
 uv run python scripts/gen_cli_reference.py              # if you changed a command, flag or help text
 ```
 
+Coverage, child processes included (the CLI, a code gate's sides): `uv run coverage run -m pytest &&
+uv run coverage combine && uv run coverage report`. The framework integrations' tests skip unless
+the framework is installed; CI's `integrations` job installs them (see `.github/workflows/ci.yml`).
+
 - **Tests.** A bug fix comes with a test that fails without the fix. Tests run offline: use the
   scripted models (`fiden.llm.ScriptedChat`, `FunctionChat`) and local fake servers, never a real
   provider. Use fake values for anything secret-shaped.
@@ -43,7 +47,8 @@ uv run python scripts/gen_cli_reference.py              # if you changed a comma
 
 Write the commit message as what changed and why, in plain sentences. Keep a pull request to one
 change; the template asks what it fixes and how you checked it. CI runs ruff, the tests on Python
-3.12 to 3.14, mypy against the baseline, and a fresh install of the wheel.
+3.12 to 3.14, the suite under coverage, the integrations with their frameworks installed, mypy
+against the baseline, and a fresh install of the wheel.
 
 By contributing you agree that your contribution is licensed under the
 [Apache License 2.0](LICENSE), like the rest of fiden, and you follow the

@@ -88,3 +88,17 @@ def test_the_dockerfile_pins_uv_by_digest_and_the_ignore_files_have_no_old_names
     assert uv and re.fullmatch(r"ghcr\.io/astral-sh/uv:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", uv.group(1))
     for name in (".gitignore", ".dockerignore"):
         assert "proofloop" not in (ROOT / name).read_text()  # fiden's name before 0.1.0
+
+
+def test_ci_measures_child_processes_and_runs_the_integrations():
+    import tomllib
+
+    run = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["coverage"]["run"]
+    assert run["patch"] == ["subprocess"] and run["parallel"] and run["source"] == ["fiden"]
+    jobs = _load("ci.yml")["jobs"]
+    steps = " ".join(s.get("run", "") for s in jobs["coverage"]["steps"])
+    assert "coverage run -m pytest" in steps and "coverage combine" in steps
+    steps = " ".join(s.get("run", "") for s in jobs["integrations"]["steps"])
+    for framework in ("openai-agents", "pydantic-ai-slim", "smolagents"):
+        assert f"--with {framework}" in steps
+    assert "import agents, pydantic_ai, smolagents" in steps  # installed, so none of their tests skips
