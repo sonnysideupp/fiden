@@ -23,8 +23,10 @@ The same three things land in each tool, in its own terms:
 
 - **A gate run becomes two experiments**, `fiden-gate-<run>-baseline` and
   `fiden-gate-<run>-candidate`, one item per test run, on one test set so the tool's compare view
-  lines the two up case by case. Each item carries `fiden.score` and `fiden.verdict`; the verdict,
-  the confidence interval and the sign-test p are in each experiment's metadata.
+  lines the two up case by case. Each item carries `fiden.score` and `fiden.verdict`; the verdict and
+  the statistic it was decided on are in each experiment's metadata (paired-v2: `design`,
+  `permutation_p` and the one-sided bounds `bound_low` / `bound_high`; the bootstrap CI and the
+  sign-test p are kept beside them, and are what a paired-v1 gate decided on).
   - Langfuse v4 has no endpoint that creates an experiment, so fiden sends the item traces over
     OpenTelemetry with Langfuse's experiment attributes, in the `fiden` environment, away from
     production traffic. The verdict is also a `fiden.gate` score on the candidate's experiment.

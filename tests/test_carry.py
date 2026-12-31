@@ -133,6 +133,8 @@ def test_an_edit_to_what_the_runs_read_is_not_carried_and_says_what_to_do(repo, 
     assert f"since then files the agent's or scorer's runs read changed ({path.name})" in out
     assert "take them out of it and gate again" in out and "a new test set" in out
     assert gate["inconclusive"]["kind"] == "alpha" and path.name in gate["inconclusive"]["why"]
+    comment = (repo / ".fiden" / "g2" / "c.md").read_text()  # the pull request's comment says the same
+    assert "spent its alpha" in comment and "too few test cases" not in comment
     assert gate["carried"]["carried"] is False and gate["carried"]["read"] == [path.name]
 
 

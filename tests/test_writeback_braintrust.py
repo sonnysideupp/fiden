@@ -69,7 +69,7 @@ def test_gate_push_writes_two_experiments_and_a_certified_prompt(proj, bt, env, 
     assert (base["name"], cand["name"]) == (f"fiden-gate-{run}-baseline", f"fiden-gate-{run}-candidate")
     assert cand["base_exp_id"] == base["id"] and "base_exp_id" not in base  # the comparison view's pair
     assert cand["metadata"]["fiden_verdict"] == "ACCEPTED" and float(cand["metadata"]["fiden_ci_low"]) > 0
-    assert cand["tags"] == ["fiden"] and "sign test p" in cand["description"]
+    assert cand["tags"] == ["fiden"] and "permutation p" in cand["description"]  # paired-v2 decided on it
     b_rows, c_rows = rows_of(bt, base), rows_of(bt, cand)
     assert len(b_rows) == len(c_rows) == 20
     # rows line up item by item on their input; ids and numbers only

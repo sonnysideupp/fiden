@@ -189,17 +189,36 @@ def _fmt(x: Any, spec: str) -> str:
     return format(x, spec) if isinstance(x, (int, float)) else "n/a"
 
 
+def decided_on(record: dict) -> dict[str, str]:
+    """The statistic the verdict was decided on, as metadata: paired-v2's permutation test (its p and
+    one-sided bounds), or nothing more for paired-v1, whose CI and sign test are the record's own."""
+    from fiden.compare.model import Perm
+
+    perm = Perm.from_design(record.get("design"))
+    if perm is None:
+        return {"design": "paired-v1"} if record.get("design") else {}
+    return {"design": "paired-v2", "permutation_p": f"{perm.p:.6g}", "bound_low": f"{perm.low:.6g}",
+            "bound_high": f"{perm.high:.6g}"}  # fmt: skip
+
+
 def gate_line(record: dict) -> str:
     """The verdict with its numbers, in one line (a score comment, a commit message)."""
     p = record.get("primary")
     if not p:
         reasons = "; ".join(record.get("reasons") or [])
         return f"{record['verdict']}: {reasons}" if reasons else record["verdict"]
+    from fiden.compare.model import Perm
+
+    perm = Perm.from_design(record.get("design"))
+    if perm is not None:  # paired-v2: the statistic the verdict was decided on, the permutation test
+        stat = (f"one-sided {1 - perm.alpha:.0%} bounds [{_fmt(perm.low, '+.3f')}, {_fmt(perm.high, '+.3f')}], "
+                f"permutation p = {_fmt(perm.p, '.3g')}")  # fmt: skip
+    else:
+        stat = (f"{record.get('confidence', 0.95):.0%} CI [{_fmt(p['ci_low'], '+.3f')}, {_fmt(p['ci_high'], '+.3f')}], "
+                f"one-sided sign test p = {_fmt(p.get('p_better'), '.3g')}")  # fmt: skip
     line = (
         f"{record['verdict']}: test {_fmt(p['baseline'], '.3f')} -> {_fmt(p['candidate'], '.3f')}, "
-        f"delta {_fmt(p['delta'], '+.3f')}, {record.get('confidence', 0.95):.0%} CI "
-        f"[{_fmt(p['ci_low'], '+.3f')}, {_fmt(p['ci_high'], '+.3f')}], one-sided sign test "
-        f"p = {_fmt(p.get('p_better'), '.3g')} over {p['n']} groups ({p['wins']} better, {p['losses']} worse)"
+        f"delta {_fmt(p['delta'], '+.3f')}, {stat} over {p['n']} groups ({p['wins']} better, {p['losses']} worse)"
     )
     failed = [c["name"] for c in record.get("checks") or [] if not c["passed"]]
     return line + (f"; failed: {', '.join(failed)}" if failed else "")
@@ -257,6 +276,7 @@ def experiments(record: dict, scrub: Scrub, include_content: bool = False) -> li
     ):
         if p.get(k) is not None:
             meta[f"fiden_{'groups' if k == 'n' else k}"] = f"{p[k]:.6g}"
+    meta.update({f"fiden_{k}": v for k, v in decided_on(record).items()})
     out = []
     for side in SIDES:
         rows = (record.get("runs") or {}).get(side)
@@ -337,6 +357,7 @@ def experiment_scores(record: dict, exps: list[Experiment], scrub: Scrub) -> lis
                         for k in ("delta", "ci_low", "ci_high", "p_better", "n")
                         if p.get(k) is not None
                     },
+                    **decided_on(record),
                 },
                 at=at,
             )
@@ -544,6 +565,7 @@ def prompt_versions(
             "delta": p.get("delta"),
             "ci": [p.get("ci_low"), p.get("ci_high")],
             "p_better": p.get("p_better"),
+            **decided_on(record),
             "groups": p.get("n"),
             "experiment": experiment_id(record, "candidate"),
             "baseline_experiment": experiment_id(record, "baseline"),

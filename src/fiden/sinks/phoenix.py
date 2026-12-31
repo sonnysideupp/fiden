@@ -14,8 +14,8 @@ and a dry run reads none of them. fiden only talks to a Phoenix you run over its
 - **Experiments**: the gate's test set is a dataset, `fiden-test-<fingerprint>`
   (`POST /v1/datasets/upload?sync=true`, JSON, one example per test case and trial with an
   `example_ids` entry derived from it and `metadata.fiden_item` naming it), shared by both sides. Each
-  side is an experiment on it (`POST /v1/datasets/{id}/experiments`) with the verdict, CI and
-  sign-test p in its metadata; each test run is an experiment run
+  side is an experiment on it (`POST /v1/datasets/{id}/experiments`) with the verdict and its
+  statistics in its metadata; each test run is an experiment run
   (`POST /v1/experiments/{id}/runs`; 409 means it is already there) with `fiden.score` and
   `fiden.verdict` as its evaluations (`POST /v1/experiment_evaluations`, "create or update"). An
   experiment of that name on the dataset (`GET /v1/datasets/{id}/experiments`) is not created again:

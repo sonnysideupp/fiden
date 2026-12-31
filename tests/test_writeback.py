@@ -331,8 +331,8 @@ def test_gate_push_writes_experiments_scores_and_a_certified_prompt(proj, fake, 
     assert len(gate) == 1 and gate[0]["datasetRunId"] == f"fiden-gate-{run}-candidate"
     assert (
         gate[0]["value"] == "accepted"
-        and "CI [" in gate[0]["comment"]
-        and "sign test p" in gate[0]["comment"]
+        and "bounds [" in gate[0]["comment"]
+        and "permutation p" in gate[0]["comment"]
     )
 
     # the certified prompt: a new version, labeled fiden-certified, never production
@@ -524,3 +524,33 @@ def test_errors_and_reprs_never_show_the_keys():
     with pytest.raises(LangfuseError):
         LangfuseSink.from_env(environ={})
     assert LangfuseSink.from_env(dry_run=True, environ={}).api is None
+
+
+def test_a_paired_v2_gate_is_written_back_with_the_statistic_it_was_decided_on():
+    """Under paired-v2 the verdict is the permutation test's, so the one-line summary and the metadata
+    a platform shows name it, not the sign test (paired-v1's records read as before)."""
+    from fiden.sinks.records import decided_on, gate_line
+
+    primary = {"baseline": 0.2, "candidate": 0.9, "delta": 0.7, "ci_low": 0.5, "ci_high": 0.9, "p_better": 0.001,
+               "n": 13, "wins": 10, "losses": 1}  # fmt: skip
+    test = {
+        "groups": 13,
+        "mean": 0.7,
+        "ci_low": 0.52,
+        "ci_high": 0.88,
+        "p": 0.0002,
+        "alpha": 0.05,
+        "p_worse": 1.0,
+    }
+    v2 = {
+        "verdict": "ACCEPTED",
+        "primary": primary,
+        "design": {"name": "paired-v2", "statistics": {"test": test}},
+    }
+    line = gate_line(v2)
+    assert "permutation p = 0.0002" in line and "one-sided 95% bounds [+0.520, +0.880]" in line
+    assert "sign test" not in line
+    assert decided_on(v2) == {"design": "paired-v2", "permutation_p": "0.0002", "bound_low": "0.52",
+                              "bound_high": "0.88"}  # fmt: skip
+    v1 = {"verdict": "ACCEPTED", "primary": primary}
+    assert "one-sided sign test p = 0.001" in gate_line(v1) and decided_on(v1) == {}

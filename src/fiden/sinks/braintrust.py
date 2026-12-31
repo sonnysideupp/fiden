@@ -20,7 +20,7 @@ none of them.
 - **Experiments**: `POST /v1/experiment` per side, named `fiden-gate-<run>-<side>` ("creating an
   experiment with the same name as an existing experiment will return the existing one
   un-modified"), the candidate's `base_exp_id` set to the baseline's so Braintrust's comparison view
-  opens on the pair. The verdict, CI and sign-test p are each experiment's `metadata`. Each test run is
+  opens on the pair. The verdict and its statistics are each experiment's `metadata`. Each test run is
   one row (`POST /v1/experiment/{id}/insert`) under an id derived from the run and the item (an
   insert with an existing id replaces that row), with `fiden_score` and `fiden_verdict` in `scores`.
   Both sides' rows carry the same `input` for an item, which is what Braintrust matches rows on.

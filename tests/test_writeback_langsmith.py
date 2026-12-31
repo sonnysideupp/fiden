@@ -201,7 +201,7 @@ def test_gate_push_uploads_two_experiments_and_commits_a_certified_prompt(proj, 
     assert by_case(base) == by_case(cand)  # one row id per item, on both sides: compared item by item
     assert len(cand["results"]) == 20 and cand["experiment_metadata"]["fiden_verdict"] == "ACCEPTED"
     (gate,) = cand["summary_experiment_scores"]
-    assert gate["key"] == "fiden.gate" and gate["value"] == "accepted" and "CI [" in gate["comment"]
+    assert gate["key"] == "fiden.gate" and gate["value"] == "accepted" and "permutation p" in gate["comment"]
     assert "summary_experiment_scores" not in base
     row = next(r for r in base["results"] if r["inputs"]["case"] == "c1")
     assert row["inputs"] == {"case": "c1", "trial": 0} and row["actual_outputs"]["passed"] is True

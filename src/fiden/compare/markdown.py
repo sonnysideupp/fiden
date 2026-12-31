@@ -33,6 +33,8 @@ WHY = {
 }
 UNDECIDED_WHY = ("not shown better, and not shown worse: the test cases can't tell. This is no evidence "
                  "against the change, and none for it: don't merge on it; see what would settle it.")  # fmt: skip
+SPENT_WHY = ("not run: this candidate's earlier looks on these test cases spent its alpha, so a new look could "
+             "not accept it. Why, and what can be done, is below.")  # fmt: skip
 UNVERIFIED_WHY = ("no verdict: the change's local model is served at a URL, so fiden could not check "
                   "what it was trained on. Register it (fiden train register), or re-run the gate with "
                   "--trust-unverified-model to accept it unverified.")  # fmt: skip
@@ -54,6 +56,8 @@ def why(comp: Comparison) -> str:
         return UNVERIFIED_WHY
     if comp.undecided:
         return UNDECIDED_WHY
+    if comp.verdict == "INSUFFICIENT_EVIDENCE" and comp.settle.get("kind") == "alpha":
+        return SPENT_WHY
     return WHY.get(comp.verdict, "")
 
 

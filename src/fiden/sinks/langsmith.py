@@ -21,7 +21,7 @@ dry run reads none of them.
   dataset and its comparison view lines them up; each test run is one row whose `row_id` is derived
   from the dataset and the item, the same on both sides. Each row carries `fiden.score` and
   `fiden.verdict` as evaluation scores, and the verdict is the candidate's summary score
-  `fiden.gate`, with the CI and sign-test p in `experiment_metadata`. An experiment of that name
+  `fiden.gate`, with its statistics in `experiment_metadata`. An experiment of that name
   that is already there (`GET /api/v2/sessions?name=`) is not uploaded again.
 - **Prompts**: a new commit of the Prompt Hub repo (`POST /api/v1/commits/{owner}/{repo}`, with the
   latest commit as `parent_commit`) whose manifest is the latest one with only the template text

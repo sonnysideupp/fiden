@@ -76,7 +76,7 @@ class PromptVersion:
     prompt: str | list[dict]  # text, or chat messages [{role, content}]
     run_id: str  # the gate run that accepted it
     commit_message: str
-    evidence: dict  # verdict, CI, sign-test p, fingerprint, experiment ids, report link
+    evidence: dict  # verdict, the statistic it was decided on, CI, fingerprint, experiment ids, report link
     config_key: str = ""  # which config value it came from
     labels: list[str] = field(default_factory=lambda: [CERTIFIED_LABEL])
 
