@@ -162,17 +162,21 @@ def register(sub) -> None:
     from fiden.sinks.cli import add_push_parser
 
     p = sub.add_parser("rescore", help="apply the current scorer to recorded runs (no agent runs)")
-    p.add_argument("project", nargs="?")
-    p.add_argument("traces", type=existing_file)
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
+    p.add_argument("traces", type=existing_file, help="traces file to rescore")
     p.add_argument("--out", help="default: TRACES.rescored.jsonl")
     p.add_argument("--in-place", action="store_true", help="rewrite TRACES")
     p.add_argument("--limit", type=int, default=20, help="changed verdicts to list")
     p.set_defaults(fn=cmd_rescore)
 
     p = sub.add_parser("show", help="print readable trace summaries")
-    p.add_argument("traces", type=existing_file)
-    p.add_argument("--failed", action="store_true")
-    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("traces", type=existing_file, help="traces file to show")
+    p.add_argument("--failed", action="store_true", help="only failed or crashed traces")
+    p.add_argument("--limit", type=int, default=20, help="traces to show at most")
     p.add_argument("--error-class", action="append", choices=("ok", *ERROR_CLASSES), metavar="CLASS",
                    help="only runs of this error class (repeat): ok, " + ", ".join(ERROR_CLASSES))  # fmt: skip
     p.set_defaults(fn=cmd_show)
@@ -190,7 +194,12 @@ def register(sub) -> None:
     p.add_argument(
         "--feedback", metavar="NAME", help="score name that marks a trace failed when below --threshold"
     )
-    p.add_argument("--threshold", type=float, default=0.5)
+    p.add_argument(
+        "--threshold",
+        type=float,
+        default=0.5,
+        help="with --feedback: a score below this marks the trace failed (default 0.5)",
+    )
     p.add_argument("--observations", help="Langfuse observations exported separately from the traces")
     g = p.add_argument_group(
         "fiden import langfuse | langsmith | phoenix | braintrust", "read the service's API"
@@ -257,16 +266,23 @@ def register(sub) -> None:
 
     p = sub.add_parser("collect", help="receive traces from any OpenTelemetry exporter (OTLP/HTTP)")
     p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=4318)
+    p.add_argument(
+        "--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1: this machine only)"
+    )
+    p.add_argument("--port", type=int, default=4318, help="port to listen on (default 4318, OTLP/HTTP's)")
     p.add_argument("--grace", type=float, default=2.0, help="seconds to wait for late spans after the root")
     p.add_argument(
         "--feedback", metavar="NAME", help="span attribute fiden.feedback.NAME that scores a trace"
     )
-    p.add_argument("--threshold", type=float, default=0.5)
+    p.add_argument(
+        "--threshold",
+        type=float,
+        default=0.5,
+        help="with --feedback: a score below this marks the trace failed (default 0.5)",
+    )
     p.set_defaults(fn=cmd_collect)
 
     p = sub.add_parser("otlp", help="export traces as OTLP/JSON")
-    p.add_argument("traces", type=existing_file)
-    p.add_argument("out")
+    p.add_argument("traces", type=existing_file, help="traces file to export")
+    p.add_argument("out", help="OTLP/JSON file to write")
     p.set_defaults(fn=cmd_otlp)

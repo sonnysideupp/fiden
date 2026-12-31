@@ -117,7 +117,12 @@ def register(sub) -> None:
         type=existing_file,
         help="only runs whose config has these values (a config.json)",
     )
-    p.add_argument("--format", choices=["text", "json", "mermaid"], default="text")
+    p.add_argument(
+        "--format",
+        choices=["text", "json", "mermaid"],
+        default="text",
+        help="text (default), json, or mermaid for a diagram",
+    )
     p.add_argument(
         "--clusters", action="store_true", help="text: also list the failure types through each node"
     )

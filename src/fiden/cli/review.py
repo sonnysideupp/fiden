@@ -87,12 +87,14 @@ def cmd_review(a) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("review", help="open the local review page: tests, labels, dashboard")
-    p.add_argument("--project")
-    p.add_argument("--traces")
-    p.add_argument("--tests")
-    p.add_argument("--labels")
-    p.add_argument("--port", type=int)
-    p.add_argument("--no-browser", action="store_true")
+    p.add_argument(
+        "--project", help="the project, as file.py:attr or module:attr (default: project in fiden.toml)"
+    )
+    p.add_argument("--traces", help="traces file (default: traces in fiden.toml)")
+    p.add_argument("--tests", help="ground-truth tests file (default: tests in fiden.toml)")
+    p.add_argument("--labels", help="labels file (default: labels in fiden.toml)")
+    p.add_argument("--port", type=int, help="port on 127.0.0.1 (default: review_port in fiden.toml)")
+    p.add_argument("--no-browser", action="store_true", help="print the URL, do not open a browser")
     p.add_argument(
         "--host", help="address to listen on (default 127.0.0.1; 0.0.0.0 for a team: sign-in required)"
     )

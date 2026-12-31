@@ -327,7 +327,11 @@ def register(sub) -> None:
         "gate",
         help="accept or reject a candidate config or a code change (exit 1 rejected, 2 inconclusive, 3 insufficient evidence)",
     )
-    p.add_argument("project", nargs="?")
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
     p.add_argument("--candidate", type=existing_file,
                    help="a config change: config.json (only the changed keys, or all of them); with --base/--head, "
                         "the config the head's code runs (default: the head's own)")  # fmt: skip
@@ -340,7 +344,10 @@ def register(sub) -> None:
                         "copied from this checkout into each worktree; repeat for more")  # fmt: skip
     p.add_argument("--max-runs", type=int,
                    help="agent runs the gate may make (cached ones are free); more needed: INCONCLUSIVE, nothing run")  # fmt: skip
-    p.add_argument("--out")
+    p.add_argument(
+        "--out",
+        help="directory for gate.json, report.md and report.html (report.html holds case inputs and outputs)",
+    )
     p.add_argument("--comment", help="also write the verdict as a pull-request comment (markdown) here")
     p.add_argument(
         "--expect-fingerprint",
@@ -388,11 +395,19 @@ def register(sub) -> None:
     p.set_defaults(fn=cmd_compare)
 
     p = sub.add_parser("fingerprint", help="print the fingerprint of the test cases, scorer and guards")
-    p.add_argument("project", nargs="?")
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
     p.set_defaults(fn=cmd_fingerprint)
 
     p = sub.add_parser("power", help="could a gate on this project accept any change? (runs nothing)")
-    p.add_argument("project", nargs="?")
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
     p.add_argument("--plan", action="store_true",
                    help="how many more groups or trials 80%% power needs, what each costs in runs, and the "
                         "minimum detectable effect now")  # fmt: skip
@@ -400,5 +415,5 @@ def register(sub) -> None:
     p.add_argument("--effect", type=float, help="the change to plan for, in points of pass rate (0..1)")
     p.add_argument("--fix", type=float, help="... or as the share of failing runs it fixes (default 0.5)")
     _design_flag(p)
-    p.add_argument("--json", action="store_true")
+    p.add_argument("--json", action="store_true", help="print the result as JSON")
     p.set_defaults(fn=cmd_power)

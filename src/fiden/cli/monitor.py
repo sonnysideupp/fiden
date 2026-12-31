@@ -283,7 +283,7 @@ def register(sub) -> None:
     p.add_argument("--new-cases", type=int, default=IMPROVE_NEW_CASES,
                    help="with --improve: held-out cases to write aimed at the drift, once per alarm (default 12)")  # fmt: skip
     p.add_argument("--json", action="store_true", help="print the full report as JSON")
-    p.add_argument("--max-llm-calls", type=int)
-    p.add_argument("--max-llm-usd", type=float)
-    p.add_argument("--max-runs", type=int)
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
+    p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
+    p.add_argument("--max-runs", type=int, help="agent runs for this command")
     p.set_defaults(fn=cmd_monitor)

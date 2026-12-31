@@ -103,7 +103,11 @@ def cmd_improve(a) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("improve", help="optimize one component at a time, in blame order, each gated")
-    p.add_argument("project", nargs="?")
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
     p.add_argument(
         "--traces", help="recorded runs of the base config on every split (e.g. fiden eval --traces)"
     )
@@ -119,7 +123,7 @@ def register(sub) -> None:
         "--proposers", default="reflect", help="comma-separated, from: sweep, reflect, gepa, fewshot"
     )
     p.add_argument("--rules", action="store_true", help="reflect and gepa: failure types as numbered rules")
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=0, help="gepa and fewshot: random seed for sampling")
     p.add_argument("--rounds", type=int, default=5, help="optimizer rounds per component step")
     p.add_argument("--max-candidates", type=int, default=4, help="candidates per round")
     p.add_argument(
@@ -135,7 +139,12 @@ def register(sub) -> None:
     p.add_argument("--stronger", metavar="VALUE", help="blame: set each component's model param to this")
     p.add_argument("--stronger-config", action="append", default=[], metavar="NAME:KEY=VALUE",
                    help="blame: the config change that makes component NAME stronger (repeat)")  # fmt: skip
-    p.add_argument("--match", choices=["order", "key"], default="order")
+    p.add_argument(
+        "--match",
+        choices=["order", "key"],
+        default="order",
+        help="blame's swapped calls get outputs by order per caller (default) or by exact inputs",
+    )
     p.add_argument("--calls", choices=["each", "first"], default="each",
                    help="a component case per call, or per run's first call")  # fmt: skip
     p.add_argument("--rubric", action="append", default=[], metavar="NODE=FILE",
@@ -145,7 +154,7 @@ def register(sub) -> None:
                    help="search a component even when its test calls most likely can't certify a change")  # fmt: skip
     p.add_argument("--min-failing", type=int, default=10, metavar="N",
                    help="fewest failing train runs blame must rank on; below it the loop stops (default 10)")  # fmt: skip
-    p.add_argument("--out", default=".fiden/improve")
+    p.add_argument("--out", default=".fiden/improve", help="directory for the report and the final config")
     _speed_flags(p, gate=True)
     _design_flag(p)
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")

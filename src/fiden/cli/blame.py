@@ -137,8 +137,10 @@ def cmd_blame(a) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("clusters", help="group failed traces into failure types")
-    p.add_argument("traces", type=existing_file)
-    p.add_argument("--llm")
+    p.add_argument("traces", type=existing_file, help="traces file of failed runs to group")
+    p.add_argument(
+        "--llm", help="the model that names and groups the failure types (default: draft_llm in fiden.toml)"
+    )
     p.add_argument("--min-fail-rate", type=float, help="only cases failing at least this share of their runs")
     p.add_argument(
         "--blame", metavar="FILE", help="a blame.json from fiden blame: which component caused each type"
@@ -150,7 +152,11 @@ def register(sub) -> None:
     p = sub.add_parser(
         "blame", help="which component caused each failure: re-run it with one component swapped"
     )
-    p.add_argument("project", nargs="?")
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
     p.add_argument(
         "--traces", help="recorded runs; the failing ones are blamed, passing ones give known-good outputs"
     )

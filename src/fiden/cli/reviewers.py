@@ -42,7 +42,7 @@ def register(sub) -> None:
         ("remove", "revoke access now"),
     ):
         q = rsub.add_parser(name, help=help_)
-        q.add_argument("name")
+        q.add_argument("name", help="the reviewer's name")
         q.set_defaults(fn=cmd_reviewers)
     q = rsub.add_parser("list", help="who has a key")
     q.set_defaults(fn=cmd_reviewers)

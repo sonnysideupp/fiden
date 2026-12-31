@@ -18,4 +18,4 @@ and those belong in a free check that runs on every pull request.
 - **A ratchet in CI.** `fiden checks ci` runs the agent and applies only the checks. Each check
   lists its known failures; only new ones fail the build, and only if they reproduce on re-runs.
   `--update` drops known failures that now pass, so the baseline only tightens. See
-  `templates/github/fiden-checks.yml`.
+  [`templates/github/fiden-checks.yml`](https://raw.githubusercontent.com/sonnysideupp/fiden/main/templates/github/fiden-checks.yml).

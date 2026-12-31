@@ -212,10 +212,19 @@ def register(sub) -> None:
     p = tsub2.add_parser(
         "export", help="SFT or DPO rows from train-split runs (known-good: passing or teacher runs)"
     )
-    p.add_argument("project", nargs="?")
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
     p.add_argument("--split", choices=["train"], default="train",
                    help="always train: validation and test cases can never become training data")  # fmt: skip
-    p.add_argument("--format", choices=["sft", "dpo"], default="sft")
+    p.add_argument(
+        "--format",
+        choices=["sft", "dpo"],
+        default="sft",
+        help="sft (prompt, completion) or dpo (prompt, chosen, rejected) rows",
+    )
     p.add_argument("--unit", choices=["llm", "component"], default="llm",
                    help="a row per model call inside the component (as the model saw it), or per component call")  # fmt: skip
     p.add_argument("--teacher", action="append", default=[], metavar="KEY=VALUE",
@@ -240,17 +249,21 @@ def register(sub) -> None:
     p.add_argument("--name", required=True, help="the local model's name: agents use local:NAME@DIGEST")
     p.add_argument("--backend", default="mlx", help="training backend (built in: mlx)")
     p.add_argument("--python", help="the Python with the backend installed (default $FIDEN_MLX_PYTHON)")
-    p.add_argument("--iters", type=int, default=200)
-    p.add_argument("--rank", type=int, default=16)
-    p.add_argument("--scale", type=float, default=20.0)
+    p.add_argument("--iters", type=int, default=200, help="training steps")
+    p.add_argument("--rank", type=int, default=16, help="LoRA rank")
+    p.add_argument("--scale", type=float, default=20.0, help="LoRA scale")
     p.add_argument("--layers", type=int, default=-1, help="blocks to adapt from the last; -1 all")
-    p.add_argument("--batch-size", type=int, default=1)
-    p.add_argument("--grad-accumulation", type=int, default=4)
-    p.add_argument("--learning-rate", type=float, default=1e-4)
-    p.add_argument("--max-seq-length", type=int, default=8192)
-    p.add_argument("--steps-per-eval", type=int, default=50)
+    p.add_argument("--batch-size", type=int, default=1, help="rows per step")
+    p.add_argument(
+        "--grad-accumulation", type=int, default=4, help="steps whose gradients are summed per update"
+    )
+    p.add_argument("--learning-rate", type=float, default=1e-4, help="learning rate")
+    p.add_argument(
+        "--max-seq-length", type=int, default=8192, help="tokens per row at most; longer rows are truncated"
+    )
+    p.add_argument("--steps-per-eval", type=int, default=50, help="validation loss every N steps")
     p.add_argument("--save-every", type=int, help="checkpoint every N steps (default: only the last)")
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=0, help="random seed for training")
     p.add_argument("--thinking", action="store_true", help="serve with the chat template's thinking on")
     p.add_argument("--workdir", help="where models are kept (default: fiden.toml's work dir, else .fiden)")
     p.add_argument("--min-free-gb", type=float, default=5.0,
@@ -258,19 +271,19 @@ def register(sub) -> None:
     p.set_defaults(fn=cmd_train_run)
 
     p = tsub2.add_parser("register", help="register a base model (and optionally an adapter) as local:NAME")
-    p.add_argument("name")
-    p.add_argument("--base", required=True)
+    p.add_argument("name", help="the local model's name: agents use local:NAME")
+    p.add_argument("--base", required=True, help="the base model, e.g. mlx-community/Qwen3-8B-4bit")
     p.add_argument("--adapter", help="an adapter directory (adapters.safetensors, adapter_config.json)")
     p.add_argument("--thinking", action="store_true", help="serve with the chat template's thinking on")
-    p.add_argument("--workdir")
+    p.add_argument("--workdir", help="where models are kept (default: fiden.toml's work dir, else .fiden)")
     p.set_defaults(fn=cmd_train_register)
 
     p = tsub2.add_parser("models", help="list the registered local models")
-    p.add_argument("--workdir")
+    p.add_argument("--workdir", help="where models are kept (default: fiden.toml's work dir, else .fiden)")
     p.set_defaults(fn=cmd_train_models)
 
     p = tsub2.add_parser("serve", help="serve a local model on 127.0.0.1 in the foreground")
-    p.add_argument("name")
-    p.add_argument("--port", type=int)
-    p.add_argument("--workdir")
+    p.add_argument("name", help="a registered local model's name")
+    p.add_argument("--port", type=int, help="port on 127.0.0.1 (default: a free one)")
+    p.add_argument("--workdir", help="where models are kept (default: fiden.toml's work dir, else .fiden)")
     p.set_defaults(fn=cmd_train_serve)

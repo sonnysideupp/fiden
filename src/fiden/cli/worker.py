@@ -127,11 +127,13 @@ def register(sub) -> None:
     p.add_argument("--project", help="the project (default: project in fiden.toml)")
     p.add_argument("--name", help="how this worker is shown (default: the host name)")
     p.add_argument("--token-env", default="FIDEN_WORKER_TOKEN", help="environment variable with the token")
-    p.add_argument("--llm")
+    p.add_argument(
+        "--llm", help="the model for drafting tests and proposing fixes (default: draft_llm in fiden.toml)"
+    )
     p.add_argument("--once", action="store_true", help="run one waiting job, then exit")
-    p.add_argument("--max-llm-calls", type=int)
-    p.add_argument("--max-llm-usd", type=float)
-    p.add_argument("--max-runs", type=int)
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command, per job")
+    p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD, per job")
+    p.add_argument("--max-runs", type=int, help="agent runs for this command, per job")
     p.add_argument("--max-jobs-per-day", type=int, metavar="N",
                    help="the most jobs to run per UTC day (default: [worker] jobs_per_day, else 200)")  # fmt: skip
     p.set_defaults(fn=cmd_worker)

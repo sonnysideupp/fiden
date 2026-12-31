@@ -132,15 +132,23 @@ def _cost_line(traces) -> str:
 
 def register(sub) -> None:
     p = sub.add_parser("eval", help="score a config and summarize its failures")
-    p.add_argument("project", nargs="?")
-    p.add_argument("--config", type=existing_file)
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
+    p.add_argument(
+        "--config",
+        type=existing_file,
+        help="a config.json to score instead of the base config (only the changed keys, or all)",
+    )
     p.add_argument("--split", choices=["val", "train", "test", "all"], default="val",
                    help="the cases to run (default val; test and all include the gate's test split)")  # fmt: skip
     p.add_argument("--spend-test-look", action="store_true",
                    help="allow --split test or all: a candidate config's test runs spend one of the test set's "
                         "looks, as a gate does")  # fmt: skip
-    p.add_argument("--traces")
-    p.add_argument("--no-cache", action="store_true")
+    p.add_argument("--traces", help="also write the runs as traces to this file")
+    p.add_argument("--no-cache", action="store_true", help="re-run every case instead of reusing cached runs")
     p.add_argument("--repeat-failures", type=int, metavar="K", help="re-run each failing case K more times")
     p.add_argument("--trials", type=int, help="runs per case (default: the project's trials)")
     p.add_argument("--quiet", action="store_true", help="no progress lines")

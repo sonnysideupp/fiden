@@ -241,13 +241,17 @@ def cmd_simplify(a) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("optimize", help="search for a better config and gate it on test cases")
-    p.add_argument("project", nargs="?")
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
     p.add_argument(
         "--estimate", action="store_true", help="print the most agent runs this could take, then stop"
     )
     p.add_argument("--max-runs", type=int, help="agent runs for the whole optimization (gate runs reserved)")
-    p.add_argument("--rounds", type=int, default=3)
-    p.add_argument("--max-candidates", type=int, default=8)
+    p.add_argument("--rounds", type=int, default=3, help="search rounds at most")
+    p.add_argument("--max-candidates", type=int, default=8, help="candidates per round")
     p.add_argument(
         "--no-gate",
         action="store_true",
@@ -268,8 +272,8 @@ def register(sub) -> None:
     p.add_argument("--rules", action="store_true",
                    help="reflect and gepa: write failure types as numbered rules into an instruction")  # fmt: skip
     p.add_argument("--seed", type=int, default=0, help="gepa and fewshot: random seed for sampling")
-    p.add_argument("--llm")
-    p.add_argument("--out", default=".fiden/latest")
+    p.add_argument("--llm", help="the proposers' model (reflect and gepa need one)")
+    p.add_argument("--out", default=".fiden/latest", help="directory for the report and the best config.json")
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.add_argument("--anyway", action="store_true",
@@ -284,12 +288,18 @@ def register(sub) -> None:
     p = sub.add_parser(
         "simplify", help="revert the parts of a candidate config it doesn't need (validation runs only)"
     )
-    p.add_argument("project", nargs="?")
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
     p.add_argument(
         "--candidate", required=True, type=existing_file, help="a config.json, e.g. from fiden optimize --out"
     )
     p.add_argument("--max-runs", type=int, help="agent runs for the simplification (cached ones count)")
-    p.add_argument("--out", default=".fiden/simplified")
+    p.add_argument(
+        "--out", default=".fiden/simplified", help="directory for the simplified config.json and its report"
+    )
     p.add_argument("--quiet", action="store_true", help="no progress lines")
     _wait_flags(p)
     _speed_flags(p)

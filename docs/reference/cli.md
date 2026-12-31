@@ -106,20 +106,20 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--list` | the templates |
 | `--name NAME` | the project's name (default: this directory's) |
 | `--llm LLM` | the model --auto uses (e.g. claude-code:sonnet) |
-| `--max-llm-calls MAX_LLM_CALLS` |  |
-| `--max-llm-usd MAX_LLM_USD` |  |
-| `--force` |  |
+| `--max-llm-calls MAX_LLM_CALLS` | model calls --auto may make |
+| `--max-llm-usd MAX_LLM_USD` | model spend --auto may make, in USD |
+| `--force` | overwrite files that already exist |
 
 ## fiden eval
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
-| `--config CONFIG` |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
+| `--config CONFIG` | a config.json to score instead of the base config (only the changed keys, or all) |
 | `--split {val,train,test,all}` | the cases to run (default val; test and all include the gate's test split) |
 | `--spend-test-look` | allow --split test or all: a candidate config's test runs spend one of the test set's looks, as a gate does |
-| `--traces TRACES` |  |
-| `--no-cache` |  |
+| `--traces TRACES` | also write the runs as traces to this file |
+| `--no-cache` | re-run every case instead of reusing cached runs |
 | `--repeat-failures K` | re-run each failing case K more times |
 | `--trials TRIALS` | runs per case (default: the project's trials) |
 | `--quiet` | no progress lines |
@@ -131,19 +131,19 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
 | `--estimate` | print the most agent runs this could take, then stop |
 | `--max-runs MAX_RUNS` | agent runs for the whole optimization (gate runs reserved) |
-| `--rounds ROUNDS` |  |
-| `--max-candidates MAX_CANDIDATES` |  |
+| `--rounds ROUNDS` | search rounds at most |
+| `--max-candidates MAX_CANDIDATES` | candidates per round |
 | `--no-gate` | search only: run no test case, and gate the result later with `fiden gate` (on other infrastructure, or with a gate design the search can't run) |
 | `--patience PATIENCE` | rounds in a row without a win before the search stops (default: 1, or every round when a proposer learns from earlier rounds, as code does) |
 | `--proposers PROPOSERS` | comma-separated, from: sweep, reflect, gepa, fewshot, code (reflect and gepa need --llm; code needs [optimize.code] in fiden.toml) |
 | `--blame BLAME_JSON` | a `fiden blame` result: reflect and code also show each failure type's blamed component |
 | `--rules` | reflect and gepa: write failure types as numbered rules into an instruction |
 | `--seed SEED` | gepa and fewshot: random seed for sampling |
-| `--llm LLM` |  |
-| `--out OUT` |  |
+| `--llm LLM` | the proposers' model (reflect and gepa need one) |
+| `--out OUT` | directory for the report and the best config.json |
 | `--max-llm-calls MAX_LLM_CALLS` | model calls for this command |
 | `--max-llm-usd MAX_LLM_USD` | model spend for this command, in USD |
 | `--anyway` | search even when the test split most likely can't certify any change |
@@ -165,10 +165,10 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
 | `--candidate CANDIDATE` | a config.json, e.g. from fiden optimize --out |
 | `--max-runs MAX_RUNS` | agent runs for the simplification (cached ones count) |
-| `--out OUT` |  |
+| `--out OUT` | directory for the simplified config.json and its report |
 | `--quiet` | no progress lines |
 | `--no-wait` | when a usage limit is reached, leave the rest unscored instead of waiting for its reset |
 | `--max-wait DURATION` | longest wait for a usage limit to reset (default 6h; e.g. 90m, 1h30m) |
@@ -178,13 +178,13 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
 | `--candidate CANDIDATE` | a config change: config.json (only the changed keys, or all of them); with --base/--head, the config the head's code runs (default: the head's own) |
 | `--base REF` | certify any change: the commit (or a checkout's directory) it is judged against |
 | `--head REF` | with --base: the change, as a commit or a checkout's directory (default HEAD) |
 | `--copy-ignored PATH` | with --base: a git-ignored file or directory both sides need (.env, a local database), copied from this checkout into each worktree; repeat for more |
 | `--max-runs MAX_RUNS` | agent runs the gate may make (cached ones are free); more needed: INCONCLUSIVE, nothing run |
-| `--out OUT` |  |
+| `--out OUT` | directory for gate.json, report.md and report.html (report.html holds case inputs and outputs) |
 | `--comment COMMENT` | also write the verdict as a pull-request comment (markdown) here |
 | `--expect-fingerprint FP` | `fiden fingerprint` on the base branch: fail if the tests, scorer or guards changed (default: the fingerprint in run.json next to the candidate, if any) |
 | `--trials TRIALS` | runs per test case (default: the project's trials) |
@@ -231,25 +231,25 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
 
 ## fiden power
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
 | `--plan` | how many more groups or trials 80%% power needs, what each costs in runs, and the minimum detectable effect now |
 | `--gate DIR` | plan for continuing the gate in DIR (implies --plan) |
 | `--effect EFFECT` | the change to plan for, in points of pass rate (0..1) |
 | `--fix FIX` | ... or as the share of failing runs it fixes (default 0.5) |
 | `--design {paired-v2,paired-v1}` | the gate's design (default: [gate] design in fiden.toml, else paired-v2). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; paired-v1, fiden 0.1's default, decides with the bootstrap CI and sign test and stops early; see docs/guides/fast-gates.md |
-| `--json` |  |
+| `--json` | print the result as JSON |
 
 ## fiden mcp
 
 | Argument | |
 | --- | --- |
-| `--transport {stdio,streamable-http}` |  |
+| `--transport {stdio,streamable-http}` | stdio (default: for a local client) or streamable-http |
 | `--host HOST` | streamable-http only; an address other than loopback needs --token-env |
 | `--token-env NAME` | streamable-http: the environment variable holding a bearer token every request must send |
 | `--port PORT` | streamable-http only |
@@ -258,7 +258,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
 | `--list` | every group with its split and case ids |
 
 ## fiden checks
@@ -267,21 +267,21 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
-| `--traces TRACES` |  |
-| `--llm LLM` |  |
-| `--checks CHECKS` |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
+| `--traces TRACES` | judged traces file (default: traces in fiden.toml) |
+| `--llm LLM` | the model that proposes checks, e.g. anthropic:claude-sonnet-5-5 |
+| `--checks CHECKS` | a checks file (default: checks in fiden.toml): accepted checks are added to it |
 | `--brief BRIEF` | one paragraph on what the agent does and what a good output is |
-| `-n N` |  |
-| `--dry-run` |  |
+| `-n N` | checks to propose |
+| `--dry-run` | show the checks that validate, write nothing |
 
 ### fiden checks ci
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
-| `--checks CHECKS` |  |
-| `--config CONFIG` |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
+| `--checks CHECKS` | a checks file (default: checks in fiden.toml) |
+| `--config CONFIG` | a config.json to run instead of the base config |
 | `--split {val,train,test,all}` | the cases to run (default val; test and all need --allow-test) |
 | `--allow-test` | allow --split test or all: shows the test split without recording a look |
 | `--limit LIMIT` | run at most this many cases (a fixed, deterministic subset) |
@@ -295,12 +295,12 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `--traces TRACES` |  |
-| `--labels LABELS` |  |
+| `--traces TRACES` | judged traces file (default: traces in fiden.toml) |
+| `--labels LABELS` | labels file (default: labels in fiden.toml): labels are added to it |
 | `--queue` | label the annotation queue (fiden judge queue / fiden monitor) in its order instead |
-| `-n N` |  |
-| `--seed SEED` |  |
-| `--by BY` |  |
+| `-n N` | outputs to label (with --queue, 0 labels all of it) |
+| `--seed SEED` | random seed for the sample |
+| `--by BY` | who is labeling, recorded with each label (default: review_by in fiden.toml) |
 | `--show FIELDS` | output fields to show, comma-separated (default: all but fields that may carry a verdict, such as judge or grade) |
 | `--component NAME` | judge one component's calls: its input and output |
 | `--call CALL` | with --component: which of its calls in a run (from 0) |
@@ -309,8 +309,8 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `--traces TRACES` |  |
-| `--labels LABELS` |  |
+| `--traces TRACES` | judged traces file (default: traces in fiden.toml) |
+| `--labels LABELS` | labels file (default: labels in fiden.toml) |
 | `--component NAME` | judge one component's calls: its input and output |
 | `--call CALL` | with --component: which of its calls in a run (from 0) |
 
@@ -318,24 +318,24 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `--traces TRACES` |  |
+| `--traces TRACES` | judged traces file (default: traces in fiden.toml) |
 | `--view VIEW` | file.py:fn, a function trace -> the text your judge is given |
 | `--project PROJECT` | a Project whose scorer is a judge: an fd.llm_judge or a DeepEval metric (the default view) |
 | `--failed` | only failed verdicts |
 | `--limit LIMIT` | the last N traces |
 | `--threshold THRESHOLD` | share of facts a view must carry |
-| `--examples EXAMPLES` |  |
+| `--examples EXAMPLES` | missed facts to show per view |
 
 ### fiden judge reference
 
 | Argument | |
 | --- | --- |
-| `--traces TRACES` |  |
+| `--traces TRACES` | traces file to grade (default: traces in fiden.toml) |
 | `--grader GRADER` | file.py:fn, a function trace -> (passed, reason) |
 | `--project PROJECT` | a Project whose scorer is a judge: an fd.llm_judge or a DeepEval metric (the default grader) |
-| `--samples SAMPLES` |  |
+| `--samples SAMPLES` | votes per output |
 | `--tiebreak TIEBREAK` | extra votes on a split |
-| `--workers WORKERS` |  |
+| `--workers WORKERS` | outputs graded at once |
 | `--limit LIMIT` | the last N traces |
 | `--component NAME` | judge one component's calls: its input and output |
 | `--call CALL` | with --component: which of its calls in a run (from 0) |
@@ -344,12 +344,12 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `--traces TRACES` |  |
-| `--labels LABELS` |  |
-| `-n N` |  |
-| `--disputed-share DISPUTED_SHARE` |  |
+| `--traces TRACES` | judged traces file (default: traces in fiden.toml) |
+| `--labels LABELS` | labels file (default: labels in fiden.toml): outputs already labeled are not planned again |
+| `-n N` | outputs to plan for labeling |
+| `--disputed-share DISPUTED_SHARE` | share of the plan drawn from outputs the graders disagree on (default 0.7) |
 | `--check CHECK` | file.py:fn, a code check trace -> True/False/None |
-| `--seed SEED` |  |
+| `--seed SEED` | random seed for the sample |
 | `--component NAME` | judge one component's calls: its input and output |
 | `--call CALL` | with --component: which of its calls in a run (from 0) |
 
@@ -358,10 +358,10 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | Argument | |
 | --- | --- |
 | `--traces TRACES` | judged traces to queue from (default: the monitor's scored traces) |
-| `--labels LABELS` |  |
-| `-n N` |  |
+| `--labels LABELS` | labels file (default: labels in fiden.toml) |
+| `-n N` | outputs to queue |
 | `--random-share RANDOM_SHARE` | share drawn uniformly at random: their labels feed calibration (default 0.2) |
-| `--seed SEED` |  |
+| `--seed SEED` | random seed for the sample |
 | `--show` | only show what is waiting |
 | `--force` | replace a `fiden judge plan` that is not fully labeled |
 
@@ -369,8 +369,8 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `--traces TRACES` |  |
-| `--labels LABELS` |  |
+| `--traces TRACES` | judged traces file (default: traces in fiden.toml) |
+| `--labels LABELS` | labels file (default: labels in fiden.toml) |
 | `--check CHECK` | file.py:fn, the same code check as the plan |
 | `--component NAME` | judge one component's calls: its input and output |
 | `--call CALL` | with --component: which of its calls in a run (from 0) |
@@ -382,13 +382,13 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | Argument | |
 | --- | --- |
 | `--project PROJECT` | a Project whose `groundtruth` dict gives brief / extra_keys / verify |
-| `--traces TRACES` |  |
-| `--tests TESTS` |  |
-| `--llm LLM` |  |
-| `--brief BRIEF` |  |
+| `--traces TRACES` | traces file (default: traces in fiden.toml) |
+| `--tests TESTS` | ground-truth tests file (default: tests in fiden.toml): drafts are added to it |
+| `--llm LLM` | the drafting model, e.g. anthropic:claude-sonnet-5-5 (default: draft_llm in fiden.toml) |
+| `--brief BRIEF` | one paragraph on what the agent does and what a good outcome is |
 | `--failed` | only traces that failed or crashed |
 | `-n N` | draft at most this many |
-| `--workers WORKERS` |  |
+| `--workers WORKERS` | drafts made at once |
 | `--max-llm-calls MAX_LLM_CALLS` | model calls for this command |
 | `--max-llm-usd MAX_LLM_USD` | model spend for this command, in USD |
 
@@ -397,10 +397,10 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | Argument | |
 | --- | --- |
 | `intents` | a text file with one intent per line |
-| `--project PROJECT` |  |
-| `--tests TESTS` |  |
-| `--llm LLM` |  |
-| `--workers WORKERS` |  |
+| `--project PROJECT` | a Project whose GroundTruthSpec sets `architecture` |
+| `--tests TESTS` | ground-truth tests file (default: tests in fiden.toml): drafts are added to it |
+| `--llm LLM` | the drafting model, e.g. anthropic:claude-sonnet-5-5 (default: draft_llm in fiden.toml) |
+| `--workers WORKERS` | drafts made at once |
 | `--max-llm-calls MAX_LLM_CALLS` | model calls for this command |
 | `--max-llm-usd MAX_LLM_USD` | model spend for this command, in USD |
 
@@ -414,15 +414,15 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--accept` | with --to-power: count them without review |
 | `--effect EFFECT` | with --to-power: the change to plan for (points, 0..1) |
 | `--fix FIX` | with --to-power: ... or the share of failing runs it fixes |
-| `-n N` |  |
-| `--seed SEED` |  |
+| `-n N` | scenarios to generate |
+| `--seed SEED` | random seed for the scenarios |
 | `--aim` | aim scenarios at the failure types in the traces |
 | `--min-fail-rate MIN_FAIL_RATE` | aim only at cases failing this share of runs (default 0.5 if re-run) |
-| `--traces TRACES` |  |
-| `--project PROJECT` |  |
-| `--tests TESTS` |  |
-| `--llm LLM` |  |
-| `--workers WORKERS` |  |
+| `--traces TRACES` | traces file, for --aim (default: traces in fiden.toml) |
+| `--project PROJECT` | a Project whose GroundTruthSpec says how to generate and verify |
+| `--tests TESTS` | ground-truth tests file (default: tests in fiden.toml): scenarios are added to it |
+| `--llm LLM` | the drafting model, e.g. anthropic:claude-sonnet-5-5 (default: draft_llm in fiden.toml) |
+| `--workers WORKERS` | scenarios made at once |
 | `--max-llm-calls MAX_LLM_CALLS` | model calls for this command |
 | `--max-llm-usd MAX_LLM_USD` | model spend for this command, in USD |
 
@@ -430,21 +430,21 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `--tests TESTS` |  |
-| `--status {draft,confirmed,rejected}` |  |
+| `--tests TESTS` | ground-truth tests file (default: tests in fiden.toml) |
+| `--status {draft,confirmed,rejected}` | only expectations with this status |
 
 ### fiden tests corrections
 
 | Argument | |
 | --- | --- |
-| `--tests TESTS` |  |
+| `--tests TESTS` | ground-truth tests file (default: tests in fiden.toml) |
 | `--out OUT` | write the pairs as JSONL here |
 
 ### fiden tests stats
 
 | Argument | |
 | --- | --- |
-| `--tests TESTS` |  |
+| `--tests TESTS` | ground-truth tests file (default: tests in fiden.toml) |
 
 ## fiden comment
 
@@ -453,20 +453,20 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `file` | markdown written by `fiden gate --comment FILE` |
 | `--repo REPO` | owner/repo (default: from the GitHub Actions environment) |
 | `--pr PR` | pull-request number (default: from the Actions event) |
-| `--token-env TOKEN_ENV` |  |
-| `--api API` |  |
+| `--token-env TOKEN_ENV` | environment variable with a GitHub token that can comment |
+| `--api API` | the GitHub API URL (for GitHub Enterprise) |
 | `--optional` | exit 0 when not in a pull-request run |
 
 ## fiden review
 
 | Argument | |
 | --- | --- |
-| `--project PROJECT` |  |
-| `--traces TRACES` |  |
-| `--tests TESTS` |  |
-| `--labels LABELS` |  |
-| `--port PORT` |  |
-| `--no-browser` |  |
+| `--project PROJECT` | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
+| `--traces TRACES` | traces file (default: traces in fiden.toml) |
+| `--tests TESTS` | ground-truth tests file (default: tests in fiden.toml) |
+| `--labels LABELS` | labels file (default: labels in fiden.toml) |
+| `--port PORT` | port on 127.0.0.1 (default: review_port in fiden.toml) |
+| `--no-browser` | print the URL, do not open a browser |
 | `--host HOST` | address to listen on (default 127.0.0.1; 0.0.0.0 for a team: sign-in required) |
 | `--team` | require sign-in even on 127.0.0.1 (behind a proxy) |
 | `--allow-host NAME` | only answer to this host name (repeatable) |
@@ -478,15 +478,15 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | Argument | |
 | --- | --- |
 | `project` (optional) | the project (default: project in fiden.toml) |
-| `--llm LLM` |  |
+| `--llm LLM` | the model for drafting tests and proposing fixes (default: draft_llm in fiden.toml) |
 | `--once` | one run, even if [loop] every is set |
 | `--every MIN` | run every MIN minutes |
 | `--optimize-now` | search now, below the usual threshold |
 | `--status` | what the loop has seen and done |
 | `-n N` | events shown by --status |
-| `--max-llm-calls MAX_LLM_CALLS` |  |
-| `--max-llm-usd MAX_LLM_USD` |  |
-| `--max-runs MAX_RUNS` |  |
+| `--max-llm-calls MAX_LLM_CALLS` | model calls for this command, per run of the loop |
+| `--max-llm-usd MAX_LLM_USD` | model spend for this command, in USD, per run of the loop |
+| `--max-runs MAX_RUNS` | agent runs for this command, per run of the loop |
 | `--design {paired-v2,paired-v1}` | the gate's design (default: [gate] design in fiden.toml, else paired-v2). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; paired-v1, fiden 0.1's default, decides with the bootstrap CI and sign test and stops early; see docs/guides/fast-gates.md |
 
 ## fiden monitor
@@ -504,9 +504,9 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--min-new-cases MIN_NEW_CASES` | with --improve: confirmed held-out cases aimed at the drift before a search (default 3) |
 | `--new-cases NEW_CASES` | with --improve: held-out cases to write aimed at the drift, once per alarm (default 12) |
 | `--json` | print the full report as JSON |
-| `--max-llm-calls MAX_LLM_CALLS` |  |
-| `--max-llm-usd MAX_LLM_USD` |  |
-| `--max-runs MAX_RUNS` |  |
+| `--max-llm-calls MAX_LLM_CALLS` | model calls for this command |
+| `--max-llm-usd MAX_LLM_USD` | model spend for this command, in USD |
+| `--max-runs MAX_RUNS` | agent runs for this command |
 
 ## fiden worker
 
@@ -516,11 +516,11 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--project PROJECT` | the project (default: project in fiden.toml) |
 | `--name NAME` | how this worker is shown (default: the host name) |
 | `--token-env TOKEN_ENV` | environment variable with the token |
-| `--llm LLM` |  |
+| `--llm LLM` | the model for drafting tests and proposing fixes (default: draft_llm in fiden.toml) |
 | `--once` | run one waiting job, then exit |
-| `--max-llm-calls MAX_LLM_CALLS` |  |
-| `--max-llm-usd MAX_LLM_USD` |  |
-| `--max-runs MAX_RUNS` |  |
+| `--max-llm-calls MAX_LLM_CALLS` | model calls for this command, per job |
+| `--max-llm-usd MAX_LLM_USD` | model spend for this command, in USD, per job |
+| `--max-runs MAX_RUNS` | agent runs for this command, per job |
 | `--max-jobs-per-day N` | the most jobs to run per UTC day (default: [worker] jobs_per_day, else 200) |
 
 ## fiden reviewers
@@ -529,13 +529,13 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `name` |  |
+| `name` | the reviewer's name |
 
 ### fiden reviewers remove
 
 | Argument | |
 | --- | --- |
-| `name` |  |
+| `name` | the reviewer's name |
 
 ### fiden reviewers list
 
@@ -543,8 +543,8 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `traces` |  |
-| `--llm LLM` |  |
+| `traces` | traces file of failed runs to group |
+| `--llm LLM` | the model that names and groups the failure types (default: draft_llm in fiden.toml) |
 | `--min-fail-rate MIN_FAIL_RATE` | only cases failing at least this share of their runs |
 | `--blame FILE` | a blame.json from fiden blame: which component caused each type |
 | `--max-llm-calls MAX_LLM_CALLS` | model calls for this command |
@@ -554,7 +554,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
 | `--traces TRACES` | recorded runs; the failing ones are blamed, passing ones give known-good outputs |
 | `--split {train,val,test,all}` | only runs of this split's cases (default train: blame decides what to work on; test and all need --allow-test) |
 | `--allow-test` | allow --split test or all: shows the test split without recording a look |
@@ -582,7 +582,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--project PROJECT` | PROJECT: show which parameters tune each node, and accepted changes |
 | `--blame FILE` | a blame.json: each component's blame share and CI |
 | `--config FILE` | only runs whose config has these values (a config.json) |
-| `--format {text,json,mermaid}` |  |
+| `--format {text,json,mermaid}` | text (default), json, or mermaid for a diagram |
 | `--clusters` | text: also list the failure types through each node |
 | `--diff ('A', 'B')` | compare two graphs (traces files or saved graphs): two configs or code versions |
 | `--out OUT` | write here instead of printing |
@@ -591,14 +591,14 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
 | `--traces TRACES` | recorded runs of the base config on every split (e.g. fiden eval --traces) |
 | `--blame FILE` | a blame.json of these runs: reused for the first ranking |
 | `--llm LLM` | the proposers' model (and the component judges', unless --judge) |
 | `--judge SPEC` | the component judges' model |
 | `--proposers PROPOSERS` | comma-separated, from: sweep, reflect, gepa, fewshot |
 | `--rules` | reflect and gepa: failure types as numbered rules |
-| `--seed SEED` |  |
+| `--seed SEED` | gepa and fewshot: random seed for sampling |
 | `--rounds ROUNDS` | optimizer rounds per component step |
 | `--max-candidates MAX_CANDIDATES` | candidates per round |
 | `--max-runs MAX_RUNS` | agent runs for the whole loop: blame, measuring, searches, gates |
@@ -607,13 +607,13 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--sources SOURCES` | blame's known-good sources, in order |
 | `--stronger VALUE` | blame: set each component's model param to this |
 | `--stronger-config NAME:KEY=VALUE` | blame: the config change that makes component NAME stronger (repeat) |
-| `--match {order,key}` |  |
+| `--match {order,key}` | blame's swapped calls get outputs by order per caller (default) or by exact inputs |
 | `--calls {each,first}` | a component case per call, or per run's first call |
 | `--rubric NODE=FILE` | a component judge's criteria (default: drafted into .fiden/components/NODE/rubric.md) |
 | `--plan` | print the ranking, the looks and the cost, then stop |
 | `--anyway` | search a component even when its test calls most likely can't certify a change |
 | `--min-failing N` | fewest failing train runs blame must rank on; below it the loop stops (default 10) |
-| `--out OUT` |  |
+| `--out OUT` | directory for the report and the final config |
 | `--concurrency N` | agent runs (and scorer calls) at once; the agent must be thread-safe above 1 (default: [concurrency] runs in fiden.toml, else the project's workers). Model calls are also limited per provider: [concurrency] in fiden.toml, $FIDEN_CLAUDE_CODE_WORKERS |
 | `--sequential` | stop the gate as soon as the evidence is clear either way (group-sequential sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the fixed gate's verdict is already certain |
 | `--no-early-stop` | run the candidate on every test group, even once the verdict is certain |
@@ -630,9 +630,9 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
 | `--split {train}` | always train: validation and test cases can never become training data |
-| `--format {sft,dpo}` |  |
+| `--format {sft,dpo}` | sft (prompt, completion) or dpo (prompt, chosen, rejected) rows |
 | `--unit {llm,component}` | a row per model call inside the component (as the model saw it), or per component call |
 | `--teacher KEY=VALUE` | a teacher config change (repeat), e.g. qa_model=sonnet: its passing outputs are rows too |
 | `--teacher-samples TEACHER_SAMPLES` | teacher passes: the first over every train case, later ones over cases still short |
@@ -660,17 +660,17 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--name NAME` | the local model's name: agents use local:NAME@DIGEST |
 | `--backend BACKEND` | training backend (built in: mlx) |
 | `--python PYTHON` | the Python with the backend installed (default $FIDEN_MLX_PYTHON) |
-| `--iters ITERS` |  |
-| `--rank RANK` |  |
-| `--scale SCALE` |  |
+| `--iters ITERS` | training steps |
+| `--rank RANK` | LoRA rank |
+| `--scale SCALE` | LoRA scale |
 | `--layers LAYERS` | blocks to adapt from the last; -1 all |
-| `--batch-size BATCH_SIZE` |  |
-| `--grad-accumulation GRAD_ACCUMULATION` |  |
-| `--learning-rate LEARNING_RATE` |  |
-| `--max-seq-length MAX_SEQ_LENGTH` |  |
-| `--steps-per-eval STEPS_PER_EVAL` |  |
+| `--batch-size BATCH_SIZE` | rows per step |
+| `--grad-accumulation GRAD_ACCUMULATION` | steps whose gradients are summed per update |
+| `--learning-rate LEARNING_RATE` | learning rate |
+| `--max-seq-length MAX_SEQ_LENGTH` | tokens per row at most; longer rows are truncated |
+| `--steps-per-eval STEPS_PER_EVAL` | validation loss every N steps |
 | `--save-every SAVE_EVERY` | checkpoint every N steps (default: only the last) |
-| `--seed SEED` |  |
+| `--seed SEED` | random seed for training |
 | `--thinking` | serve with the chat template's thinking on |
 | `--workdir WORKDIR` | where models are kept (default: fiden.toml's work dir, else .fiden) |
 | `--min-free-gb MIN_FREE_GB` | refuse to start with less free disk than this (default 5) |
@@ -679,32 +679,32 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `name` |  |
-| `--base BASE` |  |
+| `name` | the local model's name: agents use local:NAME |
+| `--base BASE` | the base model, e.g. mlx-community/Qwen3-8B-4bit |
 | `--adapter ADAPTER` | an adapter directory (adapters.safetensors, adapter_config.json) |
 | `--thinking` | serve with the chat template's thinking on |
-| `--workdir WORKDIR` |  |
+| `--workdir WORKDIR` | where models are kept (default: fiden.toml's work dir, else .fiden) |
 
 ### fiden train models
 
 | Argument | |
 | --- | --- |
-| `--workdir WORKDIR` |  |
+| `--workdir WORKDIR` | where models are kept (default: fiden.toml's work dir, else .fiden) |
 
 ### fiden train serve
 
 | Argument | |
 | --- | --- |
-| `name` |  |
-| `--port PORT` |  |
-| `--workdir WORKDIR` |  |
+| `name` | a registered local model's name |
+| `--port PORT` | port on 127.0.0.1 (default: a free one) |
+| `--workdir WORKDIR` | where models are kept (default: fiden.toml's work dir, else .fiden) |
 
 ## fiden rescore
 
 | Argument | |
 | --- | --- |
-| `project` (optional) |  |
-| `traces` |  |
+| `project` (optional) | the project, as file.py:attr or module:attr (default: project in fiden.toml) |
+| `traces` | traces file to rescore |
 | `--out OUT` | default: TRACES.rescored.jsonl |
 | `--in-place` | rewrite TRACES |
 | `--limit LIMIT` | changed verdicts to list |
@@ -713,9 +713,9 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `traces` |  |
-| `--failed` |  |
-| `--limit LIMIT` |  |
+| `traces` | traces file to show |
+| `--failed` | only failed or crashed traces |
+| `--limit LIMIT` | traces to show at most |
 | `--error-class CLASS` | only runs of this error class (repeat): ok, quality, tool, tool_args, model, harness, infra |
 
 ## fiden import
@@ -726,7 +726,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--format {otlp,phoenix,langsmith,langfuse,braintrust,fiden}` | default: detected |
 | `--out OUT` | traces file to add to (default: `traces` in fiden.toml) |
 | `--feedback NAME` | score name that marks a trace failed when below --threshold |
-| `--threshold THRESHOLD` |  |
+| `--threshold THRESHOLD` | with --feedback: a score below this marks the trace failed (default 0.5) |
 | `--observations OBSERVATIONS` | Langfuse observations exported separately from the traces |
 | `--since SINCE` | runs started since: 7d, 36h or a date (default 7d) |
 | `--until UNTIL` | and before: a duration ago or a date (default now) |
@@ -750,7 +750,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 
 | Argument | |
 | --- | --- |
-| `sink` |  |
+| `sink` | where to write: langfuse, langsmith, phoenix or braintrust |
 | `--run DIR` | a gate run: `fiden gate --out DIR` (or DIR/gate_run.json) |
 | `--prompt NAME=KEY` | on ACCEPTED, add a version of prompt NAME from the candidate's config KEY, labeled fiden-certified (never production); repeatable |
 | `--report-url REPORT_URL` | where the gate's evidence lives (a PR, a report): linked from the version |
@@ -761,7 +761,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--blame BLAME` | blame.json from fiden blame |
 | `--audit` | audit what the project's judge is shown; flag what it missed |
 | `--view VIEW` | file.py:fn, trace -> the text the judge is given (implies --audit) |
-| `--audit-threshold AUDIT_THRESHOLD` |  |
+| `--audit-threshold AUDIT_THRESHOLD` | with --audit: share of facts a view must carry (default 0.9) |
 | `--project PROJECT` | module:attr, for --audit (default: fiden.toml's) |
 | `--no-clusters` | do not write failure types |
 | `--component COMPONENT` | score this component's call (its observation), not the whole trace |
@@ -774,18 +774,18 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | Argument | |
 | --- | --- |
 | `--out OUT` | traces file to add to (default: `traces` in fiden.toml) |
-| `--host HOST` |  |
-| `--port PORT` |  |
+| `--host HOST` | address to listen on (default 127.0.0.1: this machine only) |
+| `--port PORT` | port to listen on (default 4318, OTLP/HTTP's) |
 | `--grace GRACE` | seconds to wait for late spans after the root |
 | `--feedback NAME` | span attribute fiden.feedback.NAME that scores a trace |
-| `--threshold THRESHOLD` |  |
+| `--threshold THRESHOLD` | with --feedback: a score below this marks the trace failed (default 0.5) |
 
 ## fiden otlp
 
 | Argument | |
 | --- | --- |
-| `traces` |  |
-| `out` |  |
+| `traces` | traces file to export |
+| `out` | OTLP/JSON file to write |
 
 ## fiden plugins
 

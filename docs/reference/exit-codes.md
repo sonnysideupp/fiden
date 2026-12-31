@@ -27,6 +27,6 @@ would settle a gain the size of the one observed, or the one measured on validat
 step that reads the code should also check gate.json's `verdict` agrees (the workflow template does).
 
 Before 64 and 70 existed, a usage error exited 2 (argparse's code, which read as INCONCLUSIVE) and a
-crash 1 (which read as REJECTED). The [certify workflow template](https://github.com/sonnysideupp/fiden/blob/main/templates/github/fiden-certify.yml)
+crash 1 (which read as REJECTED). The [certify workflow template](https://raw.githubusercontent.com/sonnysideupp/fiden/main/templates/github/fiden-certify.yml)
 believes a verdict code only when gate.json says the same verdict, and fails the check on any other
 code as "the gate did not finish".

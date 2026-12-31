@@ -34,7 +34,13 @@ def register(sub) -> None:
     p.add_argument("file", type=existing_file, help="markdown written by `fiden gate --comment FILE`")
     p.add_argument("--repo", help="owner/repo (default: from the GitHub Actions environment)")
     p.add_argument("--pr", type=int, help="pull-request number (default: from the Actions event)")
-    p.add_argument("--token-env", default="GITHUB_TOKEN")
-    p.add_argument("--api", default="https://api.github.com")
+    p.add_argument(
+        "--token-env",
+        default="GITHUB_TOKEN",
+        help="environment variable with a GitHub token that can comment",
+    )
+    p.add_argument(
+        "--api", default="https://api.github.com", help="the GitHub API URL (for GitHub Enterprise)"
+    )
     p.add_argument("--optional", action="store_true", help="exit 0 when not in a pull-request run")
     p.set_defaults(fn=cmd_comment)

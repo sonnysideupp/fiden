@@ -25,7 +25,12 @@ def cmd_mcp(a) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("mcp", help="serve fiden's tools to coding agents over MCP (needs fiden[mcp])")
-    p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
+    p.add_argument(
+        "--transport",
+        choices=["stdio", "streamable-http"],
+        default="stdio",
+        help="stdio (default: for a local client) or streamable-http",
+    )
     p.add_argument("--host", default="127.0.0.1",
                    help="streamable-http only; an address other than loopback needs --token-env")  # fmt: skip
     p.add_argument("--token-env", metavar="NAME",

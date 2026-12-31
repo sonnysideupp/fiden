@@ -335,13 +335,15 @@ def register(sub) -> None:
     judge = sub.add_parser("judge", help="check the LLM judge: against human labels, and what it is shown")
     jsub = judge.add_subparsers(dest="judge_cmd", required=True)
     p = jsub.add_parser("label", help="label a random sample of judged outputs, blind to the judge")
-    p.add_argument("--traces")
-    p.add_argument("--labels")
+    p.add_argument("--traces", help="judged traces file (default: traces in fiden.toml)")
+    p.add_argument("--labels", help="labels file (default: labels in fiden.toml): labels are added to it")
     p.add_argument("--queue", action="store_true",
                    help="label the annotation queue (fiden judge queue / fiden monitor) in its order instead")  # fmt: skip
-    p.add_argument("-n", type=int, default=30)
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--by")
+    p.add_argument("-n", type=int, default=30, help="outputs to label (with --queue, 0 labels all of it)")
+    p.add_argument("--seed", type=int, default=0, help="random seed for the sample")
+    p.add_argument(
+        "--by", help="who is labeling, recorded with each label (default: review_by in fiden.toml)"
+    )
     p.add_argument("--show", metavar="FIELDS",
                    help="output fields to show, comma-separated (default: all but fields that may carry a verdict, "
                         "such as judge or grade)")  # fmt: skip
@@ -351,15 +353,15 @@ def register(sub) -> None:
     )
     p.set_defaults(fn=cmd_judge_label)
     p = jsub.add_parser("calibrate", help="judge-vs-human agreement and a corrected pass rate")
-    p.add_argument("--traces")
-    p.add_argument("--labels")
+    p.add_argument("--traces", help="judged traces file (default: traces in fiden.toml)")
+    p.add_argument("--labels", help="labels file (default: labels in fiden.toml)")
     p.add_argument("--component", metavar="NAME", help="judge one component's calls: its input and output")
     p.add_argument(
         "--call", type=int, default=0, help="with --component: which of its calls in a run (from 0)"
     )
     p.set_defaults(fn=cmd_judge_calibrate)
     p = jsub.add_parser("audit", help="does the judge see what the agent saw? (no labels needed)")
-    p.add_argument("--traces")
+    p.add_argument("--traces", help="judged traces file (default: traces in fiden.toml)")
     p.add_argument("--view", help="file.py:fn, a function trace -> the text your judge is given")
     p.add_argument(
         "--project",
@@ -368,18 +370,18 @@ def register(sub) -> None:
     p.add_argument("--failed", action="store_true", help="only failed verdicts")
     p.add_argument("--limit", type=int, help="the last N traces")
     p.add_argument("--threshold", type=float, default=0.9, help="share of facts a view must carry")
-    p.add_argument("--examples", type=int, default=5)
+    p.add_argument("--examples", type=int, default=5, help="missed facts to show per view")
     p.set_defaults(fn=cmd_judge_audit)
     p = jsub.add_parser("reference", help="grade every output with a reference judge, several times")
-    p.add_argument("--traces")
+    p.add_argument("--traces", help="traces file to grade (default: traces in fiden.toml)")
     p.add_argument("--grader", help="file.py:fn, a function trace -> (passed, reason)")
     p.add_argument(
         "--project",
         help="a Project whose scorer is a judge: an fd.llm_judge or a DeepEval metric (the default grader)",
     )
-    p.add_argument("--samples", type=int, default=2)
+    p.add_argument("--samples", type=int, default=2, help="votes per output")
     p.add_argument("--tiebreak", type=int, default=1, help="extra votes on a split")
-    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--workers", type=int, default=4, help="outputs graded at once")
     p.add_argument("--limit", type=int, help="the last N traces")
     p.add_argument("--component", metavar="NAME", help="judge one component's calls: its input and output")
     p.add_argument(
@@ -387,12 +389,20 @@ def register(sub) -> None:
     )
     p.set_defaults(fn=cmd_judge_reference)
     p = jsub.add_parser("plan", help="choose the few outputs worth labeling (stratified, weighted)")
-    p.add_argument("--traces")
-    p.add_argument("--labels")
-    p.add_argument("-n", type=int, default=30)
-    p.add_argument("--disputed-share", type=float, default=0.7)
+    p.add_argument("--traces", help="judged traces file (default: traces in fiden.toml)")
+    p.add_argument(
+        "--labels",
+        help="labels file (default: labels in fiden.toml): outputs already labeled are not planned again",
+    )
+    p.add_argument("-n", type=int, default=30, help="outputs to plan for labeling")
+    p.add_argument(
+        "--disputed-share",
+        type=float,
+        default=0.7,
+        help="share of the plan drawn from outputs the graders disagree on (default 0.7)",
+    )
     p.add_argument("--check", help="file.py:fn, a code check trace -> True/False/None")
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=0, help="random seed for the sample")
     p.add_argument("--component", metavar="NAME", help="judge one component's calls: its input and output")
     p.add_argument(
         "--call", type=int, default=0, help="with --component: which of its calls in a run (from 0)"
@@ -401,19 +411,19 @@ def register(sub) -> None:
     p = jsub.add_parser("queue", help="the annotation queue: outputs to label, by judge uncertainty, "
                         "judge-human disagreement and new failure types (stratified)")  # fmt: skip
     p.add_argument("--traces", help="judged traces to queue from (default: the monitor's scored traces)")
-    p.add_argument("--labels")
-    p.add_argument("-n", type=int, default=30)
+    p.add_argument("--labels", help="labels file (default: labels in fiden.toml)")
+    p.add_argument("-n", type=int, default=30, help="outputs to queue")
     p.add_argument("--random-share", type=float, default=0.2,
                    help="share drawn uniformly at random: their labels feed calibration (default 0.2)")  # fmt: skip
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, default=0, help="random seed for the sample")
     p.add_argument("--show", action="store_true", help="only show what is waiting")
     p.add_argument(
         "--force", action="store_true", help="replace a `fiden judge plan` that is not fully labeled"
     )
     p.set_defaults(fn=cmd_judge_queue)
     p = jsub.add_parser("agreement", help="each grader's agreement with people over all outputs")
-    p.add_argument("--traces")
-    p.add_argument("--labels")
+    p.add_argument("--traces", help="judged traces file (default: traces in fiden.toml)")
+    p.add_argument("--labels", help="labels file (default: labels in fiden.toml)")
     p.add_argument("--check", help="file.py:fn, the same code check as the plan")
     p.add_argument("--component", metavar="NAME", help="judge one component's calls: its input and output")
     p.add_argument(

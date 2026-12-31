@@ -247,22 +247,32 @@ def register(sub) -> None:
     tsub = tests.add_subparsers(dest="tests_cmd", required=True)
     p = tsub.add_parser("draft", help="draft an expected outcome for each new request in the traces")
     p.add_argument("--project", help="a Project whose `groundtruth` dict gives brief / extra_keys / verify")
-    p.add_argument("--traces")
-    p.add_argument("--tests")
-    p.add_argument("--llm")
-    p.add_argument("--brief")
+    p.add_argument("--traces", help="traces file (default: traces in fiden.toml)")
+    p.add_argument(
+        "--tests", help="ground-truth tests file (default: tests in fiden.toml): drafts are added to it"
+    )
+    p.add_argument(
+        "--llm",
+        help="the drafting model, e.g. anthropic:claude-sonnet-5-5 (default: draft_llm in fiden.toml)",
+    )
+    p.add_argument("--brief", help="one paragraph on what the agent does and what a good outcome is")
     p.add_argument("--failed", action="store_true", help="only traces that failed or crashed")
     p.add_argument("-n", type=int, help="draft at most this many")
-    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--workers", type=int, default=4, help="drafts made at once")
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_tests_draft)
     p = tsub.add_parser("spec", help="expected outcomes for known intents, derived from the architecture")
     p.add_argument("intents", type=existing_file, help="a text file with one intent per line")
-    p.add_argument("--project")
-    p.add_argument("--tests")
-    p.add_argument("--llm")
-    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--project", help="a Project whose GroundTruthSpec sets `architecture`")
+    p.add_argument(
+        "--tests", help="ground-truth tests file (default: tests in fiden.toml): drafts are added to it"
+    )
+    p.add_argument(
+        "--llm",
+        help="the drafting model, e.g. anthropic:claude-sonnet-5-5 (default: draft_llm in fiden.toml)",
+    )
+    p.add_argument("--workers", type=int, default=4, help="drafts made at once")
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_tests_spec)
@@ -275,32 +285,39 @@ def register(sub) -> None:
     p.add_argument("--accept", action="store_true", help="with --to-power: count them without review")
     p.add_argument("--effect", type=float, help="with --to-power: the change to plan for (points, 0..1)")
     p.add_argument("--fix", type=float, help="with --to-power: ... or the share of failing runs it fixes")
-    p.add_argument("-n", type=int, default=10)
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("-n", type=int, default=10, help="scenarios to generate")
+    p.add_argument("--seed", type=int, default=0, help="random seed for the scenarios")
     p.add_argument("--aim", action="store_true", help="aim scenarios at the failure types in the traces")
     p.add_argument(
         "--min-fail-rate",
         type=float,
         help="aim only at cases failing this share of runs (default 0.5 if re-run)",
     )
-    p.add_argument("--traces")
-    p.add_argument("--project")
-    p.add_argument("--tests")
-    p.add_argument("--llm")
-    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--traces", help="traces file, for --aim (default: traces in fiden.toml)")
+    p.add_argument("--project", help="a Project whose GroundTruthSpec says how to generate and verify")
+    p.add_argument(
+        "--tests", help="ground-truth tests file (default: tests in fiden.toml): scenarios are added to it"
+    )
+    p.add_argument(
+        "--llm",
+        help="the drafting model, e.g. anthropic:claude-sonnet-5-5 (default: draft_llm in fiden.toml)",
+    )
+    p.add_argument("--workers", type=int, default=4, help="scenarios made at once")
     p.add_argument("--max-llm-calls", type=int, help="model calls for this command")
     p.add_argument("--max-llm-usd", type=float, help="model spend for this command, in USD")
     p.set_defaults(fn=cmd_tests_generate)
     p = tsub.add_parser("list", help="every expectation with its status")
-    p.add_argument("--tests")
-    p.add_argument("--status", choices=["draft", "confirmed", "rejected"])
+    p.add_argument("--tests", help="ground-truth tests file (default: tests in fiden.toml)")
+    p.add_argument(
+        "--status", choices=["draft", "confirmed", "rejected"], help="only expectations with this status"
+    )
     p.set_defaults(fn=cmd_tests_list)
     p = tsub.add_parser(
         "corrections", help="reviewer decisions as drafter training data, and acceptance rates"
     )
-    p.add_argument("--tests")
+    p.add_argument("--tests", help="ground-truth tests file (default: tests in fiden.toml)")
     p.add_argument("--out", help="write the pairs as JSONL here")
     p.set_defaults(fn=cmd_tests_corrections)
     p = tsub.add_parser("stats", help="how much ground truth exists and what it cost to review")
-    p.add_argument("--tests")
+    p.add_argument("--tests", help="ground-truth tests file (default: tests in fiden.toml)")
     p.set_defaults(fn=cmd_tests_stats)

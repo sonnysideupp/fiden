@@ -25,6 +25,10 @@
   fiden tests spec INTENTS | generate -n N  (ground truth from the architecture, no trace)
   fiden tests corrections [--out F] (reviewer decisions as drafter training data)
   fiden review   [--port P]        (local page: confirm tests, label outputs, dashboard)
+  fiden reviewers add NAME | remove NAME | list   (who may sign in to a shared review server)
+  fiden loop     [--once | --every MIN] [--status]   (watch new traces, report failure types, draft
+                                    tests, ship gated fixes)
+  fiden worker   --server URL [--once]   (run jobs for a control plane; fiden cloud's is not public yet)
   fiden monitor  [--every MIN] [--status] [--rebaseline] [--improve [METRIC]]
                                     (score a sample of new traces online, test for drift, flag failure types
                                      the test set misses, keep the annotation queue filled)

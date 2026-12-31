@@ -142,7 +142,7 @@ def add_push_parser(sub) -> None:
         help="write fiden's results back to Langfuse, LangSmith, Phoenix or Braintrust: scores, experiments, "
         "certified prompts",
     )
-    SINKS.offer(p.add_argument("sink"))
+    SINKS.offer(p.add_argument("sink", help="where to write: langfuse, langsmith, phoenix or braintrust"))
     p.add_argument("--run", metavar="DIR", help="a gate run: `fiden gate --out DIR` (or DIR/gate_run.json)")
     p.add_argument("--prompt", action="append", metavar="NAME=KEY",
                    help="on ACCEPTED, add a version of prompt NAME from the candidate's config KEY, labeled "
@@ -167,7 +167,12 @@ def add_push_parser(sub) -> None:
         "--audit", action="store_true", help="audit what the project's judge is shown; flag what it missed"
     )
     p.add_argument("--view", help="file.py:fn, trace -> the text the judge is given (implies --audit)")
-    p.add_argument("--audit-threshold", type=float, default=0.9)
+    p.add_argument(
+        "--audit-threshold",
+        type=float,
+        default=0.9,
+        help="with --audit: share of facts a view must carry (default 0.9)",
+    )
     p.add_argument("--project", help="module:attr, for --audit (default: fiden.toml's)")
     p.add_argument("--no-clusters", action="store_true", help="do not write failure types")
     p.add_argument("--component", help="score this component's call (its observation), not the whole trace")

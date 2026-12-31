@@ -21,6 +21,10 @@ def cmd_splits(a) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("splits", help="show how cases split into train / val / test")
-    p.add_argument("project", nargs="?")
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
     p.add_argument("--list", action="store_true", help="every group with its split and case ids")
     p.set_defaults(fn=cmd_splits)

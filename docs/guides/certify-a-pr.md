@@ -42,7 +42,8 @@ Both sides run in the current Python environment, so a head that adds a dependen
 installed. The agent code is imported from each side's checkout, including a `src/` layout
 installed in editable mode from the caller's checkout.
 
-**In CI**, `templates/github/fiden-certify.yml` runs on every pull request: `fiden power` first (it
+**In CI**, [`templates/github/fiden-certify.yml`](https://raw.githubusercontent.com/sonnysideupp/fiden/main/templates/github/fiden-certify.yml) (not in the installed
+package: `curl -O https://raw.githubusercontent.com/sonnysideupp/fiden/main/templates/github/fiden-certify.yml` into `.github/workflows/`) runs on every pull request: `fiden power` first (it
 runs nothing), then `fiden gate --base <the PR's base commit> --head <the commit under test>`, posts
 the verdict as one pull-request comment that updates in place, and uploads `gate.json`. ACCEPTED
 (shown better) passes the check, REJECTED (shown worse, or not safe) fails it, and INCONCLUSIVE and

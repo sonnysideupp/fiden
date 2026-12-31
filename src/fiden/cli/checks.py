@@ -84,18 +84,30 @@ def register(sub) -> None:
     checks = sub.add_parser("checks", help="deterministic checks: synthesize from judged traces, gate in CI")
     csub = checks.add_subparsers(dest="checks_cmd", required=True)
     p = csub.add_parser("synth", help="propose checks from judged traces and keep those that validate")
-    p.add_argument("project", nargs="?")
-    p.add_argument("--traces")
-    p.add_argument("--llm", required=True)
-    p.add_argument("--checks")
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
+    p.add_argument("--traces", help="judged traces file (default: traces in fiden.toml)")
+    p.add_argument(
+        "--llm", required=True, help="the model that proposes checks, e.g. anthropic:claude-sonnet-5-5"
+    )
+    p.add_argument(
+        "--checks", help="a checks file (default: checks in fiden.toml): accepted checks are added to it"
+    )
     p.add_argument("--brief", help="one paragraph on what the agent does and what a good output is")
-    p.add_argument("-n", type=int, default=8)
-    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("-n", type=int, default=8, help="checks to propose")
+    p.add_argument("--dry-run", action="store_true", help="show the checks that validate, write nothing")
     p.set_defaults(fn=cmd_checks_synth)
     p = csub.add_parser("ci", help="run the agent with checks only; exit 1 on new failures")
-    p.add_argument("project", nargs="?")
-    p.add_argument("--checks")
-    p.add_argument("--config", type=existing_file)
+    p.add_argument(
+        "project",
+        nargs="?",
+        help="the project, as file.py:attr or module:attr (default: project in fiden.toml)",
+    )
+    p.add_argument("--checks", help="a checks file (default: checks in fiden.toml)")
+    p.add_argument("--config", type=existing_file, help="a config.json to run instead of the base config")
     p.add_argument("--split", choices=["val", "train", "test", "all"], default="val",
                    help="the cases to run (default val; test and all need --allow-test)")  # fmt: skip
     p.add_argument("--allow-test", action="store_true",

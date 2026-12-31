@@ -152,14 +152,18 @@ def cmd_loop(a) -> int:
 def register(sub) -> None:
     p = sub.add_parser("loop", help="watch new traces, report failure types, draft tests, ship gated fixes")
     p.add_argument("project", nargs="?", help="the project (default: project in fiden.toml)")
-    p.add_argument("--llm")
+    p.add_argument(
+        "--llm", help="the model for drafting tests and proposing fixes (default: draft_llm in fiden.toml)"
+    )
     p.add_argument("--once", action="store_true", help="one run, even if [loop] every is set")
     p.add_argument("--every", type=float, metavar="MIN", help="run every MIN minutes")
     p.add_argument("--optimize-now", action="store_true", help="search now, below the usual threshold")
     p.add_argument("--status", action="store_true", help="what the loop has seen and done")
     p.add_argument("-n", type=int, default=20, help="events shown by --status")
-    p.add_argument("--max-llm-calls", type=int)
-    p.add_argument("--max-llm-usd", type=float)
-    p.add_argument("--max-runs", type=int)
+    p.add_argument("--max-llm-calls", type=int, help="model calls for this command, per run of the loop")
+    p.add_argument(
+        "--max-llm-usd", type=float, help="model spend for this command, in USD, per run of the loop"
+    )
+    p.add_argument("--max-runs", type=int, help="agent runs for this command, per run of the loop")
     _design_flag(p)
     p.set_defaults(fn=cmd_loop)

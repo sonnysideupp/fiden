@@ -69,6 +69,23 @@ def test_every_command_prints_its_help(path, capsys):
     assert capsys.readouterr().out.startswith(f"usage: fiden {' '.join(path)} ")
 
 
+@pytest.mark.parametrize("path", LEAVES, ids=IDS)
+def test_every_argument_says_what_it_is(path):
+    """`fiden X --help` and docs/reference/cli.md show every argument with its help: none is blank."""
+    blank = [a.option_strings[0] if a.option_strings else a.dest for a in LEAVES[path]._actions if not a.help]
+    assert not blank, f"fiden {' '.join(path)}: {blank} have no help="
+
+
+def test_the_top_level_help_lists_every_command():
+    import re
+
+    from fiden.cli import _parser
+
+    listed = set(re.findall(r"^  fiden (\w+)", _parser.__doc__, re.M))
+    commands = {path[0] for path in LEAVES}
+    assert commands - listed == set(), "commands missing from fiden.cli._parser's docstring"
+
+
 # -- the commands that run with no model, server or network: for real --------------------------------
 # Each runs in its own empty directory (its .fiden work dir there), on the example project and the
 # traces, candidate and gate the `ran` fixture made once. {spec} {traces} {otlp} {candidate} {gate}
