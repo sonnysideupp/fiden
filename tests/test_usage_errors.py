@@ -141,3 +141,23 @@ def test_eval_on_a_project_with_no_cases_says_so_and_how_to_get_some(here, capsy
     assert code == exit_codes.USAGE
     assert "has no cases yet" in err and "fiden tests generate" in err and "fiden tests draft" in err
     assert "--spend-test-look" not in err  # the test split is empty too: it was suggested anyway
+
+
+@pytest.mark.parametrize(
+    "content, said",
+    [
+        (None, "no such file: export.json"),  # before it complains about --out
+        ("", "unrecognized trace format"),
+        ("{", "not valid JSON or JSON Lines (line 1, column 2)"),
+        ('{"resourceSpans": []}', "no traces in it (otlp)"),
+    ],
+)
+def test_import_names_what_is_wrong_with_the_export(here, capsys, content, said):
+    if content is not None:
+        (here / "export.json").write_text(content)
+    code, err = _run(capsys, "import", "export.json")  # no --out and no fiden.toml either
+    assert code == exit_codes.USAGE and said in err and "Traceback" not in err
+    if content is not None:
+        code, err = _run(capsys, "import", "export.json", "--out", "t.jsonl")
+        assert code == exit_codes.USAGE and said in err and "Traceback" not in err
+        assert not (here / "t.jsonl").exists()

@@ -102,12 +102,25 @@ def cmd_import(a) -> int:
     from fiden.plugins import SOURCES
     from fiden.tracing.sources import import_file
 
-    out = _traces_out(a)
     source = SOURCES.find(a.file)
-    if source is not None and source.fetch is not None:  # the API; a file of that name is ./langfuse
+    api = source is not None and source.fetch is not None  # the API; a file of that name is ./langfuse
+    if not api and not Path(a.file).is_file():
+        raise SystemExit(f"fiden: no such file: {a.file}")
+    if api:  # where the traces go is known before the API is read
+        out = _traces_out(a)
         fmt, traces = _fetch(source, a)
-    else:
-        fmt, traces = import_file(a.file, a.format, a.feedback, a.threshold, a.observations)
+    else:  # what is wrong with the file is said before what is missing from the command
+        try:
+            fmt, traces = import_file(a.file, a.format, a.feedback, a.threshold, a.observations)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(
+                f"fiden import {a.file}: not valid JSON or JSON Lines (line {exc.lineno}, column {exc.colno})"
+            ) from None
+        except ValueError as exc:  # JSON, but not a format fiden reads
+            raise SystemExit(f"fiden import {a.file}: {exc}") from None
+        if not traces:
+            raise SystemExit(f"fiden import {a.file}: no traces in it ({fmt}); nothing was written")
+        out = _traces_out(a)
     new, refreshed = TraceStore(out).merge(traces)  # traces already there get feedback that came later
     failed = sum(t.passed is False for t in new)
     scored = sum(t.passed is not None for t in new)
@@ -121,7 +134,7 @@ def cmd_import(a) -> int:
           + ("" if a.feedback else "; pass --feedback NAME to score them from production feedback"))  # fmt: skip
     if failed:
         print("next: fiden clusters " + str(out))
-    return 0 if traces else 1
+    return 0
 
 
 def cmd_push(a) -> int:
