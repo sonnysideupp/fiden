@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from code_support import FIXED_GATES, PROJECT, git, make_repo
+from code_support import FIXED_GATES, GATES, PROJECT, git, make_repo
 
 from fiden import cli
 from fiden.blame import Blame, SwapRun
@@ -209,6 +209,9 @@ def test_changed_paths_sees_tracked_untracked_deleted_and_ignored_files(tmp_path
     (repo / ".fiden-proposal").mkdir()
     (repo / ".fiden-proposal" / "rationale.md").write_text("why")
     assert changed_paths(repo, before) == ["agent.py", "gates.py", "new.py", "secret.env"]
+
+
+GATES_NO_HELP = GATES.replace('"""Whether', '"""Decide whether')  # a change that fixes nothing
 
 
 class Scripted:
@@ -888,3 +891,27 @@ def test_the_estimate_counts_the_code_proposers_sessions_per_round_and_the_run_c
     cap = est["base"] + est["gate"] + 2 * est["per_candidate"] + 1
     capped = Optimizer(project, [prop], rounds=4, verbose=False, max_runs=cap).estimate()
     assert capped["max_candidates"] == 2 and capped["max_total"] <= cap
+
+
+def test_a_coding_session_the_budget_could_not_evaluate_is_not_started_and_the_log_says_why(
+    git_env, monkeypatch
+):
+    """AppWorld: proposal 2 ran a whole Opus session, then "budget: stopping the search after 162 of
+    440 agent runs; ... the next candidate needs up to 81". The budget is now checked before the
+    session, and a simplification that does not run says so (the report showed "simplify: 0.0 s")."""
+    from fiden.certify import Checkouts
+    from fiden.project import load_project
+
+    repo = make_repo(git_env / "r", "claude-code:sonnet")
+    monkeypatch.chdir(repo)
+    spec = str(repo / "fiden_project.py") + ":project"
+    project = load_project(spec)
+    agent = Scripted({"gates.py": GATES_NO_HELP}, rationale="reword the gate's docstring")
+    prop = CodeProposer(project, Checkouts(spec, repo), ["gates.py"], agent=agent)
+    est = Optimizer(project, [prop], rounds=3, verbose=False).estimate()
+    cap = est["base"] + est["gate"] + est["per_candidate"] + est["per_candidate"] // 2
+    report = Optimizer(project, [prop], rounds=3, verbose=False, preflight="off", max_runs=cap).run()
+    log = "\n".join(report.messages)
+    assert len(agent.briefs) == 1, log  # the second session was never started
+    assert "budget: round 2: code proposer skipped: " in log and f"needs up to {est['per_candidate']}" in log
+    assert "simplify: skipped: no candidate beat the base config" in log

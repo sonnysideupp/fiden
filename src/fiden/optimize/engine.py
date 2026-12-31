@@ -774,8 +774,19 @@ class Optimizer(EvalRuntime):
             view = state.for_proposers(access)
             queues = []
             for prop in self.proposers:
+                # the least one of its candidates needs: a candidate a proposer ran on all of train
+                # needs only val; a new commit needs a candidate's full runs
+                need = est["per_candidate"] if getattr(prop, "fresh_candidates", False) else trials * len(val)
+                if not self._affordable(need, reserve):
+                    state.log(f"budget: round {rnd}: {prop.name} proposer skipped: "
+                              f"{max(0, self.max_runs - self.charged - reserve)} agent runs are left after the {reserve} kept for the gate, "
+                              f"and one of its candidates needs up to {need}")  # fmt: skip
+                    continue
                 self._charge = (prop.name, "search")
                 queues.append(list(prop.propose(view)))
+            if not queues:
+                budget_stop = True
+                break
             cands: list[Candidate] = []
             for c in (c for group in itertools.zip_longest(*queues) for c in group if c is not None):
                 self._on_best_code(c, state.best.candidate)
@@ -851,7 +862,11 @@ class Optimizer(EvalRuntime):
 
         self._charge = ("simplify", "simplify")
         self.timing.switch("simplify (val)")
-        if self.simplify and state.best.key != base.key:
+        if not self.simplify:
+            state.log("simplify: skipped (simplify is off)")
+        elif state.best.key == base.key:
+            state.log("simplify: skipped: no candidate beat the base config, so there is nothing to simplify")
+        else:
             self._simplify(state, val, vgroups, reserve)
         self.timing.switch(None)
 

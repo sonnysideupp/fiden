@@ -609,6 +609,9 @@ class CodeProposer:
 
     name = "code"
     learns = True  # each brief shows its earlier proposals and how they did: another round is a new try
+    # each candidate is a new commit, never run on train before its race: it needs a candidate's full
+    # runs, so the optimizer skips a session (minutes of a coding agent) the budget could not evaluate
+    fresh_candidates = True
 
     def __init__(
         self,
