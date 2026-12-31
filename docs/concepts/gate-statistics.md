@@ -28,6 +28,46 @@ Both live in `fiden.evals.stats` (`paired_compare`, `shows_improvement`, `sign_t
 the gate would accept. A change that is shown to help on neither test is "not shown to help", which
 is not evidence that it does nothing; the power line says how many cases would tell.
 
+## How accurate the gate is
+
+Measured by resampling the stored runs of seven real test sets (three HOF agents, AppWorld challenge
+and normal, tau-bench retail, an NFL RAG agent; 34 to 136 case groups) through the gate's own
+decision code, 194,800 simulated gates in all (the calibration study's `gate-design` rerun):
+
+| | paired-v2, 2 trials (default) | paired-v1, 1 trial | paired-v1, 2 trials |
+|---|---|---|---|
+| A/A (no change) accepted, pooled | 3.8% | 1.8% | 1.8% |
+| A/A accepted, worst test set | 6.2% (HOF, 79 groups; CI 4.9 to 7.9) | 2.7% | 2.5% |
+| A/A REJECTED | 0.1 to 2.8% | 0 to 2.5% | 0.1 to 2.4% |
+| a planted regression (−5 or −10 points) accepted | 2 of 8,400 | 4 of 14,000 | 0 of 14,000 |
+| HOF `clarify_policy` (+7.3 points, real) accepted at 101 groups | 78% | 35% | 44% |
+| a change fixing 20 points and breaking 10 (net +10), accepted, on the six sets with the headroom | 68 to 97% | 23 to 66% | 25 to 78% |
+
+- **False accepts stay near alpha.** paired-v2's permutation test is exact at its level, so its A/A
+  rate sits at about 5% on the flakiest sets and lower on steadier ones; paired-v1 needs its CI and sign test to
+  agree and stays near 2%. At the gate's own 20,000 relabellings it is 5.8% (CI 4.7 to 7.1) on HOF
+  luna at 101 groups and 4.8% on tau-bench at 54: the 5% level, within simulation error.
+- **Regressions are not accepted.** 6 planted regressions in 36,400 gates were accepted (at most
+  0.3% in any cell). Under paired-v2 a −10-point change is REJECTED 62 to 100% of the time,
+  depending on the test set's size and flakiness (paired-v1 at 1 trial: 39 to 99%), and is
+  otherwise INCONCLUSIVE.
+- **Real gains get through.** fiden 0.1's default (paired-v1 with the share limit) blocked
+  `clarify_policy` 69% of the time at 1 trial and 88% at 2 (at 136 groups and 2 trials, 99.9%: more
+  evidence, more blocks). Without the share limit paired-v1 blocks it 65% and 56%, and the default
+  paired-v2 22%. Every one of those blocks is INCONCLUSIVE, none REJECTED. A gain smaller than the
+  test set can detect is what INCONCLUSIVE is for: `fiden power` says how large a gain it can detect.
+- **`fiden power` is close.** From each set's stored base runs it predicts the gain detected 80%
+  of the time within about a point of the simulated one, on the safe side (paired-v2: HOF harness
+  +7.5 predicted, +6.9 simulated; AppWorld +7.0 and +6.8; HOF luna +10.0 and +9.5). fiden 0.1's
+  headline, the noise-free floor, was about half the real number on the HOF agents (HOF harness at
+  136 groups: +4.9, where paired-v1 at 1 trial needs +11.4).
+
+What these rates assume: a case's runs are independent given its pass rate (flips that cluster
+within a group cost power: on AppWorld, with its two aligned runs dealt together, paired-v1 at 1
+trial needs +13.0 where `fiden power` says +11.4), the test set is a sample of the cases the change
+will meet, and stored base runs that paired-v2 pools still describe the base (`pool = true`; a
+drifted base breaks this, see [the paired-v2 design](../guides/fast-gates.md#the-paired-v2-design)).
+
 ## Infra noise
 
 A run that a provider rate limit, an overload, a network or auth error, a replay miss, a worker crash

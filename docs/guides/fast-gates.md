@@ -95,7 +95,8 @@ A gate on a cached base and an early stop takes seconds of fiden's time; the res
 ## The paired-v2 design
 
 paired-v2 is the gate's default design since fiden 0.2: it plans its runs from stored ones and
-decides with permutation tests. The design fiden 0.1 used by default is **paired-v1** (the base
+decides with permutation tests. How often each design accepts no change, a regression and a real
+gain on seven real test sets is in [How accurate the gate is](../concepts/gate-statistics.md#how-accurate-the-gate-is). The design fiden 0.1 used by default is **paired-v1** (the base
 config first, from the cache when it can, then the candidate in batches with the early stopping
 above, decided by the bootstrap CI and sign test); pass `fiden gate --design paired-v1` (or
 `[gate] design = "paired-v1"`) to reproduce an earlier gate. `--design default` is refused with a

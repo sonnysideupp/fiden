@@ -125,6 +125,11 @@ break is listed under "Breaking changes").
 
 ### Gate
 
+- **How accurate the gate is** ([Gate statistics](docs/concepts/gate-statistics.md#how-accurate-the-gate-is)):
+  error rates measured on 194,800 gates resampled from seven real test sets. paired-v2 (the
+  default) accepts 3.8% of A/A gates (5.8% at its own 20,000 relabellings on the flakiest set),
+  2 of 8,400 planted regressions, and HOF's real +7.3 `clarify_policy` change 78% of the time at
+  101 groups, which fiden 0.1's default blocked 69% (1 trial) to 88% (2 trials) of the time.
 - `fiden gate --base/--head` scores, caches and counts each run as its side streams it back, so
   both arms print steady progress with a working ETA (it was "1/162 runs ... ~19601 min left", then
   nothing until the side finished), and an interrupted gate keeps every run it finished. The ETA
