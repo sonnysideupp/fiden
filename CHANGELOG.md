@@ -130,6 +130,22 @@ break is listed under "Breaking changes").
   faster or cheaper, and one whose score rose is an improvement. "N regressions" counts score drops
   only, and the redundant "Score worse" filter is gone from report.html.
 
+### Live UI
+
+- **`fiden ui`: watch runs live in a local page.** A loopback-only server and single page (no new
+  dependencies; plain JS and CSS shipped in the package) that streams runs as they happen over
+  server-sent events: nested spans with a timeline, LLM messages, tool calls with arguments and
+  results, streamed text, tokens, latency, cost and errors, with search and filters. It follows the
+  traces file, takes OTLP/HTTP like `fiden collect`, and shows the system graph with each
+  component's failure share, blame with the rerun control floor and intervals, failure types, and
+  gate verdicts with their interval, checks and per-case regressions. Values pass through the
+  `[privacy]` settings; requests from another origin, a non-loopback `Host` or a cross-site page
+  are refused. `fiden ui --demo` runs a demo agent into it. See `docs/guides/live-ui.md`.
+- **Live tracing from the SDK.** With `FIDEN_LIVE=http://127.0.0.1:4318` (or
+  `fd.tracing.live.enable(url)`), `fd.trace` runs send spans as they start and end, and
+  `fd.stream_text(chunk)` sends a model's text as it is written. Sending is in the background,
+  bounded and loopback-only; it drops events rather than slow the agent.
+
 ### Gate
 
 - **An ACCEPTED verdict carries across a commit its runs never read.** Under paired-v2 a re-gate

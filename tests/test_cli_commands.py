@@ -177,6 +177,7 @@ NOT_RUN = {
     "mcp": "serves MCP until stopped",
     "review": "serves the review page until stopped",
     "collect": "serves OTLP/HTTP until stopped",
+    "ui": "serves a page until stopped (tests/test_ui.py runs its server)",
     "train serve": "serves a local model until stopped",
     "checks synth": "--llm is required: every run calls a model",
 }

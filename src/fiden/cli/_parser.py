@@ -39,6 +39,8 @@
   fiden import    langfuse | langsmith | phoenix | braintrust [--since 7d]   (read the service's API)
   fiden push langfuse | langsmith | phoenix | braintrust --run DIR | --scores T.jsonl [--dry-run]
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
+  fiden ui        [--port 4318] [--demo]   (watch runs live in a local page, and the graph, blame,
+                             failure types and gate verdicts; collects OTLP like fiden collect)
   fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
   fiden power     [PROJECT]     (could a gate decide at all? from earlier runs; runs nothing; exit 3: no)
   fiden power     [PROJECT] --plan [--gate DIR] [--effect E]   (groups / trials for 80% power, their cost)
@@ -101,6 +103,7 @@ from fiden.cli import (
     tests,
     traces,
     train,
+    ui,
     worker,
 )
 
@@ -144,4 +147,5 @@ def build() -> argparse.ArgumentParser:
     train.register(sub)
     traces.register(sub)
     plugins.register(sub)
+    ui.register(sub)
     return ap
