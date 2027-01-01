@@ -88,7 +88,8 @@ def stable_name(name: str) -> str:
 
 def _counter(s: Span) -> bool:
     """A framework step span ("Step 3", "turn 2"): transparent."""
-    return bool(s.attrs.get("observed")) and s.kind == "component" and "<n>" in stable_name(s.name)
+    framework = bool(s.attrs.get("observed")) or s.attrs.get("gen_ai.operation.name") == "agent_step"
+    return framework and s.kind == "component" and "<n>" in stable_name(s.name)
 
 
 # -- text, for data flow ------------------------------------------------------------------------------
@@ -255,6 +256,10 @@ def resolve(trace: Trace) -> list[_Call]:
             ]  # fmt: skip
             if hosts:
                 parent[s.span_id] = min(hosts, key=lambda h: h.duration_s).span_id
+    # a parent before its children when they start together (fast calls, or spans exported children
+    # first, as OpenTelemetry batches them): each call's parent call exists when the call is made
+    depth = {s.span_id: _depth(s.span_id, parent) for s in kept}
+    kept.sort(key=lambda s: (s.start, depth[s.span_id], spans.index(s)))
     tokens: dict[str, int] = {s.span_id: _own_tokens(s) for s in kept}
     costs: dict[str, float | None] = {s.span_id: _own_cost(s) for s in kept}
     for oid, d in alias.items():  # a mirror may be the layer that carries the usage
@@ -317,6 +322,14 @@ def _under(sid: str, root: str, parent: dict[str, str | None]) -> bool:
             return True
         sid, seen = parent.get(sid), seen + 1
     return False
+
+
+def _depth(sid: str, parent: dict[str, str | None]) -> int:
+    """How many ancestors a span has in `parent` (bounded, as a cycle would never end)."""
+    n, p = 0, parent.get(sid)
+    while p is not None and n < 1000:
+        n, p = n + 1, parent.get(p)
+    return n
 
 
 def _unit(c: _Call) -> bool:
@@ -481,11 +494,18 @@ class SystemGraph:
     passed: int = 0
     data_truncated: int = 0  # runs whose data-flow scan stopped at its bound
     attached: dict = field(default_factory=dict)  # what was joined in: blame, project, clusters, changes
+    # no run has a verdict (traces with only crashes known): a run passes unless it crashed, as
+    # `fiden start` counts them, rather than every crash against no successes
+    crash_only: bool = False
 
     # -- building ------------------------------------------------------------------------------
     @classmethod
     def from_traces(cls, traces: list[Trace], data_budget: int = DATA_SCAN_CHARS) -> SystemGraph:
         g = cls()
+        live = [t for t in traces if not t.outcome.get("unavailable")]
+        g.crash_only = any(t.error for t in live) and not any(
+            t.passed is not None and not t.error for t in live
+        )
         for t in traces:
             g.add(t, data_budget)
         g.finish()
@@ -496,8 +516,8 @@ class SystemGraph:
             return  # never ran: says nothing about the system
         calls = resolve(t)
         self.runs += 1
-        scored = t.error is not None or t.passed is not None
-        ok = t.error is None and t.passed is True
+        scored = self.crash_only or t.error is not None or t.passed is not None
+        ok = t.error is None and (self.crash_only or t.passed is True)
         self.scored += scored
         self.passed += ok and scored
         t0 = min((c.span.start for c in calls), default=0.0)
@@ -680,7 +700,7 @@ class SystemGraph:
         return {
             "version": 1,
             "fingerprint": self.fingerprint(),
-            "runs": self.runs, "scored": self.scored, "passed": self.passed,
+            "runs": self.runs, "scored": self.scored, "passed": self.passed, "crash_only": self.crash_only,
             "pass_rate": round(self.passed / self.scored, 4) if self.scored else None,
             "data_truncated": self.data_truncated,
             "attached": self.attached,
@@ -718,6 +738,8 @@ class SystemGraph:
             f"{k} {kind}{'s' * (k != 1)}" for kind, k in sorted(kinds.items(), key=lambda x: -x[1])
         )
         rate = f", {self.passed}/{self.scored} passed" if self.scored else ""
+        if self.crash_only:
+            rate = f", {self.passed}/{self.scored} did not crash (no verdicts recorded)"
         lines = [f"system graph over {self.runs} run{'s' * (self.runs != 1)}{rate} "
                  f"(fingerprint {self.fingerprint()}): {what or 'no components'}"]  # fmt: skip
         rows: list[tuple[str, Node | None]] = []

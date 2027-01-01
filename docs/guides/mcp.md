@@ -1,22 +1,49 @@
-# From a coding agent: fiden mcp
+# From a coding agent: fiden setup and fiden mcp
 
-`fiden mcp` serves fiden to coding agents (Claude Code, Cursor, and any other MCP host) as tools,
-and `skills/fiden/SKILL.md` teaches an agent the loop: check power, read the failure types, propose
-a change, try it on validation, then gate it once. It never claims an improvement without an
-ACCEPTED verdict.
+`fiden mcp` serves fiden to coding agents (Claude Code, Codex, Cursor, OpenCode and any other MCP
+host) as tools, and fiden's skills teach an agent the work: `fiden-instrument` traces the agent and
+shows its failure types, `fiden-setup` makes fiden able to run it, and `fiden` is the loop (check
+power, read the failure types, propose a change, try it on validation, then gate it once). It never
+claims an improvement without an ACCEPTED verdict.
+
+## Install: fiden setup
 
 ```bash
-pip install 'fiden[mcp] @ git+https://github.com/sonnysideupp/fiden'   # the MCP SDK; the core stays stdlib-only
-claude mcp add fiden -- fiden mcp                                      # Claude Code, in the agent's repository
-claude mcp add --scope project fiden -- uv run fiden mcp               # or shared with the team in .mcp.json
-mkdir -p .claude/skills && cp -r path/to/fiden/skills/fiden .claude/skills/   # the skill
+curl -fsSL https://raw.githubusercontent.com/sonnysideupp/fiden/main/install.sh | sh   # fiden, with the MCP extra
+cd your-agent-repo
+fiden setup                 # every coding agent found here or on this machine, for this project
+fiden setup --global        # or for every project on this machine
+fiden setup --agent codex   # or only the ones named (claude, codex, cursor, opencode)
 ```
 
-Cursor and other hosts take the same command, e.g. in `.cursor/mcp.json`:
-`{"mcpServers": {"fiden": {"command": "fiden", "args": ["mcp"]}}}`. The server reads the nearest
-`fiden.toml` from the directory it starts in (`fiden --settings path/to/fiden.toml mcp` names
-another), and it reads settings and the project again on every call, so edits are seen without a
-restart. `fiden mcp --transport streamable-http --port 8000` serves the same tools over HTTP.
+For each agent it installs the skills and registers the MCP server, in the files that agent reads:
+
+| Agent | Skills | MCP server (project) | MCP server (`--global`) |
+|---|---|---|---|
+| Claude Code | `.claude/skills/` | `.mcp.json` | `claude mcp add-json --scope user` (else `~/.claude.json`) |
+| Codex | `.agents/skills/` (invoke as `$fiden-instrument`) | `.codex/config.toml` (trusted projects) | `$CODEX_HOME/config.toml` (`~/.codex`) |
+| Cursor | `.claude/skills/` or `.agents/skills/` | `.cursor/mcp.json` | `~/.cursor/mcp.json` |
+| OpenCode | `.claude/skills/` or `.agents/skills/`, plus `/` commands in `.opencode/commands/` | `opencode.json(c)` | `~/.config/opencode/opencode.json` |
+
+Config files are edited, never rewritten: fiden's one entry is inserted or replaced in the text, so
+comments, formatting and your other servers stay byte for byte; each file is backed up under
+`.fiden/backups/` before its first change. A second run changes nothing. An entry or skill that
+is not fiden's (or a fiden skill you edited) is left alone unless you pass `--force`; a file fiden
+cannot edit safely is left alone too, with the snippet to add by hand. `--dry-run` shows what would
+change, and `fiden setup --uninstall` (with `--global` for the machine-wide one) takes out exactly
+what it added. Claude Code asks once before it starts a project's `.mcp.json` server; Codex reads
+`.codex/config.toml` only in projects you trust.
+
+By hand, the server is `fiden mcp` over stdio; e.g. `.cursor/mcp.json`:
+`{"mcpServers": {"fiden": {"type": "stdio", "command": "fiden", "args": ["mcp"]}}}`. It needs the
+`mcp` extra (the installer includes it; `fiden doctor` says when it is missing).
+
+## The server
+
+The server reads the nearest `fiden.toml` from the directory it starts in (`fiden --settings
+path/to/fiden.toml mcp` names another), and it reads settings and the project again on every call,
+so edits are seen without a restart. `fiden mcp --transport streamable-http --port 8000` serves the
+same tools over HTTP.
 
 | Tool | |
 |---|---|

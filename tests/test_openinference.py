@@ -172,7 +172,7 @@ def test_inline_and_post_hoc_feedback_most_specific_first():
 def test_genai_conventions_are_read_the_same_way():
     t4 = _traces()["T4"]
     s = _spans(t4)
-    assert t4.name == "invoke_agent planner" and t4.meta["gen_ai.operation.name"] == "invoke_agent"
+    assert t4.name == "planner" and t4.meta["gen_ai.operation.name"] == "invoke_agent"
     assert [(x.kind, x.attrs["gen_ai.operation.name"]) for x in t4.spans] == [
         ("llm", "chat"), ("tool", "execute_tool"), ("retriever", "retrieval"), ("component", "update_memory"),
         ("llm", "chat"),

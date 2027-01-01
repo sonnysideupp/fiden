@@ -362,6 +362,19 @@ def otel_name(attrs: dict, default: str) -> str:
     )  # fmt: skip
 
 
+_GENAI_AGENT_OPS = ("invoke_agent ", "create_agent ")
+
+
+def _run_name(attrs: dict, default: str) -> str:
+    """A run's name: the one its code gave it (the agent's name, the Vercel AI SDK's `functionId`,
+    OpenLLMetry's workflow name) over the span name, which GenAI spans build from the model
+    (`invoke_agent gpt-5`)."""
+    for key in ("gen_ai.agent.name", "ai.telemetry.functionId", "traceloop.workflow.name", "agent.name"):
+        if attrs.get(key) not in (None, ""):
+            return str(attrs[key])
+    return default
+
+
 def _tool_calls(attrs: dict) -> list[dict] | None:
     """The tool calls a model call asked for, from its output messages in either convention."""
     calls = [c for m in _oi_messages(attrs, "llm.output_messages") or [] if isinstance(m, dict)
@@ -673,7 +686,16 @@ def otel_traces(
                 Span(
                     span_id=r["span_id"],
                     parent_id=parent if parent in ids else None,
-                    name=str(attrs.get("gen_ai.tool.name") or attrs.get("tool.name") or r["name"]),
+                    name=str(
+                        attrs.get("gen_ai.tool.name")
+                        or attrs.get("tool.name")
+                        # a GenAI agent span is named after the model ("invoke_agent gpt-5"): its agent's name reads better
+                        or (
+                            _run_name(attrs, r["name"])
+                            if str(r["name"]).startswith(_GENAI_AGENT_OPS)
+                            else r["name"]
+                        )
+                    ),  # fmt: skip
                     kind=kind,
                     inputs=encode(inputs),
                     output=encode(output),
@@ -721,7 +743,7 @@ def otel_traces(
             meta["orphan_spans"] = orphans
         trace = Trace(
             trace_id=tid,
-            name=root.name,
+            name=_run_name(root_row["attrs"], root.name),
             inputs=root.inputs,
             output=root.output,
             error=root.error,

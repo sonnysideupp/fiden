@@ -12,13 +12,35 @@ trace ──► re-run failures ──► cluster what repeats ──► propose
 
 ## The first ten minutes
 
-No agent code. Each command reads what you already have, and nothing leaves your machine:
+Install (macOS and Linux; no sudo, nothing in your shell files):
 
 ```bash
-pip install git+https://github.com/sonnysideupp/fiden   # `pip install fiden` from the first PyPI release
+curl -fsSL https://raw.githubusercontent.com/sonnysideupp/fiden/main/install.sh | sh
+```
+
+It installs fiden with [uv](https://docs.astral.sh/uv/) as a tool in its own environment (and uv
+first, if you have none). Run it again to upgrade; `sh -s -- --uninstall` removes it. Or without
+installing anything: `uvx --from 'fiden @ git+https://github.com/sonnysideupp/fiden' fiden start --demo`.
+
+Then, in your agent's repository, let your coding agent do the wiring:
+
+```bash
+fiden setup               # fiden's skills and MCP server for Claude Code, Codex, Cursor, OpenCode
+```
+
+and ask it to run **`/fiden-instrument`** (Codex: `$fiden-instrument`): it traces your agent
+(Python natively; TypeScript, Go and anything else over OpenTelemetry), runs it, and shows you the
+failure types and the system graph. **`/fiden-setup`** then makes fiden able to run the agent, so
+a change can be gated.
+
+No agent code is needed to start. Each command reads what you already have, and nothing leaves
+your machine:
+
+```bash
 fiden start --demo        # a first verdict on bundled traces: no keys, no network
 fiden start               # your traces: Langfuse, LangSmith, Phoenix or Braintrust keys, or --traces FILE
 fiden doctor              # what is set up, what is missing, and the fix for each
+fiden ui                  # your runs live in a local page: spans, tool calls, graph, failures
 fiden verify A B          # recheck an A/B you already ran
 ```
 
@@ -40,7 +62,8 @@ Quickstarts: [Langfuse](https://github.com/sonnysideupp/fiden/blob/main/docs/qui
 [Phoenix](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/phoenix.md) ·
 [Braintrust](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/braintrust.md) ·
 [LangGraph](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/langgraph.md) ·
-[plain Python](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/python.md)
+[plain Python](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/python.md) ·
+[TypeScript](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/typescript.md)
 
 ## Then: gate a change
 
@@ -101,7 +124,9 @@ All of it is in [`docs/`](https://github.com/sonnysideupp/fiden/tree/main/docs) 
 [post-training a component](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/post-training.md),
 [pytest](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/pytest.md),
 [production monitoring](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/monitoring.md),
-[`fiden mcp`](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/mcp.md) for coding agents,
+[`fiden setup` and `fiden mcp`](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/mcp.md) for coding agents,
+[OpenTelemetry](https://github.com/sonnysideupp/fiden/blob/main/docs/integrations/otel.md) and
+[HTTP agents](https://github.com/sonnysideupp/fiden/blob/main/docs/integrations/http-agents.md) for other languages,
 and the [CLI reference](https://github.com/sonnysideupp/fiden/blob/main/docs/reference/cli.md).
 
 ## Status

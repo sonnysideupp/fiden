@@ -9,8 +9,12 @@ fiden accepts a change to an agent only when it wins on test cases that nothing 
 without regressing the guard suites. Your job is to find a likely fix and let the gate judge it.
 The gate's verdict is the result. Your impression of the traces is not.
 
-The tools come from the fiden MCP server (`fiden mcp`). Without it, use the CLI commands in the
-table at the end; they run the same code.
+The tools come from the fiden MCP server (`fiden mcp`, registered by `fiden setup`). Without it,
+use the CLI commands in the table at the end; they run the same code.
+
+This skill needs a fiden project: a `fiden.toml` whose `project` loads (`fiden doctor` says). No
+traces yet: the fiden-instrument skill records them. No project: the fiden-setup skill writes one,
+for a Python agent or, through a local HTTP server, an agent in any language.
 
 ## The loop
 

@@ -29,8 +29,10 @@ try:
     from langchain_core.utils.function_calling import convert_to_openai_tool
     from pydantic import ConfigDict
 except ImportError as exc:  # pragma: no cover - exercised only without the extra installed
+    from fiden.onboard.install import install_command
+
     raise ImportError(
-        "fiden.integrations.langchain needs langchain-core: pip install 'fiden[langchain]'"
+        f"fiden.integrations.langchain needs langchain-core: {install_command('langchain')}"
     ) from exc
 
 from fiden import toolcall

@@ -2,6 +2,7 @@
 
 from fiden.attribution import ErrorRules
 from fiden.evals import Case, GatePolicy, Score, evaluate, gate, split
+from fiden.http_agent import HttpAgent, http_agent
 from fiden.judge.scorer import JudgeError, llm_judge
 from fiden.optimize import Optimizer, Param, ReflectiveProposer, SearchSpace, SweepProposer, optimize
 from fiden.project import Project, Suite
@@ -37,6 +38,7 @@ __all__ = [
     "SQLiteState",
     "SnapshotStore",
     "GatePolicy",
+    "HttpAgent",
     "Optimizer",
     "JudgeError",
     "Param",
@@ -54,6 +56,7 @@ __all__ = [
     "configure",
     "evaluate",
     "gate",
+    "http_agent",
     "instrument",
     "llm",
     "llm_judge",

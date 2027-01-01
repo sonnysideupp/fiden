@@ -134,8 +134,10 @@ def parse_protobuf(body: bytes) -> dict:
         from google.protobuf.json_format import MessageToDict
         from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
     except ImportError as exc:
+        from fiden.onboard.install import install_command
+
         raise ValueError(
-            "OTLP/protobuf needs the opentelemetry-proto package (pip install 'fiden[otlp]'), "
+            f"OTLP/protobuf needs the opentelemetry-proto package ({install_command('otlp')}), "
             "or set the exporter to http/json"
         ) from exc
     msg = ExportTraceServiceRequest()

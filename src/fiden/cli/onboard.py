@@ -156,6 +156,9 @@ def register(sub) -> None:
     from fiden.onboard.cli import add_parsers as add_onboard_parsers
 
     add_onboard_parsers(sub)  # start, doctor, verify: the first commands a new user runs
+    from fiden.onboard.agents import register as add_setup_parser
+
+    add_setup_parser(sub)  # setup: fiden's skills and MCP server for coding agents
 
     p = sub.add_parser(
         "init", help="set up fiden here: fiden.toml, and a project from a template or your repo"

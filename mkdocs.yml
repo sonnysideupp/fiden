@@ -43,6 +43,7 @@ nav:
       - Braintrust: quickstart/braintrust.md
       - LangGraph: quickstart/langgraph.md
       - Plain Python: quickstart/python.md
+      - TypeScript: quickstart/typescript.md
   - Concepts:
       - Why the evidence holds: concepts/why.md
       - Gate statistics: concepts/gate-statistics.md
@@ -71,12 +72,14 @@ nav:
       - pytest: guides/pytest.md
       - "On its own: fiden loop": guides/loop.md
       - "Production monitoring: fiden monitor": guides/monitoring.md
-      - "From a coding agent: fiden mcp": guides/mcp.md
+      - "From a coding agent: fiden setup and fiden mcp": guides/mcp.md
       - Writing results back: guides/writing-back.md
       - Cost: guides/cost.md
       - One system for a team: guides/team.md
   - Integrations:
       - Trace platforms: integrations/platforms.md
+      - OpenTelemetry (any language): integrations/otel.md
+      - HTTP agents (any language): integrations/http-agents.md
       - LangGraph: integrations/langgraph.md
       - DeepEval: integrations/deepeval.md
       - Writing a plugin: integrations/plugins.md

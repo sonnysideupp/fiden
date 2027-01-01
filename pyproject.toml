@@ -62,8 +62,11 @@ path = "src/fiden/__init__.py"
 packages = ["src/fiden"]
 exclude = ["__pycache__", "*.pyc"]
 
+[tool.hatch.build.targets.wheel.force-include]  # the coding-agent skills `fiden setup` installs
+"skills" = "fiden/_skills"
+
 [tool.hatch.build.targets.sdist]  # what a source build needs, its tests and docs; no caches, no CI files
-include = ["src/fiden", "tests", "docs", "examples", "scripts", "templates", "skills", "mkdocs.yml", "llms.txt",
+include = ["src/fiden", "tests", "docs", "examples", "scripts", "templates", "skills", "install.sh", "mkdocs.yml", "llms.txt",
            "README.md", "CHANGELOG.md", "RELEASING.md", "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md",
            "LICENSE", "pyproject.toml"]
 exclude = ["__pycache__", "*.pyc", ".fiden"]
@@ -80,6 +83,7 @@ dev = [
     "mcp>=2.4,<3",
     "mypy>=1.11",
     "coverage>=7.10",
+    "shellcheck-py>=0.12.0.1",
 ]
 
 [tool.ruff]
@@ -112,6 +116,9 @@ warn_unused_configs = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"  # pytest-asyncio's future default, said: no warning
+# pytest-asyncio comes only with deepeval: without it, the option above is unknown, which is not worth a
+# warning on every run
+filterwarnings = ["ignore:Unknown config option. asyncio_default_fixture_loop_scope:pytest.PytestConfigWarning"]
 
 # `uv run coverage run -m pytest && uv run coverage combine && uv run coverage report`. Much of fiden
 # runs in child processes (the CLI, a code gate's two sides, worker jobs): `patch = ["subprocess"]`

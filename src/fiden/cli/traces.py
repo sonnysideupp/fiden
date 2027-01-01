@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -51,10 +52,25 @@ def cmd_show(a) -> int:
 
     traces = TraceStore(a.traces).load()
     rules = _settings(a).errors
+    total, scored_by = len(traces), None
     if a.failed:
+        if not any(t.passed is not None and not t.error for t in traces):
+            from fiden.onboard.start import _pick_feedback, apply_feedback
+
+            # no verdicts recorded (fiden collect without --feedback): as fiden start, the 0-1 score
+            # most traces carry decides, below 0.5 failing
+            if (scored_by := _pick_feedback(traces)) is not None:
+                apply_feedback(traces, scored_by, 0.5)
         traces = [t for t in traces if t.error or t.passed is False]
     if a.error_class:
         traces = [t for t in traces if (attribution.of(t, rules).cls or "ok") in a.error_class]
+    if not traces and total:
+        why = (
+            f" (by score {scored_by!r}, below 0.5 fails)"
+            if scored_by
+            else (" (no verdicts recorded: only crashed runs count)" if a.failed else "")
+        )
+        print(f"none of the {total} traces in {a.traces} match{why}", file=sys.stderr)
     for t in traces[: a.limit]:
         found = attribution.of(t, rules)
         notes = [f"error: {found.line()}"]

@@ -10,6 +10,7 @@ another). `fiden --version` prints the version.
 | [`fiden start`](#fiden-start) | a first verdict on traces you already have: failure types, judge trust, power, replay coverage |
 | [`fiden doctor`](#fiden-doctor) | check the environment: providers, keys (presence only), project, replay coverage, ledger, cache |
 | [`fiden verify`](#fiden-verify) | recompute the significance of an A/B you already ran (two experiments, or two score files) |
+| [`fiden setup`](#fiden-setup) | install fiden's skills and MCP server for Claude Code, Codex, Cursor and OpenCode |
 | [`fiden init`](#fiden-init) | set up fiden here: fiden.toml, and a project from a template or your repo |
 | [`fiden eval`](#fiden-eval) | score a config and summarize its failures |
 | [`fiden optimize`](#fiden-optimize) | search for a better config and gate it on test cases |
@@ -96,6 +97,20 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--rate RATE` | requests per minute (default: the platform's) |
 | `--json` | print the result as JSON |
 | `--quiet` | no progress lines |
+
+## fiden setup
+
+Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register its MCP server for the coding agents found here (or those named with --agent), for this project, or for every project with --global. Existing config files are merged, never overwritten, and backed up under .fiden/backups/ first.
+
+| Argument | |
+| --- | --- |
+| `--agent NAME` | set up this agent (repeatable): claude-code, codex, cursor, opencode (default: the ones found) |
+| `--global` | for every project: ~/.claude, ~/.codex, ~/.cursor, ~/.config/opencode |
+| `--uninstall` | remove what fiden setup added |
+| `--force` | replace (or remove) a fiden entry or skill that is not fiden's |
+| `--dry-run` | say what would change, change nothing |
+| `--no-skills` | only the MCP server |
+| `--no-mcp` | only the skills |
 
 ## fiden init
 

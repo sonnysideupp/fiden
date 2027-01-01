@@ -302,8 +302,6 @@ src/fiden/monitor.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" 
 src/fiden/onboard/builtin.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
 src/fiden/onboard/builtin.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
 src/fiden/onboard/builtin.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
-src/fiden/onboard/doctor.py: [var-annotated] Need type annotation for "have" (hint: "have: list[<type>] = ...")
-src/fiden/onboard/doctor.py: [var-annotated] Need type annotation for "missing" (hint: "missing: list[<type>] = ...")
 src/fiden/onboard/start.py: [var-annotated] Need type annotation for "examples" (hint: "examples: list[<type>] = ...")
 src/fiden/onboard/verify.py: [arg-type] Argument 1 to "fmt" of "MetricVerdict" has incompatible type "float | None"; expected "float"
 src/fiden/onboard/verify.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"

@@ -19,7 +19,6 @@ read into a message. The checks:
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import shutil
@@ -31,14 +30,7 @@ from pathlib import Path
 
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 
-EXTRAS = {  # extra -> the module it provides
-    "mcp": "mcp",
-    "deepeval": "deepeval",
-    "langchain": "langchain_core",
-    "langgraph": "langgraph",
-    "otlp": "opentelemetry.proto",
-    "yaml": "yaml",
-}
+
 MODEL_KEYS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "fiden": "FIDEN_API_KEY"}
 
 
@@ -124,17 +116,15 @@ class Doctor:
         return st
 
     def extras(self) -> None:
-        have, missing = [], []
-        for extra, mod in EXTRAS.items():
-            try:
-                found = importlib.util.find_spec(mod) is not None
-            except (ImportError, ValueError):  # a parent package missing
-                found = False
-            (have if found else missing).append(extra)
+        from fiden.onboard.install import EXTRAS, install_command, installed_extras
+
+        have = installed_extras()
+        missing = [e for e in EXTRAS if e not in have]
         detail = f"installed: {', '.join(have) or 'none'}" + (
             f"; not installed: {', '.join(missing)}" if missing else ""
         )
-        self.add("extras", PASS, detail + " (all optional; e.g. pip install 'fiden[mcp]')")
+        hint = f"; e.g. {install_command('mcp')}" if "mcp" in missing else ""
+        self.add("extras", PASS, detail + f" (all optional{hint})")
 
     def platforms(self) -> None:
         from fiden.onboard import platforms as registry
@@ -227,7 +217,14 @@ class Doctor:
         return project
 
     def replay(self, st) -> None:
-        path = self.traces or (str(st.traces) if st is not None and st.traces else None)
+        path = self.traces or (
+            str(st.traces) if st is not None and st.path is not None and st.traces else None
+        )
+        if not path:
+            from fiden.onboard.start import local_traces
+
+            found = local_traces()
+            path = str(found) if found is not None else None
         if not path:
             self.add("replay coverage", WARN, "no traces file to check",
                      "set `traces` in fiden.toml, or pass --traces FILE")  # fmt: skip
