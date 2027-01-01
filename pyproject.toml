@@ -63,7 +63,7 @@ packages = ["src/fiden"]
 exclude = ["__pycache__", "*.pyc"]
 
 [tool.hatch.build.targets.sdist]  # what a source build needs, its tests and docs; no caches, no CI files
-include = ["src/fiden", "tests", "docs", "examples", "scripts", "templates", "skills", "mkdocs.yml", "llms.txt",
+include = ["src/fiden", "tests", "docs", "examples", "scripts", "templates", "skills", "install.sh", "mkdocs.yml", "llms.txt",
            "README.md", "CHANGELOG.md", "RELEASING.md", "SECURITY.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md",
            "LICENSE", "pyproject.toml"]
 exclude = ["__pycache__", "*.pyc", ".fiden"]
@@ -80,6 +80,7 @@ dev = [
     "mcp>=2.4,<3",
     "mypy>=1.11",
     "coverage>=7.10",
+    "shellcheck-py>=0.12.0.1",
 ]
 
 [tool.ruff]
