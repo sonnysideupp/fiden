@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import multiprocessing
 import random
 import statistics
 import sys
@@ -148,7 +149,8 @@ def one(args: tuple[Scenario, int, float]) -> dict:
 
 def run(s: Scenario, sims: int, alpha: float, processes: int) -> dict:
     jobs = [(s, 1_000_003 * k + 17, alpha) for k in range(sims)]
-    with ProcessPoolExecutor(processes) as ex:
+    # spawn, not Linux's default fork: forking a multi-threaded process can deadlock the child.
+    with ProcessPoolExecutor(processes, mp_context=multiprocessing.get_context("spawn")) as ex:
         res = list(ex.map(one, jobs, chunksize=max(1, sims // (processes * 8))))
     any_alarm = sum(bool(r["first"]) for r in res) / sims
     pr = sum("pass_rate" in r["first"] for r in res) / sims

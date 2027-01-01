@@ -89,7 +89,8 @@ def fisher_greater(x_new: int, n_new: int, x_old: int, n_old: int) -> float:
     """Fisher's exact test, one-sided: P(at least x_new of the k = x_new + x_old failures land on the new
     build's n_new runs) when the rate is the same on both."""
     k, total = x_new + x_old, n_new + n_old
-    if n_new <= 0 or n_old <= 0 or k == 0:
+    if n_new <= 0 or n_old <= 0 or k == 0 or x_new <= max(0, k - n_old):
+        # The tail is the whole distribution: exactly 1, not a float sum that lands just under it.
         return 1.0
 
     def lc(n: int, r: int) -> float:
