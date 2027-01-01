@@ -1,6 +1,6 @@
 # fiden for TypeScript
 
-Trace your TypeScript agent into [fiden](../../README.md): agents, model calls, tools and retrievers,
+Trace your TypeScript agent into [fiden](https://github.com/sonnysideupp/fiden/tree/main): agents, model calls, tools and retrievers,
 with who each run was for, which conversation, which build and which feature flags. Then let fiden's
 `eval`, `gate`, `optimize` and `blame` run it.
 
@@ -13,9 +13,17 @@ with who each run was for, which conversation, which build and which feature fla
 ## Quickstart (2 minutes)
 
 ```sh
-pip install fiden            # or: uv tool install fiden
+curl -fsSL https://raw.githubusercontent.com/sonnysideupp/fiden/main/install.sh | sh   # the fiden CLI
 fiden ui                     # a local page at http://127.0.0.1:4318, which also collects traces
-npm install fiden
+```
+
+The SDK is not on npm yet. Until its first release, install it from the repository, packed
+(`npm pack` builds it first):
+
+```sh
+git clone --depth 1 https://github.com/sonnysideupp/fiden ~/fiden
+(cd ~/fiden/sdks/typescript && npm ci && npm pack)          # writes fiden-0.2.0.tgz
+npm install ~/fiden/sdks/typescript/fiden-0.2.0.tgz         # `npm install fiden` from the first npm release
 ```
 
 ```ts
@@ -39,7 +47,7 @@ const answer = await fd.trace(
 
 Run it with `FIDEN_LIVE=http://127.0.0.1:4318` set, and the run shows up in the page while it is
 still running: each span as it starts and ends, and the model's reply as it streams. A runnable
-version is in [examples/quickstart.ts](examples/quickstart.ts). It needs no API key.
+version is in [examples/quickstart.ts](https://github.com/sonnysideupp/fiden/blob/main/sdks/typescript/examples/quickstart.ts). It needs no API key.
 
 Serverless (Vercel, Lambda): call `await fd.flush()` before the handler returns, or pass it to
 `waitUntil`.
@@ -88,14 +96,19 @@ model call inside a tool nests under that tool.
 
 ## Letting fiden run your agent
 
-fiden's `http` project template (`fiden init --template http`) posts each test case to your agent
-with the config it is trying. `fiden/server` implements that contract and returns the tool calls the
-run made as `steps`:
+fiden's `eval`, `gate` and `optimize` post each test case to your agent with the config they are
+trying. `fiden/server` answers both of fiden's HTTP clients, `fd.http_agent(url)` in a project
+(`GET /health`, `POST /replay`: [HTTP agents](https://github.com/sonnysideupp/fiden/blob/main/docs/integrations/http-agents.md)) and the `http`
+project template (`fiden init --template http`, which posts to `AGENT_URL`), and returns the tool
+calls the run made as `steps`:
 
 ```ts
 import { serve } from "fiden/server";
-await serve(async (input, config) => runAgent(input, config), { port: 8000 }); // AGENT_URL=http://127.0.0.1:8000/agent
+const { origin, url } = await serve(async (input, config) => runAgent(input, config), { port: 8000 });
+// fd.http_agent("http://127.0.0.1:8000") in the project, or AGENT_URL=http://127.0.0.1:8000/agent
 ```
+
+[examples/http-agent](https://github.com/sonnysideupp/fiden/tree/main/examples/http-agent) is a complete one, with its project.
 
 `fidenHandler(fn)` gives a fetch-style handler (Next.js, Hono, Bun, Deno), and `fidenNodeHandler(fn)`
 gives a Node listener (Express). Requests must carry `X-Fiden-Test: $FIDEN_TEST_SECRET`. Without a
@@ -115,7 +128,7 @@ traces.
 | `pii` | `FIDEN_PII` | `["secret"]`; also `email`, `card`, `ssn`, `phone`, `ip`, or `all` |
 | `userIds` | `FIDEN_USER_IDS` | `hash` (`u_` + HMAC-SHA256, key `FIDEN_USER_ID_SALT`); `keep` or `drop` |
 | `recordInputs`, `recordOutputs` | `FIDEN_RECORD_INPUTS`, `FIDEN_RECORD_OUTPUTS` | `true` |
-| `environment`, `service`, `version` | `OTEL_SERVICE_NAME` | from CI and hosting variables |
+| `environment`, `service`, `version` | `FIDEN_ENVIRONMENT`, `FIDEN_SERVICE` (or `OTEL_SERVICE_NAME`), `FIDEN_VERSION` | from CI and hosting variables |
 | `release` | | `"auto"`: commit, branch and deploy id from `GITHUB_SHA`, `VERCEL_GIT_COMMIT_SHA`, ... or `.git` |
 | `disabled` | `FIDEN_DISABLED` | `false` |
 | | `FIDEN_LIVE` | off; the address `fiden ui` prints |
@@ -125,7 +138,10 @@ only.
 
 ## Field names
 
-These are the attributes on the wire. fiden's Python reads them, and so do other OpenTelemetry tools:
+These are the attributes on the wire, the same ones fiden's Python SDK writes (`fiden otlp`). fiden reads
+them back, and other OpenTelemetry tools read the standard ones. What each means, and the other names
+fiden reads for it (OpenTelemetry's `feature_flag.*`, `gen_ai.tool.definitions`, Raindrop's), is in
+[production context](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/production-context.md):
 
 | What | OTLP attribute (the run's root span, or the resource) |
 | --- | --- |
@@ -135,7 +151,7 @@ These are the attributes on the wire. fiden's Python reads them, and so do other
 | commit, branch, dirty tree | `vcs.ref.head.revision`, `vcs.ref.head.name`, `fiden.commit_dirty` |
 | service, version | `service.name`, `service.version` |
 | feature flags | `fiden.flags` (JSON object of strings) |
-| tags, properties, case | `tag.tags`, `fiden.properties`, `fiden.case_id` |
+| tags, properties, case | `tag.tags`, `fiden.properties` (JSON object), `fiden.case_id` |
 | feedback | `fiden.feedback.<name>` (number) |
 | span kind, inputs, output | `fiden.kind`, `fiden.inputs`, `fiden.output` (JSON), `gen_ai.operation.name` |
 | model call | `gen_ai.request.model`, `gen_ai.provider.name`, `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `.reasoning.output_tokens`, `gen_ai.response.finish_reasons`, `gen_ai.output.messages` (tool calls), `llm.cost.total`, `fiden.cost_source` |
@@ -148,7 +164,7 @@ These are the attributes on the wire. fiden's Python reads them, and so do other
 - Feedback given after a run has been sent does not reach fiden yet. `fiden collect` has no way to
   add a score to a stored trace.
 - `identify` (user traits) and attachments have no place in fiden's trace model yet. `properties`
-  are sent as `fiden.properties`, and fiden does not read them yet.
+  are kept with the run (`meta["properties"]`), and nothing in fiden uses them yet.
 
 ## Development
 

@@ -67,10 +67,10 @@ whose home page is not github.com/sonnysideupp/fiden), install it from the repos
 - **The app already has an OpenTelemetry TracerProvider**: add
   `fiden.integrations.otel.FidenSpanProcessor()` to it; do not make another provider.
 
-### TypeScript, Go, or any other language: OpenTelemetry into `fiden collect`
+### TypeScript, Go, or any other language: into `fiden collect`
 
-fiden runs a local OTLP/HTTP endpoint; the agent exports to it. Start it in a second terminal (or in
-the background) and leave it running:
+fiden runs a local OTLP/HTTP endpoint; the agent sends its traces to it. Start it in a second
+terminal (or in the background) and leave it running:
 
 ```bash
 fiden collect --out traces/prod.jsonl          # http://127.0.0.1:4318/v1/traces
@@ -80,23 +80,61 @@ fiden collect --out traces/prod.jsonl          # http://127.0.0.1:4318/v1/traces
 run live in a local page (spans, model messages, tool calls, the graph): use it instead of
 `fiden collect` when the user is watching. Never both on one port.
 
-Then the agent's process needs `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` and
-`OTEL_SERVICE_NAME=<agent name>`, and an exporter that speaks OTLP/HTTP with JSON
-(`@opentelemetry/exporter-trace-otlp-http` in Node; Go's `otlptracehttp` sends protobuf, which
-needs `fiden[otlp]`). Read the installed package's README before writing code: versions move.
+#### TypeScript: fiden's SDK
 
-- **Vercel AI SDK 7+**: OpenTelemetry moved to `@ai-sdk/otel`: `registerTelemetry(new
-  OpenTelemetry())` once, with a `NodeSDK` whose `traceExporter` is an `OTLPTraceExporter()`.
-  Give each call `telemetry: { functionId: "<agent name>" }` (that names the run in fiden).
-  AI SDK 5 and 6: `experimental_telemetry: { isEnabled: true, functionId: "<agent name>" }` instead.
-- **OpenAI Agents SDK (JS)**: `@arizeai/openinference-instrumentation-openai-agents`:
-  `new OpenAIAgentsInstrumentation({ tracerProvider }).manuallyInstrument(agents)`.
-- **Anything else**: the framework's OpenInference or OpenTelemetry GenAI instrumentation, or
-  manual spans with `gen_ai.*` attributes. What fiden reads is in docs/integrations/otel.md.
+The SDK (`sdks/typescript` in the fiden repository) sends to that port by default, hashes user ids
+and has no runtime dependencies. Until it is on npm (`npm view fiden repository.url` finds nothing,
+or a repository that is not github.com/sonnysideupp/fiden), install it from the repository, packed:
+
+```bash
+git clone --depth 1 https://github.com/sonnysideupp/fiden ~/fiden
+(cd ~/fiden/sdks/typescript && npm ci && npm pack)          # writes fiden-0.2.0.tgz
+npm install ~/fiden/sdks/typescript/fiden-0.2.0.tgz         # with the project's own package manager
+```
+
+```ts
+import * as fd from "fiden";
+
+fd.init(); // once, at startup (FIDEN_ENDPOINT to send elsewhere)
+// the entry point: one call, one trace; the user's verdict inside it when there is one
+const answer = await fd.trace("<agent name>", { inputs: { question }, user: userId, session: conversationId }, () =>
+  runAgent(question),
+);
+```
+
+Then the framework's integration, once, at startup:
+
+- **Vercel AI SDK 7+**: `registerTelemetry(fidenTelemetry())` (`fiden/ai-sdk`); give each call
+  `telemetry: { functionId: "<agent name>" }`.
+- **OpenAI or Anthropic SDK**: `wrapOpenAI(new OpenAI())` (`fiden/openai`),
+  `wrapAnthropic(new Anthropic())` (`fiden/anthropic`).
+- **OpenAI Agents SDK (JS)**: `addTraceProcessor(new FidenTracingProcessor())`
+  (`fiden/openai-agents`).
+- **The app already has an OpenTelemetry tracer provider**: add `new FidenSpanProcessor()`
+  (`fiden/otel`) to it; do not make another provider.
+- **None of these**: wrap the tools and model calls, `fd.tool(fn)` and `fd.llm(fn)`.
+
+A short-lived process calls `await fd.shutdown()` before it exits; a serverless handler,
+`await fd.flush()`. The SDK's README (`sdks/typescript/README.md`) has every option.
+
+#### Go, or any other language: OpenTelemetry
+
+The agent's process needs `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` and
+`OTEL_SERVICE_NAME=<agent name>`, and an exporter that speaks OTLP/HTTP with JSON (Go's
+`otlptracehttp` sends protobuf, which needs `fiden[otlp]`). Read the installed package's README
+before writing code: versions move.
+
+- The framework's OpenInference or OpenTelemetry GenAI instrumentation, or manual spans with
+  `gen_ai.*` attributes. What fiden reads is in docs/integrations/otel.md.
+- A TypeScript app that must stay on plain OpenTelemetry: `@ai-sdk/otel` for the Vercel AI SDK 7
+  (`registerTelemetry(new OpenTelemetry())`; AI SDK 5 and 6: `experimental_telemetry: { isEnabled:
+  true, functionId: "<agent name>" }`), `@arizeai/openinference-instrumentation-openai-agents` for
+  the OpenAI Agents SDK, with `@opentelemetry/exporter-trace-otlp-http`.
 - A short-lived process must flush before it exits (`await sdk.shutdown()` in Node).
 
 Working examples, runnable without API keys: `examples/typescript-ai-sdk` and
-`examples/typescript-openai-agents` in the fiden repository.
+`examples/typescript-openai-agents` in the fiden repository (`agent.ts` with the SDK,
+`agent-otel.ts` with OpenTelemetry).
 
 ### Check Phase 1
 
@@ -125,14 +163,16 @@ fiden clusters traces/prod.jsonl # the failure types, with evidence
 
 To look at the runs themselves, tell the user about `fiden ui --traces traces/prod.jsonl`: a local
 page (this machine only) with every run's spans, model messages and tool calls, the graph and the
-failure types. Python agents stream into it live with `FIDEN_LIVE=http://127.0.0.1:4318` set.
+failure types. Agents traced with fiden's Python or TypeScript SDK stream into it live with
+`FIDEN_LIVE=http://127.0.0.1:4318` set.
 
 Show the user the failure types and the graph's error column, and say what they mean in a
 sentence each. Crashes and tool errors are failures without any grading. For failures that are
 wrong answers, runs need verdicts:
 
 - production feedback already on the traces (thumbs, scores): `fiden start --feedback NAME`;
-  over OpenTelemetry, a span attribute `fiden.feedback.<name>` (0 to 1) on the run;
+  from fiden's Python or TypeScript SDK, `fd.feedback("<name>", score)` inside the run; over
+  OpenTelemetry, a span attribute `fiden.feedback.<name>` (0 to 1) on the run;
 - a judge model grades a sample: `fiden start --judge claude-code:haiku` (or `anthropic:<model>`).
   This makes model calls: say how many (`--judge-sample`, 50 by default) and ask first.
 

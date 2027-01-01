@@ -2,7 +2,8 @@
 
 Any single-turn [DeepEval](https://github.com/confident-ai/deepeval) metric can be a fiden scorer:
 GEval, DAG, tool correctness, task completion, the RAG metrics, or your own `BaseMetric`. Install the
-extra with `pip install 'fiden[deepeval]'`.
+extra with `pip install 'fiden[deepeval] @ git+https://github.com/sonnysideupp/fiden'` (`pip install
+'fiden[deepeval]'` from the first PyPI release).
 
 ```python
 from deepeval.metrics import GEval, ToolCorrectnessMetric

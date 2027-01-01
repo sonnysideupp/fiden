@@ -39,7 +39,12 @@ hashed before they are stored. See [Production context](../concepts/production-c
 fd.configure("traces.jsonl", environment="production")
 fd.set_context(user=user_id, session=conversation_id, flags={"new_ranker": "on"})  # inside a run
 fd.set_tools(tools)  # inside a model call
+fd.feedback("thumbs", thumbs_up)  # inside a run: the user's verdict, 0 to 1 (or True/False)
 ```
+
+`fd.feedback` is what `fiden start` counts failures from when no other verdict is given (over
+OpenTelemetry it is the `fiden.feedback.<name>` attribute). A TypeScript agent records the same
+fields with [fiden's TypeScript SDK](../quickstart/typescript.md), under the same names.
 
 ## Traces you already have
 

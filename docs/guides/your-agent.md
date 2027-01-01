@@ -19,7 +19,9 @@ What you need:
 
 - **An agent callable from Python.** `build(config)` returns a function that runs one request.
   The settings fiden may change (prompt text, few-shot count, retries, model per component) go in
-  `config`; everything else stays your code.
+  `config`; everything else stays your code. An agent in TypeScript or another language is served
+  over HTTP and `fd.http_agent(url)` is the build ([HTTP agents](../integrations/http-agents.md);
+  TypeScript's `fiden/server` serves it).
 - **Cases with a way to score them.** Existing eval cases work; with no checkable answer, use
   [`fd.llm_judge`](llm-judge.md). With no cases at all, record traces from production or staging
   (`with fd.trace(...)` per run and `@fd.tool` on tools, or `FidenTracer` for LangChain/LangGraph)

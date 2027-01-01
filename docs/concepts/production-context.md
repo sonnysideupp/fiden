@@ -9,13 +9,19 @@ the same way from every source, and hands it to drift, clustering, monitoring an
 
 | Field | What it is | OpenTelemetry attribute | Raindrop |
 |---|---|---|---|
-| `user` | the end user, as stored (hashed by default) | `user.id` (`enduser.id`, deprecated) | `user_id` |
+| `user` | the end user, as stored (hashed by default) | `user.id` (`enduser.id`, deprecated); `fiden.user_id` says `hashed` or `raw` | `user_id` |
 | `session` | the conversation | `session.id`, `gen_ai.conversation.id` | `convo_id` |
 | `environment` | `production`, `staging`, ... | `deployment.environment.name` | `environment` property |
 | `deploy` | the deployment's id | `deployment.id` | `vercel.deployment_id` |
-| `commit`, `branch`, `dirty` | the application's git state | `vcs.ref.head.revision`, `vcs.ref.head.name` | `raindrop.app.commit_sha`, `.branch`, `.commit_dirty` |
+| `commit`, `branch`, `dirty` | the application's git state | `vcs.ref.head.revision`, `vcs.ref.head.name`, `fiden.commit_dirty` | `raindrop.app.commit_sha`, `.branch`, `.commit_dirty` |
 | `service`, `version` | the service and its release | `service.name`, `service.version` | |
-| `flags` | feature flags, `{name: value}` as text | `feature_flag.key` + `feature_flag.result.variant` (and the `feature_flag.evaluation` event) | `feature_flags` |
+| `flags` | feature flags, `{name: value}` as text | `fiden.flags` (a JSON object); `feature_flag.key` + `feature_flag.result.variant` (and the `feature_flag.evaluation` event) | `feature_flags` |
+
+fiden's own exports write the names in the OpenTelemetry column, the first one where there are
+several: `fiden otlp` / `fiden export --format otlp` from Python, and the
+[TypeScript SDK](https://github.com/sonnysideupp/fiden/blob/main/sdks/typescript/README.md#field-names),
+which uses the same names (its README lists every attribute it sends). A run's tags, properties and
+case id travel with it as `tag.tags`, `fiden.properties` and `fiden.case_id`.
 
 They live in `trace.meta["production"]`, with unknown fields left out. Traces stored before this
 existed, and importers' own keys (`meta["user"]`, `meta["environment"]`, `meta["release"]`), are read
@@ -25,17 +31,19 @@ The *release* a run ran on is its deploy id, else its commit (12 characters), el
 Per model call, on the `llm` span rather than the trace:
 
 - `attrs["tools"]`: the tools the model was given, normalized from any common declaration shape
-  (OpenAI, Anthropic, MCP, OTel `gen_ai.tool.definitions`, Raindrop's `ai.prompt.tools`, ATIF). No
+  (OpenAI, Anthropic, MCP, OTel `gen_ai.tool.definitions`, Raindrop's `ai.prompt.tools`, ATIF), and
+  written as `fiden.tools` (with `fiden.tools_source`). No
   key means unknown; `[]` means the model was given none. `attrs["tools_source"]` marks a catalog,
   which may list more than the call was given.
 - token usage in `span.usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`,
   `cache_write_input_tokens`, `reasoning_tokens`) and cost in `attrs["cost_usd"]`, with
-  `attrs["cost_source"]` (`reported` or `estimated`). Summed, input tokens count cached tokens too,
+  `attrs["cost_source"]` (`reported` or `estimated`), written as the `gen_ai.usage.*` attributes,
+  `llm.cost.total` and `fiden.cost_source`. Summed, input tokens count cached tokens too,
   as OTel and ATIF define them.
 
 ## Capturing it
 
-From fiden's SDK:
+From fiden's Python SDK:
 
 ```python
 import fiden as fd
@@ -59,7 +67,26 @@ def call_model(messages, tools):
     ...
 ```
 
-`release="auto"` reads the build from the environment (`FIDEN_COMMIT_SHA`, `FIDEN_DEPLOY_ID`,
+From the [TypeScript SDK](https://github.com/sonnysideupp/fiden/blob/main/sdks/typescript/README.md),
+with the same fields and the same hashing:
+
+```ts
+import * as fd from "fiden";
+
+fd.init({ environment: "production" }); // release: "auto": commit, branch, deploy id
+
+await fd.trace("turn", { user: userId, session: conversationId, flags: { new_ranker: "on" } }, async () => {
+  fd.setFeatureFlag("beta"); // or fd.setContext({ ... }), from anywhere inside the run
+  // ...
+});
+
+const callModel = fd.llm(async function callModel(messages: Message[], tools: Tool[]) {
+  fd.setTools(tools); // the tools this call was given
+  // ...
+});
+```
+
+`release="auto"` (in both SDKs) reads the build from the environment (`FIDEN_COMMIT_SHA`, `FIDEN_DEPLOY_ID`,
 `FIDEN_ENVIRONMENT`, and what GitHub Actions, GitLab, Vercel, Render, Heroku, Fly, Railway,
 CircleCI and Buildkite set), else the commit and branch from the git checkout (read from `.git`
 directly, no subprocess). fiden's own test runs never get production context.

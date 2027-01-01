@@ -1,6 +1,6 @@
 # fiden
 
-> fiden improves production AI agents with changes proven before they merge: it records what an agent does, finds the failures that repeat, proposes config and prompt changes, and accepts one only if a stratified permutation test on held-out test cases shows it helps at the full 5% level, in one look, with no case shown worse on its own (per-case exact tests, Benjamini-Hochberg), with tool calls replayed from recordings. Python, stdlib-only core, Apache-2.0. Runs locally or in CI; traces stay in the user's storage.
+> fiden improves production AI agents with changes proven before they merge: it records what an agent does, finds the failures that repeat, proposes config and prompt changes, and accepts one only if a stratified permutation test on held-out test cases shows it helps at the full 5% level, in one look, with no case shown worse on its own (per-case exact tests, Benjamini-Hochberg), with tool calls replayed from recordings. Python (stdlib-only core) with a TypeScript SDK (no runtime dependencies), Apache-2.0. Runs locally or in CI; traces stay in the user's storage.
 
 Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmith, Phoenix or Braintrust keys in the environment, or `--traces FILE`), `fiden doctor`, and `fiden verify A B` to recheck an A/B already run. Exit codes matter: `fiden gate` and `fiden verify` exit 0 accepted/shown to help, 1 rejected/shown to hurt, 2 inconclusive.
 
@@ -17,7 +17,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Braintrust](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/braintrust.md): You have logs, experiments and scores in Braintrust.
 - [LangGraph](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/langgraph.md): You have a compiled LangGraph graph.
 - [Plain Python](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/python.md): Any agent you can call from Python.
-- [TypeScript](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/typescript.md): A TypeScript agent (Vercel AI SDK, OpenAI Agents SDK) traced over OpenTelemetry, and run over HTTP for eval and gate.
+- [TypeScript](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/typescript.md): fiden's TypeScript SDK (Vercel AI SDK, OpenAI, Anthropic, OpenAI Agents SDK, OpenTelemetry integrations) traces the agent; fiden/server serves it to fd.http_agent for eval and gate. Installed from a clone (npm pack) until it is on npm.
 
 ## Concepts
 
@@ -59,13 +59,17 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 ## Integrations
 
 - [Trace platforms](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/platforms.md): What fiden import and fiden start read from Langfuse (v4), LangSmith (v2), Phoenix, Braintrust and OTLP (OpenInference, GenAI conventions).
-- [OpenTelemetry (any language)](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/otel.md): fiden collect's OTLP/HTTP endpoint and the attributes it reads: the contract for TypeScript, Go and other agents.
-- [HTTP agents (any language)](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/http-agents.md): fd.http_agent runs an agent served over HTTP (GET /health, POST /replay; Raindrop Workshop compatible) for eval, gate and blame.
+- [OpenTelemetry (any language)](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/otel.md): fiden collect's OTLP/HTTP endpoint and the attributes it reads: the contract for Go and other agents, and for apps that already export OpenTelemetry.
+- [HTTP agents (any language)](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/http-agents.md): fd.http_agent runs an agent served over HTTP (GET /health, POST /replay; Raindrop Workshop compatible) for eval, gate and blame; TypeScript's fiden/server implements it.
 - [ATIF](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/atif.md): fiden import and fiden export read and write ATIF 2.0 trajectories documents, lossless where the formats overlap.
 - [Raindrop](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/raindrop.md): fiden import raindrop reads events and traces from Raindrop's Query API or exports; fiden push raindrop writes verdicts back as signals.
 - [LangGraph](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/langgraph.md): fiden init --from-langgraph my_agent.graph:graph sets up a LangGraph project in one step.
 - [DeepEval](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/deepeval.md): Any single-turn DeepEval metric can be a fiden scorer.
 - [Writing a plugin](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/plugins.md): Add a trace platform, trace source, sink, training backend or model provider from an installed package through an entry point; fiden plugins lists them.
+
+## SDKs
+
+- [TypeScript SDK](https://raw.githubusercontent.com/sonnysideupp/fiden/main/sdks/typescript/README.md): fd.trace, fd.tool / llm / agent / retriever, fd.feedback, production context, the integrations, fiden/server, configuration and the attribute names it sends.
 
 ## Reference
 

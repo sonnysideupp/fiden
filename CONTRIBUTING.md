@@ -26,6 +26,16 @@ uv run python scripts/check_types.py                    # mypy, against scripts/
 uv run python scripts/gen_cli_reference.py              # if you changed a command, flag or help text
 ```
 
+The TypeScript SDK (`sdks/typescript`, Node 22 or newer for its tools) has its own checks; its
+end-to-end tests run against this checkout's fiden, and the TypeScript examples run on the SDK built
+here:
+
+```bash
+cd sdks/typescript && npm ci
+npm run check      # types, lint, unit tests, both builds, the package as a user loads it
+npm run test:e2e   # against this checkout's fiden collect, fiden ui and HTTP clients (needs uv)
+```
+
 Coverage, child processes included (the CLI, a code gate's sides): `uv run coverage run -m pytest &&
 uv run coverage combine && uv run coverage report`. The framework integrations' tests skip unless
 the framework is installed; CI's `integrations` job installs them (see `.github/workflows/ci.yml`).
@@ -48,7 +58,8 @@ the framework is installed; CI's `integrations` job installs them (see `.github/
 Write the commit message as what changed and why, in plain sentences. Keep a pull request to one
 change; the template asks what it fixes and how you checked it. CI runs ruff, the tests on Python
 3.12 to 3.14, the suite under coverage, the integrations with their frameworks installed, mypy
-against the baseline, and a fresh install of the wheel.
+against the baseline, a fresh install of the wheel, and the TypeScript SDK's checks with its
+examples.
 
 By contributing you agree that your contribution is licensed under the
 [Apache License 2.0](LICENSE), like the rest of fiden, and you follow the

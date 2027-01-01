@@ -22,11 +22,13 @@ reload. It also listens where `fiden collect` does, so it can take its place whi
 
 ```bash
 FIDEN_LIVE=http://127.0.0.1:4318 python my_agent.py
+FIDEN_LIVE=http://127.0.0.1:4318 node agent.ts        # the TypeScript SDK, the same way
 ```
 
-or call `fd.tracing.live.enable("http://127.0.0.1:4318")` in code. Every `fd.trace` run then
-sends its spans as they start and end. To stream a model's text token by token, call
-`fd.stream_text(chunk)` inside the `@fd.llm` span as chunks arrive:
+or call `fd.tracing.live.enable("http://127.0.0.1:4318")` in code (TypeScript:
+`fd.enableLive("http://127.0.0.1:4318")`). Every `fd.trace` run then sends its spans as they start
+and end. To stream a model's text token by token, call `fd.stream_text(chunk)` (TypeScript:
+`fd.streamText(chunk)`) inside the `@fd.llm` span as chunks arrive:
 
 ```python
 @fd.llm

@@ -22,6 +22,17 @@ It installs fiden with [uv](https://docs.astral.sh/uv/) as a tool in its own env
 first, if you have none). Run it again to upgrade; `sh -s -- --uninstall` removes it. Or without
 installing anything: `uvx --from 'fiden @ git+https://github.com/sonnysideupp/fiden' fiden start --demo`.
 
+To trace an agent with the SDK, add fiden to the agent's own environment. fiden is not on PyPI or
+npm yet, so until its first release it installs from this repository:
+
+```bash
+uv add 'fiden @ git+https://github.com/sonnysideupp/fiden'       # or: pip install 'fiden @ git+https://github.com/sonnysideupp/fiden'
+                                                                 # `uv add fiden` / `pip install fiden` from the first PyPI release
+```
+
+For TypeScript, the [quickstart](https://github.com/sonnysideupp/fiden/blob/main/docs/quickstart/typescript.md#2-your-agent)
+packs the SDK from a clone (`npm install fiden` from the first npm release).
+
 Then, in your agent's repository, let your coding agent do the wiring:
 
 ```bash
@@ -29,8 +40,8 @@ fiden setup               # fiden's skills and MCP server for Claude Code, Codex
 ```
 
 and ask it to run **`/fiden-instrument`** (Codex: `$fiden-instrument`): it traces your agent
-(Python natively; TypeScript, Go and anything else over OpenTelemetry), runs it, and shows you the
-failure types and the system graph. **`/fiden-setup`** then makes fiden able to run the agent, so
+(with fiden's Python or TypeScript SDK; Go and anything else over OpenTelemetry), runs it, and shows
+you the failure types and the system graph. **`/fiden-setup`** then makes fiden able to run the agent, so
 a change can be gated.
 
 No agent code is needed to start. Each command reads what you already have, and nothing leaves
@@ -107,7 +118,8 @@ fiden improve --traces runs.jsonl --llm SPEC --plan        # a multi-agent syste
 - **Blame by swap**: which agent in a crew causes a failure.
   [Blame](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/blame.md)
 
-The core is stdlib-only, so it installs into any agent project without conflicts. Every model is an
+The core is stdlib-only, so it installs into any agent project without conflicts (the TypeScript
+SDK, likewise, has no runtime dependencies). Every model is an
 adapter (`anthropic:`, `openai:` for any OpenAI-compatible server, `claude-code:`, or your own
 class); every model call goes through a PII and secrets filter.
 
@@ -125,6 +137,7 @@ All of it is in [`docs/`](https://github.com/sonnysideupp/fiden/tree/main/docs) 
 [pytest](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/pytest.md),
 [production monitoring](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/monitoring.md),
 [`fiden setup` and `fiden mcp`](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/mcp.md) for coding agents,
+the [TypeScript SDK](https://github.com/sonnysideupp/fiden/blob/main/sdks/typescript/README.md),
 [OpenTelemetry](https://github.com/sonnysideupp/fiden/blob/main/docs/integrations/otel.md) and
 [HTTP agents](https://github.com/sonnysideupp/fiden/blob/main/docs/integrations/http-agents.md) for other languages,
 and the [CLI reference](https://github.com/sonnysideupp/fiden/blob/main/docs/reference/cli.md).

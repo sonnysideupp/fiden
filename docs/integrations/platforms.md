@@ -217,7 +217,7 @@ fiden import bt.json                                                      # the 
 
 `fiden collect` is how agents in other languages send traces: set
 `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` in a TypeScript, Go or Python agent that uses
-OpenTelemetry. JSON works out of the box; protobuf exporters need `pip install 'fiden[otlp] @ git+https://github.com/sonnysideupp/fiden'`.
+OpenTelemetry (fiden's [TypeScript SDK](../quickstart/typescript.md) sends there by default). JSON works out of the box; protobuf exporters need `pip install 'fiden[otlp] @ git+https://github.com/sonnysideupp/fiden'`.
 Record feedback as a span attribute `fiden.feedback.<name>`. Imported traces carry what the source
 recorded (inputs, outputs, model and tool calls, errors, timing), enough to cluster failures and
 draft tests; replaying a run still needs the agent wired up as a project (below).

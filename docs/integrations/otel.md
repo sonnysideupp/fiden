@@ -1,8 +1,15 @@
 # OpenTelemetry: agents in any language
 
-An agent written in TypeScript, Go or any other language sends its traces to fiden over
-OpenTelemetry. `fiden collect` is a local OTLP/HTTP endpoint: point the exporter at it and every
-run lands in a traces file that `fiden start`, `clusters`, `graph`, `show` and `tests draft` read.
+An agent in Go or any other language, or one that already exports OpenTelemetry, sends its traces to
+fiden over OpenTelemetry. `fiden collect` is a local OTLP/HTTP endpoint: point the exporter at it and
+every run lands in a traces file that `fiden start`, `clusters`, `graph`, `show` and `tests draft`
+read.
+
+A TypeScript agent can use fiden's [TypeScript SDK](../quickstart/typescript.md) instead, which
+sends this same contract with nothing else to set up; next to an OpenTelemetry setup the app already
+has, its `FidenSpanProcessor` adds fiden to the existing tracer provider
+([below](#an-existing-opentelemetry-setup-in-node)). Python agents use fiden's Python SDK
+([tracing](../guides/tracing.md)), or `fiden.integrations.otel.FidenSpanProcessor` likewise.
 
 ```bash
 fiden collect --out traces/prod.jsonl          # http://127.0.0.1:4318/v1/traces
@@ -14,15 +21,16 @@ fiden graph traces/prod.jsonl                  # the agent's components and wher
 `fiden ui` accepts the same exports on the same port and shows the runs live in a local page
 ([the live UI](../guides/live-ui.md)); everything below applies to it too.
 
-Runnable examples, with no API key (a scripted model stands in):
+Runnable examples, with no API key (a scripted model stands in), each also traced with the SDK
+(`agent.ts`):
 
 - [`examples/typescript-ai-sdk`](https://github.com/sonnysideupp/fiden/tree/main/examples/typescript-ai-sdk):
-  the Vercel AI SDK 7 with `@ai-sdk/otel`.
+  `agent-otel.ts`, the Vercel AI SDK 7 with `@ai-sdk/otel`.
 - [`examples/typescript-openai-agents`](https://github.com/sonnysideupp/fiden/tree/main/examples/typescript-openai-agents):
-  the OpenAI Agents SDK with OpenInference's instrumentation.
+  `agent-otel.ts`, the OpenAI Agents SDK with OpenInference's instrumentation.
 
-Each has the export it sends recorded in `recorded/otlp.json`; `fiden import
-recorded/otlp.json --out t.jsonl --feedback thumbs` reads it without running node.
+Each has the export it sends recorded in `recorded/otel.json` (and the SDK's in `recorded/sdk.json`);
+`fiden import recorded/otel.json --out t.jsonl --feedback thumbs` reads it without running node.
 
 To let fiden **run** the agent (eval, gate, blame), serve it over HTTP as well:
 [HTTP agents](http-agents.md).
@@ -58,6 +66,20 @@ import { NodeSDK } from "@opentelemetry/sdk-node";
 const sdk = new NodeSDK({ serviceName: "refund-agent", traceExporter: new OTLPTraceExporter() });
 sdk.start();
 new OpenAIAgentsInstrumentation().manuallyInstrument(agents);
+```
+
+### An existing OpenTelemetry setup in Node
+
+An app that already has a tracer provider keeps it: fiden's TypeScript SDK adds a span processor
+to it, beside the app's other exporters, and sends the spans to `fiden collect` or `fiden ui`
+(`FIDEN_ENDPOINT`), production context and hashed user ids included:
+
+```ts
+import * as fd from "fiden";
+import { FidenSpanProcessor } from "fiden/otel";
+
+fd.init();
+const provider = new NodeTracerProvider({ spanProcessors: [new FidenSpanProcessor(), ...yourProcessors] });
 ```
 
 ### Go

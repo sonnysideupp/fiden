@@ -24,8 +24,9 @@ fiden verify A B          # recheck an A/B you already ran: is that +6 pts real?
 
 [First verdict](guides/first-verdict.md) explains each line of their output. Then pick a quickstart:
 [Langfuse](quickstart/langfuse.md), [LangSmith](quickstart/langsmith.md),
-[Phoenix](quickstart/phoenix.md), [Braintrust](quickstart/braintrust.md), [LangGraph](quickstart/langgraph.md) or
-[plain Python](quickstart/python.md).
+[Phoenix](quickstart/phoenix.md), [Braintrust](quickstart/braintrust.md), [LangGraph](quickstart/langgraph.md),
+[plain Python](quickstart/python.md) or [TypeScript](quickstart/typescript.md) (fiden's TypeScript SDK; agents in
+other languages send [OpenTelemetry](integrations/otel.md)).
 
 ## What fiden checks before it says "better"
 

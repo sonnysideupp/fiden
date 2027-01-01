@@ -48,11 +48,21 @@ so an existing replay server works as it is:
   <the answer>, "steps": [{"kind": "tool", "name", "input", "output", "error"}]}`. A failure is a
   non-2xx response, or `{"status": "error", "message"}`.
 
-Write the smallest server in the project's own language and conventions that calls the agent's
-real entry point, in a new file (for TypeScript: `node:http`, no framework). Pick a port in
-61020-61044. Make replay avoid side effects: no writes to the app's database, no emails or
-payments; inject test doubles where the agent allows it. Add a script for it (`npm run
-agent-server`). `examples/http-agent` in the fiden repository is a complete one.
+For TypeScript, fiden's SDK serves this contract: in a new file, `serve` from `fiden/server` (the
+SDK is installed as the fiden-instrument skill says), calling the agent's real entry point with the
+case's inputs and the config, with its tools wrapped in `fd.tool` so their calls come back as the
+steps:
+
+```ts
+import { serve } from "fiden/server";
+await serve((input, config) => runAgent(String(input["question"]), config), { port: 61020, name: "<agent name>" });
+```
+
+In another language, write the smallest server in the project's own language and conventions that
+calls the agent's real entry point, in a new file. Pick a port in 61020-61044. Make replay avoid
+side effects: no writes to the app's database, no emails or payments; inject test doubles where the
+agent allows it. Add a script for it (`npm run agent-server`). `examples/http-agent` in the fiden
+repository is a complete one, on `fiden/server`.
 
 Then the project file, in Python, next to `fiden.toml`:
 
