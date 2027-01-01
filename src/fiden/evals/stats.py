@@ -12,6 +12,7 @@ import operator
 import random
 from collections import defaultdict
 from dataclasses import dataclass
+from statistics import NormalDist
 
 
 @dataclass
@@ -278,6 +279,26 @@ def cluster_mean(
     boots.sort()
     alpha = (1 - confidence) / 2
     return mean, boots[int(alpha * (resamples - 1))], boots[int((1 - alpha) * (resamples - 1))]
+
+
+def cluster_share(
+    values: dict[str, list[float]], resamples: int = 4000, confidence: float = 0.95, seed: int = 0
+) -> tuple[float, float, float]:
+    """(share, CI low, CI high) of values in [0, 1] that come in groups: `cluster_mean`'s bootstrap
+    over whole groups, widened to at least the Wilson score interval on one observation per group.
+
+    The bootstrap alone collapses when every value is 0 or every value is 1: 12 fixes in 12 runs
+    resample to exactly 100%, yet 12 of 12 is consistent with a true rate near 75%. Wilson never
+    collapses, and counting each group once (not each run) keeps it honest when runs of a group
+    agree with each other, which they usually do."""
+    mean, lo, hi = cluster_mean(values, resamples, confidence, seed)
+    n = len([v for v in values.values() if v])
+    if not n:
+        return mean, lo, hi
+    z = NormalDist().inv_cdf(1 - (1 - confidence) / 2)
+    centre = (mean + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(mean * (1 - mean) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return mean, max(0.0, min(lo, centre - half)), min(1.0, max(hi, centre + half))
 
 
 def _wealth(xs: list[float], c: float = 0.8) -> float:

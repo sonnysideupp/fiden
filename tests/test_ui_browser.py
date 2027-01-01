@@ -9,7 +9,7 @@ import os
 import time
 
 import pytest
-from tests.test_ui import UI, _trace
+from test_ui import UI, _trace
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
