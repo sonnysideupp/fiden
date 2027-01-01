@@ -29,6 +29,18 @@ fd.instrument(ReadOnlyDB, "execute", kind="tool")
 fd.instrument(ExampleRetriever, "search", kind="retriever")
 ```
 
+## Who, which conversation, which build
+
+Production traces can say who the run was for, which conversation it belongs to and which flags
+were on; `fiden.configure(..., release="auto")` adds the commit, branch and deploy id. User ids are
+hashed before they are stored. See [Production context](../concepts/production-context.md).
+
+```python
+fd.configure("traces.jsonl", environment="production")
+fd.set_context(user=user_id, session=conversation_id, flags={"new_ranker": "on"})  # inside a run
+fd.set_tools(tools)  # inside a model call
+```
+
 ## Traces you already have
 
 No re-instrumenting: import from where your traces already live, or point an OpenTelemetry
@@ -39,6 +51,8 @@ fiden import langsmith --since 7d --feedback thumbs       # LangSmith's API (v2)
 fiden import langfuse --since 7d --feedback thumbs        # Langfuse's API (v4), see below
 fiden import phoenix --since 7d --feedback thumbs         # Arize Phoenix's REST API, see below
 fiden import braintrust --since 7d --feedback thumbs      # Braintrust's REST API, see below
+fiden import raindrop --since 7d --feedback thumbs_down   # Raindrop's Query API (docs/integrations/raindrop.md)
+fiden import run.atif.jsonl                               # ATIF 2.0: Harbor, Claude Code, Codex, ... (docs/integrations/atif.md)
 fiden import otel_export.json                             # OTLP/JSON: OpenInference, OTel GenAI, OpenLLMetry
 fiden collect --port 4318                                 # live OTLP/HTTP endpoint, any language
 ```

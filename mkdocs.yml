@@ -53,6 +53,7 @@ nav:
       - Judge audit: concepts/judge-audit.md
       - Blame: concepts/blame.md
       - Privacy: concepts/privacy.md
+      - Production context: concepts/production-context.md
   - Guides:
       - The full workflow: guides/workflow.md
       - Your own agent: guides/your-agent.md
@@ -80,6 +81,8 @@ nav:
       - Trace platforms: integrations/platforms.md
       - OpenTelemetry (any language): integrations/otel.md
       - HTTP agents (any language): integrations/http-agents.md
+      - ATIF: integrations/atif.md
+      - Raindrop: integrations/raindrop.md
       - LangGraph: integrations/langgraph.md
       - DeepEval: integrations/deepeval.md
       - Writing a plugin: integrations/plugins.md

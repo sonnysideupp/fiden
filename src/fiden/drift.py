@@ -98,6 +98,8 @@ class Observation:
     failure_type: str | None = None  # its failure type's key, when it failed
     components: dict[str, bool] = field(default_factory=dict)  # component -> its judge's verdict
     weight: float = 1.0  # 1 / its chance of having been scored: how many runs of traffic it stands for
+    user: str | None = None  # who it was for, as stored (hashed by default; fiden.tracing.production)
+    release: str | None = None  # the build it ran on: the deploy id, else the commit, else the version
 
 
 @dataclass
@@ -116,6 +118,11 @@ class Comparison:
     delta: float | None
     delta_ci: tuple[float, float]
     status: str  # insufficient | ok | watch | alarm | improved
+    # the recent window's failures behind the metric: distinct users (None when no run said who it was
+    # for) and their count per release (the builds they ran on, most first), for "users affected" and
+    # "caused by deploy" (docs/concepts/production-context.md)
+    users: int | None = None
+    releases: dict[str, int] = field(default_factory=dict)
 
     @property
     def ref_rate(self) -> float | None:
@@ -140,6 +147,8 @@ class Comparison:
             "reference": {"x": self.ref_x, "n": self.ref_n, "rate": r(self.ref_rate), "ci": [r(v) for v in self.ref_ci]},
             "recent": {"x": self.x, "n": self.n, "rate": r(self.rate), "cs": [r(v) for v in self.cs]},
             "delta": r(self.delta), "delta_ci": [r(v) for v in self.delta_ci], "ci_level": r(self.ci_level),
+            **({"users": self.users} if self.users is not None else {}),
+            **({"releases": dict(self.releases)} if self.releases else {}),
         }  # fmt: skip
 
     def line(self) -> str:
@@ -147,6 +156,8 @@ class Comparison:
             return "n/a" if v is None else f"{v:.1%}"
 
         head = f"{self.label}: {pct(self.ref_rate)} (n={self.ref_n}) -> {pct(self.rate)} (n={self.n})"
+        if self.users:
+            head += f", {self.users} user{'s' if self.users != 1 else ''} affected"
         if self.delta is None:
             return head + f" [{self.status}]"
         lo, hi = self.delta_ci
@@ -277,22 +288,41 @@ class Tracker:
         self.slots: dict[str, tuple[int, int]] = {k: (i + 1, 0) for i, k in enumerate([*ref_types, *carried])}
         self.fails: dict[str, int] = dict.fromkeys(self.slots, 0)
         self.seen: dict[str, int] = {}  # failures so far of the types without a slot yet
+        # who and which build the recent failures were, per metric: users affected, caused by deploy
+        self.who: dict[str, set[str]] = {}
+        self.builds: dict[str, dict[str, int]] = {}
+        self.any_user = False
+
+    def _affected(self, key: str, o: Observation) -> None:
+        if o.user:
+            self.who.setdefault(key, set()).add(o.user)
+        if o.release:
+            b = self.builds.setdefault(key, {})
+            b[o.release] = b.get(o.release, 0) + 1
 
     def add(self, o: Observation) -> None:
+        self.any_user = self.any_user or o.user is not None
         if o.unit == "session":
             self.sessions += 1
             self.sessions_passed += o.passed
+            if not o.passed:
+                self._affected("session_pass_rate", o)
             return
         self.n += 1
         self.passed += o.passed
+        if not o.passed:
+            self._affected("pass_rate", o)
         for c, ok in o.components.items():
             if c in self.comp:
                 self.comp[c][0] += ok
                 self.comp[c][1] += 1
+                if not ok:
+                    self._affected(f"component:{c}", o)
         if not o.passed and o.failure_type:
             k = f"failure:{o.failure_type}"
             if k in self.slots:
                 self.fails[k] += 1
+                self._affected(k, o)
             else:
                 self.seen[k] = self.seen.get(k, 0) + 1
                 if self.seen[k] >= self.slot_after:  # established now: counted from the next run on
@@ -317,6 +347,10 @@ class Tracker:
             name = self.labels.get(k.removeprefix("failure:")) or k.removeprefix("failure:")
             out.append(compare(k, "failure_type", name, (_pair(ref.get(k))[0], ref_runs),
                                (self.fails[k], self.n - since), group_alpha(ep, "failure_types") * slot_share(slot), "up", pol))  # fmt: skip
+        for c in out:
+            c.users = len(self.who.get(c.key, ())) if self.any_user else None
+            builds = self.builds.get(c.key) or {}
+            c.releases = dict(sorted(builds.items(), key=lambda kv: (-kv[1], kv[0]))[:5])
         return out
 
 

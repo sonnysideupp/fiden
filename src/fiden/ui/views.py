@@ -172,8 +172,20 @@ def run_summary(t: Trace, scrub: Scrub, *, running: bool = False, source: str = 
         "models": models,
         "source": source,
         "updated": updated,
+        **_context(t, scrub),
         **totals(t),
     }
+
+
+def _context(t: Trace, scrub: Scrub) -> dict:
+    """Who the run was for and which build served it (fiden.tracing.production): the user as stored
+    (hashed by default), the conversation and the release; only the fields the trace has."""
+    from fiden.tracing.production import production
+
+    p = production(t)
+    out = {"user": scrub.text(p.user), "session": scrub.text(p.session), "release": scrub.text(p.release),
+           "environment": scrub.text(p.environment)}  # fmt: skip
+    return {k: v for k, v in out.items() if v}
 
 
 def span_view(s: Span, depth: int, scrub: Scrub, t0: float, text: str | None = None) -> dict:
@@ -237,11 +249,22 @@ def trace_view(t: Trace, scrub: Scrub, *, running: bool = False, source: str = "
             {
                 k: v
                 for k, v in (t.meta or {}).items()
-                if k in ("config", "environment", "trial", "source", "session", "user")
+                if k in ("config", "environment", "trial", "source", "session")
             }
         ),  # fmt: skip
+        "production": scrub.value(_production_dict(t)),
         "spans": [span_view(s, d, scrub, t0, streamed.get(s.span_id)) for s, d in tree_order(t.spans)],
     }
+
+
+def _production_dict(t: Trace) -> dict:
+    from fiden.tracing.production import production
+
+    p = production(t)
+    d = p.to_dict()
+    if p.release:
+        d["release"] = p.release
+    return d
 
 
 # -- analysis views -----------------------------------------------------------------------------------

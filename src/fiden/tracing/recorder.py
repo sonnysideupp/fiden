@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from fiden.tracing import live as _live
+from fiden.tracing import production as _production
 from fiden.tracing import state as _state
 from fiden.tracing.codec import OpaqueValue, decode, encode
 from fiden.tracing.span import Span, Trace, error_type
@@ -328,14 +329,23 @@ def _snapshot_store(value) -> _state.SnapshotStore | None:
 
 
 def configure(
-    store: str | TraceStore | None = None, snapshots: str | Path | _state.SnapshotStore | None = None
+    store: str | TraceStore | None = None,
+    snapshots: str | Path | _state.SnapshotStore | None = None,
+    *,
+    environment: str | None = None,
+    release: str | dict | None = "auto",
+    user_ids: str | None = None,
 ) -> None:
     """Production mode: `agent`-kind calls made outside a trace block start their own trace and are
     appended to `store`. `snapshots` is where `track_state` keeps starting states (needed to replay
-    runs of agents whose tools change things); without it only their hashes and diffs are recorded."""
+    runs of agents whose tools change things); without it only their hashes and diffs are recorded.
+    `environment`, `release` (`"auto"`: the commit, branch and deploy id from the environment and the
+    git checkout) and `user_ids` (`hash`, `keep` or `drop`) are the production context every stored
+    run gets (`fiden.tracing.production`)."""
     global _default_store, _default_snapshots
     _default_store = TraceStore(store) if isinstance(store, str) else store
     _default_snapshots = _snapshot_store(snapshots)
+    _production.configure(environment, release if store is not None else None, user_ids)
 
 
 def track_state(adapter):
@@ -487,15 +497,19 @@ def trace(
     replay_names: set[str] | None = None,
     live_names: set[str] | None = None,
     snapshots: str | Path | _state.SnapshotStore | None = None,
+    user: str | None = None,
+    session: str | None = None,
+    flags: dict | list | None = None,
 ) -> Iterator[Trace]:
     """One run, recorded: every span opened inside the block lands in the `Trace` it yields, which is
     appended to `store` when the block ends. Without a `store` the run is kept only in that Trace:
     `configure`'s production store is for `@fd.agent` calls outside any trace block, never for a
     block, since fiden's own runner opens one per case run and those runs must not reach production
     traces. `cassette`, `policy`, `replay_names` and `live_names` replay recorded calls (`Cassette`);
-    `snapshots` keeps the starting states `track_state` takes."""
+    `snapshots` keeps the starting states `track_state` takes. `user`, `session` and `flags` are the
+    run's production context (`fiden.tracing.production`: the user id is stored hashed by default)."""
     t = Trace(new_id(), name, encode(inputs), case_id=case_id, meta=dict(meta or {}), start=time.time())
-    session = _Session(
+    sess = _Session(
         t,
         cassette,
         policy,
@@ -503,7 +517,7 @@ def trace(
         set(live_names or ()),
         _snapshot_store(snapshots) or _default_snapshots,
     )
-    tok_s, tok_p = _session.set(session), _parent.set(None)
+    tok_s, tok_p = _session.set(sess), _parent.set(None)
     _live.trace_started(t)
     try:
         yield t
@@ -513,9 +527,12 @@ def trace(
     finally:
         _session.reset(tok_s)
         _parent.reset(tok_p)
-        _finish_states(session)
+        _finish_states(sess)
         t.end = time.time()
         assign(t)  # each span's component and attempt (fiden.tracing.tree), stored with the run
+        _production.finish(
+            t, user, session, flags, production_run=store is not None and store is _default_store
+        )
         t.meta["replay"] = {
             "hits": sum(s.replay == "hit" for s in t.spans),
             "misses": sum(s.replay in ("live", "miss") for s in t.spans),

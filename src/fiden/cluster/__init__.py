@@ -327,6 +327,30 @@ class Cluster:
     def case_ids(self) -> list[str]:
         return sorted({t.case_id for t in self.traces if t.case_id})
 
+    @property
+    def production(self) -> dict:
+        """Who and which builds these failures reached (fiden.tracing.production): distinct users,
+        sessions, the releases they ran on and when the first and last happened; empty when no trace
+        says (a test run's failures)."""
+        from fiden.tracing.production import production
+
+        ctxs = [production(t) for t in self.traces]
+        users = {c.user for c in ctxs if c.user}
+        sessions = {c.session for c in ctxs if c.session}
+        releases: dict[str, int] = {}
+        for c in ctxs:
+            if c.release:
+                releases[c.release] = releases.get(c.release, 0) + 1
+        if not (users or sessions or releases):
+            return {}
+        times = [t.end or t.start for t in self.traces if (t.end or t.start)]
+        out: dict = {"users": len(users), "sessions": len(sessions)}
+        if releases:
+            out["releases"] = dict(sorted(releases.items(), key=lambda kv: (-kv[1], kv[0]))[:5])
+        if times:
+            out["first_seen"], out["last_seen"] = round(min(times), 3), round(max(times), 3)
+        return out
+
     def to_dict(self) -> dict:
         return {
             "key": self.key,
@@ -338,6 +362,7 @@ class Cluster:
             "signatures": self.keys or [self.key],
             "example": self.example,
             **({"evidence": self.evidence} if self.evidence else {}),
+            **({"production": prod} if (prod := self.production) else {}),
             **({"fail_rates": {k: list(v) for k, v in sorted(self.rates.items())}} if self.rates else {}),
             **(
                 {"blame": {k: list(v) for k, v in self.blame.items()}, "cause": self.cause}

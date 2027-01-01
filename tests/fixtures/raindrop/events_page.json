@@ -1,0 +1,19 @@
+{"data": [
+ {"id": "ev-1", "event_name": "chat_message", "user_id": "user-42", "convo_id": "convo-7",
+  "timestamp": "2026-12-01T10:00:00.000Z", "received_at": "2026-12-01T10:00:01.000Z",
+  "user_input": "Where is my order 7?", "assistant_output": "It shipped yesterday.", "model": "gpt-5",
+  "topics": ["orders"],
+  "signals": [{"id": "0b6d1f7e-0000-4000-8000-000000000001", "name": "thumbs_down", "score": 1},
+              {"id": "0b6d1f7e-0000-4000-8000-000000000009", "name": "fiden_fail"}],
+  "tool_calls": [{"tool_name": "lookup_order", "status": "OK", "duration_ms": 120, "started_at": "2026-12-01T10:00:00.200Z", "span_id": "s-tool"}],
+  "error_spans": [],
+  "feature_flags": {"new_ranker": "on"},
+  "properties": {"raindrop.app.commit_sha": "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "raindrop.app.branch": "main",
+                 "environment": "production", "plan": "pro"}},
+ {"id": "ev-2", "event_name": "chat_message", "user_id": "user-43", "convo_id": null,
+  "timestamp": "2026-12-01T11:00:00.000Z", "received_at": "2026-12-01T11:00:00.500Z",
+  "user_input": "Cancel it", "assistant_output": null, "model": "gpt-5",
+  "signals": [], "tool_calls": [{"tool_name": "cancel_order", "status": "ERROR", "duration_ms": 30, "started_at": "2026-12-01T11:00:00.100Z", "span_id": "s-cancel"}],
+  "error_spans": [{"span_id": "s-cancel", "started_at": "2026-12-01T11:00:00.100Z", "status": "ERROR", "duration_ms": 30, "span_type": "TOOL_CALL", "span_name": "cancel_order", "output_payload": "order already shipped"}],
+  "properties": {}}
+], "meta": {"cursor": null, "has_more": false}}

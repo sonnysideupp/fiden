@@ -557,3 +557,18 @@ def test_a_cut_failure_label_ends_in_an_ellipsis():
     assert _cut_label("wrong: " + "x" * 80) == "wrong: " + "x" * 80 + "…"
     assert _cut_label("wrong: short reason") == "wrong: short reason"
     assert _cut_label("tool:run ValueError: " + "y" * 80).endswith("…")
+
+
+def test_runs_show_who_and_which_build():
+    from fiden.tracing.production import hash_user, set_production
+    from fiden.ui.views import Privacy, run_summary, trace_view
+
+    t = Trace("p1", "run", start=1.0, end=2.0)
+    set_production(t, user=hash_user("alice"), user_id="hashed", session="conv-1", deploy="dpl_1",
+                   environment="production")  # fmt: skip
+    scrub = Privacy().scrubber()
+    r = run_summary(t, scrub)
+    assert (r["user"], r["session"], r["release"], r["environment"]) == (hash_user("alice"), "conv-1", "dpl_1",
+                                                                         "production")  # fmt: skip
+    assert trace_view(t, scrub)["production"]["release"] == "dpl_1"
+    assert "user" not in run_summary(Trace("p2", "run"), scrub)

@@ -56,6 +56,14 @@ def cmd_clusters(a) -> int:
         )
         if c.case_ids:  # production traces have none
             print("      cases: " + ", ".join(c.case_ids[:8]) + (" …" if len(c.case_ids) > 8 else ""))
+        if prod := c.production:  # production traces: who it reached, on which builds
+            reach = [f"{prod['users']} user{'s' * (prod['users'] != 1)}"] if prod["users"] else []
+            reach += (
+                [f"{prod['sessions']} session{'s' * (prod['sessions'] != 1)}"] if prod["sessions"] else []
+            )
+            builds = ", ".join(f"{r} ({n})" for r, n in list(prod.get("releases", {}).items())[:3])
+            if reach or builds:
+                print("      reached: " + ", ".join(reach) + (f"; on {builds}" if builds else ""))
         if c.example and c.example not in c.label:
             print(f"      e.g. {c.example[:160]}")
         for e in c.evidence:

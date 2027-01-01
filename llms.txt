@@ -29,6 +29,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Judge audit](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/judge-audit.md): An LLM judge measures everything else, so its mistakes become the optimizer's target.
 - [Blame](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/blame.md): In a crew, an end-to-end failure says something went wrong, not which agent did it.
 - [Privacy](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/privacy.md): Traces hold customer data, and drafting, clustering, proposing and judging send parts of them to a model.
+- [Production context](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/production-context.md): Who a run was for, which conversation, which build and which flags: hashed user ids, users affected and grouping by deploy.
 
 ## Guides
 
@@ -60,6 +61,8 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Trace platforms](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/platforms.md): What fiden import and fiden start read from Langfuse (v4), LangSmith (v2), Phoenix, Braintrust and OTLP (OpenInference, GenAI conventions).
 - [OpenTelemetry (any language)](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/otel.md): fiden collect's OTLP/HTTP endpoint and the attributes it reads: the contract for TypeScript, Go and other agents.
 - [HTTP agents (any language)](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/http-agents.md): fd.http_agent runs an agent served over HTTP (GET /health, POST /replay; Raindrop Workshop compatible) for eval, gate and blame.
+- [ATIF](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/atif.md): fiden import and fiden export read and write ATIF 2.0 trajectories documents, lossless where the formats overlap.
+- [Raindrop](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/raindrop.md): fiden import raindrop reads events and traces from Raindrop's Query API or exports; fiden push raindrop writes verdicts back as signals.
 - [LangGraph](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/langgraph.md): fiden init --from-langgraph my_agent.graph:graph sets up a LangGraph project in one step.
 - [DeepEval](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/deepeval.md): Any single-turn DeepEval metric can be a fiden scorer.
 - [Writing a plugin](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/plugins.md): Add a trace platform, trace source, sink, training backend or model provider from an installed package through an entry point; fiden plugins lists them.

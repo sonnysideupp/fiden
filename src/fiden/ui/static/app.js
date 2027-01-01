@@ -332,7 +332,7 @@
   function matches(r) {
     if (state.status && r.status !== state.status) return false;
     if (!state.q) return true;
-    const hay = [r.id, r.name, r.title, r.case, r.status, r.error, r.source, ...(r.models || [])].join(" ").toLowerCase();
+    const hay = [r.id, r.name, r.title, r.case, r.status, r.error, r.source, r.user, r.session, r.release, r.environment, ...(r.models || [])].join(" ").toLowerCase();
     return state.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
   }
   let listQueued = false;
@@ -512,6 +512,10 @@
     if (t.cost_usd !== null && t.cost_usd !== undefined) items.push(h("span", null, h("b", null, fmtCost(t.cost_usd)), " cost"));
     if (t.errors) items.push(h("span", { style: { color: "var(--bad)" } }, h("b", { style: { color: "inherit" } }, nf.format(t.errors)), ` error${t.errors === 1 ? "" : "s"}`));
     if (t.models && t.models.length) items.push(h("span", null, t.models.join(", ")));
+    if (t.user) items.push(h("span", { title: "The end user, as stored (hashed unless [privacy] user_ids keeps raw ids)" }, "user ", h("b", { class: "mono" }, t.user)));
+    if (t.session) items.push(h("span", { title: "The conversation this run belongs to" }, "conversation ", h("b", { class: "mono" }, t.session)));
+    if (t.release) items.push(h("span", { title: "The build it ran on: the deploy id, else the commit, else the version" }, "release ", h("b", { class: "mono" }, t.release), t.environment ? ` (${t.environment})` : ""));
+    else if (t.environment) items.push(h("span", null, t.environment));
     if (t.start) items.push(h("span", { title: stamp(t.start) }, ago(t.start)));
     items.push(h("button", { type: "button", class: "copy", title: "Copy the trace id", "aria-label": `Copy trace id ${t.id}`, onclick: () => copy(t.id) }, t.id.length > 18 ? `${t.id.slice(0, 16)}\u2026` : t.id));
     put(el, ...items);
@@ -645,7 +649,7 @@
     const ms = spanMs(sp, t);
     const kv = [];
     kv.push(h("span", null, h("b", null, fmtMs(ms)), sp.status === "running" ? " so far" : ""));
-    kv.push(h("span", null, "at ", h("b", null, `+${fmtMs((sp.start || 0) * 1000)}`)));
+    kv.push((sp.start || 0) * 1000 < 0.01 ? h("span", null, "at the start") : h("span", null, "at ", h("b", null, `+${fmtMs(sp.start * 1000)}`)));
     if (sp.model) kv.push(h("span", null, h("b", null, sp.model)));
     if (sp.tokens_in || sp.tokens_out) kv.push(h("span", null, h("b", null, nf.format(sp.tokens_in)), " in \u00b7 ", h("b", null, nf.format(sp.tokens_out)), " out tokens"));
     if (sp.cost_usd !== null && sp.cost_usd !== undefined) kv.push(h("span", null, h("b", null, fmtCost(sp.cost_usd))));
@@ -1059,6 +1063,10 @@
   function ftypeCard(c) {
     const chips = [h("span", { class: "chip" }, c.error_class || "failure")];
     if (c.cause) chips.push(h("span", { class: "chip cause" }, c.cause));
+    const prod = c.production || {};
+    if (prod.users) chips.push(h("span", { class: "chip", title: "Distinct end users these failures reached" }, `${nf.format(prod.users)} user${prod.users === 1 ? "" : "s"} affected`));
+    const releases = Object.entries(prod.releases || {});
+    if (releases.length) chips.push(h("span", { class: "chip subtle", title: "The builds these failures ran on, most first" }, `on ${releases.slice(0, 2).map(([r, n]) => `${r} (${n})`).join(", ")}${releases.length > 2 ? "\u2026" : ""}`));
     if (c.cases && c.cases.length) chips.push(h("span", { class: "chip subtle" }, `${c.cases.length} case${c.cases.length === 1 ? "" : "s"}: ${c.cases.slice(0, 4).join(", ")}${c.cases.length > 4 ? "\u2026" : ""}`));
     const runs = (c.traces || []).slice(0, 3);
     return h("article", { class: "card ftype" }, h("div", { class: "fhead" },

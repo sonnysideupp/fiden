@@ -1,4 +1,4 @@
-"""Trace files: `fiden rescore`, `show`, `import`, `push`, `collect` and `otlp`."""
+"""Trace files: `fiden rescore`, `show`, `import`, `push`, `collect`, `export` and `otlp`."""
 
 from __future__ import annotations
 
@@ -88,6 +88,27 @@ def cmd_otlp(a) -> int:
     return 0
 
 
+def cmd_export(a) -> int:
+    from fiden.tracing import atif
+
+    traces = TraceStore(a.traces).load()
+    fmt = a.format or ("atif" if ".atif" in Path(a.out).name else "otlp")
+    if fmt == "atif":
+        first: dict[str, object] = {}
+        for t in traces:  # ATIF: a trajectory id once per document
+            first.setdefault(t.trace_id, t)
+        if len(first) < len(traces):
+            print(f"  {len(traces) - len(first)} traces repeat an id; the first of each is written")
+            traces = [t for t in traces if first[t.trace_id] is t]
+        Path(a.out).write_text(atif.dumps(atif.to_atif(traces)))
+    else:
+        merged = {"resourceSpans": [rs for t in traces for rs in to_otlp(t)["resourceSpans"]]}
+        Path(a.out).write_text(json.dumps(merged))
+    what = "an ATIF 2.0 trajectories document" if fmt == "atif" else "OTLP/JSON"
+    print(f"wrote {sum(len(t.spans) for t in traces)} spans from {len(traces)} traces to {a.out} ({what})")
+    return 0
+
+
 def _traces_out(a) -> Path:
     if a.out:
         return Path(a.out)
@@ -114,6 +135,13 @@ def _fetch(source, a) -> tuple[str, list]:
     return f"{source.name} API", source.to_traces([raw], a.feedback, a.threshold)
 
 
+def _user_ids(a, traces) -> None:
+    """End-user ids are stored as `[privacy] user_ids` says (hashed by default) before any is written."""
+    from fiden.tracing.production import UserIds, apply_user_ids
+
+    apply_user_ids(traces, UserIds.from_settings(_settings(a)))
+
+
 def cmd_import(a) -> int:
     from fiden.plugins import SOURCES
     from fiden.tracing.sources import import_file
@@ -137,6 +165,7 @@ def cmd_import(a) -> int:
         if not traces:
             raise SystemExit(f"fiden import {a.file}: no traces in it ({fmt}); nothing was written")
         out = _traces_out(a)
+    _user_ids(a, traces)
     new, refreshed = TraceStore(out).merge(traces)  # traces already there get feedback that came later
     failed = sum(t.passed is False for t in new)
     scored = sum(t.passed is not None for t in new)
@@ -166,7 +195,12 @@ def cmd_collect(a) -> int:
     out = _traces_out(a)
     store = TraceStore(out)
 
+    from fiden.tracing.production import UserIds, apply_user_ids
+
+    policy = UserIds.from_settings(_settings(a))
+
     def sink(t):
+        apply_user_ids([t], policy)
         store.save(t)
         print(
             f"  trace {t.trace_id[:16]}  {t.name}  {len(t.spans)} spans" + ("  CRASHED" if t.error else ""),
@@ -211,12 +245,13 @@ def register(sub) -> None:
     p.set_defaults(fn=cmd_show)
 
     p = sub.add_parser(
-        "import", help="import traces from OTLP/JSON, Phoenix, LangSmith, Langfuse or Braintrust"
+        "import",
+        help="import traces from OTLP/JSON, ATIF, Phoenix, LangSmith, Langfuse, Braintrust or Raindrop",
     )
     p.add_argument(
         "file",
-        help="an export (JSON or JSON Lines), or `langfuse` / `langsmith` / `phoenix` / `braintrust` to read "
-        "that service's API",
+        help="an export (JSON, JSON Lines or Raindrop's Parquet), or `langfuse` / `langsmith` / `phoenix` / "
+        "`braintrust` / `raindrop` to read that service's API",
     )
     SOURCES.offer(p.add_argument("--format", help="default: detected"))
     p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
@@ -229,9 +264,10 @@ def register(sub) -> None:
         default=0.5,
         help="with --feedback: a score below this marks the trace failed (default 0.5)",
     )
-    p.add_argument("--observations", help="Langfuse observations exported separately from the traces")
+    p.add_argument("--observations", help="Langfuse observations, or Raindrop spans, exported separately from the "
+                   "traces (events)")  # fmt: skip
     g = p.add_argument_group(
-        "fiden import langfuse | langsmith | phoenix | braintrust", "read the service's API"
+        "fiden import langfuse | langsmith | phoenix | braintrust | raindrop", "read the service's API"
     )
     g.add_argument("--since", default="7d", help="runs started since: 7d, 36h or a date (default 7d)")
     g.add_argument("--until", help="and before: a duration ago or a date (default now)")
@@ -240,9 +276,12 @@ def register(sub) -> None:
         "--project",
         help="LangSmith: project name or id (default LANGSMITH_PROJECT); "
         "Phoenix: the project (default PHOENIX_PROJECT); else `default`; "
-        "Braintrust: project name or id (default BRAINTRUST_PROJECT; required)",
+        "Braintrust: project name or id (default BRAINTRUST_PROJECT; required); "
+        "Raindrop: the project's slug (default RAINDROP_PROJECT_ID, else the Production project)",
     )
-    g.add_argument("--session", help="Langfuse or Phoenix: one session id")
+    g.add_argument(
+        "--session", help="Langfuse or Phoenix: one session id; Raindrop: one conversation (convo_id)"
+    )
     g.add_argument(
         "--experiments",
         action="store_true",
@@ -253,7 +292,7 @@ def register(sub) -> None:
         "--rate",
         type=float,
         help="requests per minute (default 30 for Langfuse, its Hobby limit; 60 for LangSmith and Phoenix; "
-        "20 for Braintrust, its query limit)",
+        "20 for Braintrust, its query limit; 300 for Raindrop, of its 400)",
     )
     g.add_argument("--save-raw", metavar="PATH", help="also write the rows as read, to import again later")
     g = p.add_argument_group(
@@ -288,6 +327,12 @@ def register(sub) -> None:
         "--experiment", action="append", metavar="NAME", help="also read this experiment's rows (repeatable)"
     )
     g.add_argument("--no-logs", action="store_true", help="read only --experiment/--dataset, not the logs")
+    g = p.add_argument_group(
+        "fiden import raindrop",
+        "Raindrop's Query API (beta); key from RAINDROP_QUERY_API_KEY (an Organization API key, not the write key)",
+    )
+    g.add_argument("--user", help="one user's events (their user_id)")
+    g.add_argument("--max-events", type=int, help="stop after this many events")
     p.set_defaults(fn=cmd_import)
 
     add_push_parser(sub)
@@ -310,6 +355,14 @@ def register(sub) -> None:
         help="with --feedback: a score below this marks the trace failed (default 0.5)",
     )
     p.set_defaults(fn=cmd_collect)
+
+    p = sub.add_parser("export", help="export traces as ATIF 2.0 or OTLP/JSON")
+    p.add_argument("traces", type=existing_file, help="traces file to export")
+    p.add_argument("out", help="file to write (FILE.atif.jsonl is written as ATIF)")
+    p.add_argument("--format", choices=("atif", "otlp"),
+                   help="atif: an ATIF 2.0 trajectories document; otlp: OTLP/JSON "
+                        "(default: atif when OUT is named *.atif.jsonl, else otlp)")  # fmt: skip
+    p.set_defaults(fn=cmd_export)
 
     p = sub.add_parser("otlp", help="export traces as OTLP/JSON")
     p.add_argument("traces", type=existing_file, help="traces file to export")

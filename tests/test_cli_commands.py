@@ -171,6 +171,7 @@ REAL = {
     "import": (["import", "{otlp}", "--out", "{tmp}/imp.jsonl"], 0, "imported 14 traces from otlp"),
     "push": (["push", "langfuse", "--run", "{gate}", "--dry-run"], 0, "fiden.verdict"),
     "otlp": (["otlp", "{traces}", "{tmp}/o.json"], 0, "wrote 42 spans from 14 traces"),
+    "export": (["export", "{traces}", "{tmp}/t.atif.jsonl"], 0, "wrote 42 spans from 14 traces to"),
     "plugins": (["plugins", "--check"], 0, "fiden.onboard.braintrust:PLATFORM"),
     "setup": (["setup", "--agent", "codex", "--dry-run"], 0, "would change Codex for this project"),
 }

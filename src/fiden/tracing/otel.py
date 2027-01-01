@@ -10,7 +10,8 @@ import json
 from typing import Any
 
 from fiden.tracing.codec import plain
-from fiden.tracing.span import Trace
+from fiden.tracing.production import otel_attributes, production
+from fiden.tracing.span import Span, Trace
 
 _OPERATION = {"llm": "chat", "tool": "execute_tool", "agent": "invoke_agent", "retriever": "retrieve"}
 
@@ -29,6 +30,8 @@ def _attr(key: str, value: Any) -> dict:
 def to_otlp(trace: Trace, service: str = "agent") -> dict:
     trace_id = trace.trace_id.ljust(32, "0")[:32]
     spans = []
+    ctx = production(trace)
+    first_root = next((s for s in trace.spans if not s.parent_id), None)
     for s in trace.spans:
         attrs = [
             _attr("gen_ai.operation.name", _OPERATION.get(s.kind, s.kind)),
@@ -50,6 +53,9 @@ def to_otlp(trace: Trace, service: str = "agent") -> dict:
             attrs.append(_attr("fiden.component", s.component))
         if s.attempt:
             attrs.append(_attr("fiden.attempt", s.attempt))
+        attrs += [_attr(k, v) for k, v in _usage_attrs(s).items()]
+        if s is first_root:  # the run's production context (fiden.tracing.production.from_otel reads it back)
+            attrs += [_attr(k, v) for k, v in otel_attributes(ctx).items()]
         spans.append(
             {
                 "traceId": trace_id,
@@ -70,3 +76,27 @@ def to_otlp(trace: Trace, service: str = "agent") -> dict:
             }
         ]
     }
+
+
+def _usage_attrs(s: Span) -> dict[str, Any]:
+    """A span's token counts (GenAI `gen_ai.usage.*`), cost (OpenInference `llm.cost.total`) and the
+    tools a model call was given (`fiden.tools`, JSON)."""
+    out: dict[str, Any] = {}
+    u = plain(s.usage)
+    if isinstance(u, dict):
+        for key, attr in (("input_tokens", "gen_ai.usage.input_tokens"), ("output_tokens", "gen_ai.usage.output_tokens"),
+                          ("cache_read_input_tokens", "gen_ai.usage.cache_read.input_tokens"),
+                          ("cache_write_input_tokens", "gen_ai.usage.cache_write.input_tokens"),
+                          ("reasoning_tokens", "gen_ai.usage.reasoning.output_tokens")):  # fmt: skip
+            if isinstance(u.get(key), int) and not isinstance(u.get(key), bool):
+                out[attr] = u[key]
+    cost = s.attrs.get("cost_usd")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        out["llm.cost.total"] = float(cost)
+        if isinstance(s.attrs.get("cost_source"), str):
+            out["fiden.cost_source"] = s.attrs["cost_source"]
+    if "tools" in s.attrs:
+        out["fiden.tools"] = json.dumps(plain(s.attrs["tools"]), default=str)
+        if isinstance(s.attrs.get("tools_source"), str):
+            out["fiden.tools_source"] = s.attrs["tools_source"]
+    return out

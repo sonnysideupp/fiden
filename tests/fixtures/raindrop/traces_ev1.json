@@ -1,0 +1,12 @@
+{"data": [
+ {"trace_id": "4bf92f3577b34da6a3ce929d0e0e4736", "span_id": "s-root", "parent_span_id": null, "span_name": "chat_message", "span_type": "INTERNAL", "status": "OK",
+  "start_time_ns": 1795860000000000000, "end_time_ns": 1795860001000000000, "duration_ns": 1000000000, "input": "Where is my order 7?", "output": "It shipped yesterday.",
+  "input_tokens": null, "output_tokens": null, "model": null, "provider": null, "attributes": {}},
+ {"trace_id": "4bf92f3577b34da6a3ce929d0e0e4736", "span_id": "s-llm", "parent_span_id": "s-root", "span_name": "generate", "span_type": "LLM_GENERATION", "status": "OK",
+  "start_time_ns": 1795860000010000000, "end_time_ns": 1795860000190000000, "duration_ns": 180000000, "input": "[{\"role\":\"user\",\"content\":\"Where is my order 7?\"}]", "output": "calling lookup_order",
+  "input_tokens": 812, "output_tokens": 14, "model": "gpt-5", "provider": "openai",
+  "attributes": {"ai.prompt.tools": "[\"{\\\"type\\\":\\\"function\\\",\\\"name\\\":\\\"lookup_order\\\",\\\"description\\\":\\\"Find an order\\\",\\\"inputSchema\\\":{\\\"type\\\":\\\"object\\\"}}\"]"}},
+ {"trace_id": "4bf92f3577b34da6a3ce929d0e0e4736", "span_id": "s-tool", "parent_span_id": "s-root", "span_name": "lookup_order", "span_type": "TOOL_CALL", "status": "OK",
+  "start_time_ns": 1795860000200000000, "end_time_ns": 1795860000320000000, "duration_ns": 120000000, "input": "{\"order\":7}", "output": "{\"status\":\"shipped\"}",
+  "input_tokens": null, "output_tokens": null, "model": null, "provider": null, "attributes": {}}
+], "meta": {"cursor": null, "has_more": false}}

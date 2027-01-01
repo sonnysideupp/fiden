@@ -63,6 +63,7 @@ from fiden.monitor import cancelled
 from fiden.text import clip
 from fiden.tracing.codec import plain
 from fiden.tracing.http_api import safe_urlopen
+from fiden.tracing.production import production
 from fiden.tracing.span import Trace
 from fiden.tracing.store import TraceIndex, TraceStore
 
@@ -236,9 +237,9 @@ def observation(t: Trace) -> Observation | None:
     unit = "session" if (t.meta or {}).get("unit") == "session" else "trace"
     rate = mon.get("rate")
     weight = 1.0 / rate if isinstance(rate, int | float) and not isinstance(rate, bool) and rate > 0 else 1.0
-    return Observation(
-        at, unit, bool(t.outcome["passed"]), ft if isinstance(ft, str) else None, comps, weight
-    )
+    ctx = production(t)
+    return Observation(at, unit, bool(t.outcome["passed"]), ft if isinstance(ft, str) else None, comps, weight,
+                       user=ctx.user, release=ctx.release)  # fmt: skip
 
 
 def _text_of(inputs: Any) -> str:

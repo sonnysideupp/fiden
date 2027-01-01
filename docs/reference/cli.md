@@ -37,9 +37,10 @@ another). `fiden --version` prints the version.
 | [`fiden train`](#fiden-train) | post-train an open model for a component: export rows, train, serve |
 | [`fiden rescore`](#fiden-rescore) | apply the current scorer to recorded runs (no agent runs) |
 | [`fiden show`](#fiden-show) | print readable trace summaries |
-| [`fiden import`](#fiden-import) | import traces from OTLP/JSON, Phoenix, LangSmith, Langfuse or Braintrust |
-| [`fiden push`](#fiden-push) | write fiden's results back to Langfuse, LangSmith, Phoenix or Braintrust: scores, experiments, certified prompts |
+| [`fiden import`](#fiden-import) | import traces from OTLP/JSON, ATIF, Phoenix, LangSmith, Langfuse, Braintrust or Raindrop |
+| [`fiden push`](#fiden-push) | write fiden's results back to Langfuse, LangSmith, Phoenix, Braintrust or Raindrop: scores, experiments, certified prompts |
 | [`fiden collect`](#fiden-collect) | receive traces from any OpenTelemetry exporter (OTLP/HTTP) |
+| [`fiden export`](#fiden-export) | export traces as ATIF 2.0 or OTLP/JSON |
 | [`fiden otlp`](#fiden-otlp) | export traces as OTLP/JSON |
 | [`fiden plugins`](#fiden-plugins) | list the platforms, trace sources, sinks, trainers and model providers fiden can use |
 | [`fiden ui`](#fiden-ui) | watch runs live in a local page: spans, graph, blame, failure types, gates |
@@ -223,7 +224,7 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 | `--concurrency N` | agent runs (and scorer calls) at once; the agent must be thread-safe above 1 (default: [concurrency] runs in fiden.toml, else the project's workers). Model calls are also limited per provider: [concurrency] in fiden.toml, $FIDEN_CLAUDE_CODE_WORKERS |
 | `--sequential` | stop the gate as soon as the evidence is clear either way (group-sequential sign test at the same alpha; see docs/guides/fast-gates.md). Default: stop only when the fixed gate's verdict is already certain |
 | `--no-early-stop` | run the candidate on every test group, even once the verdict is certain |
-| `--push {braintrust,langfuse,langsmith,phoenix}` | also write the run and its verdict there (opt-in) |
+| `--push {braintrust,langfuse,langsmith,phoenix,raindrop}` | also write the run and its verdict there (opt-in) |
 | `--push-prompt NAME=KEY` | with --push, on ACCEPTED: certify prompt NAME from config KEY (as fiden push --prompt) |
 | `--report-url REPORT_URL` | with --push: where the evidence lives, linked from a certified version |
 | `--push-rate PUSH_RATE` | with --push: requests per minute (default: the sink's, as fiden push --rate) |
@@ -738,19 +739,19 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 
 | Argument | |
 | --- | --- |
-| `file` | an export (JSON or JSON Lines), or `langfuse` / `langsmith` / `phoenix` / `braintrust` to read that service's API |
-| `--format {otlp,phoenix,langsmith,langfuse,braintrust,fiden}` | default: detected |
+| `file` | an export (JSON, JSON Lines or Raindrop's Parquet), or `langfuse` / `langsmith` / `phoenix` / `braintrust` / `raindrop` to read that service's API |
+| `--format {otlp,atif,raindrop,phoenix,langsmith,langfuse,braintrust,fiden}` | default: detected |
 | `--out OUT` | traces file to add to (default: `traces` in fiden.toml) |
 | `--feedback NAME` | score name that marks a trace failed when below --threshold |
 | `--threshold THRESHOLD` | with --feedback: a score below this marks the trace failed (default 0.5) |
-| `--observations OBSERVATIONS` | Langfuse observations exported separately from the traces |
+| `--observations OBSERVATIONS` | Langfuse observations, or Raindrop spans, exported separately from the traces (events) |
 | `--since SINCE` | runs started since: 7d, 36h or a date (default 7d) |
 | `--until UNTIL` | and before: a duration ago or a date (default now) |
 | `--trace TRACE` | one trace id |
-| `--project PROJECT` | LangSmith: project name or id (default LANGSMITH_PROJECT); Phoenix: the project (default PHOENIX_PROJECT); else `default`; Braintrust: project name or id (default BRAINTRUST_PROJECT; required) |
-| `--session SESSION` | Langfuse or Phoenix: one session id |
+| `--project PROJECT` | LangSmith: project name or id (default LANGSMITH_PROJECT); Phoenix: the project (default PHOENIX_PROJECT); else `default`; Braintrust: project name or id (default BRAINTRUST_PROJECT; required); Raindrop: the project's slug (default RAINDROP_PROJECT_ID, else the Production project) |
+| `--session SESSION` | Langfuse or Phoenix: one session id; Raindrop: one conversation (convo_id) |
 | `--experiments` | also read experiments: Langfuse's experiment items, the Phoenix --dataset's experiment runs, or every Braintrust experiment created since --since |
-| `--rate RATE` | requests per minute (default 30 for Langfuse, its Hobby limit; 60 for LangSmith and Phoenix; 20 for Braintrust, its query limit) |
+| `--rate RATE` | requests per minute (default 30 for Langfuse, its Hobby limit; 60 for LangSmith and Phoenix; 20 for Braintrust, its query limit; 300 for Raindrop, of its 400) |
 | `--save-raw PATH` | also write the rows as read, to import again later |
 | `--environment ENVIRONMENT` | only this environment (repeatable) |
 | `--max-observations MAX_OBSERVATIONS` | stop after this many observation rows |
@@ -761,12 +762,14 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 | `--no-annotations` | skip span, trace and session annotations |
 | `--experiment NAME` | also read this experiment's rows (repeatable) |
 | `--no-logs` | read only --experiment/--dataset, not the logs |
+| `--user USER` | one user's events (their user_id) |
+| `--max-events MAX_EVENTS` | stop after this many events |
 
 ## fiden push
 
 | Argument | |
 | --- | --- |
-| `sink` | where to write: langfuse, langsmith, phoenix or braintrust |
+| `sink` | where to write: langfuse, langsmith, phoenix, braintrust or raindrop |
 | `--run DIR` | a gate run: `fiden gate --out DIR` (or DIR/gate_run.json) |
 | `--prompt NAME=KEY` | on ACCEPTED, add a version of prompt NAME from the candidate's config KEY, labeled fiden-certified (never production); repeatable |
 | `--report-url REPORT_URL` | where the gate's evidence lives (a PR, a report): linked from the version |
@@ -783,7 +786,7 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 | `--component COMPONENT` | score this component's call (its observation), not the whole trace |
 | `--call CALL` | which call of --component (default the first) |
 | `--dry-run` | print each request and its ids; send nothing |
-| `--rate RATE` | requests per minute (default: Langfuse 30, its Hobby limit; Braintrust 60; LangSmith and Phoenix 300) |
+| `--rate RATE` | requests per minute (default: Langfuse 30, its Hobby limit; Braintrust 60; LangSmith, Phoenix and Raindrop 300) |
 
 ## fiden collect
 
@@ -795,6 +798,14 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 | `--grace GRACE` | seconds to wait for late spans after the root |
 | `--feedback NAME` | span attribute fiden.feedback.NAME that scores a trace |
 | `--threshold THRESHOLD` | with --feedback: a score below this marks the trace failed (default 0.5) |
+
+## fiden export
+
+| Argument | |
+| --- | --- |
+| `traces` | traces file to export |
+| `out` | file to write (FILE.atif.jsonl is written as ATIF) |
+| `--format {atif,otlp}` | atif: an ATIF 2.0 trajectories document; otlp: OTLP/JSON (default: atif when OUT is named *.atif.jsonl, else otlp) |
 
 ## fiden otlp
 

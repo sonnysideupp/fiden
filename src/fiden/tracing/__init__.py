@@ -1,5 +1,6 @@
 from fiden.tracing.codec import decode, encode, plain
 from fiden.tracing.live import stream_text
+from fiden.tracing.production import set_context, set_tools
 from fiden.tracing.recorder import (
     Cassette,
     ReplayedError,
@@ -50,6 +51,8 @@ __all__ = [
     "plain",
     "retriever",
     "record",
+    "set_context",
+    "set_tools",
     "set_attrs",
     "stream_text",
     "set_output",

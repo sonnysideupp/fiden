@@ -23,6 +23,7 @@ from fiden.tracing import phoenix_api
 from fiden.tracing.codec import plain
 from fiden.tracing.importers import detect, from_otlp, from_phoenix, import_file, read_json_records
 from fiden.tracing.phoenix_api import PhoenixAPI, PhoenixError, fetch, project_from_env
+from fiden.tracing.production import UserIds, apply_user_ids
 from fiden.tracing.store import TraceStore
 
 FIX = Path(__file__).parent / "fixtures" / "phoenix"
@@ -197,6 +198,10 @@ def test_phoenix_spans_import_like_the_same_spans_over_otlp():
         want = otlp[tid].to_dict()
         got = t.to_dict()
         assert got["spans"] == want["spans"] and got.get("blobs") == want.get("blobs"), tid
+        prod = want["meta"].pop("production", {})
+        prod.pop("service", None)  # a resource attribute, which Phoenix's rows lack
+        if prod:
+            want["meta"]["production"] = prod
         assert {k: v for k, v in got["meta"].items() if k not in ("source", "annotators")} == {
             k: v for k, v in want["meta"].items() if k not in ("source", "service", "annotators")
         }
@@ -413,6 +418,7 @@ def test_cli_import_phoenix_end_to_end(fake, tmp_path, monkeypatch, capsys):
         and stored["E1"].meta["experiment"]["name"] == "prompt v5"
     )
     fmt, again = import_file(raw, feedback="thumbs")  # the saved rows import again, offline
+    apply_user_ids(again, UserIds())  # as fiden import stores them: user ids hashed
     assert fmt == "phoenix" and {t.trace_id: t.to_dict() for t in again} == {
         k: v.to_dict() for k, v in stored.items()
     }

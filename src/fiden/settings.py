@@ -101,6 +101,7 @@ by = "{by}"
 # Default: all of these. pii = [] turns it off.
 # pii = ["secret", "email", "card", "ssn", "phone", "ip"]
 # patterns = {{ account = "ACC-\\d{{8}}" }}   # your own formats
+# user_ids = "hash"   # end-user ids on traces: hash (default; key from $FIDEN_USER_ID_SALT), keep or drop
 
 [loop]
 # fiden loop / fiden worker: watch new traces, report new failure types, draft tests, and search for
@@ -213,6 +214,9 @@ class Settings:
         "ip",
     )  # kept from models (fiden.redact)
     pii_patterns: dict[str, str] = field(default_factory=dict)
+    # how end-user ids are stored on traces: hash (default; salt from FIDEN_USER_ID_SALT), keep or drop
+    # (fiden.tracing.production)
+    user_ids: str = "hash"
     budget_llm_calls: int | None = None
     budget_llm_usd: float | None = None
     budget_price: dict[str, float] = field(default_factory=dict)  # input / output, USD per million tokens
@@ -276,6 +280,7 @@ _KEYS: dict[str, set[str]] = {
     "worker": {"examples", "annotation", "jobs_per_day"},
     "monitor": MONITOR_KEYS,
     "optimize": {"code"},
+    "privacy": {"pii", "patterns", "user_ids"},
 }  # fmt: skip
 
 
@@ -384,6 +389,9 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         Redactor(pii, patterns)
     except (ValueError, Exception) as exc:  # noqa: BLE001 - re.error included: a bad pattern
         raise ValueError(f"{file}: [privacy] {exc}") from exc
+    user_ids = privacy.get("user_ids", "hash")
+    if user_ids not in ("hash", "keep", "drop"):
+        raise ValueError(f'{file}: privacy.user_ids must be "hash", "keep" or "drop", not {user_ids!r}')
     supa = review.get("supabase", {})
     if not isinstance(supa, dict) or set(supa) - {"url", "anon_key", "provider"}:
         raise ValueError(f"{file}: [review.supabase] has url, anon_key and provider")
@@ -482,6 +490,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         redact=tuple(redact),
         pii=tuple(pii),
         pii_patterns=dict(patterns),
+        user_ids=user_ids,
         budget_llm_calls=budget.get("llm_calls"),
         budget_llm_usd=budget.get("llm_usd"),
         budget_price={k: float(v) for k, v in price.items()},
