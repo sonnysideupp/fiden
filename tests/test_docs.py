@@ -96,6 +96,19 @@ def test_the_version_has_one_source():
     assert re.fullmatch(r"\d+\.\d+\.\d+([ab]\d+|rc\d+)?", fiden.__version__)
 
 
+def test_the_typescript_sdk_ships_at_the_python_packages_version():
+    # the two are released together (RELEASING.md), so one version bump must move both
+    import json
+
+    import fiden
+
+    package = json.loads((ROOT / "sdks" / "typescript" / "package.json").read_text())
+    lock = json.loads((ROOT / "sdks" / "typescript" / "package-lock.json").read_text())
+    assert package["version"] == lock["version"] == lock["packages"][""]["version"] == fiden.__version__
+    source = (ROOT / "sdks" / "typescript" / "src" / "version.ts").read_text()
+    assert f'export const VERSION = "{fiden.__version__}";' in source
+
+
 # -- the quickstart runs as written ------------------------------------------------------------------
 def _quickstart_files(text: str) -> dict[str, str]:
     """The files the quickstart has the reader write: a python block whose first line is `# NAME`, a
