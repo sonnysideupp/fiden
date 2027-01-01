@@ -245,6 +245,34 @@ def test_context_round_trips_through_otlp():
     assert (llm.attrs["cost_usd"], llm.attrs["cost_source"]) == (0.002, "estimated")
 
 
+def test_tags_properties_and_case_id_round_trip_through_otlp():
+    # the TypeScript SDK writes a run's tags, properties and case id as `tag.tags`, `fiden.properties`
+    # and `fiden.case_id`; fiden read only the tags, and its own export wrote none of them
+    t = Trace("t2", "run", start=1.0, end=2.0, spans=[Span("r", None, "run", "agent", start=1.0, end=2.0),
+                                                     Span("x", "r", "lookup", "tool", start=1.1, end=1.9)])  # fmt: skip
+    t.case_id = "refund-7"
+    t.meta.update(tags=["beta", "eu"], properties={"plan": "pro", "seats": 3})
+    (back,) = from_otlp([to_otlp(t)])
+    assert back.case_id == "refund-7"
+    assert back.meta["tags"] == ["beta", "eu"]
+    assert back.meta["properties"] == {"plan": "pro", "seats": 3}
+
+
+def test_feedback_is_a_score_on_the_run_and_survives_otlp():
+    # the TypeScript SDK had fd.feedback and Python had none: a verdict meant setting t.outcome by hand
+    fd.feedback("thumbs", 0)  # outside a run: nothing to score, and no error
+    lookup = fd.tool(lambda order: None)
+    with fd.trace("support", {"question": "where is 7?"}) as t:
+        lookup("7")
+        fd.feedback("thumbs", False, label="down", explanation="said an unknown order ships")
+        fd.feedback("csat", 0.8)
+    assert t.outcome["feedback"] == {"thumbs": 0.0, "csat": 0.8}
+    assert t.outcome["feedback_labels"] == {"thumbs": "down"}
+    assert t.outcome["feedback_reasons"] == {"thumbs": "said an unknown order ships"}
+    (back,) = from_otlp([to_otlp(t)], feedback="thumbs")
+    assert back.outcome["feedback"] == {"thumbs": 0.0, "csat": 0.8} and back.passed is False
+
+
 def test_genai_semconv_attributes_are_read():
     span = {"traceId": "ab" * 16, "spanId": "cd" * 8, "name": "chat gpt-5", "startTimeUnixNano": "1000000000",
             "endTimeUnixNano": "2000000000", "attributes": [

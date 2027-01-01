@@ -21,6 +21,8 @@ import contextvars
 import functools
 import inspect
 import json
+import math
+import re
 import time
 import uuid
 from collections import defaultdict, deque
@@ -547,6 +549,27 @@ def trace(
 
 def set_output(t: Trace, value: Any) -> None:
     t.output = encode(value)
+
+
+def feedback(
+    name: str, score: float | bool, *, label: str | None = None, explanation: str | None = None
+) -> None:
+    """A score on the current run, 0 to 1 (a boolean is 1 or 0): the user's thumbs, a business
+    outcome. fiden counts failures from it (`fiden start --feedback NAME`, or on its own), as from
+    `fiden.feedback.<name>` over OpenTelemetry. Outside a run it does nothing. The TypeScript SDK's
+    `fd.feedback` is the same call."""
+    t = current_trace()
+    key = re.sub(r"[^A-Za-z0-9_-]+", "_", str(name).strip())
+    if t is None or not key or isinstance(score, str):
+        return
+    value = float(score)
+    if not math.isfinite(value):
+        return
+    t.outcome = {**t.outcome, "feedback": {**t.outcome.get("feedback", {}), key: value}}
+    if label:
+        t.outcome["feedback_labels"] = {**t.outcome.get("feedback_labels", {}), key: str(label)}
+    if explanation:
+        t.outcome["feedback_reasons"] = {**t.outcome.get("feedback_reasons", {}), key: str(explanation)}
 
 
 def _capture(fn: Callable, args: tuple, kwargs: dict, skip_first: bool) -> Any:

@@ -759,6 +759,9 @@ def otel_traces(
             meta["production"] = ctx.to_dict()
         if tags := next((r["attrs"]["tag.tags"] for r in ordered if r["attrs"].get("tag.tags")), None):
             meta["tags"] = list(tags) if isinstance(tags, (list, tuple)) else [tags]
+        if isinstance(props := maybe_json(root_row["attrs"].get("fiden.properties")), dict) and props:
+            meta["properties"] = props  # what the SDK's `properties` said about the run
+        case_id = root_row["attrs"].get("fiden.case_id")
         costs = [s.attrs["cost_usd"] for s in spans if "cost_usd" in s.attrs]
         if costs:
             meta["cost_usd"] = sum(costs)
@@ -773,6 +776,7 @@ def otel_traces(
             start=root.start,
             end=max(s.end for s in spans),  # a child can outlive the root (a detached tool call)
             spans=body,
+            case_id=str(case_id) if case_id not in (None, "") else None,
             meta=meta,
         )
         apply_feedback(trace, results, feedback, threshold)

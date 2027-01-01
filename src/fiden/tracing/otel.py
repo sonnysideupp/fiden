@@ -56,6 +56,7 @@ def to_otlp(trace: Trace, service: str = "agent") -> dict:
         attrs += [_attr(k, v) for k, v in _usage_attrs(s).items()]
         if s is first_root:  # the run's production context (fiden.tracing.production.from_otel reads it back)
             attrs += [_attr(k, v) for k, v in otel_attributes(ctx).items()]
+            attrs += _run_attrs(trace)
         spans.append(
             {
                 "traceId": trace_id,
@@ -76,6 +77,22 @@ def to_otlp(trace: Trace, service: str = "agent") -> dict:
             }
         ]
     }
+
+
+def _run_attrs(trace: Trace) -> list[dict]:
+    """The run's tags, properties, case id and feedback, under the names the TypeScript SDK writes."""
+    out = []
+    if tags := trace.meta.get("tags"):
+        values = [{"stringValue": str(t)} for t in tags]
+        out.append({"key": "tag.tags", "value": {"arrayValue": {"values": values}}})
+    if props := trace.meta.get("properties"):
+        out.append(_attr("fiden.properties", plain(props)))
+    if trace.case_id:
+        out.append(_attr("fiden.case_id", trace.case_id))
+    for name, score in (trace.outcome.get("feedback") or {}).items():
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            out.append(_attr(f"fiden.feedback.{name}", float(score)))
+    return out
 
 
 def _usage_attrs(s: Span) -> dict[str, Any]:
