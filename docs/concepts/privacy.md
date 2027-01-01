@@ -20,3 +20,11 @@ with vLLM, Ollama and other OpenAI-compatible servers). Traces themselves stay i
 `fiden push` sends ids, numbers and fiden's own reasons, through this same filter; a gate run's
 inputs, outputs, scorer details and error texts only with `--include-content` (see Writing results
 back).
+
+## End-user ids
+
+A production trace's user id is hashed before it is stored (`u_` and 16 hex characters of
+HMAC-SHA256, keyed by `FIDEN_USER_ID_SALT` when set), by the SDK and by `fiden import` and `fiden
+collect`. `[privacy] user_ids = "keep"` stores raw ids, `"drop"` none. See
+[Production context](production-context.md).
+

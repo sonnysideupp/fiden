@@ -347,6 +347,21 @@ break is listed under "Breaking changes").
   version.
 - Re-importing traces refreshes ones already stored with late feedback and scores.
 - Python integrations: OpenAI Agents SDK, pydantic-ai, smolagents and live OpenTelemetry spans.
+- Production context on traces: the user, the conversation, the environment, the build (commit,
+  branch, dirty, deploy id, service version) and feature flags, in `meta["production"]`, read the
+  same way from older traces and importers' keys. The SDK captures it (`fd.trace(user=, session=,
+  flags=)`, `fd.set_context`, `fd.configure(environment=, release="auto")` from CI and hosting
+  variables or the git checkout); OTLP import and export carry it on the OTel conventions
+  (`user.id`, `session.id`, `deployment.*`, `vcs.ref.head.*`, `feature_flag.*`). Model calls keep
+  the tools they were given (`fd.set_tools`, `gen_ai.tool.definitions`, `ai.prompt.tools`; unknown
+  and "none" kept apart) and cache-write tokens (docs/concepts/production-context.md).
+- End-user ids are hashed before they are stored: `[privacy] user_ids = "hash"` (default), `"keep"`
+  or `"drop"`, keyed by `FIDEN_USER_ID_SALT`. `fiden import` and `fiden collect` apply it.
+- Drift comparisons count the users a regression reached and the releases behind it; failure types
+  (`fiden clusters`, `fiden ui`) say how many users and sessions they reached and on which releases;
+  run stats add distinct and failing users and traffic by release, environment and flag; `fiden ui`
+  shows a run's user, conversation and release.
+- `fiden export TRACES OUT --format atif|otlp`: ATIF 2.0 trajectories documents or OTLP/JSON.
 
 ### Integrations
 
@@ -362,6 +377,16 @@ break is listed under "Breaking changes").
   `fiden push phoenix` writes results back and completes a half-written experiment.
 - **Braintrust:** `fiden import braintrust`, `fiden push braintrust`, and a Braintrust platform for
   `fiden start`, `doctor` and `verify`.
+- **ATIF 2.0:** `fiden import` reads Agent Trajectory Interchange Format trajectories documents
+  (Harbor, the ATIF SDK's adapters, Raindrop's downloads) and `fiden export` writes them, lossless
+  both ways where the formats overlap; exports are validated against the spec's JSON Schemas and
+  conformance rules. Events documents and ATIF 1.x say to run `atif convert` first
+  (docs/integrations/atif.md).
+- **Raindrop:** `fiden import raindrop` reads events, their traces and signal definitions from the
+  Query API (`RAINDROP_QUERY_API_KEY`); files read are saved bundles, Query API pages and Raindrop's
+  event and span exports (JSON Lines, or Parquet with pyarrow). Signals become feedback.
+  `fiden push raindrop` writes verdicts and failure types back as signals on the events
+  (`RAINDROP_WRITE_KEY`) (docs/integrations/raindrop.md).
 - **DeepEval** (`fiden[deepeval]`): DeepEval metrics work as scorers and are checked like any judge.
 - **pytest plugin:** `assert_gate`, the `fiden_project` and `fiden_gate` fixtures, marks, the
   `--fiden-*` options and a gate summary at the end of the run.
@@ -389,7 +414,7 @@ break is listed under "Breaking changes").
 - Under paired-v2 the write-back summary and metadata give the permutation p and bounds the
   verdict was decided on (`decided_on`), not the sign test.
 - Stripe webhook signing secrets (`whsec_...`) are redacted with the other keys.
-- `fiden push langfuse | langsmith | phoenix | braintrust --run DIR | --scores T.jsonl`, with
+- `fiden push langfuse | langsmith | phoenix | braintrust | raindrop --run DIR | --scores T.jsonl`, with
   `--dry-run`. All sinks share one rule for certified prompts.
 - Run text stays local unless you pass `--include-content`. Every rendered field is scrubbed by the
   `[privacy]` filter before it is escaped. A pushed gate never changes the gate's exit code.
