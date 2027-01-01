@@ -158,7 +158,7 @@ def test_without_deepeval_the_error_says_how_to_install_it(monkeypatch):
         monkeypatch.setitem(sys.modules, name, None)
     from fiden.integrations.deepeval import metric_scorer
 
-    with pytest.raises(ImportError, match=r"pip install 'fiden\[deepeval\]'"):
+    with pytest.raises(ImportError, match=r"pip install 'fiden\[deepeval\]"):
         metric_scorer(ContainsMetric())
 
 

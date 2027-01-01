@@ -88,7 +88,8 @@ def stable_name(name: str) -> str:
 
 def _counter(s: Span) -> bool:
     """A framework step span ("Step 3", "turn 2"): transparent."""
-    return bool(s.attrs.get("observed")) and s.kind == "component" and "<n>" in stable_name(s.name)
+    framework = bool(s.attrs.get("observed")) or s.attrs.get("gen_ai.operation.name") == "agent_step"
+    return framework and s.kind == "component" and "<n>" in stable_name(s.name)
 
 
 # -- text, for data flow ------------------------------------------------------------------------------
@@ -255,6 +256,10 @@ def resolve(trace: Trace) -> list[_Call]:
             ]  # fmt: skip
             if hosts:
                 parent[s.span_id] = min(hosts, key=lambda h: h.duration_s).span_id
+    # a parent before its children when they start together (fast calls, or spans exported children
+    # first, as OpenTelemetry batches them): each call's parent call exists when the call is made
+    depth = {s.span_id: _depth(s.span_id, parent) for s in kept}
+    kept.sort(key=lambda s: (s.start, depth[s.span_id], spans.index(s)))
     tokens: dict[str, int] = {s.span_id: _own_tokens(s) for s in kept}
     costs: dict[str, float | None] = {s.span_id: _own_cost(s) for s in kept}
     for oid, d in alias.items():  # a mirror may be the layer that carries the usage
@@ -317,6 +322,14 @@ def _under(sid: str, root: str, parent: dict[str, str | None]) -> bool:
             return True
         sid, seen = parent.get(sid), seen + 1
     return False
+
+
+def _depth(sid: str, parent: dict[str, str | None]) -> int:
+    """How many ancestors a span has in `parent` (bounded, as a cycle would never end)."""
+    n, p = 0, parent.get(sid)
+    while p is not None and n < 1000:
+        n, p = n + 1, parent.get(p)
+    return n
 
 
 def _unit(c: _Call) -> bool:

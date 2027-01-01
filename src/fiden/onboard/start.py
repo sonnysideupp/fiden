@@ -26,7 +26,7 @@ import os
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -103,6 +103,26 @@ class Report:
 # -- reading ----------------------------------------------------------------------------------------------
 
 
+LOCAL_TRACES = ("traces/prod.jsonl", "traces.jsonl")  # where fd.configure and fiden collect are pointed
+
+
+def local_traces(cwd: Path | None = None) -> Path | None:
+    """The traces file this project records to, when it has one: `traces` in fiden.toml, else the
+    usual places (`fd.configure("traces/prod.jsonl")`, `fiden collect --out traces.jsonl`)."""
+    from fiden import settings as settings_mod
+
+    cwd = cwd or Path.cwd()
+    try:
+        st = settings_mod.load(start=cwd)
+    except Exception:  # a broken fiden.toml is fiden doctor's to report, not start's
+        st = None
+    named = [st.traces] if st is not None and st.path is not None and st.traces else []
+    for path in [*named, *(cwd / p for p in LOCAL_TRACES)]:
+        if Path(path).is_file() and Path(path).stat().st_size > 0:
+            return Path(path)
+    return None
+
+
 def _load(opts: Options, say: Callable[[str], None]) -> tuple[str, list[Trace], Platform | None, list[str]]:
     if opts.demo:
         return "the bundled demo (a support agent's traces)", TraceStore(DEMO).load(), None, []
@@ -133,6 +153,9 @@ def _load(opts: Options, say: Callable[[str], None]) -> tuple[str, list[Trace], 
         also: list[str] = []
     else:
         found = registry.detect()
+        if not found and (local := local_traces()) is not None:
+            say(f"  no trace platform is configured; reading the local traces in {local}")
+            return _load(replace(opts, traces=str(local)), say)
         if not found:
             lines = [f"  {p.title}: {p.setup}" for p in registry.platforms() if p.recent]
             raise StartError(
@@ -405,8 +428,9 @@ def next_commands(r: Report) -> list[str]:
 def _label(c) -> str:
     """A failure type's name: the judge's label, or for a mechanical group one real example of it."""
     label = c.label.removeprefix("labelled: ")
-    if label.startswith("wrong: ") and c.example:
-        label = "wrong: " + c.example
+    for prefix in ("wrong: ", "crash: "):  # a masked pattern ("KeyError: <lit>") reads better as a real case
+        if label.startswith(prefix) and c.example:
+            label = prefix + c.example
     return clip(label, 110, words=True)
 
 
@@ -416,6 +440,7 @@ def render(r: Report) -> str:
     if r.also:
         lines.append(f"  also configured: {', '.join(r.also)} (fiden start NAME reads one of them)")
     lo, hi = wilson(failed, scored)
+    crashes = 0
     lines.append(f"  verdicts: {r.verdicts}")
     if scored:
         # a crashed run has no verdict but is a failure: say so, so that "146 traces" (the verdicts) and
@@ -426,6 +451,9 @@ def render(r: Report) -> str:
         lines.append(
             f"  {failed} of {scored} runs failed ({failed / scored:.0%}, 95% CI {lo:.0%}-{hi:.0%}){why}"
         )
+    elif crashes := sum(1 for t in r.traces if t.error):  # no verdicts, but a crash is a failure
+        lo, hi = wilson(crashes, n)
+        lines.append(f"  {crashes} of {n} runs crashed ({crashes / n:.0%}, 95% CI {lo:.0%}-{hi:.0%})")
     if r.other_scores and not scored:
         lines.append(f"  scores on the traces: {', '.join(r.other_scores)} (--feedback NAME uses one)")
 
@@ -433,11 +461,12 @@ def render(r: Report) -> str:
     lines.append("Failure types")
     if not r.clusters:
         lines.append("  no failures to group" if not failed else "  none found")
+    runs = scored or n  # without verdicts, the failures are crashes, out of every run
     for c in r.clusters[:3]:
-        share = f"{c.size / scored:.0%} of runs" if scored else f"{c.size} runs"
-        lo, hi = wilson(c.size, scored) if scored else (0.0, 1.0)
+        share = f"{c.size / runs:.0%} of runs" if runs else f"{c.size} runs"
+        lo, hi = wilson(c.size, runs) if runs else (0.0, 1.0)
         lines.append(
-            f"  {c.size:3d} of {max(failed, c.size)} failures ({share}, CI {lo:.0%}-{hi:.0%}): {_label(c)}"
+            f"  {c.size:3d} of {max(failed, crashes if not scored else 0, c.size)} failures ({share}, CI {lo:.0%}-{hi:.0%}): {_label(c)}"
         )
         if c.evidence:
             lines.append(f"       seen {c.evidence[0][:150]}")

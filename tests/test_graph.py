@@ -414,3 +414,24 @@ def test_langgraph_node_spans_are_units_their_model_calls_named_under_them():
         "generate/ChatAnthropic",
     }
     assert g.nodes["retrieve/ChatAnthropic"].calls == 2 and g.nodes["generate"].owner is None
+
+
+def test_spans_exported_children_first_at_the_same_instant_keep_their_nesting():
+    """OpenTelemetry batches spans as they end, children first, and a fast call's spans share a start
+    time: the graph still puts each call under its parent, the same way in every run. A GenAI
+    `agent_step` span ("step 1") is a framework step: transparent."""
+
+    def run(tid: str, order: list[int]) -> Trace:
+        step = Span(f"{tid}-s", None, "step 1", "component", start=1.0, end=2.0,
+                    attrs={"gen_ai.operation.name": "agent_step"})  # fmt: skip
+        sub = Span(f"{tid}-a", f"{tid}-s", "planner", "agent", start=1.0, end=2.0)
+        llm = Span(f"{tid}-l", f"{tid}-a", "chat gpt-5", "llm", start=1.0, end=1.5)
+        tool = Span(f"{tid}-t", f"{tid}-a", "lookup", "tool", start=1.0, end=1.2)
+        spans = [step, sub, llm, tool]
+        return Trace(tid, "support", spans=[spans[i] for i in order], start=1.0, end=2.0)
+
+    g = SystemGraph.from_traces([run("a", [0, 1, 2, 3]), run("b", [3, 2, 1, 0]), run("c", [2, 0, 3, 1])])
+    assert [n.id for n in g.roots()] == ["planner"]  # not the step, and no orphaned top-level calls
+    assert all(n.runs == 3 for n in g.nodes.values())
+    calls = {(s, d) for (s, d, k) in g.edges if k == "call"}
+    assert {d for (s, d) in calls if s == "planner"} == {n for n in g.nodes if n != "planner"}

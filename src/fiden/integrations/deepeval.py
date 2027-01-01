@@ -76,8 +76,10 @@ def _deepeval():
     try:
         from deepeval.test_case import LLMTestCase, ToolCall
     except ImportError as exc:
+        from fiden.onboard.install import install_command
+
         raise ImportError(
-            "fiden.integrations.deepeval needs deepeval: pip install 'fiden[deepeval]'"
+            f"fiden.integrations.deepeval needs deepeval: {install_command('deepeval')}"
         ) from exc
     return LLMTestCase, ToolCall
 

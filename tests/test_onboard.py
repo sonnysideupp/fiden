@@ -782,3 +782,22 @@ def test_start_says_how_the_failures_add_up_and_names_a_reasonless_failure(tmp_p
         "no judge graded these runs (verdicts: the verdicts recorded in the traces): nothing to audit" in out
     )
     assert "--judge-view" not in out
+
+
+def test_start_and_doctor_find_the_traces_the_project_records_locally(tmp_path, capsys):
+    """No platform keys and no --traces: `fiden start` reads traces/prod.jsonl (where
+    fd.configure is pointed in the quickstart), and a run of crashes alone is counted over every run,
+    with a real example in place of the masked pattern."""
+    traces = [_trace(f"t{i}", [], passed=None) for i in range(8)]
+    for t in traces[:2]:
+        t.error = f"KeyError: 'order {t.trace_id} not found'"
+    (tmp_path / "traces").mkdir()
+    TraceStore(tmp_path / "traces" / "prod.jsonl").save_all(traces)
+    code, out, err = run_cli(capsys, "start")
+    assert code == 0
+    assert "reading the local traces in" in err and "prod.jsonl" in out
+    assert "2 of 8 runs crashed (25%, 95% CI" in out
+    assert "failures (25% of runs" in out and "crash: KeyError: 'order t" in out and "<lit>" not in out
+    code, out, _ = run_cli(capsys, "doctor")
+    line = next(ln for ln in out.splitlines() if "replay coverage:" in ln)
+    assert "prod.jsonl" in line and "no traces file" not in line
