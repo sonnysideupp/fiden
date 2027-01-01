@@ -2,9 +2,11 @@
  * Let fiden run your TypeScript agent: `fiden eval`, `gate`, `optimize` and `blame` call it over
  * HTTP, with a test case's inputs and the config to run it with.
  *
- * This implements the contract of fiden's `http` project template (`fiden init --template http`):
+ * This implements both of fiden's HTTP clients: `fd.http_agent(url)` in a project (the contract
+ * Raindrop Workshop's replay servers use too: `GET <url>/health`, `POST <url>/replay`), and the
+ * `http` project template (`fiden init --template http`, which posts to `AGENT_URL`). Either way:
  *
- *     POST <url>   {"input": {...}, "config": {...}}   header X-Fiden-Test: <FIDEN_TEST_SECRET>
+ *     POST   {"input": {...}, "config": {...}, ...}   header X-Fiden-Test: <FIDEN_TEST_SECRET>
  *     -> 200 {"output": ..., "steps": [{"tool", "input", "output", "error"}], "trace": {...}}
  *
  * `steps` are the tool calls the run made (so a judge can check the agent's actions, not only its
@@ -14,6 +16,7 @@
  *     import { serve } from "fiden/server";
  *
  *     await serve(async (input, config) => runAgent(input.question, config), { port: 8000 });
+ *     // fd.http_agent("http://127.0.0.1:8000"), or AGENT_URL=http://127.0.0.1:8000/agent
  *
  * Or mount the handler in your own server: `fidenHandler(fn)` is a fetch-style `(Request) =>
  * Response` (Next.js route handlers, Hono, Bun, Deno), `fidenNodeHandler(fn)` a Node
@@ -96,7 +99,9 @@ export async function handleRun(
   options: HandlerOptions & { loopback?: boolean } = {},
 ): Promise<Reply> {
   const method = request.method.toUpperCase();
-  if (method === "GET") return { status: 200, body: { ok: true, protocol: PROTOCOL } };
+  if (method === "GET") {
+    return { status: 200, body: { ok: true, protocol: PROTOCOL, ...(options.name ? { eventName: options.name } : {}) } };
+  }
   if (method !== "POST") return { status: 405, body: { error: "POST a run: {\"input\": {...}, \"config\": {...}}" } };
   const secret = secretOf(options);
   if (secret !== undefined) {
@@ -224,18 +229,25 @@ export interface ServeOptions extends HandlerOptions {
   port?: number;
   /** The address to listen on (default 127.0.0.1: this machine only). */
   host?: string;
-  /** The path runs are posted to (default `/agent`, as the http template's AGENT_URL). */
+  /** The path the http template posts runs to (default `/agent`, as its AGENT_URL). */
   path?: string;
 }
 
-/** Serve the contract. Resolves once listening, with the URL to put in the project's AGENT_URL. */
-export async function serve(run: AgentRun, options: ServeOptions = {}): Promise<{ url: string; server: Server; close: () => Promise<void> }> {
+/** The routes `fd.http_agent(url)` uses, besides the template's path. */
+const HTTP_AGENT_ROUTES = ["/health", "/replay"];
+
+/**
+ * Serve the contract. Resolves once listening, with `url`, the template's AGENT_URL, and `origin`,
+ * the URL `fd.http_agent` takes (it calls `GET /health` and `POST /replay` there).
+ */
+export async function serve(run: AgentRun, options: ServeOptions = {}): Promise<{ url: string; origin: string; server: Server; close: () => Promise<void> }> {
   const path = options.path ?? "/agent";
   const handler = fidenNodeHandler(run, options);
+  const routes = new Set([path, ...HTTP_AGENT_ROUTES].map((p) => p.replace(/\/+$/, "")));
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
-    if (url.pathname.replace(/\/+$/, "") !== path.replace(/\/+$/, "")) {
-      const data = JSON.stringify({ error: `fiden runs are posted to ${path}` });
+    if (!routes.has(url.pathname.replace(/\/+$/, ""))) {
+      const data = JSON.stringify({ error: `fiden runs are posted to ${path} (or /replay, with GET /health)` });
       res.writeHead(404, { "content-type": "application/json", "content-length": Buffer.byteLength(data) });
       res.end(data);
       return;
@@ -251,6 +263,7 @@ export async function serve(run: AgentRun, options: ServeOptions = {}): Promise<
   const shown = address.family === "IPv6" ? `[${address.address}]` : address.address;
   return {
     url: `http://${shown}:${address.port}${path}`,
+    origin: `http://${shown}:${address.port}`,
     server,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };

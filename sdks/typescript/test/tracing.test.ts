@@ -9,6 +9,14 @@ afterEach(async () => {
 const spansOf = (d: Record<string, unknown>) => d["spans"] as Array<Record<string, unknown>>;
 
 describe("trace", () => {
+  it("does not warn that fiden is not initialized after init({ endpoint: false })", async () => {
+    const warned: string[] = [];
+    const logger = { debug() {}, info() {}, warn: (m: string) => warned.push(m), error: (m: string) => warned.push(m) };
+    fd.init({ endpoint: false, release: null, flushOnExit: false, logger });
+    await fd.trace("in memory", async () => "ok");
+    expect(warned).toEqual([]);
+  });
+
   it("records nested spans with Python's trace shape", async () => {
     const mem = setup();
     const search = fd.retriever(async function search(query: string, k: number) {

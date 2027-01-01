@@ -37,6 +37,7 @@ interface Active {
 
 interface State {
   config: Config | undefined;
+  chosen: boolean; // init() was called: recording in memory only is then what was asked for
   exporters: SpanExporter[];
   build: BuildInfo;
   rules: RedactionRules;
@@ -56,6 +57,7 @@ function state(): State {
   if (!s) {
     s = {
       config: undefined,
+      chosen: false,
       exporters: [],
       build: {},
       rules: new RedactionRules(["secret"]),
@@ -82,7 +84,8 @@ function config(): Config {
 }
 
 function initialized(): boolean {
-  return state().exporters.length > 0;
+  const s = state();
+  return s.chosen || s.exporters.length > 0;
 }
 
 /**
@@ -131,6 +134,7 @@ export function init(options: FidenOptions = {}): void {
     exporters.push(...cfg.exporters);
   }
   s.config = cfg;
+  s.chosen = true;
   s.build = build;
   s.rules = new RedactionRules(cfg.pii, cfg.patterns);
   s.exporters = exporters;

@@ -57,4 +57,24 @@ describe("the HTTP run contract", () => {
       await close();
     }
   });
+
+  it("answers fd.http_agent at its origin: GET /health and POST /replay", async () => {
+    setup();
+    const { url, origin, close } = await serve(agent, { port: 0, name: "support-agent" });
+    try {
+      expect(url).toBe(`${origin}/agent`);
+      const health = await fetch(`${origin}/health`);
+      expect(health.status).toBe(200);
+      expect(await health.json()).toMatchObject({ ok: true, eventName: "support-agent" });
+      // fd.http_agent's body: the Workshop fields, and fiden's input and config
+      const body = { replayRunId: "fdn-1", messages: [{ role: "user", content: "1" }], userMessage: "1", input: { order: "1" }, config: { greeting: "hey" } };
+      const r = await fetch(`${origin}/replay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      expect(r.status).toBe(200);
+      const doc = (await r.json()) as Record<string, unknown>;
+      expect(doc["output"]).toBe("hey: shipped");
+      expect(doc["steps"]).toEqual([{ tool: "lookup", input: { id: "1" }, output: { id: "1", status: "shipped" }, error: null }]);
+    } finally {
+      await close();
+    }
+  });
 });

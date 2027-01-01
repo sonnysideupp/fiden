@@ -1,8 +1,8 @@
 /**
  * End to end, against the real Python fiden: traces sent by this SDK land in `fiden collect`'s file
  * and read back with Python's own `Trace.from_dict`; `fiden ui` shows a run live while it runs, its
- * spans and streamed text included; and fiden's `http` project template runs an agent served by
- * `fiden/server`.
+ * spans and streamed text included; and both of fiden's HTTP clients, the `http` project template
+ * and `fd.http_agent`, run an agent served by `fiden/server`.
  */
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -52,7 +52,7 @@ describe("fiden collect", () => {
   it("stores what the SDK sends, as Python reads it back", async () => {
     fd.init({ endpoint: collect.url, release: { commit: "c0ffee1", branch: "main", deploy: "dpl_1" }, environment: "production", service: "support-api", flushOnExit: false, logLevel: "warn" });
     const ids: string[] = [];
-    await fd.trace("support", { inputs: { question: "where is 42?" }, user: "alice@example.com", session: "conv-1", flags: { new_ranker: true } }, async (t) => {
+    await fd.trace("support", { inputs: { question: "where is 42?" }, user: "alice@example.com", session: "conv-1", flags: { new_ranker: true }, tags: ["beta"], properties: { plan: "pro" }, caseId: "case-42" }, async (t) => {
       ids.push(t.traceId);
       await supportAgent("where is 42?", "42");
     });
@@ -82,6 +82,9 @@ describe("fiden collect", () => {
     expect(JSON.stringify(llm.usage)).toContain("120");
     expect(first.meta["session"]).toBe("conv-1");
     expect(first.meta["service"]).toBe("support-api");
+    expect(first.case_id).toBe("case-42");
+    expect(first.meta["tags"]).toEqual(["beta"]);
+    expect(first.meta["properties"]).toEqual({ plan: "pro" });
     const second = byId.get(ids[1]!)!;
     const tool = second.spans.find((s) => s.kind === "tool")!;
     expect(tool.error).toContain("no such order");
@@ -195,6 +198,31 @@ with fd.trace("eval", {"question": "where is 42?", "order": "missing"}) as t:
 print(json.dumps({"output": out, "steps": [{"name": s.name, "kind": s.kind, "error": s.error, "inputs": s.inputs} for s in t.spans]}, default=str))
 `;
       const res = (await python(code, { AGENT_URL: server.url, FIDEN_TEST_SECRET: secret })) as { output: string; steps: Array<Record<string, unknown>> };
+      expect(res.output).toBe("Hi! about where is 42?: shipped");
+      expect(res.steps).toHaveLength(1);
+      expect(res.steps[0]).toMatchObject({ name: "lookup_order", kind: "tool" });
+      expect(String(res.steps[0]!["error"])).toContain("no such order");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("fd.http_agent", () => {
+  it("runs an agent served by fiden/server over GET /health and POST /replay", async () => {
+    const secret = ["e2e", Date.now().toString(36), Math.random().toString(36).slice(2)].join("-");
+    const server = await serve(async (input, config) => `${String(config["greeting"])} ${await supportAgent(String(input["question"]), String(input["order"]))}`, { port: 0, secret, name: "support-agent" });
+    try {
+      const code = `
+import json
+import fiden as fd
+build = fd.http_agent(${JSON.stringify(server.origin)})
+with fd.trace("eval", {"question": "where is 42?", "order": "missing"}) as t:
+    out = build({"instructions": "help", "greeting": "Hi!"})(question="where is 42?", order="missing")
+print(json.dumps({"output": out, "health": build.health, "steps": [{"name": s.name, "kind": s.kind, "error": s.error} for s in t.spans]}, default=str))
+`;
+      const res = (await python(code, { FIDEN_TEST_SECRET: secret })) as { output: string; health: Record<string, unknown>; steps: Array<Record<string, unknown>> };
+      expect(res.health).toMatchObject({ ok: true, eventName: "support-agent" });
       expect(res.output).toBe("Hi! about where is 42?: shipped");
       expect(res.steps).toHaveLength(1);
       expect(res.steps[0]).toMatchObject({ name: "lookup_order", kind: "tool" });
