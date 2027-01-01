@@ -1,5 +1,7 @@
 """fiden command line.
 
+  fiden setup     [--agent NAME] [--global] [--uninstall]   (fiden's skills and MCP server for Claude
+                             Code, Codex, Cursor, OpenCode; merges their config files, backed up)
   fiden start     [PLATFORM | --traces FILE | --demo]   (a first verdict on traces you have: failure
                              types, judge trust, power, replay coverage; no agent code)
   fiden doctor    (environment, keys present, project, replay coverage, ledger, cache: PASS/WARN/FAIL)

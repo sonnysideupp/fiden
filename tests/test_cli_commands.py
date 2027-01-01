@@ -48,13 +48,14 @@ def test_every_command_has_a_named_module_level_handler(path):
 
 def test_every_cmd_function_handles_a_command():
     import fiden.cli as pkg
+    from fiden.onboard import agents as onboard_agents
     from fiden.onboard import cli as onboard_cli
 
     modules = [sys.modules[f"fiden.cli.{p.stem}"] for p in Path(pkg.__file__).parent.glob("*.py")
                if p.stem not in ("__init__", "__main__")]  # fmt: skip
     defined = {
         (m.__name__, name)
-        for m in [*modules, onboard_cli]
+        for m in [*modules, onboard_cli, onboard_agents]
         for name, obj in vars(m).items()
         if name.startswith("cmd_") and inspect.isfunction(obj) and obj.__module__ == m.__name__
     }
@@ -171,6 +172,7 @@ REAL = {
     "push": (["push", "langfuse", "--run", "{gate}", "--dry-run"], 0, "fiden.verdict"),
     "otlp": (["otlp", "{traces}", "{tmp}/o.json"], 0, "wrote 42 spans from 14 traces"),
     "plugins": (["plugins", "--check"], 0, "fiden.onboard.braintrust:PLATFORM"),
+    "setup": (["setup", "--agent", "codex", "--dry-run"], 0, "would change Codex for this project"),
 }
 # the rest serve until stopped, or need a model or training dependencies to get past their arguments
 NOT_RUN = {

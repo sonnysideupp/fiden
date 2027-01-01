@@ -25,6 +25,9 @@ REQUIRED = [  # read at run time from the installed package
     "fiden/templates/__init__.py",
     "fiden/compare/assets/report.css",  # fiden compare --html inlines them
     "fiden/compare/assets/report.js",
+    "fiden/_skills/fiden/SKILL.md",  # fiden setup copies them into coding agents
+    "fiden/_skills/fiden-instrument/SKILL.md",
+    "fiden/_skills/fiden-setup/SKILL.md",
 ]
 FORBIDDEN = re.compile(r"(__pycache__|\.pyc$|(^|/)\.fiden/|(^|/)tests/|\.env$|\.sqlite$)")
 
