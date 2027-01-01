@@ -362,6 +362,9 @@ def otel_name(attrs: dict, default: str) -> str:
     )  # fmt: skip
 
 
+_GENAI_AGENT_OPS = ("invoke_agent ", "create_agent ")
+
+
 def _run_name(attrs: dict, default: str) -> str:
     """A run's name: the one its code gave it (the agent's name, the Vercel AI SDK's `functionId`,
     OpenLLMetry's workflow name) over the span name, which GenAI spans build from the model
@@ -686,7 +689,12 @@ def otel_traces(
                     name=str(
                         attrs.get("gen_ai.tool.name")
                         or attrs.get("tool.name")
-                        or (_run_name(attrs, r["name"]) if kind == "agent" else r["name"])
+                        # a GenAI agent span is named after the model ("invoke_agent gpt-5"): its agent's name reads better
+                        or (
+                            _run_name(attrs, r["name"])
+                            if str(r["name"]).startswith(_GENAI_AGENT_OPS)
+                            else r["name"]
+                        )
                     ),  # fmt: skip
                     kind=kind,
                     inputs=encode(inputs),
