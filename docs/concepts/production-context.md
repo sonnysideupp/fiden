@@ -40,19 +40,22 @@ From fiden's SDK:
 ```python
 import fiden as fd
 
-fd.configure("traces.jsonl", environment="production")   # release="auto": commit, branch, deploy id
+fd.configure("traces.jsonl", environment="production")  # release="auto": commit, branch, deploy id
+
 
 @fd.agent
 def answer(question, user_id, conversation_id):
     fd.set_context(user=user_id, session=conversation_id, flags={"new_ranker": "on"})
     ...
 
-with fd.trace("turn", user=user_id, session=conversation_id, flags=["beta"]):   # or per block
+
+with fd.trace("turn", user=user_id, session=conversation_id, flags=["beta"]):  # or per block
     ...
+
 
 @fd.llm
 def call_model(messages, tools):
-    fd.set_tools(tools)          # the tools this call was given
+    fd.set_tools(tools)  # the tools this call was given
     ...
 ```
 

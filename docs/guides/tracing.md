@@ -37,8 +37,8 @@ hashed before they are stored. See [Production context](../concepts/production-c
 
 ```python
 fd.configure("traces.jsonl", environment="production")
-fd.set_context(user=user_id, session=conversation_id, flags={"new_ranker": "on"})   # inside a run
-fd.set_tools(tools)                                                                 # inside a model call
+fd.set_context(user=user_id, session=conversation_id, flags={"new_ranker": "on"})  # inside a run
+fd.set_tools(tools)  # inside a model call
 ```
 
 ## Traces you already have
