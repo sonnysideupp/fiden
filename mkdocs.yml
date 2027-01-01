@@ -54,6 +54,7 @@ nav:
       - Blame: concepts/blame.md
       - Privacy: concepts/privacy.md
       - Production context: concepts/production-context.md
+      - Issues: concepts/issues.md
   - Guides:
       - The full workflow: guides/workflow.md
       - Your own agent: guides/your-agent.md
@@ -73,6 +74,7 @@ nav:
       - pytest: guides/pytest.md
       - "On its own: fiden loop": guides/loop.md
       - "Production monitoring: fiden monitor": guides/monitoring.md
+      - "The Issues inbox: fiden issues": guides/issues.md
       - "From a coding agent: fiden setup and fiden mcp": guides/mcp.md
       - Writing results back: guides/writing-back.md
       - Cost: guides/cost.md

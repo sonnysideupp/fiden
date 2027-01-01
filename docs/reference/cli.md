@@ -28,6 +28,7 @@ another). `fiden --version` prints the version.
 | [`fiden review`](#fiden-review) | open the local review page: tests, labels, dashboard |
 | [`fiden loop`](#fiden-loop) | watch new traces, report failure types, draft tests, ship gated fixes |
 | [`fiden monitor`](#fiden-monitor) | score new production traces online, test for drift, keep the label queue |
+| [`fiden issues`](#fiden-issues) | the Issues inbox: failure types and drift alarms, by what to fix first |
 | [`fiden worker`](#fiden-worker) | run loop jobs for fiden cloud, inside your infrastructure |
 | [`fiden reviewers`](#fiden-reviewers) | who may sign in to a shared review server |
 | [`fiden clusters`](#fiden-clusters) | group failed traces into failure types |
@@ -524,6 +525,88 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 | `--max-llm-calls MAX_LLM_CALLS` | model calls for this command |
 | `--max-llm-usd MAX_LLM_USD` | model spend for this command, in USD |
 | `--max-runs MAX_RUNS` | agent runs for this command |
+
+## fiden issues
+
+| Argument | |
+| --- | --- |
+| `--json` | print JSON |
+| `--status {active,all,open,acknowledged,resolved,regressed,ignored}` | which issues to list (default active: open, acknowledged or regressed) |
+| `--severity {low,medium,high,critical}` | only this severity and above |
+| `--tag TAG` | only issues with this tag |
+| `--limit LIMIT` | issues to list at most (default 50) |
+
+### fiden issues list
+
+| Argument | |
+| --- | --- |
+| `--json` | print JSON |
+| `--status {active,all,open,acknowledged,resolved,regressed,ignored}` | which issues to list |
+| `--severity {low,medium,high,critical}` | only this severity and above |
+| `--tag TAG` | only issues with this tag |
+| `--limit LIMIT` | issues to list at most (default 50) |
+
+### fiden issues show
+
+| Argument | |
+| --- | --- |
+| `id` | an issue id (ISS-3, or 3) |
+| `--json` | print JSON |
+
+### fiden issues ack
+
+| Argument | |
+| --- | --- |
+| `id` | an issue id (ISS-3, or 3) |
+| `--note NOTE` | why, kept in its history |
+| `--by BY` | who (default: [review] by in fiden.toml) |
+| `--json` | print the issue as JSON |
+
+### fiden issues resolve
+
+| Argument | |
+| --- | --- |
+| `id` | an issue id (ISS-3, or 3) |
+| `--note NOTE` | why, kept in its history |
+| `--by BY` | who (default: [review] by in fiden.toml) |
+| `--json` | print the issue as JSON |
+
+### fiden issues ignore
+
+| Argument | |
+| --- | --- |
+| `id` | an issue id (ISS-3, or 3) |
+| `--note NOTE` | why, kept in its history |
+| `--by BY` | who (default: [review] by in fiden.toml) |
+| `--json` | print the issue as JSON |
+
+### fiden issues reopen
+
+| Argument | |
+| --- | --- |
+| `id` | an issue id (ISS-3, or 3) |
+| `--note NOTE` | why, kept in its history |
+| `--by BY` | who (default: [review] by in fiden.toml) |
+| `--json` | print the issue as JSON |
+
+### fiden issues tag
+
+| Argument | |
+| --- | --- |
+| `id` | an issue id |
+| `tags` | tags, e.g. money safety |
+| `--remove` | remove these tags |
+| `--by BY` | who (default: [review] by in fiden.toml) |
+| `--json` | print the issue as JSON |
+
+### fiden issues refresh
+
+| Argument | |
+| --- | --- |
+| `--no-alerts` | update the inbox without sending alerts |
+| `--json` | print JSON |
+
+### fiden issues alerts
 
 ## fiden worker
 

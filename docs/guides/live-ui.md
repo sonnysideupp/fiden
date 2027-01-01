@@ -63,6 +63,14 @@ ends, so these runs fill in span by span rather than token by token.
   component's blame means something only where its interval clears the control's. The points
   column is blame times the failure rate, and assumes the failing runs blame tried stand for all
   of them.
+- **Issues.** The production inbox that `fiden monitor` keeps ([the Issues inbox](issues.md)). Each
+  issue shows its severity, its share of runs with a 95% interval, the users affected, a trend
+  sparkline, the deploy it is caused by, and its confidence from human labels. An issue's page has
+  the users affected per day with the deploy marked, the evidence for each claim, example runs
+  that open in the run view, and its history. You can ack, resolve, ignore or reopen an issue
+  there; this and the traces file are the only things the page changes, and with `--read-only`
+  it changes neither. `fiden ui --demo` builds a realistic inbox: two weeks of planted traffic run
+  through the real monitor.
 - **Failure types.** Failing runs grouped by what went wrong (`fiden clusters`), with example runs.
 - **Gates.** Each `gate.json` found under the work dir and in the gate history (or `--gate DIR`):
   the verdict (ACCEPTED, REJECTED, INCONCLUSIVE, INSUFFICIENT_EVIDENCE), the interval it was

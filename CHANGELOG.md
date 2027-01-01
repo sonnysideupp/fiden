@@ -467,6 +467,27 @@ break is listed under "Breaking changes").
   against a frozen reference window with an anytime-valid confidence sequence, flags failure types
   the test set misses, and keeps the annotation queue filled. `--improve` turns drift into an
   `improve` run.
+- **The Issues inbox** (`fiden issues`, the Issues view in `fiden ui`, MCP `list_issues`,
+  `show_issue` and `update_issue`). `fiden monitor` keeps it (`<workdir>/issues/issues.json`,
+  versioned). It lists failure types and drift alarms followed over time, with stable ids across
+  wording drift. Each issue has:
+  - its share of runs with an exact 95% interval;
+  - users affected;
+  - a severity with its reasons (from rate, users, trend and `[issues] importance`);
+  - a status (open, acknowledged, resolved, regressed, ignored) with its history.
+
+  New and spike alerts come only from the drift test (at most 5% chance of any false alarm per
+  epoch). Confidence is the judge's precision on random-sample human labels, with an interval, or
+  "uncalibrated". "Caused by deploy" compares the builds that served the runs around each deploy:
+  an anytime-valid early look plus one frozen Fisher exact test. It names a deploy the rate did not
+  rise at with at most 5% chance per issue and week; `scripts/issues_sim.py` measured 0.3-3.7%.
+  `fiden blame`'s component is attached when a blame result covers the issue. The monitor resolves
+  an issue itself when the rate is back, and marks it regressed when it returns.
+- **Issue alerts**: Slack incoming webhooks and a generic JSON webhook (`[[alerts.destinations]]`).
+  They are routed by severity, tag and event, deduplicated, rate limited with a digest, and
+  retried. The URL comes from config or the environment and is never printed or stored.
+- `fiden ui --demo` shows a realistic Issues inbox: two weeks of planted production traffic
+  (a deploy-caused regression among them) run through the real monitor.
 - `fiden loop` runs the improvement loop next to a production agent: it grades new traces, groups
   failures into types, drafts tests, searches, and ships accepted changes as pull requests.
 - `fiden worker` runs loop jobs for a control plane inside your infrastructure. Only summaries leave

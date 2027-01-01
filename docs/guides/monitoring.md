@@ -43,6 +43,11 @@ Each run does the following:
   with `fiden monitor --rebaseline`: regressed traffic never becomes the reference on its own.
 - **Finds gaps in the test set.** A failure type that appears in production but resembles no test
   case is flagged "new in production", with a suggestion to add tests for it.
+- **Updates the Issues inbox.** Failure types and drift alarms become issues. Each issue has its
+  share of runs with an interval, users affected, a severity, confidence measured on human labels,
+  and the deploy its rate rose at (a before/after test with a stated error rate). The run then
+  sends the alerts it owes to the Slack or webhook destinations in `[[alerts.destinations]]`. See
+  [the Issues inbox](issues.md).
 - **Keeps an annotation queue filled.** The queue is a stratified triage plan in this order: new
   failure types, then judge–label disagreements, then low judge confidence, then the rest. A random
   slice (`random_share`, 20%) is drawn uniformly at random. Each label records which stratum it came

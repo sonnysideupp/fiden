@@ -29,6 +29,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Judge audit](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/judge-audit.md): An LLM judge measures everything else, so its mistakes become the optimizer's target.
 - [Blame](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/blame.md): In a crew, an end-to-end failure says something went wrong, not which agent did it.
 - [Privacy](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/privacy.md): Traces hold customer data, and drafting, clustering, proposing and judging send parts of them to a model.
+- [Issues](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/issues.md): What each Issues-inbox number means and how often it is wrong: exact intervals, drift alarms, judge precision from labels, caused-by deploy with a measured false-naming rate.
 - [Production context](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/production-context.md): Who a run was for, which conversation, which build and which flags: hashed user ids, users affected and grouping by deploy.
 
 ## Guides
@@ -51,6 +52,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [pytest](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/pytest.md): fiden installs a pytest plugin (it loads itself, and does nothing in tests that don't use it).
 - [On its own: fiden loop](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/loop.md): fiden loop runs the whole cycle next to your production agent, with nobody running commands.
 - [Production monitoring: fiden monitor](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/monitoring.md): fiden monitor: sampled online scoring, drift alarms with a stated false-alarm rate, failure types the tests miss, an annotation queue, and a gated fix for a confirmed drift.
+- [The Issues inbox: fiden issues](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/issues.md): fiden issues: production failures by what to fix first, with users affected, confidence, caused-by deploy, Slack and webhook alerts.
 - [From a coding agent: fiden setup and fiden mcp](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/mcp.md): fiden setup installs fiden's skills and MCP server for Claude Code, Codex, Cursor and OpenCode; fiden mcp's tools.
 - [Writing results back](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/writing-back.md): fiden's results can land in the tool a team already watches.
 - [Cost](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/cost.md): What costs money (agent runs, model calls), budgets, and provider usage limits.

@@ -126,7 +126,15 @@ changes every key, so users before and after cannot be matched.
 
 ## Design note: the Issues inbox
 
-Not built yet; this is what the fields above are for. An *issue* is a failure type (a cluster)
+Built: `fiden issues`, the Issues view in `fiden ui` and MCP's `list_issues` ([Issues](issues.md)
+has what each number means and its measured error rate). Where the built version differs from the
+note below: severity is worked out from the lower end of the rate's exact interval, users affected
+and the trend from the monitor's drift test; "caused by deploy" is a two-part test, an
+anytime-valid early look and a frozen Fisher exact test, with alpha split over each week's deploys;
+a fix is confirmed when the drift test sees the rate back, or when a full window of traffic shows
+none of its failures. The original note:
+
+An *issue* is a failure type (a cluster)
 followed over time, shown in one inbox ordered by what to fix first.
 
 - **Users affected**: distinct users, as stored, among the issue's failing runs; the headline number,
