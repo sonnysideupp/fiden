@@ -1,6 +1,6 @@
 {
   "name": "fiden",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "fiden for TypeScript: trace AI agents (spans, users, sessions, tools, tokens) into fiden, and let fiden's eval, gate and blame run them.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/sonnysideupp/fiden/tree/main/sdks/typescript",
