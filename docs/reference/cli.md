@@ -36,9 +36,10 @@ another). `fiden --version` prints the version.
 | [`fiden train`](#fiden-train) | post-train an open model for a component: export rows, train, serve |
 | [`fiden rescore`](#fiden-rescore) | apply the current scorer to recorded runs (no agent runs) |
 | [`fiden show`](#fiden-show) | print readable trace summaries |
-| [`fiden import`](#fiden-import) | import traces from OTLP/JSON, Phoenix, LangSmith, Langfuse or Braintrust |
+| [`fiden import`](#fiden-import) | import traces from OTLP/JSON, ATIF, Phoenix, LangSmith, Langfuse, Braintrust or Raindrop |
 | [`fiden push`](#fiden-push) | write fiden's results back to Langfuse, LangSmith, Phoenix or Braintrust: scores, experiments, certified prompts |
 | [`fiden collect`](#fiden-collect) | receive traces from any OpenTelemetry exporter (OTLP/HTTP) |
+| [`fiden export`](#fiden-export) | export traces as ATIF 2.0 or OTLP/JSON |
 | [`fiden otlp`](#fiden-otlp) | export traces as OTLP/JSON |
 | [`fiden plugins`](#fiden-plugins) | list the platforms, trace sources, sinks, trainers and model providers fiden can use |
 
@@ -723,7 +724,7 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | Argument | |
 | --- | --- |
 | `file` | an export (JSON or JSON Lines), or `langfuse` / `langsmith` / `phoenix` / `braintrust` to read that service's API |
-| `--format {otlp,phoenix,langsmith,langfuse,braintrust,fiden}` | default: detected |
+| `--format {otlp,atif,phoenix,langsmith,langfuse,braintrust,fiden}` | default: detected |
 | `--out OUT` | traces file to add to (default: `traces` in fiden.toml) |
 | `--feedback NAME` | score name that marks a trace failed when below --threshold |
 | `--threshold THRESHOLD` | with --feedback: a score below this marks the trace failed (default 0.5) |
@@ -779,6 +780,14 @@ Pair two experiments case by case and recompute the delta with fiden's gate stat
 | `--grace GRACE` | seconds to wait for late spans after the root |
 | `--feedback NAME` | span attribute fiden.feedback.NAME that scores a trace |
 | `--threshold THRESHOLD` | with --feedback: a score below this marks the trace failed (default 0.5) |
+
+## fiden export
+
+| Argument | |
+| --- | --- |
+| `traces` | traces file to export |
+| `out` | file to write (FILE.atif.jsonl is written as ATIF) |
+| `--format {atif,otlp}` | atif: an ATIF 2.0 trajectories document; otlp: OTLP/JSON (default: atif when OUT is named *.atif.jsonl, else otlp) |
 
 ## fiden otlp
 

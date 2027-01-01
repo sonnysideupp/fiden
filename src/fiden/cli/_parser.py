@@ -35,9 +35,9 @@
   fiden judge queue [-n N] | label --queue   (the annotation queue: outputs worth labeling next)
   fiden init                       (write a fiden.toml)
   fiden comment  GATE.md           (post / update the gate's pull-request comment in CI)
-  fiden import    EXPORT.json [--feedback NAME]   (OTLP/JSON, LangSmith runs, Langfuse traces)
-  fiden import    langfuse | langsmith | phoenix | braintrust [--since 7d]   (read the service's API)
-  fiden push langfuse | langsmith | phoenix | braintrust --run DIR | --scores T.jsonl [--dry-run]
+  fiden import    EXPORT.json [--feedback NAME]   (OTLP/JSON, ATIF, LangSmith runs, Langfuse traces, ...)
+  fiden import    langfuse | langsmith | phoenix | braintrust | raindrop [--since 7d]   (read the service's API)
+  fiden push langfuse | langsmith | phoenix | braintrust | raindrop --run DIR | --scores T.jsonl [--dry-run]
   fiden collect   [--port 4318]   (OTLP/HTTP endpoint for any OpenTelemetry exporter, any language)
   fiden fingerprint [PROJECT]   (what a verdict depends on: test cases, scorer, guards)
   fiden power     [PROJECT]     (could a gate decide at all? from earlier runs; runs nothing; exit 3: no)
@@ -60,6 +60,7 @@
   fiden train register | serve | models   (local open models on 127.0.0.1)
   fiden rescore   [PROJECT] TRACES.jsonl [--out F | --in-place]   (current scorer, recorded outputs)
   fiden show      TRACES.jsonl [--failed] [--limit N]
+  fiden export    TRACES.jsonl OUT.atif.jsonl [--format atif|otlp]
   fiden otlp      TRACES.jsonl OUT.json
   fiden plugins   [--kind K] [--check]   (platforms, trace sources, sinks, trainers, model providers)
 

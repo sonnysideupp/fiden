@@ -1,4 +1,5 @@
 from fiden.tracing.codec import decode, encode, plain
+from fiden.tracing.production import set_context, set_tools
 from fiden.tracing.recorder import (
     Cassette,
     ReplayedError,
@@ -49,6 +50,8 @@ __all__ = [
     "plain",
     "retriever",
     "record",
+    "set_context",
+    "set_tools",
     "set_attrs",
     "set_output",
     "start_span",

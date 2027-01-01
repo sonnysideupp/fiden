@@ -1,0 +1,13 @@
+The files in this directory come from the ATIF repository, github.com/harbor-framework/atif, at
+commit 19b2ecc0050fa49dcf5921daf2f50cd1877b493c, under the Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0):
+
+  schema/*.schema.json     spec/v2.0/schema/ (unchanged)
+  session.atif.jsonl       spec/v2.0/examples/session.atif.jsonl
+  session.atif-e.jsonl     spec/v2.0/examples/session.atif-e.jsonl
+  subagents.atif.jsonl     conformance/v2/migration/v1.7-embedded-subagents/expected.atif.jsonl
+  multimodal.atif.jsonl    conformance/v2/migration/v1.6-multimodal-tools-rl/expected.atif.jsonl
+  compaction.atif.jsonl    conformance/v2/hydration/nested-multi-and-compaction/input.atif.jsonl
+  cost.atif.jsonl          conformance/v2/hydration/cost-and-action-metrics/input.atif.jsonl
+
+fiden's tests read them and validate fiden's exports against the schemas.

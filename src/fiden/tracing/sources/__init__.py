@@ -19,6 +19,8 @@ model and tool call, errors, timings and the model name.
 - Langfuse reads v4 observation rows (`/api/public/v2/observations`) with v3 scores, rebuilding each
   trace's tree and grouping its turns by session; exports of the removed v3 API (traces with nested
   or separate observations) still import. `fiden.tracing.langfuse_api` fetches them.
+- ATIF reads Agent Trajectory Interchange Format 2.0 documents (Harbor, the ATIF SDK's adapters,
+  Raindrop's downloads); `fiden.tracing.atif` maps them both ways.
 - Braintrust reads span rows of project logs and experiments, with their scores and expected outputs,
   and dataset records. `fiden.tracing.braintrust_api` fetches them.
 
@@ -93,8 +95,8 @@ def detect(records: list[Any]) -> str:
         if source.detect(first):
             return source.name
     raise ValueError(
-        "unrecognized trace format: expected OTLP/JSON, Braintrust rows, Phoenix spans, LangSmith runs or "
-        "Langfuse traces"
+        "unrecognized trace format: expected OTLP/JSON, an ATIF document, Braintrust rows, Phoenix spans, "
+        "LangSmith runs, Langfuse traces or Raindrop events"
     )
 
 

@@ -20,6 +20,7 @@ from fiden.groundtruth import Drafter
 from fiden.tracing.codec import plain
 from fiden.tracing.importers import detect, from_langfuse, import_file, read_json_records
 from fiden.tracing.langfuse_api import OBSERVATION_FIELDS, LangfuseAPI, LangfuseError, fetch
+from fiden.tracing.production import UserIds, apply_user_ids
 from fiden.tracing.store import TraceStore
 
 FIX = Path(__file__).parent / "fixtures" / "langfuse"
@@ -375,6 +376,7 @@ def test_cli_import_langfuse_end_to_end(fake, tmp_path, monkeypatch, capsys):
     assert stored["T2"].meta["experiment"]["id"] == "exp-1" and stored["T1"].meta["session"] == "sess-1"
     # the saved rows import again, offline, to the same traces
     fmt, again = import_file(raw, feedback="thumbs")
+    apply_user_ids(again, UserIds())  # as `fiden import` stores them: user ids hashed
     assert fmt == "langfuse" and {t.trace_id: t.to_dict() for t in again} == {
         k: v.to_dict() for k, v in stored.items()
     }

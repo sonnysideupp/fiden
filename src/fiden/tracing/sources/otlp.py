@@ -11,6 +11,7 @@ from typing import Any
 
 from fiden.tracing.codec import encode
 from fiden.tracing.langfuse_api import FIDEN_SCORE_PREFIX
+from fiden.tracing.production import from_otel, otel_tools
 from fiden.tracing.sources import TraceSource
 from fiden.tracing.sources._common import finish_trace, maybe_json, nanos, number, placement, run_outcome
 from fiden.tracing.span import KINDS, Span, Trace
@@ -308,6 +309,10 @@ _USAGE = (
 )  # fmt: skip
 
 
+# cache writes, which the table above leaves out: GenAI, then OpenInference
+_CACHE_WRITE = ("gen_ai.usage.cache_write.input_tokens", "llm.token_count.prompt_details.cache_write")
+
+
 def otel_usage(attrs: dict) -> dict | None:
     """Token counts of a model-call span, in OpenInference (`llm.token_count.*`, or
     `decision.token_count.*` on a decision span), GenAI (`gen_ai.usage.*`) or OpenLLMetry
@@ -320,6 +325,10 @@ def otel_usage(attrs: dict) -> dict | None:
                           ("reasoning_tokens", reasoning)):  # fmt: skip
             if attr and (n := _count(attrs.get(attr))) is not None:
                 usage[key] = n
+        if (
+            n := next((c for k in _CACHE_WRITE if (c := _count(attrs.get(k))) is not None), None)
+        ) is not None:
+            usage["cache_write_input_tokens"] = n
         return usage
     return None
 
@@ -425,6 +434,14 @@ def otel_span_attrs(attrs: dict, kind: str) -> dict[str, Any]:
         out["tool_call_id"] = str(call_id)
     if calls := _tool_calls(attrs):
         out["tool_calls"] = encode(calls)
+    if model_call:  # the tools the call was given (absent: unknown; []: none), fiden.tracing.production
+        tools, tools_source = otel_tools(attrs)
+        if tools is not None:
+            out["tools"] = encode(tools)
+            if tools_source:
+                out["tools_source"] = tools_source
+    if attrs.get("fiden.cost_source") or attrs.get("llm.cost.source"):
+        out["cost_source"] = str(attrs.get("fiden.cost_source") or attrs.get("llm.cost.source"))
     if kind == "retriever" and (
         docs := _oi_documents(attrs, "retrieval.documents")
         or _oi_documents(attrs, "reranker.output_documents")
@@ -710,8 +727,14 @@ def otel_traces(
             # one conversation is one statistical unit: its turns share a split and a bootstrap draw
             meta["session"] = session
             meta["group"] = f"session:{session}"
-        if user := next((r["attrs"]["user.id"] for r in ordered if r["attrs"].get("user.id")), None):
-            meta["user"] = str(user)
+        # who, which conversation and which build: user ids are stored raw here and hashed by
+        # `fiden import` / `fiden collect` as [privacy] user_ids says (fiden.tracing.production)
+        ctx = from_otel(ordered, root_row["resource"] or group[0]["resource"])
+        if ctx.user is not None and ctx.user_id != "hashed":
+            meta["user"] = ctx.user
+            ctx.user = ctx.user_id = None
+        if ctx.to_dict():
+            meta["production"] = ctx.to_dict()
         if tags := next((r["attrs"]["tag.tags"] for r in ordered if r["attrs"].get("tag.tags")), None):
             meta["tags"] = list(tags) if isinstance(tags, (list, tuple)) else [tags]
         costs = [s.attrs["cost_usd"] for s in spans if "cost_usd" in s.attrs]

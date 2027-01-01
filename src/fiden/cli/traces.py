@@ -1,4 +1,4 @@
-"""Trace files: `fiden rescore`, `show`, `import`, `push`, `collect` and `otlp`."""
+"""Trace files: `fiden rescore`, `show`, `import`, `push`, `collect`, `export` and `otlp`."""
 
 from __future__ import annotations
 
@@ -72,6 +72,27 @@ def cmd_otlp(a) -> int:
     return 0
 
 
+def cmd_export(a) -> int:
+    from fiden.tracing import atif
+
+    traces = TraceStore(a.traces).load()
+    fmt = a.format or ("atif" if ".atif" in Path(a.out).name else "otlp")
+    if fmt == "atif":
+        first: dict[str, object] = {}
+        for t in traces:  # ATIF: a trajectory id once per document
+            first.setdefault(t.trace_id, t)
+        if len(first) < len(traces):
+            print(f"  {len(traces) - len(first)} traces repeat an id; the first of each is written")
+            traces = [t for t in traces if first[t.trace_id] is t]
+        Path(a.out).write_text(atif.dumps(atif.to_atif(traces)))
+    else:
+        merged = {"resourceSpans": [rs for t in traces for rs in to_otlp(t)["resourceSpans"]]}
+        Path(a.out).write_text(json.dumps(merged))
+    what = "an ATIF 2.0 trajectories document" if fmt == "atif" else "OTLP/JSON"
+    print(f"wrote {sum(len(t.spans) for t in traces)} spans from {len(traces)} traces to {a.out} ({what})")
+    return 0
+
+
 def _traces_out(a) -> Path:
     if a.out:
         return Path(a.out)
@@ -98,6 +119,13 @@ def _fetch(source, a) -> tuple[str, list]:
     return f"{source.name} API", source.to_traces([raw], a.feedback, a.threshold)
 
 
+def _user_ids(a, traces) -> None:
+    """End-user ids are stored as `[privacy] user_ids` says (hashed by default) before any is written."""
+    from fiden.tracing.production import UserIds, apply_user_ids
+
+    apply_user_ids(traces, UserIds.from_settings(_settings(a)))
+
+
 def cmd_import(a) -> int:
     from fiden.plugins import SOURCES
     from fiden.tracing.sources import import_file
@@ -121,6 +149,7 @@ def cmd_import(a) -> int:
         if not traces:
             raise SystemExit(f"fiden import {a.file}: no traces in it ({fmt}); nothing was written")
         out = _traces_out(a)
+    _user_ids(a, traces)
     new, refreshed = TraceStore(out).merge(traces)  # traces already there get feedback that came later
     failed = sum(t.passed is False for t in new)
     scored = sum(t.passed is not None for t in new)
@@ -150,7 +179,12 @@ def cmd_collect(a) -> int:
     out = _traces_out(a)
     store = TraceStore(out)
 
+    from fiden.tracing.production import UserIds, apply_user_ids
+
+    policy = UserIds.from_settings(_settings(a))
+
     def sink(t):
+        apply_user_ids([t], policy)
         store.save(t)
         print(
             f"  trace {t.trace_id[:16]}  {t.name}  {len(t.spans)} spans" + ("  CRASHED" if t.error else ""),
@@ -195,7 +229,8 @@ def register(sub) -> None:
     p.set_defaults(fn=cmd_show)
 
     p = sub.add_parser(
-        "import", help="import traces from OTLP/JSON, Phoenix, LangSmith, Langfuse or Braintrust"
+        "import",
+        help="import traces from OTLP/JSON, ATIF, Phoenix, LangSmith, Langfuse, Braintrust or Raindrop",
     )
     p.add_argument(
         "file",
@@ -294,6 +329,14 @@ def register(sub) -> None:
         help="with --feedback: a score below this marks the trace failed (default 0.5)",
     )
     p.set_defaults(fn=cmd_collect)
+
+    p = sub.add_parser("export", help="export traces as ATIF 2.0 or OTLP/JSON")
+    p.add_argument("traces", type=existing_file, help="traces file to export")
+    p.add_argument("out", help="file to write (FILE.atif.jsonl is written as ATIF)")
+    p.add_argument("--format", choices=("atif", "otlp"),
+                   help="atif: an ATIF 2.0 trajectories document; otlp: OTLP/JSON "
+                        "(default: atif when OUT is named *.atif.jsonl, else otlp)")  # fmt: skip
+    p.set_defaults(fn=cmd_export)
 
     p = sub.add_parser("otlp", help="export traces as OTLP/JSON")
     p.add_argument("traces", type=existing_file, help="traces file to export")

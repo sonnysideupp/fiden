@@ -326,6 +326,7 @@ SOURCES: Registry[TraceSource] = Registry(
     "fiden.sources",
     {
         "otlp": "fiden.tracing.sources.otlp:SOURCE",
+        "atif": "fiden.tracing.sources.atif:SOURCE",
         "phoenix": "fiden.tracing.sources.phoenix:SOURCE",
         "langsmith": "fiden.tracing.sources.langsmith:SOURCE",
         "langfuse": "fiden.tracing.sources.langfuse:SOURCE",

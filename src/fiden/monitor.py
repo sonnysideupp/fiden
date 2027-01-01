@@ -166,6 +166,13 @@ def run_stats(traces: list[Trace], scored_here: Iterable[str] = ()) -> dict:
         }  # fmt: skip
     else:
         out["sample"] = None  # the traces do not say how they were picked: no rate can claim to be unbiased
+    from fiden.tracing.production import summary, users
+
+    prod = summary(traces)
+    if prod is not None:  # who the traffic was for and which builds served it
+        failing = [t for t in traces if t.outcome.get("passed") is False or (t.error and not cancelled(t))]
+        prod["failed_users"] = len(users(failing))
+        out["production"] = prod
     return out
 
 
