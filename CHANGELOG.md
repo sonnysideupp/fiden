@@ -130,41 +130,24 @@ break is listed under "Breaking changes").
   faster or cheaper, and one whose score rose is an improvement. "N regressions" counts score drops
   only, and the redundant "Score worse" filter is gone from report.html.
 
-### Install and onboarding
+### Install, `fiden setup` and skills
 
 - **One-command install:** `curl -fsSL https://raw.githubusercontent.com/sonnysideupp/fiden/main/install.sh | sh`
   installs `fiden[mcp]` as a uv tool in its own environment (installing uv first when it is
   missing, without touching shell startup files; pipx as a fallback), with no sudo. Running it again
   upgrades; `--uninstall` removes it. It installs from git until this project's first PyPI release
-  switches it over; nothing read from PyPI decides that, so a squatted name can't redirect it. `uvx --from 'fiden @ git+https://github.com/sonnysideupp/fiden' fiden` runs
-  fiden without installing it.
+  switches it over; nothing read from PyPI decides that, so a squatted name can't redirect it.
+  `uvx --from 'fiden @ git+https://github.com/sonnysideupp/fiden' fiden` runs fiden without
+  installing it.
 - **`fiden setup`** installs fiden's skills and registers `fiden mcp` for Claude Code, Codex,
   Cursor and OpenCode: the agents it finds, for the project (`--global` for every project).
   Existing config files are edited in place (comments and formatting kept, JSONC and TOML
   included) and backed up; a second run changes nothing; `--uninstall` removes exactly what it
   added; `--dry-run` shows the changes. The wheel now ships the skills.
-- **Two new skills:** `fiden-instrument` (trace the agent, Python natively or any language over
-  OpenTelemetry, then show its failure types and graph) and `fiden-setup` (make fiden able to run
-  the agent: a project for Python, an HTTP server for other languages).
-- **Agents in any language:** `fd.http_agent(url, command=...)` is a project's `build` for an agent
-  served over HTTP (`GET /health`, `POST /replay`, the contract Raindrop Workshop's replay servers
-  use, with fiden's `input`, `config`, `output` and `steps` added), so eval, gate and blame run
-  TypeScript, Go or any other agent; `traces_port=` reads a run from the agent's own OpenTelemetry
-  trace. [docs/integrations/http-agents.md]
-- **The OpenTelemetry contract** `fiden collect` follows (endpoint, run detection, the attributes
-  read, verdicts from `fiden.feedback.<name>`) is documented for SDKs to target
-  (docs/integrations/otel.md), with a TypeScript quickstart and runnable examples for the Vercel AI
-  SDK 7, the OpenAI Agents SDK (JS) and an HTTP agent, each working without an API key.
-- `fiden start` and `fiden doctor` read the project's local traces (`traces/prod.jsonl`,
-  `traces.jsonl`, or `traces` in fiden.toml) when no trace platform is configured.
-- `fiden start` on traces whose only failures are crashes says "N of M runs crashed" instead of
-  reporting a failure rate with an empty confidence interval, and names a crash type by its example.
-- OpenTelemetry runs are named by the agent's name, the AI SDK's `functionId` or the workflow name
-  rather than the model (`invoke_agent gpt-5`); spans exported children first at the same instant
-  keep their nesting in the graph; an error message without a `Class:` prefix (as JavaScript and
-  OpenTelemetry status messages are) groups into one failure type across inputs.
-- `fiden show --failed` decides from the traces' 0-1 feedback score, as `fiden start` does, when no
-  verdict was recorded (and says when nothing matches instead of printing nothing).
+- **Two new skills:** `fiden-instrument` (trace the agent with fiden's Python or TypeScript SDK, or
+  any language over OpenTelemetry, then show its failure types and graph) and `fiden-setup` (make
+  fiden able to run the agent: a project for Python, an HTTP server for other languages,
+  `fiden/server` for TypeScript).
 - Install hints (`fiden mcp`, protobuf in `fiden collect`, the LangChain and DeepEval integrations,
   `fiden doctor`) give the command for how fiden was installed: `uv tool install` keeping the extras
   it has, or pip from PyPI or from git.
@@ -180,27 +163,47 @@ break is listed under "Breaking changes").
   gate verdicts with their interval, checks and per-case regressions. Values pass through the
   `[privacy]` settings; requests from another origin, a non-loopback `Host` or a cross-site page
   are refused. `fiden ui --demo` runs a demo agent into it. See `docs/guides/live-ui.md`.
-- **Live tracing from the SDK.** With `FIDEN_LIVE=http://127.0.0.1:4318` (or
-  `fd.tracing.live.enable(url)`), `fd.trace` runs send spans as they start and end, and
-  `fd.stream_text(chunk)` sends a model's text as it is written. Sending is in the background,
+- **Live tracing from the SDKs.** With `FIDEN_LIVE=http://127.0.0.1:4318` (or
+  `fd.tracing.live.enable(url)`; TypeScript: `fd.enableLive(url)`), `fd.trace` runs send spans as
+  they start and end, and `fd.stream_text(chunk)` (`fd.streamText`) sends a model's text as it is
+  written. Sending is in the background,
   bounded and loopback-only; it drops events rather than slow the agent.
 
-### TypeScript SDK
+### TypeScript and other languages
 
-- **`fiden` for TypeScript (`sdks/typescript`, npm name `fiden`, not yet published).** The Python
-  SDK's tracing for Node 20+, with no runtime dependencies and ESM and CommonJS builds with types:
-  `fd.trace`, `fd.agent` / `llm` / `tool` / `retriever` / `component` (wrappers and decorators,
-  sync, async and generator functions), context kept across awaits with `AsyncLocalStorage`,
-  `fd.feedback`, sampling, client-side redaction with the same rules as Python, and delivery that
-  batches, retries (408/429/5xx, honoring `Retry-After`), flushes on exit and never throws into the
-  host. Traces go to `fiden collect` / `fiden ui` as OTLP/JSON by default (or any OpenTelemetry
-  collector, or fiden's JSONL file). Production context uses the same names as Python's: user
-  (hashed the same way), session, environment, commit, branch, deploy, feature flags, and the tools
-  each model call was given. Integrations: the Vercel AI SDK (telemetry integration), the OpenAI
-  and Anthropic SDKs (client wrappers, streaming included), the OpenAI Agents SDK (trace processor)
-  and OpenTelemetry (span processor). `FIDEN_LIVE` and `fd.streamText` stream runs to `fiden ui` as
-  they happen, with the Python protocol. `fiden/server` serves an agent to fiden's `http` project
-  template, so `fiden eval`, `gate` and `optimize` can run it. See `sdks/typescript/README.md`.
+- **fiden for TypeScript (`sdks/typescript`; npm name `fiden`, not yet published: install it from
+  the repository with `npm pack`, as the TypeScript quickstart shows).** The Python SDK's tracing
+  for Node 20+, with no runtime dependencies and ESM and CommonJS builds with types: `fd.trace`,
+  `fd.agent` / `llm` / `tool` / `retriever` / `component` (wrappers and decorators, sync, async and
+  generator functions), context kept across awaits with `AsyncLocalStorage`, `fd.feedback`,
+  sampling, client-side redaction with the same rules as Python, and delivery that batches, retries
+  (408/429/5xx, honoring `Retry-After`), flushes on exit and never throws into the host. Traces go
+  to `fiden collect` / `fiden ui` as OTLP/JSON by default (or any OpenTelemetry collector, or
+  fiden's JSONL file). Production context uses the same attribute names as Python's: user (hashed
+  the same way), session, environment, commit, branch, deploy, feature flags, tags, properties, case
+  id, and the tools each model call was given. Integrations: the Vercel AI SDK (telemetry
+  integration), the OpenAI and Anthropic SDKs (client wrappers, streaming included), the OpenAI
+  Agents SDK (trace processor) and OpenTelemetry (span processor). `FIDEN_LIVE` and
+  `fd.streamText` stream runs to `fiden ui` as they happen, with the Python protocol. See
+  `sdks/typescript/README.md`.
+- **Agents in any language:** `fd.http_agent(url, command=...)` is a project's `build` for an agent
+  served over HTTP (`GET /health`, `POST /replay`, the contract Raindrop Workshop's replay servers
+  use, with fiden's `input`, `config`, `output` and `steps` added), so eval, gate and blame run
+  TypeScript, Go or any other agent; `traces_port=` reads a run from the agent's own OpenTelemetry
+  trace (docs/integrations/http-agents.md). The TypeScript SDK's `fiden/server` implements it, and
+  the `http` project template's `AGENT_URL` contract too, returning the tool calls a run made as its
+  steps.
+- **The OpenTelemetry contract** `fiden collect` follows (endpoint, run detection, the attributes
+  read, verdicts from `fiden.feedback.<name>`) is documented for SDKs and other languages to target
+  (docs/integrations/otel.md). OpenTelemetry runs are named by the agent's name, the AI SDK's
+  `functionId` or the workflow name rather than the model (`invoke_agent gpt-5`); spans exported
+  children first at the same instant keep their nesting in the graph; an error message without a
+  `Class:` prefix (as JavaScript and OpenTelemetry status messages are) groups into one failure type
+  across inputs.
+- A TypeScript quickstart (docs/quickstart/typescript.md) and runnable examples that need no API key:
+  the Vercel AI SDK 7 and the OpenAI Agents SDK (JS), each traced with the SDK (`agent.ts`) and with
+  plain OpenTelemetry (`agent-otel.ts`), their exports recorded and read by the tests offline, and
+  an HTTP agent served with `fiden/server` that `fiden eval` runs.
 
 ### Gate
 
@@ -403,12 +406,16 @@ break is listed under "Breaking changes").
   version.
 - Re-importing traces refreshes ones already stored with late feedback and scores.
 - Python integrations: OpenAI Agents SDK, pydantic-ai, smolagents and live OpenTelemetry spans.
+- `fd.feedback(name, score)` puts a 0-1 score on the current run (the user's thumbs, an outcome),
+  which `fiden start` counts failures from, as the TypeScript SDK's `fd.feedback` does.
 - Production context on traces: the user, the conversation, the environment, the build (commit,
   branch, dirty, deploy id, service version) and feature flags, in `meta["production"]`, read the
-  same way from older traces and importers' keys. The SDK captures it (`fd.trace(user=, session=,
-  flags=)`, `fd.set_context`, `fd.configure(environment=, release="auto")` from CI and hosting
-  variables or the git checkout); OTLP import and export carry it on the OTel conventions
-  (`user.id`, `session.id`, `deployment.*`, `vcs.ref.head.*`, `feature_flag.*`). Model calls keep
+  same way from older traces and importers' keys. The Python and TypeScript SDKs capture it
+  (`fd.trace(user=, session=, flags=)`, `fd.set_context`, `fd.configure(environment=,
+  release="auto")` from CI and hosting variables or the git checkout); OTLP import and export carry
+  it on the OTel conventions (`user.id`, `session.id`, `deployment.*`, `vcs.ref.head.*`,
+  `feature_flag.*`) and fiden's own keys where there are none (`fiden.user_id`,
+  `fiden.commit_dirty`, `fiden.flags`), with a run's tags, properties, case id and feedback. Model calls keep
   the tools they were given (`fd.set_tools`, `gen_ai.tool.definitions`, `ai.prompt.tools`; unknown
   and "none" kept apart) and cache-write tokens (docs/concepts/production-context.md).
 - End-user ids are hashed before they are stored: `[privacy] user_ids = "hash"` (default), `"keep"`
@@ -500,6 +507,12 @@ break is listed under "Breaking changes").
 - `fiden start [PLATFORM | --traces FILE | --demo]` gives a first verdict from traces you already
   have, without agent code. `fiden doctor` checks the environment, keys, project, replay coverage,
   ledger and cache.
+- `fiden start` and `fiden doctor` read the project's local traces (`traces/prod.jsonl`,
+  `traces.jsonl`, or `traces` in fiden.toml) when no trace platform is configured.
+- `fiden start` on traces whose only failures are crashes says "N of M runs crashed" instead of
+  reporting a failure rate with an empty confidence interval, and names a crash type by its example.
+- `fiden show --failed` decides from the traces' 0-1 feedback score, as `fiden start` does, when no
+  verdict was recorded (and says when nothing matches instead of printing nothing).
 - `fiden init --template function|http|openai-agents|langgraph|claude-agent-sdk`, plus `--auto` to
   set up from the repository. Hosted `fiden:<name>` models use `$FIDEN_API_KEY`.
 - `fiden --version`. A mistake in `fiden.toml` is a one-line error. A damaged `verdicts.sqlite` or
@@ -510,7 +523,7 @@ break is listed under "Breaking changes").
   calls per provider, and local model calls that follow no redirects.
 - Docs: a `docs/` site with the README as its front page, a generated CLI reference
   (`docs/reference/cli.md`), an exit-code reference and `llms.txt`.
-- Packaging is ready for PyPI. The core stays stdlib-only, and the extras are `yaml`, `langchain`,
+- Packaging is ready for PyPI and npm (RELEASING.md), though neither is published yet. The core stays stdlib-only, and the extras are `yaml`, `langchain`,
   `otlp`, `mcp`, `deepeval`, `langgraph` and `all`.
 - Release and project files: `SECURITY.md` (private vulnerability reporting), `CONTRIBUTING.md`,
   `CODE_OF_CONDUCT.md`, issue forms (a bug report asks for `fiden doctor`), a pull-request template
@@ -582,7 +595,7 @@ break is listed under "Breaking changes").
   mid-word ("Wro…"). `fiden compare`'s terminal table and markdown report now say what ▲ and ▼ mean
   (better and worse, so "▼ +400 tok" is more tokens, and worse).
 - Every CLI argument has help text (131 had none), the top-level help lists `reviewers`, `loop` and
-  `worker`, and `fiden mcp`'s install hint is `pip install 'fiden[mcp]'`. `fiden worker --server`
+  `worker`, and `fiden mcp` says how to install its extra. `fiden worker --server`
   says the hosted control plane is not public yet.
 - `ClaudeCodeChat` has an inactivity watchdog (`idle_timeout`, default 120 s, `None` turns it off):
   a `claude -p` call that writes nothing that long, or runs past `timeout`, is killed and tried once
