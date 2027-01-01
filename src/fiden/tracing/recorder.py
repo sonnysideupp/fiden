@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fiden.tracing import live as _live
 from fiden.tracing import state as _state
 from fiden.tracing.codec import OpaqueValue, decode, encode
 from fiden.tracing.span import Span, Trace, error_type
@@ -415,6 +416,7 @@ def start_span(
     span = Span(new_id(), pid, name, kind, encode(inputs), start=start or time.time())
     span.set({"replayable": False, "observed": True, **{k: encode(v) for k, v in (attrs or {}).items()}})
     t.spans.append(span)
+    _live.span(t, span)
     return span
 
 
@@ -432,6 +434,9 @@ def end_span(
     if output is not _NOTHING:
         span.output = encode(output)
     span.set({k: encode(v) for k, v in attrs.items() if v is not None})
+    t = current_trace()
+    if t is not None and _live.sender() is not None and any(x is span for x in t.spans):
+        _live.span(t, span)
 
 
 def set_attrs(**attrs: Any) -> None:
@@ -466,6 +471,7 @@ def record(
     span.output, span.error, span.end = encode(output), error, end or now
     span.set({"replayable": False, "observed": True, **{k: encode(v) for k, v in (attrs or {}).items()}})
     s.trace.spans.append(span)
+    _live.span(s.trace, span)
     return span
 
 
@@ -498,6 +504,7 @@ def trace(
         _snapshot_store(snapshots) or _default_snapshots,
     )
     tok_s, tok_p = _session.set(session), _parent.set(None)
+    _live.trace_started(t)
     try:
         yield t
     except BaseException as exc:
@@ -518,6 +525,7 @@ def trace(
             t.meta["replay"]["swaps"] = swapped
         if store is not None:
             store.save(t)
+        _live.trace_ended(t)
 
 
 def set_output(t: Trace, value: Any) -> None:
@@ -550,6 +558,7 @@ def _wrap(
         s.trace.spans.append(span)
         s.spans[span.span_id] = span
         s.started(name)
+        _live.span(s.trace, span)
         return s, span
 
     def try_swap(s: _Session, span: Span):
@@ -610,6 +619,8 @@ def _wrap(
             span.error_type = error_type(exc)
         else:
             span.output = encode(value)
+        if (s := _session.get()) is not None:
+            _live.span(s.trace, span)
 
     if inspect.iscoroutinefunction(fn):
 
@@ -621,6 +632,7 @@ def _wrap(
             s, span = started
             ok, value = try_replay(s, span)
             if ok:
+                _live.span(s.trace, span)
                 return value
             token = _parent.set(span.span_id)
             try:
@@ -643,6 +655,7 @@ def _wrap(
         s, span = started
         ok, value = try_replay(s, span)
         if ok:
+            _live.span(s.trace, span)
             return value
         token = _parent.set(span.span_id)
         try:
