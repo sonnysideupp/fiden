@@ -872,6 +872,7 @@ def next_steps(plan: Plan, changes: list[Change]) -> str:
     lines.append("  then " + " or ".join(sorted({f"{AGENTS[a].invoke}fiden-setup" for a in plan.agents}))
                  + " (wire it up for eval and gate) and " + " / ".join(sorted({f"{AGENTS[a].invoke}fiden" for a in plan.agents}))
                  + " (improve it, proven)")  # fmt: skip
+    lines.append("  fiden ui shows the runs it records, live, in a local page.")
     if "claude-code" in plan.agents and not plan.glob:
         lines.append("  Claude Code asks once to approve the project's MCP server (.mcp.json).")
     if "codex" in plan.agents and not plan.glob:

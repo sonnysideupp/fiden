@@ -38,7 +38,7 @@ from typing import Any
 
 from fiden.evals.cases import Case
 from fiden.evals.runner import Progress, RunResult, evaluate
-from fiden.evals.stats import cluster_mean
+from fiden.evals.stats import cluster_share
 from fiden.project import Project, Suite
 from fiden.tracing.codec import plain
 from fiden.tracing.recorder import Cassette, Swap, ancestors, component_spans
@@ -86,7 +86,8 @@ class Blame:
 
     def rates(self, source: str | None = None) -> dict[str, Rate]:
         """Per component: the share of failing runs that swapping it fixed, with a 95% interval that
-        resamples case groups. `source="rerun"` gives the chance floor (needs `control=True`)."""
+        resamples case groups, never narrower than Wilson's on one observation per group (so 12 of 12 reads
+        about 76-100%, not 100-100%). `source="rerun"` gives the chance floor (needs `control=True`)."""
         out = {}
         for comp in self.components:
             rows = [
@@ -101,7 +102,7 @@ class Blame:
             by_group: dict[str, list[float]] = defaultdict(list)
             for r in rows:
                 by_group[r.group].append(r.fixed)
-            mean, lo, hi = cluster_mean(by_group)
+            mean, lo, hi = cluster_share(by_group)
             sources: dict[str, int] = defaultdict(int)
             for r in rows:
                 sources[r.source] += 1
@@ -354,9 +355,12 @@ def plan(
                 if job is not None:
                     break
             if job is None:
-                why = "no known-good source for " + comp
+                why = f"{comp}: no known-good version (no passing run, --stronger config or fixture for it)"
                 if "passing" in sources and answers(t, comp) and comp not in stronger:
-                    why += " (its output is the answer, so a passing run's can't stand in: give a stronger config)"
+                    why = (
+                        f"{comp}: its output is the answer, so a passing run's can't stand in "
+                        "(give it a --stronger config or a fixture)"
+                    )
                 skipped[why] += 1
                 continue
             jobs.append(job)

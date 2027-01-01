@@ -18,6 +18,10 @@ TEST_TIMEOUT = float(os.environ.get("FIDEN_TEST_TIMEOUT", "300"))
 # `--order reverse` runs the tests last to first; `--order random:SEED` shuffles them with SEED (the
 # same seed, the same order). pytest-randomly and pytest-reverse are not dependencies.
 def pytest_addoption(parser):
+    try:
+        import pytest_asyncio  # noqa: F401  (it declares asyncio_default_fixture_loop_scope itself)
+    except ImportError:  # only the deepeval extra brings it; without it pyproject's setting would warn
+        parser.addini("asyncio_default_fixture_loop_scope", "pytest-asyncio's setting, when it is installed")
     parser.addoption("--order", default="forward", metavar="forward|reverse|random:SEED",
                      help="the order tests run in (default: forward, as collected)")  # fmt: skip
 

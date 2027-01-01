@@ -110,6 +110,10 @@ the spans land in the active fiden trace with kinds, inputs, outputs and token c
 needed. To write your own integration, `fd.tracing.start_span` / `end_span` open and close spans
 from callbacks, nested by span id.
 
+To watch runs as they happen, run `fiden ui` and set `FIDEN_LIVE=http://127.0.0.1:4318`: spans
+show in the page as they start and end, and `fd.stream_text(chunk)` streams a model's text. See
+[Watching runs live](live-ui.md).
+
 In production, `fd.configure("traces/prod.jsonl")` appends every `@fd.agent` call as one trace. A
 `with fd.trace(...)` block saves only to its own `store=`, so the runs fiden makes itself never land
 in production traces.

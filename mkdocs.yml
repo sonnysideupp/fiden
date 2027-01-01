@@ -57,6 +57,7 @@ nav:
       - The full workflow: guides/workflow.md
       - Your own agent: guides/your-agent.md
       - Tracing: guides/tracing.md
+      - "Watching runs live: fiden ui": guides/live-ui.md
       - Describing the project: guides/project.md
       - Optimize and gate: guides/optimize.md
       - Fast gates: guides/fast-gates.md

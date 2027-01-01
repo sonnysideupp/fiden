@@ -76,6 +76,10 @@ the background) and leave it running:
 fiden collect --out traces/prod.jsonl          # http://127.0.0.1:4318/v1/traces
 ```
 
+`fiden ui --traces traces/prod.jsonl` takes the same exports on the same port and also shows each
+run live in a local page (spans, model messages, tool calls, the graph): use it instead of
+`fiden collect` when the user is watching. Never both on one port.
+
 Then the agent's process needs `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` and
 `OTEL_SERVICE_NAME=<agent name>`, and an exporter that speaks OTLP/HTTP with JSON
 (`@opentelemetry/exporter-trace-otlp-http` in Node; Go's `otlptracehttp` sends protobuf, which
@@ -118,6 +122,10 @@ fiden start                      # reads traces/prod.jsonl (or the platform conf
 fiden graph traces/prod.jsonl    # each component and tool: calls, errors, latency, tokens
 fiden clusters traces/prod.jsonl # the failure types, with evidence
 ```
+
+To look at the runs themselves, tell the user about `fiden ui --traces traces/prod.jsonl`: a local
+page (this machine only) with every run's spans, model messages and tool calls, the graph and the
+failure types. Python agents stream into it live with `FIDEN_LIVE=http://127.0.0.1:4318` set.
 
 Show the user the failure types and the graph's error column, and say what they mean in a
 sentence each. Crashes and tool errors are failures without any grading. For failures that are

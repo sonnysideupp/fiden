@@ -145,6 +145,15 @@ def parse_protobuf(body: bytes) -> dict:
     return _hex_ids(MessageToDict(msg))
 
 
+def _doc(rows: list[dict]) -> dict:
+    """Buffered spans as one OTLP export request."""
+    return {
+        "resourceSpans": [
+            {"resource": r["resource"] or {}, "scopeSpans": [{"spans": [r["span"]]}]} for r in rows
+        ]
+    }
+
+
 class Collector:
     """Groups OTLP spans into traces and hands each finished trace to `sink`."""
 
@@ -208,14 +217,8 @@ class Collector:
                 batches = [(t, list(self._spans.get(t, {}).values())) for t in done]
             n = 0
             for tid, rows in batches:
-                doc = {
-                    "resourceSpans": [
-                        {"resource": r["resource"] or {}, "scopeSpans": [{"spans": [r["span"]]}]}
-                        for r in rows
-                    ]
-                }
                 try:
-                    traces = from_otlp(doc, self.feedback, self.threshold)
+                    traces = from_otlp(_doc(rows), self.feedback, self.threshold)
                 except Exception as exc:  # noqa: BLE001 - one malformed trace never stops the others
                     self.bad += 1
                     self.errors.append(f"trace {tid[:32]}: {type(exc).__name__}: {str(exc)[:200]}")
@@ -249,6 +252,12 @@ class Collector:
                 self._spans.pop(tid, None)
                 self._last.pop(tid, None)
                 self._rooted.discard(tid)
+
+    def partial(self, tid: str) -> list[Trace]:
+        """The trace `tid` as far as its spans have arrived (what `fiden ui` shows while it runs)."""
+        with self._lock:
+            rows = list(self._spans.get(tid, {}).values())
+        return from_otlp(_doc(rows), self.feedback, self.threshold) if rows else []
 
     @property
     def pending(self) -> int:

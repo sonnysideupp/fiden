@@ -11,6 +11,9 @@ fiden start --traces traces/prod.jsonl         # failure types, judge trust, pow
 fiden graph traces/prod.jsonl                  # the agent's components and where runs fail
 ```
 
+`fiden ui` accepts the same exports on the same port and shows the runs live in a local page
+([the live UI](../guides/live-ui.md)); everything below applies to it too.
+
 Runnable examples, with no API key (a scripted model stands in):
 
 - [`examples/typescript-ai-sdk`](https://github.com/sonnysideupp/fiden/tree/main/examples/typescript-ai-sdk):

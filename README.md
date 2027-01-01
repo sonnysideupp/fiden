@@ -40,6 +40,7 @@ your machine:
 fiden start --demo        # a first verdict on bundled traces: no keys, no network
 fiden start               # your traces: Langfuse, LangSmith, Phoenix or Braintrust keys, or --traces FILE
 fiden doctor              # what is set up, what is missing, and the fix for each
+fiden ui                  # your runs live in a local page: spans, tool calls, graph, failures
 fiden verify A B          # recheck an A/B you already ran
 ```
 

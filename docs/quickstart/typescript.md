@@ -33,6 +33,9 @@ Failure types
        seen tool lookupOrder failed: order 7 not found: in 4/4 failing runs, 0/6 passing
 ```
 
+`fiden ui --traces traces/prod.jsonl` instead of `fiden collect` shows each run as it arrives, in a
+local page: spans, model messages, tool calls, the graph and the failure types.
+
 ```bash
 fiden graph traces/prod.jsonl                # the components, and where runs fail
 fiden show traces/prod.jsonl --failed --limit 1

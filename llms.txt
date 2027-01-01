@@ -35,6 +35,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [The full workflow](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/workflow.md): Every command from import to a gated pull-request comment, in order; model adapters and providers.
 - [Your own agent](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/your-agent.md): Start the project file one of two ways, in the agent's repository.
 - [Tracing](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/tracing.md): Mark component boundaries with decorators.
+- [Watching runs live: fiden ui](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/live-ui.md): A local page that shows runs the moment they happen, and the graph, blame, failure types and gates.
 - [Describing the project](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/project.md): Prefer checkable scorers, such as executing the SQL or running the tests, over LLM judges.
 - [Optimize and gate](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/optimize.md): fiden optimize: proposers (sweep, reflect, GEPA, few-shot/MIPROv2, rules, code changes by a coding agent), the failure context, validation selection, the gate, report.md.
 - [Fast gates](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/fast-gates.md): A gate on a cached base and an early stop takes seconds of fiden's time; the rest is your agent.

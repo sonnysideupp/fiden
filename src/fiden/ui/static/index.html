@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>fiden ui</title>
+  <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top">
+    <a class="brand" href="#/runs" aria-label="fiden ui, runs">
+      <span class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><path d="m8 12 3 3 5-6"/></svg></span>
+      <b>fiden</b><span class="tag">local</span>
+    </a>
+    <nav class="tabs" aria-label="Views">
+      <a href="#/runs" data-view="runs">Runs</a>
+      <a href="#/graph" data-view="graph">Graph</a>
+      <a href="#/blame" data-view="blame">Blame</a>
+      <a href="#/failures" data-view="failures"><span class="long">Failure types</span><span class="short" aria-hidden="true">Failures</span></a>
+      <a href="#/gates" data-view="gates">Gates</a>
+    </nav>
+    <div class="top-right">
+      <span id="conn" class="conn" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span class="conn-text">Connecting</span></span>
+      <span id="privacy" class="chip subtle" hidden></span>
+      <button id="theme" class="icon-btn" type="button" aria-label="Theme: system" title="Theme: system"></button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1"></main>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <noscript><p class="noscript">fiden ui needs JavaScript.</p></noscript>
+</body>
+</html>
