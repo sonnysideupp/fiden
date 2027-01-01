@@ -57,8 +57,22 @@ def span_name(name: str) -> str:
     return re.sub(r"\b\d+\b", "<n>", name)
 
 
+_CLASS = re.compile(r"[A-Za-z_][\w.]*")
+
+
+def error_parts(s: Span) -> tuple[str, str]:
+    """(error class, message) of a span's error: "KeyError: 'x'" splits at its class; a bare message
+    ("order 7 not found", as JavaScript errors and OpenTelemetry status messages often are) has the
+    class its exception event recorded, or none, so the message's ids and numbers never split a group."""
+    err = s.error or ""
+    head, sep, rest = err.partition(":")
+    if sep and _CLASS.fullmatch(head.strip()):
+        return head.strip(), rest.strip()
+    return str((s.attrs or {}).get("error_type") or "error"), err
+
+
 def _error_key(s: Span) -> str:
-    return f"error {s.kind}:{span_name(s.name)} {(s.error or '').split(':', 1)[0][:60]}"
+    return f"error {s.kind}:{span_name(s.name)} {error_parts(s)[0][:60]}"
 
 
 def _text(value) -> str:
@@ -214,7 +228,7 @@ def signature(t: Trace, contrasts: Contrasts | None = None) -> str:
     errored = [s for s in t.errored_spans() if not (contrasts and contrasts.routine(_error_key(s)))]
     if errored and not recovered(t, errored[-1]):
         s = errored[-1]
-        err_class, _, rest = (s.error or "").partition(":")
+        err_class, rest = error_parts(s)
         return f"{s.kind}:{span_name(s.name)} {err_class}: {normalize(rest or err_class)[:80]}"
     cause = contrasts.cause(t) if contrasts else None
     if cause is not None:

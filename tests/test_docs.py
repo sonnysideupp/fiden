@@ -237,7 +237,7 @@ def test_every_command_a_quickstart_names_is_one_fiden_has(page, tmp_path, monke
 
     text = (DOCS / "quickstart" / page).read_text()
     shell = "\n".join(re.findall(r"```bash\n(.*?)```", text, re.S))
-    named = [part.strip()[len("fiden ") :] for line in shell.splitlines()
+    named = [part.strip().removesuffix("&").strip()[len("fiden ") :] for line in shell.splitlines()
              for part in line.split("#", 1)[0].split("&&") if part.strip().startswith("fiden ")]  # fmt: skip
     named += re.findall(r"`fiden ([^`]+)`", re.sub(r"```.*?```", "", text, flags=re.S))
     monkeypatch.chdir(tmp_path)
@@ -246,6 +246,9 @@ def test_every_command_a_quickstart_names_is_one_fiden_has(page, tmp_path, monke
         "baseline.csv",
         "candidate.csv",
         "out/config.json",
+        "traces/prod.jsonl",
+        "fiden_project.py",
+        "fixed.json",
     ):  # files earlier steps make
         (tmp_path / name).parent.mkdir(exist_ok=True)
         (tmp_path / name).write_text("{}")

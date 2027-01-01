@@ -683,7 +683,11 @@ def otel_traces(
                 Span(
                     span_id=r["span_id"],
                     parent_id=parent if parent in ids else None,
-                    name=str(attrs.get("gen_ai.tool.name") or attrs.get("tool.name") or r["name"]),
+                    name=str(
+                        attrs.get("gen_ai.tool.name")
+                        or attrs.get("tool.name")
+                        or (_run_name(attrs, r["name"]) if kind == "agent" else r["name"])
+                    ),  # fmt: skip
                     kind=kind,
                     inputs=encode(inputs),
                     output=encode(output),

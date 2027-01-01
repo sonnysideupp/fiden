@@ -17,6 +17,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Braintrust](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/braintrust.md): You have logs, experiments and scores in Braintrust.
 - [LangGraph](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/langgraph.md): You have a compiled LangGraph graph.
 - [Plain Python](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/python.md): Any agent you can call from Python.
+- [TypeScript](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/quickstart/typescript.md): A TypeScript agent (Vercel AI SDK, OpenAI Agents SDK) traced over OpenTelemetry, and run over HTTP for eval and gate.
 
 ## Concepts
 
@@ -48,7 +49,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [pytest](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/pytest.md): fiden installs a pytest plugin (it loads itself, and does nothing in tests that don't use it).
 - [On its own: fiden loop](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/loop.md): fiden loop runs the whole cycle next to your production agent, with nobody running commands.
 - [Production monitoring: fiden monitor](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/monitoring.md): fiden monitor: sampled online scoring, drift alarms with a stated false-alarm rate, failure types the tests miss, an annotation queue, and a gated fix for a confirmed drift.
-- [From a coding agent: fiden mcp](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/mcp.md): fiden mcp: fiden's tools for coding agents (Claude Code, Cursor, any MCP host).
+- [From a coding agent: fiden setup and fiden mcp](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/mcp.md): fiden setup installs fiden's skills and MCP server for Claude Code, Codex, Cursor and OpenCode; fiden mcp's tools.
 - [Writing results back](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/writing-back.md): fiden's results can land in the tool a team already watches.
 - [Cost](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/cost.md): What costs money (agent runs, model calls), budgets, and provider usage limits.
 - [One system for a team](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/guides/team.md): fiden.toml for a team: shared test and label stores, a review server, the drafting model.
@@ -56,6 +57,8 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 ## Integrations
 
 - [Trace platforms](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/platforms.md): What fiden import and fiden start read from Langfuse (v4), LangSmith (v2), Phoenix, Braintrust and OTLP (OpenInference, GenAI conventions).
+- [OpenTelemetry (any language)](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/otel.md): fiden collect's OTLP/HTTP endpoint and the attributes it reads: the contract for TypeScript, Go and other agents.
+- [HTTP agents (any language)](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/http-agents.md): fd.http_agent runs an agent served over HTTP (GET /health, POST /replay; Raindrop Workshop compatible) for eval, gate and blame.
 - [LangGraph](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/langgraph.md): fiden init --from-langgraph my_agent.graph:graph sets up a LangGraph project in one step.
 - [DeepEval](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/deepeval.md): Any single-turn DeepEval metric can be a fiden scorer.
 - [Writing a plugin](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/integrations/plugins.md): Add a trace platform, trace source, sink, training backend or model provider from an installed package through an entry point; fiden plugins lists them.

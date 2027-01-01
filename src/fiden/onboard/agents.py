@@ -552,7 +552,9 @@ def skill_dirs(agents: list[str], glob: bool, env: Env) -> dict[Path, list[str]]
         out[base / ".claude" / "skills"] = ["claude-code"] + [
             a for a in ("cursor", "opencode") if a in agents
         ]
-    others = [a for a in ("codex", "cursor", "opencode") if a in agents and a not in sum(out.values(), [])]
+    others: list[str] = [
+        a for a in ("codex", "cursor", "opencode") if a in agents and a not in sum(out.values(), [])
+    ]
     if others:
         out[base / ".agents" / "skills"] = others
     return out
@@ -730,7 +732,8 @@ def _claude_user_mcp(entry: dict | None, plan: Plan, env: Env, backed: set[Path]
         doc, _ = _parse_json(path, "")
     except Unsafe as exc:
         return Change("claude-code", "mcp", path, "manual", str(exc))
-    servers = doc.get("mcpServers") if isinstance(doc.get("mcpServers"), dict) else {}
+    found = doc.get("mcpServers") if isinstance(doc, dict) else None
+    servers: dict = found if isinstance(found, dict) else {}
     current = servers.get(SERVER)
     if exe is None:
         try:
