@@ -42,6 +42,7 @@ another). `fiden --version` prints the version.
 | [`fiden export`](#fiden-export) | export traces as ATIF 2.0 or OTLP/JSON |
 | [`fiden otlp`](#fiden-otlp) | export traces as OTLP/JSON |
 | [`fiden plugins`](#fiden-plugins) | list the platforms, trace sources, sinks, trainers and model providers fiden can use |
+| [`fiden ui`](#fiden-ui) | watch runs live in a local page: spans, graph, blame, failure types, gates |
 
 ## fiden start
 
@@ -807,3 +808,19 @@ Every plugin by kind: the built-ins and those installed packages add through ent
 | `--kind {platform,source,sink,backend,provider}` | only this kind (backend: training backends; provider: model providers) |
 | `--check` | import every plugin and report the ones that fail (exit 64) |
 | `--json` | print the list as JSON |
+
+## fiden ui
+
+| Argument | |
+| --- | --- |
+| `--traces TRACES` | traces file to show and add to (default: `traces` in fiden.toml) |
+| `--port PORT` | port (default 4318: OTLP/HTTP's, so exporters need no setting) |
+| `--host {127.0.0.1,localhost,::1}` | loopback address to listen on (default 127.0.0.1); fiden ui never listens beyond this machine |
+| `--blame FILE` | a blame.json from fiden blame (default: blame.json in the work dir) |
+| `--gate DIR` | a fiden gate --out directory to show (repeatable; gates near here are found anyway) |
+| `--read-only` | show traces an exporter sends, but do not add them to the file |
+| `--demo` | the bundled demo traces, and a demo agent running live |
+| `--feedback NAME` | score NAME marks a run failed below --threshold (default: the 0..1 score most runs carry) |
+| `--threshold THRESHOLD` | with a feedback score: below this fails (default 0.5) |
+| `--grace GRACE` | OTLP: seconds to wait for late spans after the root |
+| `--no-browser` | print the address, do not open a browser |
