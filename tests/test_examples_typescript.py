@@ -1,6 +1,8 @@
-"""The TypeScript examples, offline: each one's recorded OpenTelemetry export (what `node agent.ts`
-sent to `fiden collect`, in recorded/otlp.json) reads into the runs, failures and graph the docs show.
-With node and the example's packages installed, the example itself runs into a live collector too."""
+"""The TypeScript examples, offline. Each is traced two ways: with fiden's SDK (`node agent.ts`) and
+with OpenTelemetry (`node agent-otel.ts`). What each sent to `fiden collect`, recorded in
+recorded/sdk.json and recorded/otel.json, reads into the runs, failures and graph the docs show. With
+node and the example's packages installed (and the SDK built), the example itself runs into a live
+collector too."""
 
 from __future__ import annotations
 
@@ -21,16 +23,22 @@ from fiden.tracing.sources.otlp import from_otlp
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 CASES = {
-    # example: (runs, failed, the failure's signature, the run's name, components in the graph)
-    "typescript-ai-sdk": (10, 4, "tool:lookupOrder error: order <n> not found", "support-agent",
-                          {"support-agent", "chat scripted-model", "lookupOrder"}),
-    "typescript-openai-agents": (6, 2, "tool:refund_policy error: Error running tool (non-fatal)", "refund-agent",
-                                 {"refund-agent", "generation", "refund_policy"}),
+    # (example, how it is traced): (runs, failed, the failure's signature, the run's name, components in the graph)
+    ("typescript-ai-sdk", "sdk"): (10, 4, "tool:lookupOrder Error: order <n> not found", "support-agent",
+                                   {"support-agent", "scripted-model", "lookupOrder"}),
+    ("typescript-ai-sdk", "otel"): (10, 4, "tool:lookupOrder error: order <n> not found", "support-agent",
+                                    {"support-agent", "chat scripted-model", "lookupOrder"}),
+    ("typescript-openai-agents", "sdk"): (6, 2, "tool:refund_policy error: Error running tool (non-fatal)",
+                                          "refund-agent", {"refund-agent", "llm", "refund_policy"}),
+    ("typescript-openai-agents", "otel"): (6, 2, "tool:refund_policy error: Error running tool (non-fatal)",
+                                           "refund-agent", {"refund-agent", "generation", "refund_policy"}),
 }  # fmt: skip
+SCRIPT = {"sdk": "agent.ts", "otel": "agent-otel.ts"}
+IDS = [f"{example}-{how}" for example, how in CASES]
 
 
-def _check(traces, example):
-    runs, failed, signature, name, components = CASES[example]
+def _check(traces, case):
+    runs, failed, signature, name, components = CASES[case]
     assert len(traces) == runs
     assert {t.name for t in traces} == {name}
     assert sum(t.passed is False for t in traces) == failed
@@ -39,16 +47,20 @@ def _check(traces, example):
     assert components <= {n.name for n in graph_of(traces).nodes.values()}
 
 
-@pytest.mark.parametrize("example", CASES)
-def test_the_recorded_export_reads_into_runs_failures_and_a_graph(example):
-    doc = json.loads((EXAMPLES / example / "recorded" / "otlp.json").read_text())
-    _check(from_otlp(doc, feedback="thumbs"), example)
+@pytest.mark.parametrize("case", CASES, ids=IDS)
+def test_the_recorded_export_reads_into_runs_failures_and_a_graph(case):
+    example, how = case
+    doc = json.loads((EXAMPLES / example / "recorded" / f"{how}.json").read_text())
+    _check(from_otlp(doc, feedback="thumbs"), case)
 
 
-@pytest.mark.parametrize("example", CASES)
-def test_the_example_runs_into_fiden_collect(example, tmp_path):
-    if shutil.which("node") is None or not (EXAMPLES / example / "node_modules").is_dir():
-        pytest.skip("needs node and the example's packages (npm ci in the example)")
+@pytest.mark.parametrize("case", CASES, ids=IDS)
+def test_the_example_runs_into_fiden_collect(case, tmp_path):
+    example, how = case
+    if shutil.which("node") is None or not (EXAMPLES / example / "node_modules" / "fiden" / "dist").is_dir():
+        pytest.skip(
+            "needs node, the example's packages (npm ci in the example) and the SDK built (sdks/typescript)"
+        )
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -58,15 +70,20 @@ def test_the_example_runs_into_fiden_collect(example, tmp_path):
                      kwargs={"on_ready": lambda _u: ready.set(), "stop": stop}, daemon=True).start()  # fmt: skip
     assert ready.wait(10)
     try:
-        env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path),
-               "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{port}"}  # fmt: skip
-        r = subprocess.run(["node", "agent.ts"], cwd=EXAMPLES / example, env=env, capture_output=True,
+        url = f"http://127.0.0.1:{port}"
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "FIDEN_ENDPOINT": url,
+            "OTEL_EXPORTER_OTLP_ENDPOINT": url,
+        }
+        r = subprocess.run(["node", SCRIPT[how]], cwd=EXAMPLES / example, env=env, capture_output=True,
                            text=True, timeout=120)  # fmt: skip
         assert r.returncode == 0, r.stderr
     finally:
         c.flush(force=True)
         stop.set()
-    _check(got, example)
+    _check(got, case)
 
 
 def test_show_failed_reads_the_feedback_when_collect_recorded_no_verdicts(tmp_path, capsys):
@@ -75,7 +92,7 @@ def test_show_failed_reads_the_feedback_when_collect_recorded_no_verdicts(tmp_pa
     from fiden.cli import run
     from fiden.tracing.store import TraceStore
 
-    doc = json.loads((EXAMPLES / "typescript-ai-sdk" / "recorded" / "otlp.json").read_text())
+    doc = json.loads((EXAMPLES / "typescript-ai-sdk" / "recorded" / "otel.json").read_text())
     traces = from_otlp(doc)
     assert all(t.passed is None for t in traces)
     TraceStore(tmp_path / "t.jsonl").save_all(traces)

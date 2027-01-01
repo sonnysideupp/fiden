@@ -2,12 +2,13 @@
   "name": "fiden-example-typescript-openai-agents",
   "private": true,
   "type": "module",
-  "description": "An OpenAI Agents SDK (JS) agent traced into fiden over OpenTelemetry (no API key: a scripted model)",
+  "description": "An OpenAI Agents SDK (JS) agent traced into fiden, with fiden's SDK or with OpenTelemetry (no API key: a scripted model)",
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
-    "agent": "node agent.ts"
+    "agent": "node agent.ts",
+    "agent-otel": "node agent-otel.ts"
   },
   "dependencies": {
     "@arizeai/openinference-instrumentation-openai-agents": "^0.4.4",
@@ -15,6 +16,7 @@
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.303.0",
     "@opentelemetry/sdk-node": "^0.303.0",
+    "fiden": "file:../../sdks/typescript",
     "zod": "^4.6.7"
   }
 }

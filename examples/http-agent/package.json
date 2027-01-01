@@ -2,9 +2,14 @@
   "name": "fiden-example-http-agent",
   "private": true,
   "type": "module",
-  "description": "A TypeScript agent fiden runs over HTTP (GET /health, POST /replay); no dependencies",
-  "engines": { "node": ">=22.18" },
+  "description": "A TypeScript agent fiden runs over HTTP (GET /health, POST /replay), served with fiden's SDK (fiden/server)",
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "agent-server": "node server.ts"
+  },
+  "dependencies": {
+    "fiden": "file:../../sdks/typescript"
   }
 }

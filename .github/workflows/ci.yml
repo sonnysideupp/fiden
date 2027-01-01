@@ -47,7 +47,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - run: uv sync --locked --python 3.12
       - run: uv run python scripts/check_types.py
-  typescript:  # the TypeScript SDK (sdks/typescript): types, lint, unit tests, both builds as a user loads them, and end to end against this checkout's fiden collect, fiden ui and http template
+  typescript:  # the TypeScript SDK (sdks/typescript): types, lint, unit tests, both builds as a user loads them, end to end against this checkout's fiden collect, fiden ui and HTTP clients, and the examples built on it
     runs-on: ubuntu-latest
     defaults:
       run: { working-directory: sdks/typescript }
@@ -65,6 +65,11 @@ jobs:
       - run: uv sync --locked --python 3.13
         working-directory: .
       - run: npm run test:e2e
+      - name: The examples (examples/typescript-*, examples/http-agent) on the SDK built above, into this checkout's fiden
+        run: |
+          for ex in typescript-ai-sdk typescript-openai-agents http-agent; do (cd "examples/$ex" && npm ci --ignore-scripts); done
+          uv run pytest -q tests/test_examples_typescript.py tests/test_http_agent.py
+        working-directory: .
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with: { node-version: "20" }
       - run: node --version && npm run check:package  # the built package on its oldest supported Node

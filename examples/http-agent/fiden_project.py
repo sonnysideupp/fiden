@@ -4,7 +4,9 @@
     fiden eval fiden_project.py:project --split all --config fixed.json
 
 fiden starts `node server.ts` when nothing answers on the port, posts each case to /replay with the
-config under test, and stops the server afterwards.
+config under test, and stops the server afterwards. server.ts is served by fiden's TypeScript SDK
+(`fiden/server`): `npm ci` here first, with the SDK built (`npm ci && npm run build` in
+sdks/typescript).
 """
 
 from __future__ import annotations

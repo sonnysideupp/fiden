@@ -2,10 +2,13 @@
   "name": "fiden-example-typescript-ai-sdk",
   "private": true,
   "type": "module",
-  "description": "A Vercel AI SDK agent traced into fiden over OpenTelemetry (no API key: a scripted model)",
-  "engines": { "node": ">=22.18" },
+  "description": "A Vercel AI SDK agent traced into fiden, with fiden's SDK or with OpenTelemetry (no API key: a scripted model)",
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
-    "agent": "node agent.ts"
+    "agent": "node agent.ts",
+    "agent-otel": "node agent-otel.ts"
   },
   "dependencies": {
     "@ai-sdk/otel": "^1.0.214",
@@ -13,6 +16,7 @@
     "@opentelemetry/exporter-trace-otlp-http": "^0.303.0",
     "@opentelemetry/sdk-node": "^0.303.0",
     "ai": "^7.1.23",
+    "fiden": "file:../../sdks/typescript",
     "zod": "^4.6.7"
   }
 }

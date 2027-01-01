@@ -214,8 +214,14 @@ def test_the_typescript_example_is_evaluated_and_its_fix_passes(tmp_path):
     version = subprocess.run(["node", "--version"], capture_output=True, text=True).stdout
     if tuple(int(x) for x in version.lstrip("v").split(".")[:2]) < (22, 18):
         pytest.skip(f"node {version.strip()} cannot run TypeScript directly")
+    example = ROOT / "examples" / "http-agent"
+    if not (example / "node_modules" / "fiden" / "dist").is_dir():
+        pytest.skip(
+            "needs the example's packages and the TypeScript SDK built (npm ci in sdks/typescript and the example)"
+        )
     ex = tmp_path / "http-agent"
-    shutil.copytree(ROOT / "examples" / "http-agent", ex, ignore=shutil.ignore_patterns(".fiden"))
+    shutil.copytree(example, ex, ignore=shutil.ignore_patterns(".fiden", "node_modules"))
+    (ex / "node_modules").symlink_to(example / "node_modules")  # fiden, linked to sdks/typescript
     port = free_port()
     (ex / "fiden_project.py").write_text((ex / "fiden_project.py").read_text().replace("61020", str(port)))
     server = (ex / "server.ts").read_text()

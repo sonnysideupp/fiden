@@ -1,5 +1,4 @@
 // A small support agent: it looks an order up with a tool, then answers.
-import { trace } from "@opentelemetry/api";
 import { generateText, stepCountIs, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
@@ -46,31 +45,23 @@ function scriptedModel(modelId: string) {
 export interface Options {
   system?: string; // the config a fix may change: fiden's "instructions" and "model"
   model?: string;
-  replayRunId?: string; // set by fiden (or Workshop) when it runs the agent: ties the trace to the run
-  feedback?: (reply: string) => number; // the user's verdict on the reply, 0 to 1, when there is one
 }
 
-// One run of the agent. The span around it is the run fiden sees: its name, input and output, and
-// any user feedback as a `fiden.feedback.<name>` attribute (0 to 1).
-export async function answer(question: string, opts: Options = {}): Promise<string> {
-  const tracer = trace.getTracer("support-agent");
-  return tracer.startActiveSpan("support-agent", async (span) => {
-    span.setAttribute("input.value", question);
-    if (opts.replayRunId) span.setAttribute("replayRunId", opts.replayRunId);
-    try {
-      const r = await generateText({
-        model: scriptedModel(opts.model ?? "scripted-model"),
-        system: opts.system ?? "You are a support agent. Answer from the order system only.",
-        tools: { lookupOrder },
-        stopWhen: stepCountIs(4),
-        prompt: question,
-        telemetry: { functionId: "support-agent" },
-      });
-      span.setAttribute("output.value", r.text);
-      if (opts.feedback) span.setAttribute("fiden.feedback.thumbs", opts.feedback(r.text));
-      return r.text;
-    } finally {
-      span.end();
-    }
+// One reply from the agent: the model looks the order up with the tool, then answers. How it is
+// traced is up to the caller: agent.ts uses fiden's SDK, agent-otel.ts OpenTelemetry.
+export async function reply(question: string, opts: Options = {}): Promise<string> {
+  const r = await generateText({
+    model: scriptedModel(opts.model ?? "scripted-model"),
+    system: opts.system ?? "You are a support agent. Answer from the order system only.",
+    tools: { lookupOrder },
+    stopWhen: stepCountIs(4),
+    prompt: question,
+    telemetry: { functionId: "support-agent" },
   });
+  return r.text;
 }
+
+// Here the "user" gives a thumbs down when an unknown order is said to be on its way.
+export const thumbs = (text: string) => (/on its way!/.test(text) ? 0 : 1);
+
+export const QUESTIONS = ["1", "2", "3", "4", "7", "8", "9", "1", "2", "12"].map((id) => `Where is order ${id}?`);
