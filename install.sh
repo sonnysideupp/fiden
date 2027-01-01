@@ -9,12 +9,15 @@
 # agent project's packages. Without uv, pipx is used. Nothing here needs sudo, and running it again
 # upgrades fiden in place. Options: `sh -s -- --help`, or usage() below.
 #
-# UV_INSTALLER_URL and FIDEN_PYPI_URL change where uv's installer and PyPI's metadata come from.
+# UV_INSTALLER_URL changes where uv's installer comes from; FIDEN_ON_PYPI=1 installs from PyPI (tests).
 
 set -eu
 
 REPO_URL="https://github.com/sonnysideupp/fiden"
-PYPI_URL="${FIDEN_PYPI_URL:-https://pypi.org/pypi/fiden/json}"
+# 1 once this project has published `fiden` to PyPI (set in the first release commit; see RELEASING.md).
+# Until then the PyPI name could be anyone's, and metadata on PyPI is whatever its uploader wrote, so
+# nothing fetched from PyPI decides where this script installs from.
+ON_PYPI=0
 UV_INSTALLER_URL="${UV_INSTALLER_URL:-https://astral.sh/uv/install.sh}"
 REF="${FIDEN_REF:-}"
 EXTRAS="${FIDEN_EXTRAS-mcp}"
@@ -133,12 +136,7 @@ bootstrap_uv() {
 
 # -- what to install --------------------------------------------------------------------------------
 
-# 0 when PyPI's `fiden` is this project (its metadata links this repository): before the first
-# release the name could be anyone's, and this script must not install someone else's package
-on_pypi() {
-    fetch "$PYPI_URL" "$TMP_DIR/pypi.json" || return 1
-    grep -q '"https://github.com/sonnysideupp/fiden"' "$TMP_DIR/pypi.json"
-}
+on_pypi() { [ "${FIDEN_ON_PYPI:-$ON_PYPI}" = 1 ]; }
 
 with_extras() {
     if [ -n "$EXTRAS" ]; then

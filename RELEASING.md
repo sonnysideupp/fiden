@@ -67,9 +67,9 @@ Then:
 - Replace `pip install git+https://github.com/sonnysideupp/fiden` with `pip install fiden` in
   `README.md`, `docs/`, the messages fiden prints and the CI templates after the first release
   (`grep -rn "git+https" README.md llms.txt docs src templates skills`).
-- `install.sh` needs no change: it installs from PyPI by itself once PyPI's `fiden` is this project
-  (its metadata links `https://github.com/sonnysideupp/fiden`, which `pyproject.toml`'s `[project.urls]`
-  gives), and from git until then. Check it after the release:
+- In the release commit, set `ON_PYPI=1` in `install.sh`. Until then it installs from git, whatever PyPI
+  says: before the first upload the name could be anyone's, and PyPI metadata is whatever its uploader
+  wrote, so the script never trusts it. Check it after the release:
   `curl -fsSL https://raw.githubusercontent.com/sonnysideupp/fiden/main/install.sh | sh` in a fresh
   account or container should print `installing fiden[mcp]` (the PyPI name, not a `git+` URL). The `uvx --from 'fiden @ git+...'`
   line in `README.md` becomes `uvx --from fiden fiden`.

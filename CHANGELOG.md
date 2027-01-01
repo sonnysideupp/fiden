@@ -135,8 +135,8 @@ break is listed under "Breaking changes").
 - **One-command install:** `curl -fsSL https://raw.githubusercontent.com/sonnysideupp/fiden/main/install.sh | sh`
   installs `fiden[mcp]` as a uv tool in its own environment (installing uv first when it is
   missing, without touching shell startup files; pipx as a fallback), with no sudo. Running it again
-  upgrades; `--uninstall` removes it. It installs from PyPI once PyPI's `fiden` is this project,
-  from git until then. `uvx --from 'fiden @ git+https://github.com/sonnysideupp/fiden' fiden` runs
+  upgrades; `--uninstall` removes it. It installs from git until this project's first PyPI release
+  switches it over; nothing read from PyPI decides that, so a squatted name can't redirect it. `uvx --from 'fiden @ git+https://github.com/sonnysideupp/fiden' fiden` runs
   fiden without installing it.
 - **`fiden setup`** installs fiden's skills and registers `fiden mcp` for Claude Code, Codex,
   Cursor and OpenCode: the agents it finds, for the project (`--global` for every project).

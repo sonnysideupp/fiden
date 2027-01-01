@@ -1,8 +1,7 @@
 """install.sh, driven as `curl ... | sh` would run it: POSIX sh, a temporary HOME, and stand-ins
 for uv and pipx that record what they were asked to do. Nothing reaches the network (uv's installer
-and PyPI's metadata are file:// URLs) and nothing touches the developer's own HOME."""
+is a file:// URL, and PyPI is never asked) and nothing touches the developer's own HOME."""
 
-import json
 import os
 import shutil
 import subprocess
@@ -44,10 +43,6 @@ def box(tmp_path):
     home, bin_dir = tmp_path / "home", tmp_path / "bin"
     home.mkdir()
     bin_dir.mkdir()
-    pypi = tmp_path / "pypi.json"
-    pypi.write_text(
-        json.dumps({"info": {"name": "fiden", "project_urls": {"Homepage": "https://example.com"}}})
-    )
     installer = tmp_path / "uv-installer.sh"  # what astral.sh/uv/install.sh does, in miniature
     installer.write_text(
         'echo "uv-installer UV_NO_MODIFY_PATH=$UV_NO_MODIFY_PATH" >> "$HOME/calls.log"\n'
@@ -57,7 +52,7 @@ def box(tmp_path):
 
     class Box:
         def __init__(self):
-            self.home, self.bin, self.pypi = home, bin_dir, pypi
+            self.home, self.bin = home, bin_dir
 
         def tool(self, name, text):
             p = bin_dir / name
@@ -68,7 +63,6 @@ def box(tmp_path):
             e = {
                 "HOME": str(home),
                 "PATH": f"{bin_dir}:/usr/bin:/bin",
-                "FIDEN_PYPI_URL": pypi.as_uri(),
                 "UV_INSTALLER_URL": installer.as_uri(),
                 **env,
             }
@@ -109,12 +103,14 @@ def test_with_uv_it_installs_from_git_until_fiden_is_on_pypi_then_says_what_next
         assert not (box.home / rc).exists()  # a shell's startup files are the user's
 
 
-def test_pypi_is_used_once_its_fiden_is_this_project(box):
+def test_pypi_metadata_never_decides_the_source_only_the_release_flag_does(box):
+    # a squatter can upload `fiden` with this repository's URL in its metadata: the script must still
+    # install from git until a release of this project flips ON_PYPI
     box.tool("uv", FAKE_UV)
-    box.pypi.write_text(
-        json.dumps({"info": {"project_urls": {"Repository": "https://github.com/sonnysideupp/fiden"}}})
-    )
     assert box.run().returncode == 0
+    assert _install_line(box).endswith("fiden[mcp] @ git+https://github.com/sonnysideupp/fiden")
+    (box.home / "calls.log").unlink()
+    assert box.run(FIDEN_ON_PYPI="1").returncode == 0
     assert _install_line(box).endswith(" fiden[mcp]")
 
 
