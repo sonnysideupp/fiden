@@ -498,6 +498,28 @@ def test_a_page_on_another_origin_is_refused(ui, method, path):
     assert status == 200
 
 
+def test_a_link_to_the_page_clicked_on_another_site_opens_it(ui):
+    # Slack, a PR or the docs linking to http://127.0.0.1:<port>/: the browser sends a cross-site
+    # top-level navigation, and the person must get the page, not a 403
+    u = ui([_trace("t1")])
+    nav = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+    status, _, _ = u.request("GET", "/", None, nav)
+    assert status == 200
+    # only the page: data, assets and embedded loads from another site stay refused
+    for path in ("/api/runs", "/api/runs/t1", "/assets/app.js"):
+        assert u.request("GET", path, None, nav)[0] == 403, path
+    for dest in ("iframe", "empty", "script"):
+        framed = {
+            **nav,
+            "Sec-Fetch-Dest": dest,
+            "Sec-Fetch-Mode": "navigate" if dest == "iframe" else "no-cors",
+        }
+        assert u.request("GET", "/", None, framed)[0] == 403, dest
+    assert (
+        u.request("GET", "/", None, {**nav, "Host": "evil.example"})[0] == 403
+    )  # DNS rebinding still refused
+
+
 def test_writes_need_a_json_body_a_plain_form_cannot_send(ui):
     u = ui()
     for path in ("/v1/live", "/v1/traces"):

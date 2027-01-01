@@ -249,13 +249,23 @@ def _handler(app: App, host: str) -> type[BaseHTTPRequestHandler]:
             or (reads) a browser saying it came from another site."""
             why = same_origin(self.headers, host)
             site = (self.headers.get("Sec-Fetch-Site") or "").lower()
-            if why is None and site == "cross-site":
+            if why is None and site == "cross-site" and not self._opening_the_page():
                 why = "a request from another site"
             if why is not None:
                 self.close_connection = True
                 self._send(403, {"error": why})
                 return True
             return False
+
+        def _opening_the_page(self) -> bool:
+            """A link to the page clicked on another site (Slack, a PR, the docs): a top-level
+            navigation to the page itself, which is let through. The other site can't read what it
+            gets back, the page can't be framed (X-Frame-Options, frame-ancestors), and everything the
+            page then fetches is same-origin; data routes and embedded loads stay refused."""
+            mode = (self.headers.get("Sec-Fetch-Mode") or "").lower()
+            dest = (self.headers.get("Sec-Fetch-Dest") or "").lower()
+            return (self.command in ("GET", "HEAD") and mode == "navigate" and dest == "document"
+                    and urlparse(self.path).path == "/")  # fmt: skip
 
         # -- reads -----------------------------------------------------------------------------------
         def do_HEAD(self):  # noqa: N802
