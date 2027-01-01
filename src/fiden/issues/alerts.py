@@ -198,7 +198,9 @@ def summary(iss: Issue, scrub) -> dict:
 
 
 def _slack_escape(text: Any) -> str:
-    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    from fiden.text import slack_text
+
+    return slack_text(text)
 
 
 def _lines(s: dict) -> list[str]:

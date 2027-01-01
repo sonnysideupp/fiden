@@ -120,6 +120,11 @@ def md_fence(value: Any, info: str = "") -> list[str]:
     return [fence + re.sub(r"[^A-Za-z0-9_+-]", "", info), *text.splitlines(), fence]
 
 
+def slack_text(value: Any) -> str:
+    """`value` escaped for Slack mrkdwn: only `& < >`, the three Slack decodes (quotes stay as typed)."""
+    return _str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def html_text(value: Any) -> str:
     """`value` escaped for HTML text or an attribute in either quotes: `& < > " '`."""
     import html  # here: most of fiden never writes HTML
