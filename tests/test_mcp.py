@@ -42,9 +42,10 @@ def view(trace):
     return "the judge sees only this"
 """
 
-READ_ONLY = {"list_runs", "show_report", "failure_clusters", "show_trace"}
+READ_ONLY = {"list_runs", "show_report", "failure_clusters", "show_trace", "list_issues", "show_issue"}
 LOADS_CODE = {"judge_audit", "judge_agreement", "show_project", "power_check", "optimize_dry_run"}
 SPENDING = {"evaluate", "gate"}
+WRITES = {"update_issue"}  # changes a local file only, with confirm=true
 
 
 @pytest.fixture
@@ -128,7 +129,7 @@ async def finished(client, run_id: str) -> dict:
 @pytest.mark.anyio
 async def test_every_tool_has_an_input_and_output_schema_and_says_whether_it_spends(client):
     tools = {t.name: t for t in (await client.list_tools()).tools}
-    assert set(tools) == READ_ONLY | LOADS_CODE | SPENDING
+    assert set(tools) == READ_ONLY | LOADS_CODE | SPENDING | WRITES
     for name, t in tools.items():
         assert t.description and len(t.description) > 80, name
         assert t.input_schema["type"] == "object" and t.output_schema["type"] == "object", name
@@ -138,6 +139,12 @@ async def test_every_tool_has_an_input_and_output_schema_and_says_whether_it_spe
         props = tools[name].input_schema["properties"]
         assert props["confirm"]["default"] is False and props["max_runs"]["default"] is None
         assert tools[name].annotations.open_world_hint is True
+    for name in WRITES:
+        assert tools[name].input_schema["properties"]["confirm"]["default"] is False
+        assert (
+            tools[name].annotations.open_world_hint is False
+            and tools[name].annotations.destructive_hint is False
+        )
     evaluate = tools["evaluate"].input_schema["properties"]["split"]
     assert set(evaluate["enum"]) == {"train", "val"}  # never the test split
     assert {"run_id", "status", "runs_at_most"} <= set(tools["gate"].output_schema["properties"])
@@ -443,7 +450,7 @@ async def test_fiden_mcp_serves_over_stdio(ws, sizes):
     params = StdioServerParameters(command=sys.executable, args=["-m", "fiden.cli", "mcp"], cwd=str(ws))
     async with Client(params) as c:
         names = {t.name for t in (await c.list_tools()).tools}
-        assert names == READ_ONLY | LOADS_CODE | SPENDING
+        assert names == READ_ONLY | LOADS_CODE | SPENDING | WRITES
         r = await c.call_tool("power_check", {"confirm": True})
         assert not r.is_error and r.structured_content["test_groups"] == sizes["test_groups"]
 
@@ -457,3 +464,55 @@ def test_fiden_mcp_without_the_sdk_says_how_to_install_it(monkeypatch):
         monkeypatch.setitem(sys.modules, name, None)  # as if the SDK were not installed
     with pytest.raises(SystemExit, match=r"pip install 'fiden\[mcp\]"):
         main(["mcp"])
+
+
+# -- the issues inbox -----------------------------------------------------------------------------
+def _inbox(ws):
+    from fiden.issues import Issue, IssueSet, IssueStore
+
+    st = settings_mod.load(start=ws)
+    store = IssueStore(st.workdir)
+    iss = Issue(id="ISS-1", kind="failure_type", keys=["labelled: wrong salary"], severity="high",
+                title="Tells ana@example.com the wrong salary",
+                stats={"rate": 0.1, "rate_ci": [0.08, 0.13], "users": 12, "events": 30, "trend": "rising"},
+                confidence={"state": "measured", "scope": "judge", "precision": 0.9, "ci": [0.8, 0.96],
+                            "labels": 40},
+                caused_by={"state": "named", "release": "dpl_b", "p_adjusted": 0.001},
+                examples=[{"trace_id": "leak-0001", "detail": "salary for ana@example.com", "input": "q"}])  # fmt: skip
+    quiet = Issue(id="ISS-2", kind="metric", keys=["pass_rate"], title="Pass rate fell", severity="low",
+                  status="resolved")  # fmt: skip
+    store.save(IssueSet({"ISS-1": iss, "ISS-2": quiet}, 3, None, {}, {}))
+    return store
+
+
+@pytest.mark.anyio
+async def test_list_and_show_issues_read_the_inbox_redacted(client, ws):
+    _inbox(ws)
+    out = await call(client, "list_issues")
+    assert [i["id"] for i in out["issues"]] == ["ISS-1"]  # active only, by default
+    [i] = out["issues"]
+    assert "ana@example.com" not in json.dumps(out) and i["rate_ci"] == [0.08, 0.13]
+    assert i["confidence"].startswith("90%") and "dpl_b" in i["caused_by"]
+    assert [i["id"] for i in (await call(client, "list_issues", status="all"))["issues"]] == [
+        "ISS-1",
+        "ISS-2",
+    ]
+    assert (await call(client, "list_issues", min_severity="critical"))["issues"] == []
+    shown = await call(client, "show_issue", issue_id="1")
+    assert shown["issue"]["id"] == "ISS-1" and "ana@example.com" not in json.dumps(shown)
+    assert "no issue" in await refused(client, "show_issue", issue_id="ISS-9")
+
+
+@pytest.mark.anyio
+async def test_update_issue_needs_confirm_and_keeps_who_changed_it(client, ws):
+    store = _inbox(ws)
+    assert "confirm=true" in await refused(client, "update_issue", issue_id="ISS-1", action="ack")
+    assert store.load().find("ISS-1").status == "open"
+    out = await call(client, "update_issue", issue_id="ISS-1", action="ack", note="on it", add_tags=["pay"],
+                     confirm=True)  # fmt: skip
+    assert out["issue"]["status"] == "acknowledged" and "pay" in out["issue"]["tags"]
+    iss = store.load().find("ISS-1")
+    assert iss.history[-1]["by"] == "mcp" and iss.history[-1]["note"] == "on it"
+    assert "does not apply" in await refused(
+        client, "update_issue", issue_id="ISS-2", action="ack", confirm=True
+    )

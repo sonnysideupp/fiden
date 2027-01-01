@@ -136,6 +136,18 @@ by = "{by}"
 # min_samples = 50              # scored runs on each side before anything may alarm
 # judge = "claude-code:haiku"   # without a project: the judge model, with rubric = "..."
 
+[issues]
+# The Issues inbox (fiden issues, fiden ui): the failure types and drift alarms fiden monitor follows.
+# importance = {{ money = 1, safety = 2 }}     # a tag -> severity levels it adds
+# tags = {{ "refund*" = "money" }}             # a tool (glob) its failing runs called -> a tag
+# repo_url = "https://github.com/acme/agent"   # links the commit a deploy is named for
+
+# [[alerts.destinations]]                      # issue alerts: new, spike, regressed, escalated
+# name = "oncall"
+# kind = "slack"                               # slack (an incoming webhook) or webhook (generic JSON)
+# url_env = "FIDEN_SLACK_WEBHOOK"              # the URL, from this environment variable
+# min_severity = "high"                        # and digest = true, max_per_hour = 10, tags = ["money"]
+
 [concurrency]
 # runs = 8                     # agent runs at once (default: the project's workers); the agent must be thread-safe
 # claude-code = 2              # model calls at once per provider (default 4; or $FIDEN_CLAUDE_CODE_WORKERS)
@@ -204,6 +216,8 @@ class Settings:
     judge: dict = field(default_factory=dict)  # [judge]: model, agent_model, view
     worker: dict = field(default_factory=dict)  # [worker]: examples, annotation, jobs_per_day
     monitor: dict = field(default_factory=dict)  # [monitor]: online scoring, drift, the annotation queue
+    issues: dict = field(default_factory=dict)  # [issues]: the Issues inbox (fiden.issues.IssuesPolicy)
+    alerts: dict = field(default_factory=dict)  # [alerts]: where issue alerts go (fiden.issues.alerts)
     redact: tuple[str, ...] = ()  # output keys people and drafters must not see (e.g. a grader's answer key)
     pii: tuple[str, ...] = (
         "secret",
@@ -270,7 +284,7 @@ def find(start: str | Path | None = None) -> Path | None:
 _KEYS: dict[str, set[str]] = {
     "": {"project", "name", "traces", "tests", "labels", "checks", "workdir", "redact", "draft", "review",
          "privacy", "budget", "loop", "judge", "worker", "monitor", "behavior", "concurrency", "errors",
-         "gate", "optimize"},
+         "gate", "optimize", "issues", "alerts"},
     "review": {"port", "by", "host", "hosts", "url", "allow", "supabase"},
     "loop": {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
              "max_runs", "every", "config_file", "github_repo", "base", "remote", "token_env", "webhook",
@@ -292,7 +306,7 @@ _STRINGS = {
                                                               "behavior")},
 }  # fmt: skip
 _TABLES = ("draft", "review", "privacy", "budget", "loop", "judge", "worker", "monitor", "concurrency", "errors",
-           "gate", "optimize")  # fmt: skip
+           "gate", "optimize", "issues", "alerts")  # fmt: skip
 _REVIEW = {"port": int, "by": str, "host": str, "url": str}
 
 
@@ -457,6 +471,15 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
             errors = ErrorRules.from_dict(data["errors"])
         except ValueError as exc:
             raise ValueError(f"{file}: {exc}") from None
+    issues, alerts = dict(data.get("issues", {})), dict(data.get("alerts", {}))
+    from fiden.issues.alerts import destinations
+    from fiden.issues.analysis import IssuesPolicy
+
+    try:
+        IssuesPolicy.from_table(issues)
+        destinations(alerts)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{file}: {exc}") from None
     name = data.get("name")
     if name is not None and (not isinstance(name, str) or not name.strip()):
         raise ValueError(f"{file}: name must be a non-empty string")
@@ -500,6 +523,8 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         judge=judge,
         worker=dict(worker),
         monitor=monitor,
+        issues=issues,
+        alerts=alerts,
         concurrency=dict(conc),
         errors=errors,
         gate=dict(gate),

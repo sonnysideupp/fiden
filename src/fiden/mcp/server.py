@@ -4,7 +4,7 @@ Each tool is a thin wrapper over a library function (`fiden.actions`, `fiden.clu
 `fiden.history`); none re-implements a verdict. The rules the tools keep:
 
 - **Read-only by default.** Only `evaluate` and `gate` run the agent (and so its model calls and an
-  LLM judge's). Both refuse without `confirm=true` and a `max_runs` budget that covers the most runs
+  LLM judge's), and only `update_issue` changes anything (the local Issues inbox, with confirm=true). Both refuse without `confirm=true` and a `max_runs` budget that covers the most runs
   they could make, and both run in the background: they return a run id at once, and
   `show_report(run_id, wait_seconds=...)` reads the result. Nothing here calls a model to cluster,
   draft or propose.
@@ -54,7 +54,8 @@ Work in this order: power_check (can a gate decide at all?), failure_clusters an
 fails, and why), show_project (the base config and the parameters a candidate may change), then
 write a candidate as changes to the base config, evaluate it on validation, and gate it once.
 Only a gate verdict of ACCEPTED is evidence of an improvement; REJECTED, INCONCLUSIVE and
-INSUFFICIENT_EVIDENCE all mean no. evaluate and gate run the agent: they need confirm=true and a
+INSUFFICIENT_EVIDENCE all mean no. list_issues and show_issue read the production Issues inbox
+(fiden monitor keeps it); update_issue changes one (confirm=true). evaluate and gate run the agent: they need confirm=true and a
 max_runs budget, start in the background, and return a run id for show_report. show_project,
 power_check, optimize_dry_run and judge_audit import the project's Python code to read it: they need
 confirm=true too (they run nothing else), and load only the project fiden.toml names or a file inside
@@ -221,6 +222,43 @@ class DryRunOut(BaseModel):
     agent_usd_at_most: float | None
     power: dict[str, Any]
     too_small: str | None = None
+
+
+class IssueBrief(BaseModel):
+    id: str
+    title: str
+    severity: str = Field(description="low, medium, high or critical.")
+    status: str = Field(description="open, acknowledged, resolved, regressed or ignored.")
+    trend: str | None = Field(None, description="new, rising, steady, falling, quiet or resolved.")
+    rate: float | None = Field(None, description="Share of scored runs in the recent window it failed.")
+    rate_ci: list[float | None] = Field(description="Its exact 95% interval.")
+    users: int | None = Field(
+        None, description="Distinct users affected (hashed ids; a lower bound). None: unknown."
+    )
+    events: int | None = None
+    tags: list[str]
+    confidence: str = Field(
+        description="How often its failures are real to people (human labels), or uncalibrated."
+    )
+    caused_by: str = Field(
+        description="The deploy its rate rose at, with the adjusted p, or why none is named."
+    )
+    first_seen: str | None = None
+    last_seen: str | None = None
+
+
+class IssuesOut(BaseModel):
+    summary: str
+    updated_at: str | None
+    issues: list[IssueBrief]
+
+
+class IssueOut(BaseModel):
+    summary: str
+    issue: dict[str, Any] = Field(
+        description="The whole issue: stats, detection, confidence, caused_by, blame, "
+        "examples (ids and redacted excerpts), history."
+    )
 
 
 class StartedOut(BaseModel):
@@ -680,6 +718,130 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                        crashed=bool(t.error), duration_s=t.duration_s, spans=len(t.spans),
                        errored_spans=len(t.errored_spans()), text=scrub(t.summary(max_chars)), raw=whole)  # fmt: skip
         return _result(out)
+
+    # -- the issues inbox ------------------------------------------------------------------------
+    def issue_store(st):
+        from fiden.issues import IssueStore, IssueStoreError
+
+        store = IssueStore(st.workdir)
+        try:
+            return store, store.load()
+        except IssueStoreError as exc:
+            raise ToolError(str(exc)) from None
+
+    def brief(iss, scrub: _Scrub) -> IssueBrief:
+        from fiden.cli.issues import caused_text, confidence_text
+
+        st = iss.stats or {}
+        return IssueBrief(id=iss.id, title=scrub(clip(iss.title, 200)), severity=iss.severity, status=iss.status,
+                          trend=st.get("trend"), rate=st.get("rate"), rate_ci=list(st.get("rate_ci") or [None, None]),
+                          users=st.get("users"), events=st.get("events"), tags=iss.all_tags,
+                          confidence=confidence_text(iss.confidence), caused_by=caused_text(iss.caused_by or {}),
+                          first_seen=_when(iss.first_seen), last_seen=_when(iss.last_seen))  # fmt: skip
+
+    def whole(iss, scrub: _Scrub) -> dict:
+        d = _jsonable(iss.to_dict())
+        d["title"], d["description"] = scrub(d["title"]), scrub(d["description"])
+        d["examples"] = [{**e, "detail": scrub(clip(e.get("detail") or "", 300)), "input": scrub(clip(e.get("input") or "", 200))}
+                         for e in d.get("examples") or []]  # fmt: skip
+        return d
+
+    @server.tool(annotations=READ)
+    def list_issues(
+        status: Annotated[
+            Literal["active", "all", "open", "acknowledged", "resolved", "regressed", "ignored"],
+            Field(
+                description="Which issues: active (open, acknowledged or regressed; the default) or one status."
+            ),
+        ] = "active",
+        min_severity: Annotated[
+            Literal["low", "medium", "high", "critical"] | None,
+            Field(description="Only this severity and above."),
+        ] = None,
+        tag: Annotated[str | None, Field(description="Only issues with this tag.")] = None,
+        limit: Annotated[int, Field(ge=1, le=200, description="Issues to return.")] = 20,
+    ) -> Annotated[CallToolResult, IssuesOut]:
+        """The Issues inbox that fiden monitor keeps: failure types and drift alarms in production traffic,
+        most important first, each with its share of runs (and 95% interval), users affected, trend,
+        severity, how often its failures are real to people (human-label precision, or uncalibrated) and
+        the deploy its rate rose at. Reads the inbox file; computes nothing and calls no model."""
+        from fiden.issues import SEVERITIES
+
+        st = settings()
+        _, s = issue_store(st)
+        rows = s.ordered()
+        if status != "all":
+            want = ("open", "acknowledged", "regressed") if status == "active" else (status,)
+            rows = [i for i in rows if i.status in want]
+        if min_severity:
+            rows = [i for i in rows if SEVERITIES.index(i.severity) >= SEVERITIES.index(min_severity)]
+        if tag:
+            rows = [i for i in rows if tag in i.all_tags]
+        scrub = _Scrub(st)
+        shown = [brief(i, scrub) for i in rows[:limit]]
+        top = "; ".join(f"{b.id} {b.severity} {clip(b.title, 50)}" for b in shown[:3])
+        line = (f"{_n(len(rows), status + ' issue' if status != 'all' else 'issue')}" + (f": {top}" if shown else "")
+                if s.issues else "no issues yet: fiden monitor finds them in production traffic")  # fmt: skip
+        return _result(IssuesOut(summary=line, updated_at=_when(s.updated_at), issues=shown))
+
+    @server.tool(annotations=READ)
+    def show_issue(
+        issue_id: Annotated[str, Field(min_length=1, description="An issue id (ISS-3, or 3).")],
+    ) -> Annotated[CallToolResult, IssueOut]:
+        """One issue in full: its numbers over the window with intervals, the daily series, the drift
+        test's alarm (and its stated false-alarm rate), confidence from human labels, the deploy it is
+        associated with (the test, both builds' rates and the adjusted p), fiden blame's component or
+        the command to compute it, example trace ids (read one with show_trace) and its history."""
+        st = settings()
+        _, s = issue_store(st)
+        try:
+            iss = s.find(issue_id)
+        except KeyError as exc:
+            raise ToolError(str(exc.args[0])) from None
+        b = brief(iss, _Scrub(st))
+        line = f"{iss.id} ({iss.severity}, {iss.status}): {b.title}; {b.confidence}; caused by: {b.caused_by}"
+        return _result(IssueOut(summary=line, issue=whole(iss, _Scrub(st))))
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True,
+                                             open_world_hint=False))  # fmt: skip
+    def update_issue(
+        issue_id: Annotated[str, Field(min_length=1, description="An issue id (ISS-3, or 3).")],
+        action: Annotated[
+            Literal["ack", "resolve", "ignore", "reopen"] | None,
+            Field(
+                description="ack (someone is on it), resolve (fixed: the monitor confirms or reopens it), "
+                "ignore (no more alerts), reopen; or none to only add a note or tags."
+            ),
+        ] = None,
+        note: Annotated[str | None, Field(max_length=500, description="Why; kept in its history.")] = None,
+        add_tags: Annotated[list[str] | None, Field(description="Tags to add.")] = None,
+        remove_tags: Annotated[list[str] | None, Field(description="Tags to remove.")] = None,
+        confirm: Annotated[
+            bool, Field(description="Must be true: this changes the issue for everyone reading the inbox.")
+        ] = False,
+    ) -> Annotated[CallToolResult, IssueOut]:
+        """Change one issue's status (ack, resolve, ignore, reopen), note or tags, as a person would in
+        fiden issues or fiden ui; the change is kept in its history with who made it ("mcp"). It changes
+        only the local inbox file (nothing is sent anywhere) and needs confirm=true. A resolve is
+        confirmed by the monitor once it sees the rate back at the reference, or the issue regresses."""
+        if not confirm:
+            raise ToolError("update_issue changes the inbox for everyone: call again with confirm=true")
+        if not (action or note or add_tags or remove_tags):
+            raise ToolError("nothing to change: give an action, a note or tags")
+        from fiden.issues import IssueStoreError
+
+        st = settings()
+        store, _ = issue_store(st)
+        try:
+            iss = store.act(issue_id, action, "mcp", note or "", tags=add_tags or [], untag=remove_tags or [])
+        except KeyError as exc:
+            raise ToolError(str(exc.args[0])) from None
+        except (ValueError, IssueStoreError) as exc:
+            raise ToolError(str(exc)) from None
+        line = f"{iss.id} is {iss.status}" + (
+            f"; tags {', '.join(iss.all_tags)}" if add_tags or remove_tags else ""
+        )
+        return _result(IssueOut(summary=line, issue=whole(iss, _Scrub(st))))
 
     # -- the judge -------------------------------------------------------------------------------
     @server.tool(annotations=LOADS_CODE)

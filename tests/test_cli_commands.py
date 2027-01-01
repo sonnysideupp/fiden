@@ -135,6 +135,15 @@ REAL = {
         64,
         "$FIDEN_WORKER_TOKEN is not set",
     ),  # fmt: skip
+    "issues list": (["issues", "list", "--status", "all", "--json"], 0, '"issues": []'),
+    "issues show": (["issues", "show", "ISS-1"], 64, "no issue 'ISS-1'"),
+    "issues ack": (["issues", "ack", "1"], 64, "no issue '1'"),
+    "issues resolve": (["issues", "resolve", "1", "--note", "fixed in #12"], 64, "no issue '1'"),
+    "issues ignore": (["issues", "ignore", "1"], 64, "no issue '1'"),
+    "issues reopen": (["issues", "reopen", "1"], 64, "no issue '1'"),
+    "issues tag": (["issues", "tag", "1", "money"], 64, "no issue '1'"),
+    "issues refresh": (["issues", "refresh"], 64, "nothing scored yet"),
+    "issues alerts": (["issues", "alerts"], 0, "no alert destinations"),
     "reviewers add": (["reviewers", "add", "alice"], 0, "revoke with: fiden reviewers remove"),
     "reviewers remove": (["reviewers", "remove", "alice"], 0, "alice can no longer sign in"),  # added first
     "reviewers list": (["reviewers", "list"], 0, "no reviewers yet"),

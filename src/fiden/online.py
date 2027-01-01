@@ -31,7 +31,9 @@ Each run:
    `fiden tests draft --traces ...`;
 9. keeps the **annotation queue** (`fiden.judge.queue`, saved as the label plan) filled: rebuilt when most
    of it is labeled. People label it with `fiden judge label --queue`, in `fiden review`, or in fiden
-   cloud's Annotation page; the labels feed the judge's calibration.
+   cloud's Annotation page; the labels feed the judge's calibration;
+10. refreshes the **Issues inbox** (`fiden.issues`: each failure type and drift alarm as an issue with
+   severity, users affected, confidence and caused-by) and sends the alerts it owes (`[alerts]`).
 
 State lives in `<workdir>/monitor/` (state.json, events.jsonl, the store), so a run can come from cron,
 `fiden monitor --every`, or `fiden worker` (job kind `monitor`) and pick up where the last one stopped.
@@ -686,6 +688,9 @@ class Monitor:
             "filling the annotation queue", lambda: self._queue(state, stored, report["clusters"])
         )
 
+        # 10. the Issues inbox, and the alerts it owes
+        report["issues"] = guard("updating issues", lambda: self._issues(state, stored))
+
         self._check("before reporting")
         state.runs += 1
         state.last_run = self.clock()
@@ -961,6 +966,27 @@ class Monitor:
                               key=key, label=item["label"], count=len(runs), flags=flags)  # fmt: skip
             out.append(item)
         return out
+
+    # -- 10. issues ----------------------------------------------------------------------------------
+    def _issues(self, state: MonitorState, stored: list[Trace]) -> dict:
+        from fiden.issues import refresh
+
+        r = refresh(self.s, stored, state.epoch, state.types, self.policy.drift, clock=self.clock)
+        titles = {}
+        if r["events"]:
+            from fiden.issues import IssueStore
+
+            titles = {i.id: i.title for i in IssueStore(self.s.workdir).load().issues.values()}
+        for ev in r["events"]:
+            what = {"new": "new issue", "spike": "spike", "regressed": "regressed", "escalated": "escalated to",
+                    "resolved": "resolved"}[ev["kind"]]  # fmt: skip
+            self.emit(f"issue_{ev['kind']}", f"Issue {ev['issue']} ({ev['severity']}) {what}"
+                      + (f" {ev['severity']}" if ev["kind"] == "escalated" else "") + f": {titles.get(ev['issue'], '')}",
+                      **ev)  # fmt: skip
+        a = r.get("alerts") or {}
+        for why in a.get("failed") or []:
+            self.emit("alert_failed", f"Alert not delivered: {why} (retried on the next run)")
+        return r
 
     # -- 9. the annotation queue -------------------------------------------------------------------
     def _queue(self, state: MonitorState, stored: list[Trace], clusters: list[dict]) -> dict:

@@ -193,6 +193,22 @@ def _print_monitor(r: dict) -> None:
             print(f"  {', '.join(c['flags'])}: {c['label']} ({c['count']} runs)")
             if c.get("suggestion"):
                 print(f"    {c['suggestion']}")
+    iss = r.get("issues") or {}
+    if iss.get("issues"):
+        sev = ", ".join(
+            f"{n} {lvl}" for lvl, n in reversed(list((iss.get("by_severity") or {}).items())) if n
+        )
+        print(
+            f"issues: {iss['active']} active"
+            + (f" ({sev})" if sev else "")
+            + f" of {iss['issues']}; `fiden issues` lists them"
+        )
+        for ev in iss.get("events") or []:
+            print(f"  {ev['kind']:<10} {ev['issue']} ({ev['severity']})")
+        a = iss.get("alerts") or {}
+        if a.get("sent") or a.get("held") or a.get("failed"):
+            print(f"  alerts: {a.get('sent', 0)} sent" + (f", {a['held']} waiting" if a.get("held") else "")
+                  + "".join(f"; not delivered: {f}" for f in a.get("failed") or []))  # fmt: skip
     q = r.get("queue") or {}
     if q.get("target"):
         strata = ", ".join(f"{n} {s.replace('_', ' ')}" for s, n in sorted((q.get("strata") or {}).items()))

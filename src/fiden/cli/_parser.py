@@ -34,6 +34,9 @@
   fiden monitor  [--every MIN] [--status] [--rebaseline] [--improve [METRIC]]
                                     (score a sample of new traces online, test for drift, flag failure types
                                      the test set misses, keep the annotation queue filled)
+  fiden issues   [list | show ID | ack | resolve | ignore | reopen ID | tag ID TAG | refresh | alerts]
+                                    (the Issues inbox: failure types and drift alarms, severity, users affected,
+                                     confidence, caused by deploy; fiden monitor keeps it updated)
   fiden judge queue [-n N] | label --queue   (the annotation queue: outputs worth labeling next)
   fiden init                       (write a fiden.toml)
   fiden comment  GATE.md           (post / update the gate's pull-request comment in CI)
@@ -92,6 +95,7 @@ from fiden.cli import (
     gate,
     graph,
     improve,
+    issues,
     judge,
     loop,
     mcp,
@@ -142,6 +146,7 @@ def build() -> argparse.ArgumentParser:
     review.register(sub)
     loop.register(sub)
     monitor.register(sub)
+    issues.register(sub)
     worker.register(sub)
     reviewers.register(sub)
     blame.register(sub)
