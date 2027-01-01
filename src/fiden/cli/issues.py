@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 
 from fiden.cli._common import _settings
@@ -18,6 +19,17 @@ def _ci(ci) -> str:
     if not ci or ci[0] is None:
         return ""
     return f" [{100 * ci[0]:.1f}, {100 * ci[1]:.1f}]"
+
+
+def level(v) -> str:
+    """A confidence level as a percentage with the digits it needs (98.5%, 99.998%), never "100%"."""
+    if v is None:
+        return "n/a"
+    miss = 1 - float(v)
+    if miss < 1e-6:
+        return ">99.9999%"
+    digits = max(0, min(6, math.ceil(-math.log10(miss)) - 1))
+    return f"{100 * (1 - miss):.{digits}f}%"
 
 
 def _when(ts) -> str:
@@ -43,8 +55,8 @@ def confidence_text(c: dict) -> str:
     if not c:
         return "n/a"
     if c.get("state") == "measured":
-        scope = "its own labels" if c.get("scope") == "issue" else "the judge's labels"
-        return f"{_pct(c.get('precision'), 0)}{_ci(c.get('ci'))} real ({c.get('labels')} {scope})"
+        scope = "this issue's" if c.get("scope") == "issue" else "judge-wide:"
+        return f"{_pct(c.get('precision'), 0)}{_ci(c.get('ci'))} of its failures real ({scope} {c.get('labels')} labels)"
     if c.get("state") == "exact":
         return "exact (crashes are recorded)"
     return "uncalibrated"
@@ -177,7 +189,7 @@ def _show(iss) -> None:
     if det.get("alarm"):
         print(f"  detection: the drift test alarmed {_when(det.get('raised_at'))} ({det.get('kind')}): "
               f"{_pct((det.get('reference') or {}).get('rate'))} -> {_pct((det.get('recent') or {}).get('rate'))}, "
-              f"change {_ci(det.get('delta_ci')).strip()} pts at {_pct(det.get('ci_level'), 1)}")  # fmt: skip
+              f"change {_ci(det.get('delta_ci')).strip()} pts at {level(det.get('ci_level'))}")  # fmt: skip
     else:
         print(f"  detection: {det.get('status', 'untested')} (no alarm)")
     if det.get("false_alarms"):

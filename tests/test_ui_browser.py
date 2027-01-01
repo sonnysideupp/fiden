@@ -76,3 +76,43 @@ def test_the_page_shows_runs_and_a_live_run(tmp_path):
     finally:
         u.close()
     assert errors == []
+
+
+@pytest.mark.timeout(120)
+def test_the_issues_inbox_opens_an_issue_and_acknowledges_it(tmp_path):
+    from test_ui import _inbox
+
+    from fiden.issues import IssueStore
+
+    _inbox(tmp_path / "w")
+    from fiden.ui import Issues
+
+    u = UI(tmp_path, [_trace("t1")], issues=Issues(tmp_path / "w"))
+    errors: list[str] = []
+    try:
+        with sync_api.sync_playwright() as p:
+            b = _browser(p)
+            for width in (1280, 390):
+                page = b.new_page(viewport={"width": width, "height": 800})
+                page.on(
+                    "console", lambda m: errors.append(m.text) if m.type in ("error", "warning") else None
+                )
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(u.url + "/#/issues")
+                sync_api.expect(page.locator("a.irow")).to_have_count(1)
+                assert page.evaluate("document.documentElement.scrollWidth") <= width
+                page.locator("a.irow").click()
+                page.wait_for_selector(".ihero h1")
+                assert "10.0%" in page.locator(".itiles").inner_text()
+                page.close()
+            page = b.new_page(viewport={"width": 1280, "height": 800})
+            page.goto(u.url + "/#/issues/ISS-1")
+            page.fill(".inote", "looking")
+            page.get_by_role("button", name="Acknowledge").click()
+            sync_api.expect(page.locator(".ihero .istatus")).to_have_text("Acknowledged")
+            b.close()
+    finally:
+        u.close()
+    assert errors == []
+    h = IssueStore(tmp_path / "w").load().find("ISS-1").history[-1]
+    assert (h["status"], h["by"], h["note"]) == ("acknowledged", "ana", "looking")

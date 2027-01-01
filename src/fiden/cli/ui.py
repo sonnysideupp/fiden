@@ -33,16 +33,24 @@ def cmd_ui(a) -> int:
 
     from fiden.tracing.collector import Collector
     from fiden.tracing.store import TraceStore
-    from fiden.ui import App, Gates, make_server, run
+    from fiden.ui import App, Gates, Issues, make_server, run
     from fiden.ui.hub import Events, Runs
     from fiden.ui.views import Privacy
 
     st = _settings(a)
     workdir = Path(st.workdir)
+    demo_dir: Path | None = None
+    demo_workdir: Path | None = None
     if a.demo:
-        from fiden.onboard.start import DEMO
+        import tempfile
 
-        traces, writable = DEMO, False
+        from fiden.onboard.start import DEMO
+        from fiden.ui.demo_issues import build
+
+        demo_dir = Path(tempfile.mkdtemp(prefix="fiden-ui-demo-"))
+        print("building the demo: two weeks of production traffic through fiden monitor ...", flush=True)
+        traces, demo_workdir = build(demo_dir, DEMO)
+        writable = False
     else:
         traces = Path(a.traces) if a.traces else Path(st.traces or workdir / "traces.jsonl")
         writable = not a.read_only
@@ -64,7 +72,9 @@ def cmd_ui(a) -> int:
                   [] if a.demo else [Path.cwd(), workdir])  # fmt: skip
     info = {"traces": str(traces), "writes": writable, "blame": str(blame) if blame else None, "workdir": str(workdir),
             "demo": bool(a.demo)}  # fmt: skip
-    app = App(runs, events, blame=blame, gates=gates, errors=st.errors, collector=collector, info=info)
+    issues = Issues(demo_workdir if demo_dir else workdir, writable=not a.read_only)
+    app = App(runs, events, blame=blame, gates=gates, errors=st.errors, collector=collector, info=info,
+              issues=issues, by=st.review_by if st.review_by != "human" else "fiden ui")  # fmt: skip
     try:
         server = make_server(app, a.host, a.port)
     except OSError as exc:
@@ -91,7 +101,13 @@ def cmd_ui(a) -> int:
         if not a.no_browser:
             webbrowser.open(url)
 
-    run(server, app, stop=stop, on_ready=ready)
+    try:
+        run(server, app, stop=stop, on_ready=ready)
+    finally:
+        if demo_dir is not None:
+            import shutil
+
+            shutil.rmtree(demo_dir, ignore_errors=True)
     if collector.written:
         print(f"wrote {collector.written} traces to {traces}", flush=True)
     return 0

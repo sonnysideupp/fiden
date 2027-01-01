@@ -45,7 +45,10 @@ class IssuesPolicy:
     caused_by_alpha: float = 0.05  # per issue and week: chance of naming a deploy the rate did not rise at
     caused_by_hours: float = 48.0  # the window around a deploy that its before/after comparison reads
     caused_by_min_runs: int = 20  # scored runs on each side before a boundary is tested
-    regress_after: int = 3  # failing runs after a resolve, while its alarm is open, that reopen it
+    regress_after: int = (
+        3  # failing runs after a resolve (alarm still open, or resolved as quiet) that reopen it
+    )
+    quiet_runs: int = 200  # a window this many scored runs long without one of its failures resolves it
     users_high: int = 25  # users affected that raise severity a level
     importance: dict[str, int] = field(default_factory=dict)  # tag -> severity levels it adds
     tags: dict[str, str] = field(default_factory=dict)  # a tool name (glob) its runs called -> tag
@@ -53,7 +56,7 @@ class IssuesPolicy:
     ui_url: str = "http://127.0.0.1:4318"  # where alerts link an issue: <ui_url>/#/issues/<id>
 
     KEYS = ("min_events", "window_days", "horizon_days", "caused_by_alpha", "caused_by_hours",
-            "caused_by_min_runs", "regress_after", "users_high", "importance", "tags", "repo_url", "ui_url")  # fmt: skip
+            "caused_by_min_runs", "regress_after", "quiet_runs", "users_high", "importance", "tags", "repo_url", "ui_url")  # fmt: skip
 
     @classmethod
     def from_table(cls, table: dict | None, where: str = "[issues]") -> IssuesPolicy:
@@ -62,7 +65,7 @@ class IssuesPolicy:
         if bad:
             raise ValueError(f"{where}: unknown keys {sorted(bad)}")
         p = cls(**t)
-        for k in ("min_events", "caused_by_min_runs", "regress_after", "users_high"):
+        for k in ("min_events", "caused_by_min_runs", "regress_after", "quiet_runs", "users_high"):
             v = getattr(p, k)
             if isinstance(v, bool) or not isinstance(v, int) or v < 1:
                 raise ValueError(f"{where}: {k} is a whole number of at least 1")

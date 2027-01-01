@@ -13,15 +13,16 @@ One server on 127.0.0.1 does three things:
   latency, cost and errors, searchable.
 - **Shows what fiden found**, from fiden's own files: the system graph with each component's share of
   the failing runs (`fiden graph`), blame by counterfactual swap against the rerun floor (`fiden
-  blame`), failure types (`fiden clusters`) and gate verdicts with their intervals and per-case
-  regressions (`fiden gate --out`).
+  blame`), failure types (`fiden clusters`), gate verdicts with their intervals and per-case
+  regressions (`fiden gate --out`), and the production Issues inbox (`fiden issues`).
 
 Nothing leaves the machine: the server only listens on a loopback address, the page loads nothing
 from anywhere else (no fonts, scripts or images from the web), and every value from a trace passes
 the `[privacy]` filter and the hidden `redact` keys of fiden.toml before the page gets it. The
 server answers only requests whose Host is a loopback name (DNS rebinding) and refuses any a page
-from another origin makes, reads included. It changes nothing but the traces file, and only with
-traces an exporter sent.
+from another origin makes, reads included. It changes two files: the traces file, only with traces
+an exporter sent, and the Issues inbox that `fiden monitor` keeps (`/api/issues`), only when a
+person on this page acks, resolves, ignores or reopens an issue (neither with `--read-only`).
 """
 
 from __future__ import annotations
@@ -134,12 +135,95 @@ class Gates:
         return tuple(out)
 
 
+class Issues:
+    """The Issues inbox that `fiden monitor` keeps (`fiden.issues`): read for the page, and changed by a
+    person's ack, resolve, ignore or reopen there (the only thing the page itself writes)."""
+
+    def __init__(self, workdir: Path | None, writable: bool = True):
+        self.workdir, self.writable = workdir, writable
+
+    def _store(self):
+        from fiden.issues import IssueStore
+
+        return IssueStore(self.workdir) if self.workdir is not None else None
+
+    def stamp(self) -> int | None:
+        st = self._store()
+        try:
+            return st.path.stat().st_mtime_ns if st is not None else None
+        except OSError:
+            return None
+
+    @staticmethod
+    def _brief(iss, scrub) -> dict:
+        st = iss.stats or {}
+        cb, conf, det = iss.caused_by or {}, iss.confidence or {}, iss.detection or {}
+        return {"id": iss.id, "kind": iss.kind, "title": scrub.text(iss.title), "severity": iss.severity,
+                "status": iss.status, "verified": iss.verified, "tags": iss.all_tags, "error_class": iss.error_class,
+                "first_seen": iss.first_seen, "last_seen": iss.last_seen, "trend": st.get("trend"),
+                "rate": st.get("rate"), "rate_ci": st.get("rate_ci"), "runs": st.get("runs"), "events": st.get("events"),
+                "users": st.get("users"), "window_days": st.get("window_days"),
+                "series": [{"day": d.get("day"), "events": d.get("events"), "runs": d.get("runs"), "users": d.get("users")}
+                           for d in st.get("series") or []],
+                "alarm": bool(det.get("alarm")), "detection_kind": det.get("kind"),
+                "caused_by": {k: cb.get(k) for k in ("state", "release", "previous", "commit", "p_adjusted", "stage")
+                              if k in cb},
+                "confidence": {k: conf.get(k) for k in ("state", "scope", "precision", "ci", "labels") if k in conf}}  # fmt: skip
+
+    def rows(self, scrub) -> dict:
+        from fiden.issues import IssueStoreError
+
+        st = self._store()
+        if st is None:
+            return {"available": False, "issues": [], "writable": False}
+        try:
+            s = st.load()
+        except IssueStoreError as exc:
+            return {"available": False, "error": str(exc), "issues": [], "writable": False}
+        return {"available": st.exists(), "issues": [self._brief(i, scrub) for i in s.ordered()],
+                "updated_at": s.updated_at, "source": s.source, "writable": self.writable, "path": str(st.path)}  # fmt: skip
+
+    def detail(self, ref: str, scrub) -> dict | None:
+        st = self._store()
+        if st is None:
+            return None
+        try:
+            iss = st.load().find(ref)
+        except KeyError:
+            return None
+        d = iss.to_dict()
+        d["title"], d["description"] = scrub.text(d["title"]), scrub.text(d["description"])
+        d["examples"] = [{**e, "detail": scrub.text(e.get("detail")), "input": scrub.text(e.get("input"))}
+                         for e in d.get("examples") or []]  # fmt: skip
+        for h in d.get("history") or []:
+            h["note"] = scrub.text(h.get("note"))
+        return {**d, "brief": self._brief(iss, scrub), "writable": self.writable}
+
+    def act(self, ref: str, body: dict, by: str) -> dict:
+        """A person's change from the page: {"action": ack|resolve|ignore|reopen, "note", "tags", "untag"}."""
+        st = self._store()
+        if st is None or not self.writable:
+            raise PermissionError("this fiden ui does not change the inbox (--read-only)")
+        action = body.get("action") or None
+        note, tags, untag = body.get("note") or "", body.get("tags") or [], body.get("untag") or []
+        if not (isinstance(note, str) and isinstance(tags, list) and isinstance(untag, list)
+                and all(isinstance(t, str) for t in [*tags, *untag])):  # fmt: skip
+            raise ValueError("send {action, note, tags, untag}: a note is text, tags are lists of text")
+        if action is not None and not isinstance(action, str):
+            raise ValueError("action is ack, resolve, ignore or reopen")
+        if not (action or note or tags or untag):
+            raise ValueError("nothing to change")
+        return st.act(ref, action, by, note[:500], tags=tags[:20], untag=untag[:20]).to_dict()
+
+
 class App:
     """What the page reads: runs (the hub), and the analyses computed from the stored ones."""
 
     def __init__(self, runs: Runs, events: Events, *, blame: Path | None = None, gates: Gates | None = None,
-                 errors: Any = None, collector: Any = None, info: dict | None = None):  # fmt: skip
+                 errors: Any = None, collector: Any = None, info: dict | None = None,
+                 issues: Issues | None = None, by: str = "ui"):  # fmt: skip
         self.runs, self.events = runs, events
+        self.issues, self.by = issues or Issues(None), by
         self.blame_path, self.gates = blame, gates or Gates([], None, [])
         self.errors, self.collector = errors, collector
         self.info = info or {}
@@ -209,8 +293,8 @@ class App:
         return self._cached("blame", lambda: blame_view(b, self._traces(), self.blame_path))  # type: ignore[arg-type]
 
     def watch(self) -> None:
-        """Tell open pages when a blame file or a gate appeared or changed."""
-        stamps = (self._blame_stamp(), self.gates.stamp())
+        """Tell open pages when a blame file, a gate or the issues inbox appeared or changed."""
+        stamps = (self._blame_stamp(), self.gates.stamp(), self.issues.stamp())
         if self._stamps is not None and stamps != self._stamps:
             self.events.publish("analysis", {"version": self.runs.version})
         self._stamps = stamps
@@ -302,6 +386,11 @@ def _handler(app: App, host: str) -> type[BaseHTTPRequestHandler]:
                 if path.startswith("/api/gates/"):
                     d = app.gates.detail(unquote(path[len("/api/gates/") :]), app.runs.privacy.scrubber())
                     return self._send(200, d) if d else self._send(404, {"error": "no such gate"})
+                if path == "/api/issues":
+                    return self._send(200, app.issues.rows(app.runs.privacy.scrubber()))
+                if path.startswith("/api/issues/"):
+                    d = app.issues.detail(unquote(path[len("/api/issues/") :]), app.runs.privacy.scrubber())
+                    return self._send(200, d) if d else self._send(404, {"error": "no such issue"})
                 if path == "/health":
                     return self._send(200, {"ok": True})
                 return self._send(404, {"error": "not found"})
@@ -351,6 +440,8 @@ def _handler(app: App, host: str) -> type[BaseHTTPRequestHandler]:
             if self._refused():
                 return
             path = urlparse(self.path).path.rstrip("/")
+            if path.startswith("/api/issues/"):
+                return self._issue(unquote(path[len("/api/issues/") :]))
             if path not in ("/v1/traces", "/v1/live"):
                 self.close_connection = True
                 return self._send(
@@ -373,6 +464,34 @@ def _handler(app: App, host: str) -> type[BaseHTTPRequestHandler]:
             if path == "/v1/live":
                 return self._live(body)
             return self._otlp(body, kind)
+
+        def _issue(self, ref: str) -> None:
+            """A person's change to an issue, from this page only: a JSON body (so another site's page
+            would need a preflight, which is refused) sent with this page's Origin."""
+            site = (self.headers.get("Sec-Fetch-Site") or "same-origin").lower()
+            if self.headers.get("Origin") is None or site != "same-origin":
+                self.close_connection = True
+                return self._send(403, {"error": "issues change from the fiden ui page only"})
+            if (self.headers.get("content-type") or "").split(";")[0].strip().lower() != "application/json":
+                self.close_connection = True
+                return self._send(415, {"error": "send application/json"})
+            try:
+                body = read_body(self, 64 * 1024, required=True)
+                doc = json.loads(body or b"{}")
+                if not isinstance(doc, dict):
+                    raise ValueError("send a JSON object")
+                return self._send(200, {"issue": app.issues.act(ref, doc, app.by)})
+            except BodyError as exc:
+                self.close_connection = True
+                return self._send(exc.status, {"error": str(exc)})
+            except PermissionError as exc:
+                return self._send(403, {"error": str(exc)})
+            except KeyError as exc:
+                return self._send(404, {"error": str(exc.args[0]) if exc.args else "no such issue"})
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001 - the inbox file could not be changed
+                return self._send(500, {"error": f"{type(exc).__name__}: {exc}"})
 
         def _live(self, body: bytes) -> None:
             try:

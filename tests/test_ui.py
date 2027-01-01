@@ -17,7 +17,7 @@ from fiden.tracing import live
 from fiden.tracing.collector import Collector
 from fiden.tracing.span import Span, Trace
 from fiden.tracing.store import TraceStore
-from fiden.ui import App, Gates, make_server, run
+from fiden.ui import App, Gates, Issues, make_server, run
 from fiden.ui.hub import Events, Runs
 from fiden.ui.views import Privacy
 
@@ -61,7 +61,13 @@ class UI:
     """A running `fiden ui` on a free port, and a way to talk to it."""
 
     def __init__(
-        self, tmp: Path, traces: list[Trace] = (), privacy: Privacy | None = None, gate_dirs=(), blame=None
+        self,
+        tmp: Path,
+        traces: list[Trace] = (),
+        privacy: Privacy | None = None,
+        gate_dirs=(),
+        blame=None,
+        issues=None,
     ):
         self.path = tmp / "traces.jsonl"
         TraceStore(self.path).save_all(list(traces))
@@ -75,7 +81,7 @@ class UI:
 
         self.collector = Collector(sink, grace=0.2, idle=5)
         self.app = App(self.runs, self.events, blame=blame, gates=Gates(list(gate_dirs), None, []),
-                       collector=self.collector, info={"live": "x"})  # fmt: skip
+                       collector=self.collector, info={"live": "x"}, issues=issues, by="ana")  # fmt: skip
         self.server = make_server(self.app, "127.0.0.1", 0)
         self.port = self.server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
@@ -572,3 +578,60 @@ def test_runs_show_who_and_which_build():
                                                                          "production")  # fmt: skip
     assert trace_view(t, scrub)["production"]["release"] == "dpl_1"
     assert "user" not in run_summary(Trace("p2", "run"), scrub)
+
+
+# -- the issues inbox -----------------------------------------------------------------------------------
+def _inbox(workdir: Path):
+    from fiden.issues import Issue, IssueSet, IssueStore
+
+    store = IssueStore(workdir)
+    iss = Issue(id="ISS-1", kind="failure_type", keys=["labelled: x"], title="Sends the card 4111 1111 1111 1111",
+                severity="critical", stats={"rate": 0.1, "rate_ci": [0.08, 0.13], "runs": 100, "events": 10,
+                "users": 7, "series": [{"day": "2027-01-01", "runs": 100, "events": 10, "users": 7}]},
+                examples=[{"trace_id": "t1", "detail": "card 4111 1111 1111 1111", "input": "q"}])  # fmt: skip
+    store.save(IssueSet({"ISS-1": iss}, 2, None, {"runs": 100}, {}))
+    return store
+
+
+def test_the_page_reads_the_issues_inbox_redacted(ui, tmp_path):
+    _inbox(tmp_path / "w")
+    u = ui([_trace("t1")], privacy=Privacy(("card",)), issues=Issues(tmp_path / "w"))
+    status, d, _ = u.get("/api/issues")
+    assert status == 200 and d["available"] and [i["id"] for i in d["issues"]] == ["ISS-1"]
+    assert "4111" not in json.dumps(d) and d["issues"][0]["series"][0]["users"] == 7
+    status, one, _ = u.get("/api/issues/1")
+    assert status == 200 and one["id"] == "ISS-1" and "4111" not in json.dumps(one) and one["writable"]
+    assert u.get("/api/issues/ISS-9")[0] == 404
+
+
+def test_a_person_changes_an_issue_from_the_page_only(ui, tmp_path):
+    store = _inbox(tmp_path / "w")
+    u = ui([_trace("t1")], issues=Issues(tmp_path / "w"))
+    same = {"Origin": u.url}
+    for headers in ({}, {"Origin": "https://evil.example"}, {**same, "Sec-Fetch-Site": "cross-site"}):
+        assert u.request("POST", "/api/issues/ISS-1", {"action": "ack"}, headers)[0] == 403, headers
+    assert (
+        u.request("POST", "/api/issues/ISS-1", b"action=ack", {**same, "Content-Type": "text/plain"})[0]
+        == 415
+    )
+    assert store.load().find("ISS-1").status == "open"
+    status, d, _ = u.request("POST", "/api/issues/ISS-1", {"action": "ack", "note": "on it"}, same)
+    assert status == 200 and d["issue"]["status"] == "acknowledged"
+    h = store.load().find("ISS-1").history[-1]
+    assert (h["by"], h["note"]) == ("ana", "on it")
+    assert u.request("POST", "/api/issues/ISS-1", {"action": "ack"}, same)[0] == 200  # already: no change
+    assert u.request("POST", "/api/issues/ISS-1", {"action": "explode"}, same)[0] == 400
+    assert u.request("POST", "/api/issues/ISS-9", {"action": "ack"}, same)[0] == 404
+
+
+def test_a_read_only_page_changes_no_issue(ui, tmp_path):
+    store = _inbox(tmp_path / "w")
+    u = ui([_trace("t1")], issues=Issues(tmp_path / "w", writable=False))
+    assert u.request("POST", "/api/issues/ISS-1", {"action": "ack"}, {"Origin": u.url})[0] == 403
+    assert store.load().find("ISS-1").status == "open" and not u.get("/api/issues")[1]["writable"]
+
+
+def test_no_work_dir_means_no_inbox(ui):
+    u = ui([_trace("t1")])
+    status, d, _ = u.get("/api/issues")
+    assert status == 200 and d == {"available": False, "issues": [], "writable": False}

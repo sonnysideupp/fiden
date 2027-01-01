@@ -133,6 +133,8 @@ class Refresh:
     # -- identity ---------------------------------------------------------------------------------------
     def _label(self, key: str) -> str:
         info = self.types.get(key) or {}
+        if key.startswith("crash:"):
+            return "Crashes with " + key[len("crash:") :].strip()
         if info.get("label"):
             return str(info["label"])
         from fiden.loop import _readable
@@ -183,7 +185,7 @@ class Refresh:
         members = {u.id for u in hits}
         if iss.kind == "failure_type":
             info = self.types.get(iss.keys[0]) or {}
-            if info.get("label"):
+            if info.get("label") and not iss.keys[0].startswith("crash:"):
                 iss.title = clip(str(info["label"]), 160)
             if info.get("description"):
                 iss.description = str(info["description"])[:600]
@@ -204,11 +206,13 @@ class Refresh:
         iss.caused_by = self._caused(iss, pool, members, bounds) if iss.active or created else iss.caused_by
         iss.blame = analysis.blame_for([u.id for u in hits], self.blame, self._blame_command(iss, hits, pool))
         iss.examples = [{"trace_id": u.id, "at": round(u.at, 3), "release": u.release, "user": u.user,
-                         "session": u.session, "detail": clip(str(u.trace.outcome.get("detail") or ""), 300),
+                         "session": u.session, "detail": clip(str(u.trace.outcome.get("detail") or u.trace.error or ""), 300),
                          "input": clip(_text(u.trace.inputs), 200)} for u in reversed(hits[-5:])]  # fmt: skip
         iss.severity, iss.severity_reasons = analysis.severity(st, iss.detection, iss.all_tags, p)
         iss.updated_at = round(self.clock(), 3)
-        return self._transitions(iss, hits, created)
+        events = self._transitions(iss, hits, created)
+        st["trend"] = analysis.trend(iss.detection, st, iss.status)  # a status the transitions changed
+        return events
 
     def _detection(self, iss: Issue, alarms: dict) -> dict:
         ep = self.epoch
@@ -327,11 +331,15 @@ class Refresh:
         if iss.status == "resolved":
             since = [u for u in hits if iss.resolved_at and u.at > iss.resolved_at]
             again = raised is not None and iss.resolved_at is not None and raised > iss.resolved_at
-            lingering = raised is not None and len(since) >= self.policy.regress_after
+            # an alarm still open, or an issue resolved for being quiet: its failures coming back is news
+            lingering = (raised is not None or iss.alerted.get("quiet")) and len(
+                since
+            ) >= self.policy.regress_after
             if again or lingering:
                 why = ("the drift test alarmed again after it was resolved" if again else
-                       f"{len(since)} failing runs since it was resolved, and the monitor never saw its rate back")  # fmt: skip
+                       f"{len(since)} failing runs since it was resolved")  # fmt: skip
                 iss.set_status("regressed", "monitor", why, at=now)
+                iss.alerted.pop("quiet", None)
                 iss.alerted["alarm"] = raised
                 iss.alerted["severity"] = RANK[iss.severity]
                 event("regressed", iss.resolved_at, why)
@@ -356,7 +364,19 @@ class Refresh:
                 "the monitor saw its rate back at the reference (anytime-valid)",
                 at=now,
             )
+            iss.alerted.pop("quiet", None)
             event("resolved", det["resolved_at"])
+            return out
+        st = iss.stats or {}
+        quiet_runs = self.policy.quiet_runs
+        if raised is None and not created and st.get("events") == 0 and (st.get("runs") or 0) >= quiet_runs:
+            # a whole window of traffic without one of its failures: resolved, with what that bounds
+            hi = (st.get("rate_ci") or [None, None])[1]
+            why = (f"no failing run in the last {st.get('window_days', 7):g} days over {st['runs']} scored runs "
+                   f"(its rate is under {100 * (hi or 0):.1f}% at 95%)")  # fmt: skip
+            iss.set_status("resolved", "monitor", why, at=now)
+            iss.alerted["quiet"] = now
+            event("resolved", iss.last_seen, why)
             return out
         rank = RANK[iss.severity]
         if created:

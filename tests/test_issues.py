@@ -341,3 +341,28 @@ def test_slots_share_alpha_within_a_week():
 
     assert sum(caused.slot_share(j) for j in range(1, 10_000)) == pytest.approx(1.0, abs=1e-3)
     assert caused.slot_share(1) == pytest.approx(6 / math.pi**2)
+
+
+# -- fiden ui --demo's inbox --------------------------------------------------------------------------
+def test_the_demo_inbox_is_what_the_monitor_computes_from_its_planted_traffic(tmp_path):
+    from fiden.onboard.start import DEMO
+    from fiden.ui import demo_issues as demo
+
+    shown, workdir = demo.build(tmp_path / "demo", DEMO, now=T0 + 30 * DAY)
+    s = IssueStore(workdir).load()
+    by = {i.title: i for i in s.issues.values()}
+    refund = by[demo.REFUND]
+    assert refund.severity == "critical" and refund.caused_by["state"] == "named"
+    assert refund.caused_by["release"] == "v44" and "money" in refund.all_tags
+    seats = by[demo.SEATS]
+    assert seats.status == "resolved" and seats.verified and seats.caused_by["release"] == "v42"
+    crash = next(i for i in s.issues.values() if i.keys[0].startswith("crash:"))
+    assert crash.caused_by["state"] != "named" and crash.confidence["state"] == "exact"
+    assert by[demo.PLAN].status == "acknowledged" and by[demo.LANGUAGE].status == "ignored"
+    assert by[demo.WINDOW].caused_by["state"] == "none"
+    assert (
+        refund.confidence["state"] == "measured"
+        and refund.confidence["ci"][0] < refund.confidence["precision"]
+    )
+    ids = {json.loads(line)["trace_id"] for line in shown.read_text().splitlines()}
+    assert {e["trace_id"] for e in refund.examples} <= ids  # every example opens in the runs view
