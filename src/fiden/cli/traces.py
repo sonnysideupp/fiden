@@ -234,8 +234,8 @@ def register(sub) -> None:
     )
     p.add_argument(
         "file",
-        help="an export (JSON or JSON Lines), or `langfuse` / `langsmith` / `phoenix` / `braintrust` to read "
-        "that service's API",
+        help="an export (JSON, JSON Lines or Raindrop's Parquet), or `langfuse` / `langsmith` / `phoenix` / "
+        "`braintrust` / `raindrop` to read that service's API",
     )
     SOURCES.offer(p.add_argument("--format", help="default: detected"))
     p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
@@ -248,9 +248,10 @@ def register(sub) -> None:
         default=0.5,
         help="with --feedback: a score below this marks the trace failed (default 0.5)",
     )
-    p.add_argument("--observations", help="Langfuse observations exported separately from the traces")
+    p.add_argument("--observations", help="Langfuse observations, or Raindrop spans, exported separately from the "
+                   "traces (events)")  # fmt: skip
     g = p.add_argument_group(
-        "fiden import langfuse | langsmith | phoenix | braintrust", "read the service's API"
+        "fiden import langfuse | langsmith | phoenix | braintrust | raindrop", "read the service's API"
     )
     g.add_argument("--since", default="7d", help="runs started since: 7d, 36h or a date (default 7d)")
     g.add_argument("--until", help="and before: a duration ago or a date (default now)")
@@ -259,9 +260,12 @@ def register(sub) -> None:
         "--project",
         help="LangSmith: project name or id (default LANGSMITH_PROJECT); "
         "Phoenix: the project (default PHOENIX_PROJECT); else `default`; "
-        "Braintrust: project name or id (default BRAINTRUST_PROJECT; required)",
+        "Braintrust: project name or id (default BRAINTRUST_PROJECT; required); "
+        "Raindrop: the project's slug (default RAINDROP_PROJECT_ID, else the Production project)",
     )
-    g.add_argument("--session", help="Langfuse or Phoenix: one session id")
+    g.add_argument(
+        "--session", help="Langfuse or Phoenix: one session id; Raindrop: one conversation (convo_id)"
+    )
     g.add_argument(
         "--experiments",
         action="store_true",
@@ -272,7 +276,7 @@ def register(sub) -> None:
         "--rate",
         type=float,
         help="requests per minute (default 30 for Langfuse, its Hobby limit; 60 for LangSmith and Phoenix; "
-        "20 for Braintrust, its query limit)",
+        "20 for Braintrust, its query limit; 300 for Raindrop, of its 400)",
     )
     g.add_argument("--save-raw", metavar="PATH", help="also write the rows as read, to import again later")
     g = p.add_argument_group(
@@ -307,6 +311,12 @@ def register(sub) -> None:
         "--experiment", action="append", metavar="NAME", help="also read this experiment's rows (repeatable)"
     )
     g.add_argument("--no-logs", action="store_true", help="read only --experiment/--dataset, not the logs")
+    g = p.add_argument_group(
+        "fiden import raindrop",
+        "Raindrop's Query API (beta); key from RAINDROP_QUERY_API_KEY (an Organization API key, not the write key)",
+    )
+    g.add_argument("--user", help="one user's events (their user_id)")
+    g.add_argument("--max-events", type=int, help="stop after this many events")
     p.set_defaults(fn=cmd_import)
 
     add_push_parser(sub)

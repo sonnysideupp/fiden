@@ -650,6 +650,8 @@ def _trace(doc: _Doc, tid: str, rec: Mapping, raw_tr: Mapping, fext: Mapping | N
     if isinstance(rd, Mapping):  # a Raindrop download: `fiden push raindrop` writes back to its events
         meta["source"] = "raindrop"
         meta["raindrop"] = {k: rd[k] for k in ("trace_id", "event_ids") if rd.get(k)}
+        if isinstance(rd.get("event_ids"), list) and rd["event_ids"]:  # where `fiden push raindrop` writes
+            meta["container"] = ",".join(str(e) for e in rd["event_ids"])
     if ctx_prod.to_dict():
         meta["production"] = ctx_prod.to_dict()
     if raw_tr.get("status") == "cancelled":

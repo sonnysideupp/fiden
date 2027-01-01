@@ -1,5 +1,5 @@
 """`fiden push SINK` and `fiden gate --push SINK`: the command-line side of write-back. SINK is
-langfuse, langsmith, phoenix or braintrust.
+langfuse, langsmith, phoenix, braintrust or raindrop.
 
 fiden push SINK --run DIR [--prompt NAME=KEY ...] [--report-url URL] [--include-content]
 fiden push SINK --scores TRACES.jsonl [--labels F] [--votes F] [--blame F] [--audit | --view F:fn]
@@ -139,10 +139,12 @@ def cmd_push(a, settings) -> int:
 def add_push_parser(sub) -> None:
     p = sub.add_parser(
         "push",
-        help="write fiden's results back to Langfuse, LangSmith, Phoenix or Braintrust: scores, experiments, "
-        "certified prompts",
+        help="write fiden's results back to Langfuse, LangSmith, Phoenix, Braintrust or Raindrop: scores, "
+        "experiments, certified prompts",
     )
-    SINKS.offer(p.add_argument("sink", help="where to write: langfuse, langsmith, phoenix or braintrust"))
+    SINKS.offer(
+        p.add_argument("sink", help="where to write: langfuse, langsmith, phoenix, braintrust or raindrop")
+    )
     p.add_argument("--run", metavar="DIR", help="a gate run: `fiden gate --out DIR` (or DIR/gate_run.json)")
     p.add_argument("--prompt", action="append", metavar="NAME=KEY",
                    help="on ACCEPTED, add a version of prompt NAME from the candidate's config KEY, labeled "
@@ -181,7 +183,8 @@ def add_push_parser(sub) -> None:
     p.add_argument(
         "--rate",
         type=float,
-        help="requests per minute (default: Langfuse 30, its Hobby limit; Braintrust 60; LangSmith and Phoenix 300)",
+        help="requests per minute (default: Langfuse 30, its Hobby limit; Braintrust 60; LangSmith, Phoenix and "
+        "Raindrop 300)",
     )
 
 

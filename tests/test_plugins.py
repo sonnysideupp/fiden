@@ -259,7 +259,7 @@ def test_fiden_start_names_a_files_format_by_its_source():
     from fiden.plugins import SOURCES
 
     titles = {s.name: s.title for s in SOURCES.load_all()}
-    assert titles == {"otlp": "OTLP", "atif": "an ATIF document", "phoenix": "a Phoenix export", "langsmith": "a LangSmith export",
+    assert titles == {"otlp": "OTLP", "atif": "an ATIF document", "raindrop": "a Raindrop export", "phoenix": "a Phoenix export", "langsmith": "a LangSmith export",
                       "langfuse": "a Langfuse export", "braintrust": "a Braintrust export",
                       "fiden": "fiden traces"}  # fmt: skip
     assert all(isinstance(s, TraceSource) for s in SOURCES.load_all())

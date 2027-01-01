@@ -327,6 +327,7 @@ SOURCES: Registry[TraceSource] = Registry(
     {
         "otlp": "fiden.tracing.sources.otlp:SOURCE",
         "atif": "fiden.tracing.sources.atif:SOURCE",
+        "raindrop": "fiden.tracing.sources.raindrop:SOURCE",
         "phoenix": "fiden.tracing.sources.phoenix:SOURCE",
         "langsmith": "fiden.tracing.sources.langsmith:SOURCE",
         "langfuse": "fiden.tracing.sources.langfuse:SOURCE",
@@ -345,6 +346,7 @@ SINKS: Registry[type[Sink]] = Registry(
         "langfuse": "fiden.sinks.langfuse:LangfuseSink",
         "langsmith": "fiden.sinks.langsmith:LangSmithSink",
         "phoenix": "fiden.sinks.phoenix:PhoenixSink",
+        "raindrop": "fiden.sinks.raindrop:RaindropSink",
     },
     adapt=_callable("a sink class"),
 )

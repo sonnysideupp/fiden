@@ -85,6 +85,18 @@ def read_json_records(path: str | Path) -> list[Any]:
         return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
+def read_records(path: str | Path) -> list[Any]:
+    """A trace file's records: JSON or JSON Lines (`read_json_records`), or a Parquet file's rows
+    (Raindrop's exports; needs `pip install pyarrow`)."""
+    if Path(path).suffix.lower() == ".parquet":
+        try:
+            import pyarrow.parquet as pq  # type: ignore[import-not-found]  # optional: only for Parquet
+        except ImportError:
+            raise ValueError("reading a Parquet file needs pyarrow: pip install pyarrow") from None
+        return pq.read_table(path).to_pylist()
+    return read_json_records(path)
+
+
 def detect(records: list[Any]) -> str:
     """Which source a list of records came from: otlp, braintrust, phoenix, langsmith, langfuse, fiden
     or an installed source (the first whose `detect` takes the first JSON object, in `order`)."""
@@ -111,7 +123,7 @@ def import_file(
     `observations`: Langfuse observations exported separately from the traces."""
     from fiden.plugins import SOURCES
 
-    records = read_json_records(path)
+    records = read_records(path)
     fmt = fmt or detect(records)
     source = SOURCES.find(fmt)
     if source is None:

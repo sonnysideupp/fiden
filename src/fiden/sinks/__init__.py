@@ -1,5 +1,5 @@
 """Write fiden's results back to the tools teams already use: `fiden push langfuse | langsmith |
-phoenix | braintrust`.
+phoenix | braintrust | raindrop`.
 
 A sink (`fiden.sinks.base.Sink`) has three methods: `post_scores` (fiden's verdicts on traces and
 observations), `post_experiment` (a gate run as the tool's experiments) and `post_prompt_version` (an
@@ -7,7 +7,8 @@ accepted prompt, labeled as certified, never promoted). Each tool's sink maps th
 its own API: Langfuse scores, experiments and prompt versions (`fiden.sinks.langfuse`); LangSmith
 feedback, uploaded experiments and Prompt Hub commits (`fiden.sinks.langsmith`); Phoenix annotations,
 dataset experiments and prompt versions (`fiden.sinks.phoenix`); Braintrust scores, experiments and
-prompt versions (`fiden.sinks.braintrust`)."""
+prompt versions (`fiden.sinks.braintrust`); Raindrop signals on its events (`fiden.sinks.raindrop`:
+Raindrop has no public experiment or prompt write API)."""
 
 from __future__ import annotations
 
