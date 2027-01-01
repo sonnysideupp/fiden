@@ -146,6 +146,23 @@ break is listed under "Breaking changes").
   `fd.stream_text(chunk)` sends a model's text as it is written. Sending is in the background,
   bounded and loopback-only; it drops events rather than slow the agent.
 
+### TypeScript SDK
+
+- **`fiden` for TypeScript (`sdks/typescript`, npm name `fiden`, not yet published).** The Python
+  SDK's tracing for Node 20+, with no runtime dependencies and ESM and CommonJS builds with types:
+  `fd.trace`, `fd.agent` / `llm` / `tool` / `retriever` / `component` (wrappers and decorators,
+  sync, async and generator functions), context kept across awaits with `AsyncLocalStorage`,
+  `fd.feedback`, sampling, client-side redaction with the same rules as Python, and delivery that
+  batches, retries (408/429/5xx, honoring `Retry-After`), flushes on exit and never throws into the
+  host. Traces go to `fiden collect` / `fiden ui` as OTLP/JSON by default (or any OpenTelemetry
+  collector, or fiden's JSONL file). Production context uses the same names as Python's: user
+  (hashed the same way), session, environment, commit, branch, deploy, feature flags, and the tools
+  each model call was given. Integrations: the Vercel AI SDK (telemetry integration), the OpenAI
+  and Anthropic SDKs (client wrappers, streaming included), the OpenAI Agents SDK (trace processor)
+  and OpenTelemetry (span processor). `FIDEN_LIVE` and `fd.streamText` stream runs to `fiden ui` as
+  they happen, with the Python protocol. `fiden/server` serves an agent to fiden's `http` project
+  template, so `fiden eval`, `gate` and `optimize` can run it. See `sdks/typescript/README.md`.
+
 ### Gate
 
 - **An ACCEPTED verdict carries across a commit its runs never read.** Under paired-v2 a re-gate
