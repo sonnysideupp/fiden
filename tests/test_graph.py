@@ -435,3 +435,32 @@ def test_spans_exported_children_first_at_the_same_instant_keep_their_nesting():
     assert all(n.runs == 3 for n in g.nodes.values())
     calls = {(s, d) for (s, d, k) in g.edges if k == "call"}
     assert {d for (s, d) in calls if s == "planner"} == {n for n in g.nodes if n != "planner"}
+
+
+def test_with_only_crashes_known_a_run_passes_unless_it_crashed(capsys):
+    """Traces with no verdict but some crashes (an @fd.agent that raised): the graph's pass rates
+    count the runs that did not crash as passing, as fiden start does, not 0% of the crashes."""
+    import fiden as fd
+    from fiden.graph import graph_of
+    from fiden.tracing import recorder
+
+    @fd.tool
+    def lookup(n: int) -> int:
+        if n % 2:
+            raise KeyError(f"order {n} not found")
+        return n
+
+    traces = []
+    for n in range(4):
+        with recorder.trace("answer", {"n": n}) as t:
+            try:
+                lookup(n)
+            except KeyError as exc:
+                t.error = f"KeyError: {exc}"
+        traces.append(t)
+    g = graph_of(traces)
+    assert g.crash_only and (g.passed, g.scored) == (2, 4)
+    assert "2/4 did not crash (no verdicts recorded)" in g.render()
+    assert all(n.pass_rate == 0.5 for n in g.nodes.values())
+    traces[0].outcome["passed"] = True  # one verdict: the usual counting
+    assert not graph_of(traces).crash_only

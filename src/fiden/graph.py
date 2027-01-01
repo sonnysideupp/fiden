@@ -494,11 +494,18 @@ class SystemGraph:
     passed: int = 0
     data_truncated: int = 0  # runs whose data-flow scan stopped at its bound
     attached: dict = field(default_factory=dict)  # what was joined in: blame, project, clusters, changes
+    # no run has a verdict (traces with only crashes known): a run passes unless it crashed, as
+    # `fiden start` counts them, rather than every crash against no successes
+    crash_only: bool = False
 
     # -- building ------------------------------------------------------------------------------
     @classmethod
     def from_traces(cls, traces: list[Trace], data_budget: int = DATA_SCAN_CHARS) -> SystemGraph:
         g = cls()
+        live = [t for t in traces if not t.outcome.get("unavailable")]
+        g.crash_only = any(t.error for t in live) and not any(
+            t.passed is not None and not t.error for t in live
+        )
         for t in traces:
             g.add(t, data_budget)
         g.finish()
@@ -509,8 +516,8 @@ class SystemGraph:
             return  # never ran: says nothing about the system
         calls = resolve(t)
         self.runs += 1
-        scored = t.error is not None or t.passed is not None
-        ok = t.error is None and t.passed is True
+        scored = self.crash_only or t.error is not None or t.passed is not None
+        ok = t.error is None and (self.crash_only or t.passed is True)
         self.scored += scored
         self.passed += ok and scored
         t0 = min((c.span.start for c in calls), default=0.0)
@@ -693,7 +700,7 @@ class SystemGraph:
         return {
             "version": 1,
             "fingerprint": self.fingerprint(),
-            "runs": self.runs, "scored": self.scored, "passed": self.passed,
+            "runs": self.runs, "scored": self.scored, "passed": self.passed, "crash_only": self.crash_only,
             "pass_rate": round(self.passed / self.scored, 4) if self.scored else None,
             "data_truncated": self.data_truncated,
             "attached": self.attached,
@@ -731,6 +738,8 @@ class SystemGraph:
             f"{k} {kind}{'s' * (k != 1)}" for kind, k in sorted(kinds.items(), key=lambda x: -x[1])
         )
         rate = f", {self.passed}/{self.scored} passed" if self.scored else ""
+        if self.crash_only:
+            rate = f", {self.passed}/{self.scored} did not crash (no verdicts recorded)"
         lines = [f"system graph over {self.runs} run{'s' * (self.runs != 1)}{rate} "
                  f"(fingerprint {self.fingerprint()}): {what or 'no components'}"]  # fmt: skip
         rows: list[tuple[str, Node | None]] = []

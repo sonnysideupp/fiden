@@ -48,8 +48,11 @@ def answer(question: str) -> str: ...
 
 Mark model calls with `@fd.llm` (and `fd.set_attrs(model=...)` inside) when the agent calls a
 model directly. To leave a class untouched, `fd.instrument(MyAgent, "run", kind="agent")` from the
-module that starts the agent. fiden's core has no dependencies, so adding `fiden` to the agent's
-requirements never conflicts.
+module that starts the agent. fiden's core has no dependencies, so adding it to the agent's
+environment never conflicts. Use the project's own tool (`uv add`, `poetry add`, `pip install`
+into its venv). Until fiden is on PyPI (`pip index versions fiden` finds nothing, or a package
+whose home page is not github.com/sonnysideupp/fiden), install it from the repository:
+`uv add 'fiden @ git+https://github.com/sonnysideupp/fiden'`.
 
 ### Python frameworks
 
