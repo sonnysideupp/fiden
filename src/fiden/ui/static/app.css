@@ -3,10 +3,10 @@
   --bg: #f8fafc; --surface: #ffffff; --surface-2: #f1f5f9; --ink: #0f172a; --ink-2: #334155; --muted: #5b6678;
   --line: #e2e8f0; --line-strong: #cbd5e1; --accent: #4f46e5; --accent-ink: #ffffff; --accent-soft: #eef2ff;
   --accent-text: #4338ca; --focus: #4f46e5;
-  --ok: #15803d; --ok-soft: #dcfce7; --bad: #b91c1c; --bad-soft: #fee2e2; --warn: #a16207; --warn-soft: #fef3c7;
+  --ok: #15803d; --ok-soft: #dcfce7; --bad: #b91c1c; --bad-soft: #fee2e2; --warn: #854d0e; --warn-soft: #fef3c7;
   --crash: #c2410c; --crash-soft: #ffedd5; --run: #4f46e5; --run-soft: #e0e7ff; --na: #64748b; --na-soft: #f1f5f9;
   --k-llm: #7c3aed; --k-llm-soft: #f3e8ff; --k-tool: #0f766e; --k-tool-soft: #ccfbf1; --k-agent: #4338ca;
-  --k-agent-soft: #e0e7ff; --k-ret: #a16207; --k-ret-soft: #fef3c7; --k-comp: #475569; --k-comp-soft: #e2e8f0;
+  --k-agent-soft: #e0e7ff; --k-ret: #854d0e; --k-ret-soft: #fef3c7; --k-comp: #475569; --k-comp-soft: #e2e8f0;
   --bar: #c7d2fe; --bar-err: #fca5a5; --bar-run: #818cf8;
   --code-key: #7c3aed; --code-str: #0f766e; --code-num: #b45309; --code-lit: #be185d;
   --shadow: 0 1px 2px rgb(15 23 42 / .05), 0 8px 24px rgb(15 23 42 / .06);
