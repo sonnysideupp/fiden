@@ -47,6 +47,27 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - run: uv sync --locked --python 3.12
       - run: uv run python scripts/check_types.py
+  typescript:  # the TypeScript SDK (sdks/typescript): types, lint, unit tests, both builds as a user loads them, and end to end against this checkout's fiden collect, fiden ui and http template
+    runs-on: ubuntu-latest
+    defaults:
+      run: { working-directory: sdks/typescript }
+    strategy:
+      matrix:
+        node: ["22", "24"]  # the toolchain's (vitest, the AI SDK) minimum is 22; the package's is 20, checked last
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with: { node-version: "${{ matrix.node }}", cache: npm, cache-dependency-path: sdks/typescript/package-lock.json }
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: uv sync --locked --python 3.13
+        working-directory: .
+      - run: npm run test:e2e
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with: { node-version: "20" }
+      - run: node --version && npm run check:package  # the built package on its oldest supported Node
   package:  # the wheel a user would install: builds, has its data files, runs the first-run path
     runs-on: ubuntu-latest
     steps:

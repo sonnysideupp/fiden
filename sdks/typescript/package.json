@@ -1,0 +1,131 @@
+{
+  "name": "fiden",
+  "version": "0.2.0",
+  "description": "fiden for TypeScript: trace AI agents (spans, users, sessions, tools, tokens) into fiden, and let fiden's eval, gate and blame run them.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/sonnysideupp/fiden/tree/main/sdks/typescript",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sonnysideupp/fiden.git",
+    "directory": "sdks/typescript"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "llm",
+    "tracing",
+    "evals",
+    "opentelemetry",
+    "observability"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./ai-sdk": {
+      "import": {
+        "types": "./dist/esm/integrations/ai-sdk.d.ts",
+        "default": "./dist/esm/integrations/ai-sdk.js"
+      },
+      "require": {
+        "types": "./dist/cjs/integrations/ai-sdk.d.ts",
+        "default": "./dist/cjs/integrations/ai-sdk.js"
+      }
+    },
+    "./openai": {
+      "import": {
+        "types": "./dist/esm/integrations/openai.d.ts",
+        "default": "./dist/esm/integrations/openai.js"
+      },
+      "require": {
+        "types": "./dist/cjs/integrations/openai.d.ts",
+        "default": "./dist/cjs/integrations/openai.js"
+      }
+    },
+    "./anthropic": {
+      "import": {
+        "types": "./dist/esm/integrations/anthropic.d.ts",
+        "default": "./dist/esm/integrations/anthropic.js"
+      },
+      "require": {
+        "types": "./dist/cjs/integrations/anthropic.d.ts",
+        "default": "./dist/cjs/integrations/anthropic.js"
+      }
+    },
+    "./openai-agents": {
+      "import": {
+        "types": "./dist/esm/integrations/openai-agents.d.ts",
+        "default": "./dist/esm/integrations/openai-agents.js"
+      },
+      "require": {
+        "types": "./dist/cjs/integrations/openai-agents.d.ts",
+        "default": "./dist/cjs/integrations/openai-agents.js"
+      }
+    },
+    "./otel": {
+      "import": {
+        "types": "./dist/esm/integrations/otel.d.ts",
+        "default": "./dist/esm/integrations/otel.js"
+      },
+      "require": {
+        "types": "./dist/cjs/integrations/otel.d.ts",
+        "default": "./dist/cjs/integrations/otel.js"
+      }
+    },
+    "./server": {
+      "import": {
+        "types": "./dist/esm/server.d.ts",
+        "default": "./dist/esm/server.js"
+      },
+      "require": {
+        "types": "./dist/cjs/server.d.ts",
+        "default": "./dist/cjs/server.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run --project unit",
+    "test:e2e": "vitest run --project e2e",
+    "check:package": "node scripts/check-package.mjs",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build && npm run check:package"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@eslint/js": "^10.0.1",
+    "@openai/agents": "^0.25.0",
+    "@opentelemetry/api": "^1.9.1",
+    "@opentelemetry/sdk-trace-base": "^2.12.2",
+    "@types/node": "^24.19.5",
+    "ai": "^7.1.23",
+    "eslint": "^10.17.0",
+    "openai": "^7.83.0",
+    "typescript": "~6.0",
+    "typescript-eslint": "^8.79.0",
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
+  }
+}
