@@ -1,21 +1,100 @@
 """Generate tests/fixtures/traceloop/*.json by running the real Traceloop SDK (OpenLLMetry) with its
-OpenAI instrumentation against a local fake OpenAI server (no network, no key), then encoding the
-finished spans as an OTLP/JSON export request (hex ids, as the OTLP/JSON spec requires)."""
+OpenAI instrumentation against a local fake OpenAI server (no key), then encoding the finished
+spans as an OTLP/JSON export request (hex ids, as the OTLP/JSON spec requires).
+
+    python generate.py openllmetry_0.64.json     # in a venv with traceloop-sdk 0.64.2 (or 0.40.14)
+
+It never contacts Traceloop's cloud or any other host. An earlier run of it (traceloop-sdk 0.40.14)
+did: given a span processor but no span exporter, that SDK still builds a metrics exporter pointed
+at https://api.traceloop.com, and its push was refused (401, no key was sent). Now:
+- every Traceloop and OTLP endpoint, header and key variable is cleared, metrics, logging,
+  telemetry and Traceloop sync are switched off, and `api_endpoint` is a loopback address, so
+  nothing the SDK builds points anywhere else;
+- spans go only to an in-memory exporter;
+- after `Traceloop.init`, the script checks that no metrics or logging pipeline was built;
+- every socket connection and DNS lookup is checked, and one for a host that is not loopback
+  stops the script before it is made (NetworkGuard below), whatever library makes it."""
 
 import contextlib
+import ipaddress
 import json
+import os
+import socket
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from google.protobuf.json_format import MessageToDict
-from openai import OpenAI
-from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from traceloop.sdk import Traceloop
-from traceloop.sdk.decorators import agent, task, tool, workflow
+LOOPBACK_ENDPOINT = "http://127.0.0.1:9"  # the discard port: an export that slipped through would fail here
+
+
+def _is_loopback(host) -> bool:
+    if isinstance(host, (bytes, bytearray)):
+        host = host.decode()
+    if host in ("localhost", "ip6-localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(str(host).split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+
+class NetworkGuard(RuntimeError):
+    pass
+
+
+def _guard(address) -> None:
+    if isinstance(address, tuple) and not _is_loopback(address[0]):
+        raise NetworkGuard(
+            f"refused a connection to {address[0]}:{address[1]}: this script talks to loopback only"
+        )
+
+
+_connect, _connect_ex, _create = socket.socket.connect, socket.socket.connect_ex, socket.create_connection
+
+
+def _guarded_connect(self, address):
+    _guard(address)
+    return _connect(self, address)
+
+
+def _guarded_connect_ex(self, address):
+    _guard(address)
+    return _connect_ex(self, address)
+
+
+def _guarded_create(address, *args, **kwargs):
+    _guard(address)
+    return _create(address, *args, **kwargs)
+
+
+def _guarded_getaddrinfo(host, *args, **kwargs):  # not even a DNS lookup for another host
+    if host is not None and not _is_loopback(host):
+        raise NetworkGuard(f"refused to resolve {host}: this script talks to loopback only")
+    return _getaddrinfo(host, *args, **kwargs)
+
+
+_getaddrinfo = socket.getaddrinfo
+socket.socket.connect, socket.socket.connect_ex = _guarded_connect, _guarded_connect_ex
+socket.create_connection, socket.getaddrinfo = _guarded_create, _guarded_getaddrinfo
+
+for name in list(os.environ):  # no endpoint, header or key from the shell reaches the SDK
+    if name.startswith(("TRACELOOP_", "OTEL_EXPORTER_")) or name in ("OPENAI_API_KEY", "OPENAI_BASE_URL"):
+        del os.environ[name]
+os.environ.update({
+    "TRACELOOP_TELEMETRY": "false", "TRACELOOP_METRICS_ENABLED": "false", "TRACELOOP_LOGGING_ENABLED": "false",
+    "TRACELOOP_SYNC_ENABLED": "false", "TRACELOOP_BASE_URL": LOOPBACK_ENDPOINT,
+    "OTEL_SDK_DISABLED": "false", "OTEL_METRICS_EXPORTER": "none", "OTEL_LOGS_EXPORTER": "none",
+    "OTEL_TRACES_EXPORTER": "none",
+})  # fmt: skip
+
+from google.protobuf.json_format import MessageToDict  # noqa: E402 - after the guard and the environment
+from openai import OpenAI  # noqa: E402
+from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans  # noqa: E402
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor  # noqa: E402
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter  # noqa: E402
+from traceloop.sdk import Traceloop  # noqa: E402
+from traceloop.sdk.decorators import agent, task, tool, workflow  # noqa: E402
 
 OUT = sys.argv[1]
 REPLIES = [
@@ -88,10 +167,18 @@ mem = InMemorySpanExporter()
 Traceloop.init(
     app_name="support-bot",
     processor=SimpleSpanProcessor(mem),
+    api_endpoint=LOOPBACK_ENDPOINT,
+    api_key=None,
     telemetry_enabled=False,
+    traceloop_sync_enabled=False,
+    should_enrich_metrics=False,
     disable_batch=True,
     resource_attributes={"service.version": "2.3.1", "deployment.environment.name": "production"},
 )
+for wrapper in ("metrics", "logger"):  # nothing but the in-memory span exporter was built
+    built = getattr(Traceloop, f"_Traceloop__{wrapper}_wrapper", None)
+    if built is not None:
+        raise NetworkGuard(f"Traceloop built a {wrapper} pipeline; this script must export nothing")
 client = OpenAI(base_url=f"http://127.0.0.1:{srv.server_port}/v1", api_key="sk-fake-not-a-key")
 TOOLS = [
     {
