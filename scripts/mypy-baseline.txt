@@ -52,8 +52,6 @@ src/fiden/blame.py: [index] Invalid index type "str | None" for "dict[str, list[
 src/fiden/blame.py: [misc] Generator has incompatible item type "float | None"; expected "bool"
 src/fiden/blame.py: [operator] Unsupported operand types for <= ("float" and "None")
 src/fiden/certify.py: [arg-type] Argument 1 to "relative_to" of "PurePath" has incompatible type "Path | None"; expected "str | PathLike[str]"
-src/fiden/certify.py: [arg-type] Argument 1 to "run_gate" has incompatible type "Project | None"; expected "Project"
-src/fiden/certify.py: [arg-type] Argument 1 to "use_workdir" has incompatible type "Project | None"; expected "Project"
 src/fiden/certify.py: [attr-defined] "expr" has no attribute "value"
 src/fiden/certify.py: [index] Value of type "Event | None" is not indexable
 src/fiden/certify.py: [index] Value of type "Event | None" is not indexable
@@ -63,12 +61,6 @@ src/fiden/certify.py: [union-attr] Item "None" of "Event | None" has no attribut
 src/fiden/certify.py: [union-attr] Item "None" of "IO[Any] | None" has no attribute "close"
 src/fiden/certify.py: [union-attr] Item "None" of "IO[Any] | None" has no attribute "flush"
 src/fiden/certify.py: [union-attr] Item "None" of "IO[Any] | None" has no attribute "write"
-src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "base_config"
-src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "code"
-src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "code_version"
-src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "name"
-src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "runner"
-src/fiden/certify.py: [union-attr] Item "None" of "Project | None" has no attribute "workdir"
 src/fiden/checks/synth.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
 src/fiden/cli/onboard.py: [no-redef] Name "langgraph" already defined (by an import)
 src/fiden/cli/optimize.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "FewShotProposer"; expected "SweepProposer"
@@ -293,7 +285,6 @@ src/fiden/loop.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no at
 src/fiden/loop.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "get"
 src/fiden/mcp/server.py: [arg-type] Argument 1 to "TraceStore" has incompatible type "Path | None"; expected "str | Path"
 src/fiden/mcp/server.py: [arg-type] Argument 1 to "resolve" has incompatible type "str | None"; expected "str | Path"
-src/fiden/mcp/server.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any] | None", variable has type "dict[Any, Any]")
 src/fiden/mcp/server.py: [attr-defined] "BaseModel" has no attribute "summary"
 src/fiden/monitor.py: [arg-type] Argument 1 to "round" has incompatible type "float | None"; expected "_SupportsRound2[float]"
 src/fiden/monitor.py: [arg-type] Argument 1 to "round" has incompatible type "float | None"; expected "_SupportsRound2[float]"
