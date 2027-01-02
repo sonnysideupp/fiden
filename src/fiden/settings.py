@@ -6,7 +6,8 @@
     tests = "fiden/tests.jsonl"      # drafted and confirmed expected outcomes
     labels = "fiden/labels.jsonl"    # human pass/fail labels on judged outputs
     checks = "fiden_checks.json"     # deterministic checks
-    workdir = ".fiden"               # caches, gate ledger, run history
+    workdir = ".fiden"               # caches, gate ledger, run history (the one work dir: a project
+                                     # that sets another is refused, fiden.actions.workdir_of)
 
     [draft]
     llm = "anthropic:claude-sonnet-5-5"
@@ -207,6 +208,7 @@ class Settings:
     labels: Path = Path("fiden/labels.jsonl")
     checks: Path = Path("fiden_checks.json")
     workdir: Path = Path(".fiden")
+    workdir_set: bool = False  # fiden.toml sets `workdir` (else it is the default, .fiden beside it)
     draft_llm: str | None = None
     draft_brief: str = ""
     draft_blind: bool = False
@@ -512,6 +514,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         labels=rel("labels", "fiden/labels.jsonl"),
         checks=rel("checks", "fiden_checks.json"),
         workdir=rel("workdir", ".fiden"),
+        workdir_set="workdir" in data,
         draft_llm=draft.get("llm"),
         draft_brief=brief,
         draft_blind=bool(draft.get("blind", False)),

@@ -80,9 +80,12 @@ class Sealed:
 
 
 def _project(settings):
-    from fiden.actions import configured_project
+    from fiden.actions import WorkdirConflict, configured_project
 
-    return configured_project(settings)
+    try:
+        return configured_project(settings)
+    except WorkdirConflict as exc:  # refused before anything moves: purging the wrong work dir loses nothing
+        raise SealedError(str(exc)) from None
 
 
 def _split_audit(cases: list[Case], share: float, salt: str) -> tuple[list[Case], list[Case]]:
@@ -226,7 +229,7 @@ def migrate(settings, *, encrypt: bool = False, margin: float | None = None, bud
     out.gate, out.gate_groups = len(gate_cases), len({c.group for c in gate_cases})
     out.audit, out.audit_groups = len(audit_cases), len({c.group for c in audit_cases})
     with store.working(encrypt):
-        out.purged = _purge_workdir(Path(settings.workdir), {c.id for c in held}, store)
+        out.purged = _purge_workdir(Path(project.workdir), {c.id for c in held}, store)
     removed = _expectation_ids(held)
     out.in_code = sorted(c.id for c in held if str(c.meta.get("expectation")) not in removed)
     return out

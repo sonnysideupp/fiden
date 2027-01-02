@@ -194,12 +194,16 @@ class Doctor:
             self.add("project", WARN, "none configured",
                      "set `project` in fiden.toml (fiden init --auto writes one), or pass --project")  # fmt: skip
             return None
-        from fiden.actions import configured_project
+        from fiden.actions import WorkdirConflict, configured_project
         from fiden.project import ImportFailed, NotLoadable, load_project
 
         try:
             project = configured_project(st, self.project) if st is not None else load_project(spec)
             splits = project.splits()
+        except WorkdirConflict as exc:  # no check reads a ledger until fiden knows which one is the project's
+            self.add("work dir", FAIL, str(exc).removeprefix("fiden: "),
+                     "make fiden.toml's workdir and the project's agree (or drop one of them)")  # fmt: skip
+            return None
         except SystemExit as exc:
             self.add("project", FAIL, f"{spec} exited while loading: {exc}", "run it with python to see why")
             return None

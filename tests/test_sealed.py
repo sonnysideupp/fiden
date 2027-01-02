@@ -256,3 +256,87 @@ async def test_the_mcp_gate_of_a_sealed_project_answers_with_a_verdict_only(seal
 
 def held_out_answers_in(text: str, answers: set[str]) -> list[str]:
     return [a for a in answers if a in text]
+
+
+# -- the work dir: fiden.toml's and the project's must agree, or fiden refuses -------------------------
+def _split_workdirs(tmp_path, toml_workdir: str | None = ".fiden", project_workdir: str = "data/fiden"):
+    """A repository whose project keeps its ledger in `project_workdir` while fiden.toml says
+    `toml_workdir` (None: fiden.toml says nothing, so the default .fiden)."""
+    from test_sealed_attack import APP
+
+    from fiden.evals.gate import GateLedger
+
+    root = make_repo(tmp_path / "repo")
+    (root / "app.py").write_text(
+        APP.replace('    name="memo",', f'    name="memo",\n    workdir=str(HERE / "{project_workdir}"),')
+    )
+    toml = 'project = "app.py:project"\n' + (f'workdir = "{toml_workdir}"\n' if toml_workdir else "")
+    (root / "fiden.toml").write_text(toml)
+    ledger = GateLedger(str(root / project_workdir))
+    for i in range(6):
+        ledger.record("fp", f"candidate-{i}")
+    return root
+
+
+@pytest.mark.parametrize("toml_workdir", [".fiden", None])
+def test_a_work_dir_fiden_toml_and_the_project_disagree_on_is_refused_not_switched(
+    tmp_path, monkeypatch, toml_workdir
+):
+    from fiden import actions
+    from fiden import settings as settings_mod
+
+    root = _split_workdirs(tmp_path, toml_workdir)
+    monkeypatch.chdir(root)
+    with pytest.raises(actions.WorkdirConflict) as err:
+        actions.configured_project(settings_mod.load(start=root))
+    msg = str(err.value)
+    assert str(root / ".fiden") in msg and str(root / "data" / "fiden") in msg
+    assert "data/fiden holds a gate ledger" in msg and 'workdir = "data/fiden"' in msg
+
+
+def test_doctor_reports_the_work_dir_conflict_instead_of_reading_the_wrong_ledger(
+    tmp_path, monkeypatch, capsys
+):
+    from fiden.cli import main
+
+    root = _split_workdirs(tmp_path)
+    monkeypatch.chdir(root)
+    main(["doctor"])
+    out = capsys.readouterr().out
+    assert "work dir" in out and "two work dirs" in out
+    assert "looks used" not in out  # no count read from the empty .fiden as if it were the ledger
+
+
+def test_migrate_refuses_a_work_dir_conflict_before_it_moves_anything(tmp_path, monkeypatch):
+    from fiden.cli import main
+
+    root = _split_workdirs(tmp_path)
+    monkeypatch.chdir(root)
+    before = (root / "fiden" / "tests.jsonl").read_text()
+    with pytest.raises(SystemExit, match="two work dirs"):
+        main(["seal", "migrate"])
+    assert (root / "fiden" / "tests.jsonl").read_text() == before and "[sealed]" not in (
+        root / "fiden.toml"
+    ).read_text()
+
+
+@pytest.mark.parametrize(
+    ("toml_workdir", "project_workdir"), [("data/fiden", "data/fiden"), ("data/fiden", None)]
+)
+def test_a_work_dir_named_once_or_the_same_twice_is_used(
+    tmp_path, monkeypatch, toml_workdir, project_workdir
+):
+    from test_sealed_attack import APP
+
+    from fiden import actions
+    from fiden import settings as settings_mod
+
+    root = make_repo(tmp_path / "repo")
+    if project_workdir:
+        (root / "app.py").write_text(
+            APP.replace('    name="memo",', f'    name="memo",\n    workdir="{project_workdir}",')
+        )
+    (root / "fiden.toml").write_text(f'project = "app.py:project"\nworkdir = "{toml_workdir}"\n')
+    monkeypatch.chdir(root)
+    project = actions.configured_project(settings_mod.load(start=root))
+    assert Path(project.workdir) == root / "data" / "fiden"

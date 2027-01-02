@@ -739,6 +739,8 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 | `--dir DIR` | the sandbox's directory when the project does not give one (default .fiden/sandbox) |
 | `--release RELEASE` | fidelity: the release whose runs to replay (default: the latest; 'all') |
 | `-n N` | fidelity: at most this many runs (default 200) |
+| `--repeats REPEATS` | fidelity: replays of each production run (default 2: measures the agent's sampling) |
+| `--retest RETEST` | fidelity: runs per case of the production config with real tools, which measure production's run-to-run variation where it ran a case once (default 0) |
 | `--measure` | sync: measure the fidelity again when anything went stale |
 | `--json` | print JSON instead of text |
 

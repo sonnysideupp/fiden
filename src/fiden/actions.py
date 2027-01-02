@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -68,9 +69,61 @@ from fiden.project import Project, load_project
 from fiden.tracing.span import Trace
 
 
+class WorkdirConflict(ValueError):
+    """fiden.toml and the project name different work dirs: fiden will not pick one."""
+
+
+def _same_project(settings, spec: str) -> bool:
+    """Whether `spec` (from the command line) names fiden.toml's own project."""
+    if not settings.project:
+        return False
+    target, sep, attr = spec.partition(":")
+    if target.endswith(".py"):
+        spec = str(Path(target).resolve()) + sep + attr
+    return spec == settings.project
+
+
+def _holds(workdir: Path) -> str:
+    """What a work dir holds that fiden would lose track of, for the conflict message."""
+    if (workdir / "cache" / "runs.sqlite").exists():
+        return "holds a gate ledger and cached runs (cache/runs.sqlite)"
+    return "holds files" if workdir.exists() and any(workdir.iterdir()) else "is empty or absent"
+
+
+def workdir_of(settings, project: Project, spec: str | None = None) -> Path | None:
+    """The one work dir of `project` run under `settings` (None: the project's own, untouched).
+
+    With a fiden.toml, its work dir (its `workdir`, default `.fiden` beside it) is the work dir: the
+    gate's ledger, the result cache, the sandbox, monitoring and the sealed gate's state all live
+    there, and commands that never load the project (`fiden monitor`, `fiden issues`) read it too. A
+    project that names a different one (`Project(workdir=...)`) is refused with `WorkdirConflict`,
+    never silently switched: one of them holds the ledger, and reading or purging the other would
+    count looks from nothing or delete the wrong runs. A project named on the command line that is not
+    fiden.toml's keeps its own work dir; so does any project when there is no fiden.toml."""
+    if settings.path is None or (spec is not None and not _same_project(settings, spec)):
+        return None
+    toml_dir = Path(settings.workdir).resolve()
+    own = str(project.workdir)
+    if own == Project.__dataclass_fields__["workdir"].default:  # the project names none
+        return toml_dir
+    root = Path(settings.root)
+    if toml_dir in {Path(own).resolve(), (root / own).resolve()}:
+        return toml_dir
+    theirs = (root / own).resolve() if not Path(own).is_absolute() else Path(own).resolve()
+    said = "sets" if getattr(settings, "workdir_set", True) else "does not set workdir, so it defaults to"
+    rel = os.path.relpath(theirs, root) if theirs.is_relative_to(root) else str(theirs)
+    raise WorkdirConflict(
+        f"fiden: two work dirs: {settings.path} {said} {toml_dir} ({_holds(toml_dir)}), but the project "
+        f"{project.name} sets workdir = {own!r} ({theirs}: {rel} {_holds(theirs)}). fiden keeps the gate's "
+        "ledger, cached runs and sealed state in one work dir and will not choose between them: make them "
+        f'agree, e.g. `workdir = "{rel}"` in fiden.toml and no workdir in the project'
+    )
+
+
 def configured_project(settings, spec: str | None = None, fresh: bool = False) -> Project:
-    """The project `spec` names, else the one fiden.toml names, with fiden.toml's work dir. `fresh`
-    re-imports the project file, so a long-running process sees edited cases and configs."""
+    """The project `spec` names, else the one fiden.toml names, with its one work dir (`workdir_of`:
+    fiden.toml's; `WorkdirConflict` when the project names another). `fresh` re-imports the project
+    file, so a long-running process sees edited cases and configs."""
     named = spec or settings.project
     if not named:
         raise ValueError("no project: pass PROJECT (module:attr) or set `project` in fiden.toml")
@@ -84,8 +137,9 @@ def configured_project(settings, spec: str | None = None, fresh: bool = False) -
             project.workers = int(conc["runs"])
     if project.errors is None and getattr(settings, "errors", None) is not None:
         project.errors = settings.errors  # [errors] in fiden.toml, unless the project sets its own
-    if settings.path is not None and spec is None:
-        project.workdir = str(settings.workdir)  # the project file says where the work dir is
+    workdir = workdir_of(settings, project, spec)
+    if workdir is not None:
+        project.workdir = str(workdir)
         for scorer in [project.scorer, *(g.scorer for g in project.guards)]:
             bind = getattr(scorer, "bind_workdir", None)
             if bind is not None:

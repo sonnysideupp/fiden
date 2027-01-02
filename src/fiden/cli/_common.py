@@ -68,8 +68,8 @@ def _project(a):
     spec = getattr(a, "project", None)
     try:
         project = configured_project(st, spec)
-    except ValueError as exc:  # no project named anywhere
-        raise SystemExit(f"fiden: {exc}") from None
+    except ValueError as exc:  # no project named anywhere, or two work dirs (fiden.actions.WorkdirConflict)
+        raise SystemExit(str(exc) if str(exc).startswith("fiden:") else f"fiden: {exc}") from None
     except NotLoadable as exc:  # the name is wrong, not the project's code: say where it was named
         where = "" if spec or st.path is None else f" (`project` in {st.path})"
         raise SystemExit(f"{exc}{where}") from None
