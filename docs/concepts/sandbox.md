@@ -137,7 +137,8 @@ measure them (`--retest 1`, or more production runs per case). The per-case esti
 over case groups (a case's runs are not independent evidence). The 95% interval comes from a bootstrap
 over groups, widened to at least the Wilson interval with one observation per group, so 12 of 12 is
 not certainty. The report also gives the **pass-rate shift**: the sandbox's mean pass rate minus
-production's, per case, with its interval.
+production's, per case, with its 95% interval (a bootstrap over groups). The gate requires both: the
+fidelity above its floor and the shift shown small ([below](#what-the-gate-does-with-it)).
 
 **Operating characteristics.** The estimator was simulated with 200 replications per cell, with
 cases drawn with a pass probability p:
@@ -193,9 +194,9 @@ For an agent that samples, the earlier share failed even a perfect sandbox every
 - a badly wrong sandbox passes in at most 12% of trials.
 
 That 12% is for an agent that passes its cases 70% of the time. There, breaking 40% of cases costs
-only 17 points of squared error: the true fidelity is 83%, above the floor, so passing is what the
-definition asks for. The **pass-rate shift** printed beside the score (about -26 points there) is
-what shows the damage.
+only 17 points of squared error: the true fidelity is 83%, above the floor, so the floor alone passes
+it. What shows the damage is the **pass-rate shift**, about -26 points there, and the gate now
+checks it too ([the shift rule](#the-pass-rate-shift)).
 
 Without a retest, cases are assumed deterministic, so the score sits below the truth. An agent that
 samples is then told to retest rather than passed: a perfect sandbox scores about 80% when cases pass
@@ -225,23 +226,117 @@ prints a `FIDELITY` line just above the verdict. From the NFL agent's gate
 
 ```
 PASS  sandbox fidelity: fidelity 99% (95% CI 91%-100%) on 69 cases, measured 2027-01-02T07:32:21+00:00 on release
-      nfl-v1; this gate's 205 tool calls in 74 runs: 107 fake, 66 real, 32 live
-FIDELITY sandbox fidelity 99% (95% CI 91%-100%, 69 cases); tool calls served: fake 52%, real 32%, live 16%
+      nfl-v1; pass-rate shift +1% (95% CI +0% to +5%, limit ±25%); this gate's 205 tool calls in 74 runs: 107
+      fake, 66 real, 32 live
+FIDELITY sandbox fidelity 99% (95% CI 91%-100%, 69 cases), pass-rate shift +1%; tool calls served: fake 52%, real
+      32%, live 16%
 ```
 
-`gate.json` keeps the same information under `fidelity`. The verdict is **INCONCLUSIVE** when any of
-these holds:
+`gate.json` keeps the same information under `fidelity` (with the limits it was decided at,
+`min_fidelity` and `max_shift`). The verdict is **INCONCLUSIVE** when any of these holds:
 
 - the fidelity was never measured;
 - the sandbox is stale (below);
 - the score's lower bound is under `GatePolicy.min_fidelity` (0.8);
+- the pass-rate shift's 95% interval does not lie within ±`GatePolicy.max_shift` (0.25);
 - more than `GatePolicy.max_simulated_rate` (5%) of the gate's tool calls were simulated by a model.
+
+All three limits can be set in `fiden.toml`, each a share from 0 to 1 (`max_shift` above 0), and
+`fiden gate`, `fiden optimize`, `fiden improve`, the loop and the MCP `gate` tool use them. A sealed
+gate keeps its store's policy and the defaults:
+
+```toml
+[sandbox]
+min_fidelity = 0.8
+max_shift = 0.25
+max_simulated_rate = 0.05
+```
 
 `min_fidelity` is a floor on the lower bound, so it works as an equivalence test: the sandbox adds at
 most 20% squared outcome error on top of the agent's own variation, a root-mean-square error of
 about 0.45 in a case's pass probability. When the lower bound is under the floor but the measured
 score is above it, the problem is too few case groups, not a poor sandbox. The check says so, and
 says about how many groups would clear the floor.
+
+### The pass-rate shift
+
+A sandbox that breaks cases in one direction moves every comparison made in it the same way. That
+is what corrupts a gate, and per-case squared error can stay under the floor while it happens: the
+40%-broken sandbox above has true fidelity 83% and moves the pass rate by -26 points. So the check
+is also an equivalence test on the shift (`fiden.sandbox.fidelity.shift_problem`): its 95% interval
+must lie within ±`max_shift`. It has three outcomes, all INCONCLUSIVE when not passed, because a
+sandbox problem is never the candidate's fault and never REJECTS it:
+
+- **shown too large**: the whole interval is outside ±`max_shift`. The check says the sandbox is
+  biased, passing more or fewer cases than production, and that the candidate is not at fault.
+- **most likely too large**: the measured shift is outside the limit but the interval still reaches
+  inside it. More groups would most likely show it biased.
+- **undetermined**: the measured shift is inside the limit but the interval is too wide. The check
+  says about how many groups at this spread would decide it (`groups_to_bound`: the interval
+  narrowing as 1/√groups), or fewer with more runs per case (`--retest N --repeats N`), the same way
+  a fidelity under the floor for want of groups says how many would clear it.
+
+A score with no shift (outcomes compared by output, or saved before the shift was measured) is
+decided on fidelity alone, and the check says so.
+
+**The default, 0.25, from simulation.** The shift is noisy for an agent that samples. Each case's
+shift is the mean of 2 replays minus the mean of its production runs, so at p = 0.7 with
+`--retest 1` its standard deviation is about 0.46, and in the simulation below the 95% interval was
+±12.5 points on 50 groups and ±7.3 on 150 (±9.6 and ±5.6 for the beta agent). A limit of 5 or 10 points cannot be shown at these sizes, even for a
+perfect sandbox: at ±10%, a perfect sandbox of the p=0.7 agent with a retest passes 0% of the time
+on 50 cases and 58% on 150, where it passed 85% and 100% before. The default is the smallest limit in
+{5, 10, 15, 20, 25, 30}% that keeps every perfect sandbox with a retest at its earlier pass rate,
+within the simulation's noise. At 20% the perfect p=0.7 sandbox on 50 cases falls from 85% to 65%;
+at 25% it is 82.5%. Tighten it in `fiden.toml` once you measure on 150 or more groups with a retest:
+there, ±15% keeps the perfect sandboxes at 98%-100%.
+
+The check, simulated by `scripts/fidelity_sim.py` with 400 measurements per cell (the agents and
+sandboxes above, plus a "biased, small" sandbox that lowers every case's pass probability by 10
+points, or for the deterministic agent fails one passing case in six). **before** is the fidelity
+floor alone, **after** adds the shift rule at the default ±25%, and the last two columns show
+tighter limits:
+
+| agent | sandbox | cases | retest | true fidelity | true shift | before | after (±25%) | ±20% | ±10% |
+|---|---|---|---|---|---|---|---|---|---|
+| deterministic | perfect | 50 | 0 or 1 | 100% | 0 | 100% | 100% | 100% | 100% |
+| deterministic | perfect | 150 | 0 or 1 | 100% | 0 | 100% | 100% | 100% | 100% |
+| deterministic | slightly wrong (10%) | 50 | 0 | 90% | -2 pts | 47.5% | 47.5% | 47.5% | 31.0% |
+| deterministic | slightly wrong (10%) | 150 | 1 | 90% | -2 pts | 92.7% | 92.7% | 92.7% | 83.0% |
+| deterministic | badly wrong (40%) | 50 or 150 | 0 or 1 | 60% | -8 pts | 0% | 0% | 0% | 0% |
+| deterministic | biased, small | 50 | 0 | 90% | -10 pts | 43.8% | 43.8% | 43.8% | 10.7% |
+| deterministic | biased, small | 150 | 1 | 90% | -10 pts | 93.2% | 93.2% | 93.2% | 6.2% |
+| p=0.7 | perfect | 50 | 1 | 100% | 0 | 85.3% | 82.5% | 64.7% | 0% |
+| p=0.7 | perfect | 150 | 1 | 100% | 0 | 100% | 100% | 100% | 57.8% |
+| p=0.7 | slightly wrong (10%) | 50 | 1 | 96% | -6 pts | 67.0% | 56.5% | 37.0% | 0% |
+| p=0.7 | slightly wrong (10%) | 150 | 1 | 96% | -6 pts | 98.5% | 98.5% | 92.0% | 12.0% |
+| p=0.7 | badly wrong (40%) | 50 | 1 | 83% | -26 pts | 8.5% | 0.5% | 0% | 0% |
+| p=0.7 | badly wrong (40%) | 150 | 1 | 83% | -26 pts | 7.2% | 0.3% | 0% | 0% |
+| p=0.7 | biased, small | 50 | 1 | 99% | -10 pts | 83.3% | 58.5% | 34.7% | 0% |
+| p=0.7 | biased, small | 150 | 1 | 99% | -10 pts | 100% | 96.8% | 75.7% | 2.0% |
+| beta(.5,.5) | perfect | 50 | 1 | 100% | 0 | 96.0% | 95.8% | 91.2% | 16.3% |
+| beta(.5,.5) | perfect | 150 | 1 | 100% | 0 | 100% | 100% | 100% | 86.0% |
+| beta(.5,.5) | slightly wrong (10%) | 50 | 1 | 94% | 0 | 68.5% | 67.2% | 60.5% | 3.7% |
+| beta(.5,.5) | slightly wrong (10%) | 150 | 1 | 94% | 0 | 98.8% | 98.8% | 98.8% | 64.5% |
+| beta(.5,.5) | badly wrong (40%) | 50 | 1 | 75% | 0 | 0.7% | 0.7% | 0.5% | 0% |
+| beta(.5,.5) | badly wrong (40%) | 150 | 1 | 76% | 0 | 0% | 0% | 0% | 0% |
+| beta(.5,.5) | biased, small | 50 | 1 | 99% | -9 pts | 92.0% | 82.3% | 62.7% | 6.5% |
+| beta(.5,.5) | biased, small | 150 | 1 | 99% | -9 pts | 100% | 100% | 96.8% | 6.5% |
+
+Without a retest the floor alone already passes an agent that samples rarely (at most 1.3% for
+p=0.7, 18%-70% for beta), and the shift rule changes those rates by at most 0.3 points. What the rule does:
+
+- the lenient case is gone: the 40%-broken sandbox of the p=0.7 agent passes 0.3%-0.5% of the time,
+  not 7%-9%;
+- a deterministic agent's results are unchanged at ±25% in every cell (its shift interval is narrow,
+  and no sandbox here moves it 25 points);
+- a perfect sandbox keeps its pass rate (82.5% against 85.3% on 50 p=0.7 cases, the same elsewhere);
+- a 10-point bias is caught only partly at the default: it passes 58.5% of the time on 50 p=0.7
+  cases and 96.8% on 150 (83.3% and 100% before). Showing a shift that small takes more groups or
+  more runs per case, and a tighter limit: at ±20% it passes 75.7% on 150 p=0.7 cases, at ±15%
+30.7%.
+
+The NFL agent's sandbox has a shift of +1.5 points (95% CI 0.0 to +4.6, 52 groups) and passes at
+the default and at ±5%.
 
 A verdict earned in a sandbox that does not mirror production is not evidence about production.
 Unmatched calls count as replay misses, under the existing limit

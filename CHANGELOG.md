@@ -307,8 +307,24 @@ Fixed before release (found by running the sandbox and the sealed gate on a real
 - **The gate shows fidelity with the verdict.** Runs made in a sandbox add a "sandbox fidelity"
   check and a `FIDELITY` line, and `gate.json` gets `fidelity`. The verdict is INCONCLUSIVE when
   the fidelity was never measured, is stale, has a lower bound under `GatePolicy.min_fidelity`
-  (0.8), or when more than `GatePolicy.max_simulated_rate` (5%) of the gate's tool calls were
-  simulated.
+  (0.8), has a pass-rate shift whose 95% interval is not within ±`GatePolicy.max_shift` (0.25), or
+  when more than `GatePolicy.max_simulated_rate` (5%) of the gate's tool calls were simulated. The
+  shift rule is an equivalence test: a sandbox that breaks cases in one direction moves every
+  comparison made in it even with its squared error under the floor. A shift shown too large says
+  the sandbox is biased and the candidate is not at fault (never REJECTED); one too wide to decide
+  says about how many groups would, or to add `--retest`/`--repeats`. Simulated with
+  `scripts/fidelity_sim.py` (400 measurements a cell): a sandbox breaking 40% of a p=0.7 agent's
+  cases (true fidelity 83%, shift -26 points) passed the floor 7%-9% of the time and now passes
+  0.3%-0.5%; a perfect sandbox with `--retest 1` passes at its earlier rate (82.5% against 85.3% on
+  50 p=0.7 cases, 95.8% against 96.0% for the beta agent, 100% on 150); a deterministic agent's
+  results are unchanged in every cell. 0.25 is the smallest limit that keeps perfect sandboxes
+  passing on 50 cases; ±10% would pass a perfect p=0.7 sandbox 0% of the time there. A 10-point
+  bias is only partly caught at the default (58.5% pass on 50 p=0.7 cases, 96.8% on 150). The NFL
+  agent's sandbox (shift +1.5 points, 95% CI 0.0 to +4.6) still passes. See
+  `docs/concepts/sandbox.md#the-pass-rate-shift`.
+- **`[sandbox]` in `fiden.toml`**: `min_fidelity`, `max_shift` and `max_simulated_rate`, each a share
+  from 0 to 1 (checked on load), for `fiden gate`, `fiden optimize`, `fiden improve`, `fiden
+  sandbox fidelity`, the loop and the MCP `gate` tool (`GatePolicy.from_settings`).
 - **Sync with production.** `fiden sandbox sync` (and `fiden monitor`, on every run, through
   `fiden.sandbox.sync.monitor_hook`) adds new traffic's recordings. It marks stale a new release, a
   new tool (flagged for review) or a changed response schema (a field removed, added or retyped,

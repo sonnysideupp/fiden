@@ -66,7 +66,10 @@ fiden sandbox status              # tools, recordings, shapes, the score, what i
 ```
 
 `fidelity` replays each production run twice (`--repeats`) and exits 0 when the score's lower bound
-reaches the gate's floor (80%), and 2 otherwise. The score is how far the sandbox moves the agent's
+reaches the gate's floor (80%) and the pass-rate shift's 95% interval lies within ±25%, and 2
+otherwise, saying which failed and, for an interval that is only too wide, how many groups would
+decide it. Both limits are `[sandbox] min_fidelity` and `max_shift` in `fiden.toml`
+([why these defaults](../concepts/sandbox.md#the-pass-rate-shift)). The score is how far the sandbox moves the agent's
 outcomes from production's, beyond the agent's own run-to-run variation
 ([the definition](../concepts/sandbox.md#the-fidelity-score)), so a model that samples is not
 mistaken for a broken sandbox, provided production's variation is measured. If production ran each
@@ -78,7 +81,8 @@ production did not see.
 ## 4. Gate in it
 
 Nothing changes in how you gate: `fiden gate` runs both sides in the sandbox, and prints the
-fidelity with the verdict. A stale or unmeasured sandbox makes the verdict INCONCLUSIVE.
+fidelity with the verdict. A stale or unmeasured sandbox makes the verdict INCONCLUSIVE, and so does
+one that moves the pass rate: a sandbox problem never REJECTS the candidate.
 
 ## 5. Keep it in sync
 
@@ -151,12 +155,16 @@ INCONCLUSIVE
   PASS  guard: hand-written test: Δ +0.625, CI [+0.250, +1.000], n=8
   PASS  replay fidelity: base 0% (0 of 49), candidate 0% (0 of 21) of replayable calls ran live
   PASS  sandbox fidelity: fidelity 99% (95% CI 91%-100%) on 69 cases, measured 2027-01-02T07:32:21+00:00 on release
-        nfl-v1; this gate's 205 tool calls in 74 runs: 107 fake, 66 real, 32 live
-  FIDELITY sandbox fidelity 99% (95% CI 91%-100%, 69 cases); tool calls served: fake 52%, real 32%, live 16%
+        nfl-v1; pass-rate shift +1% (95% CI +0% to +5%, limit ±25%); this gate's 205 tool calls in 74 runs:
+        107 fake, 66 real, 32 live
+  FIDELITY sandbox fidelity 99% (95% CI 91%-100%, 69 cases), pass-rate shift +1%; tool calls served: fake 52%,
+        real 32%, live 16%
 ```
 
 The two fidelity lines come from running this gate a second time, after fidelity was measured under
-its current definition. That run served slightly different tool calls, so the counts in those lines
+its current definition, and were read again from the same cached runs once the gate checked the
+pass-rate shift: +1.5 points (95% CI 0.0 to +4.6 on 52 groups), within ±25% (and ±5%), so the check
+still passes and the verdict is unchanged. That run served slightly different tool calls, so the counts in those lines
 differ from the rest: the 37 live calls below are the first run's.
 
 The candidate fixed 13 of the 21 test cases and made none worse. One of them is `dev-ats_record-1`
