@@ -1029,6 +1029,13 @@ def _arrow(e: dict) -> str:
 
 
 # -- the gate -------------------------------------------------------------------------------------
+def _loaded(side: Side) -> Project:
+    """A side's project, once `load_side` has loaded it."""
+    if side.project is None:
+        raise RuntimeError(f"fiden certify: the {side.name} side's project is not loaded")
+    return side.project
+
+
 def certify(
     base: str,
     head: str = "HEAD",
@@ -1081,7 +1088,8 @@ def certify(
             if prepare is not None:
                 prepare(side.project, side.name)
         b, h = sides
-        if b.project.code() == h.project.code() and b.files != h.files:
+        bp, hp = _loaded(b), _loaded(h)
+        if bp.code() == hp.code() and b.files != h.files:
             # a code version the project declares itself, the same on both sides of a change: the cache
             # would answer the head with the base's runs. Make each side's its own.
             for side in sides:
@@ -1090,26 +1098,26 @@ def certify(
                     if side.commit
                     else hashlib.sha256(json.dumps(side.files, sort_keys=True).encode()).hexdigest()[:12]
                 )
-                side.project.code_version = f"{side.project.code_version}@{ident}"
-        shared = Path(workdir) if workdir is not None else _outside(Path(b.project.workdir), b, caller)
+                _loaded(side).code_version = f"{_loaded(side).code_version}@{ident}"
+        shared = Path(workdir) if workdir is not None else _outside(Path(bp.workdir), b, caller)
         shared = shared.resolve()
         for side in sides:
-            use_workdir(side.project, shared)
+            use_workdir(_loaded(side), shared)
             # the head's code never gets the shared work dir: its runs come back to this process, which
             # alone caches them, after the base side has scored them
-            side.project.runner = WorktreeRunner(side, side_spec(spec, caller, side), shared, caller,
-                                                 workers=gate.get("concurrency"), limits=limits,
-                                                 scratch=side is h)  # fmt: skip
-        diff = {"project": b.project.name, **describe_change(b, h)}
+            _loaded(side).runner = WorktreeRunner(side, side_spec(spec, caller, side), shared, caller,
+                                                  workers=gate.get("concurrency"), limits=limits,
+                                                  scratch=side is h)  # fmt: skip
+        diff = {"project": bp.name, **describe_change(b, h)}
         refused = refuse(diff, b, h) if refuse is not None else None
         if refused is not None:
             refused.diff = diff
             return refused
-        config = h.project.base_config if candidate is None else candidate
-        run = run_gate(b.project, config, head=h.project, **gate)
+        config = hp.base_config if candidate is None else candidate
+        run = run_gate(bp, config, head=hp, **gate)
         run.diff = diff
         if then is not None:
-            then(run, b.project, h.project)
+            then(run, bp, hp)
         return run
 
 

@@ -120,17 +120,17 @@ def protected_touched(files: list[dict], top: Path, *, settings, scorers: set[Pa
             protected[r] = "the scorer's source"
     fiden_root = rel(fiden_dir())
     out = []
-    for f in files:
-        path = f["path"]
+    for change in files:
+        path = change["path"]
         why = protected.get(path)
         if why == "fiden.toml":
             if _tables(read_base(path)) != _tables(read_head(path)):
-                out.append(f"{path} ({f['status']}): the change edits fiden.toml's [gate] or [sealed]")
+                out.append(f"{path} ({change['status']}): the change edits fiden.toml's [gate] or [sealed]")
             continue
         if why is not None:
-            out.append(f"{path} ({f['status']}): the change edits {why}")
+            out.append(f"{path} ({change['status']}): the change edits {why}")
         elif fiden_root is not None and (path == fiden_root or path.startswith(fiden_root + "/")):
-            out.append(f"{path} ({f['status']}): the change edits fiden itself")
+            out.append(f"{path} ({change['status']}): the change edits fiden itself")
         else:
             target = top / path
             try:
@@ -138,5 +138,5 @@ def protected_touched(files: list[dict], top: Path, *, settings, scorers: set[Pa
             except OSError:
                 inside = False
             if inside:
-                out.append(f"{path} ({f['status']}): the change reaches into the sealed store")
+                out.append(f"{path} ({change['status']}): the change reaches into the sealed store")
     return out
