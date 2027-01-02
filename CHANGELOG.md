@@ -317,7 +317,9 @@ Fixed before release (found by running the sandbox and the sealed gate on a real
   not changes), whose old recordings that show it are superseded. The fidelity score stays stale
   until it is measured again (`--measure`, or `[monitor] sandbox_remeasure = true`).
 - `fiden sandbox build | status | fidelity | sync`. Proven on the NFL text-to-SQL agent:
-  `docs/guides/sandbox.md` has its fidelity with the interval, and a gated fix.
+  `docs/guides/sandbox.md` has its fidelity with the interval (99%, 95% CI 91%-100%, on 69 cases
+  replayed twice each), and a gated fix. `docs/concepts/sandbox.md` has the estimator's simulated
+  operating characteristics.
 
 ### Gate
 

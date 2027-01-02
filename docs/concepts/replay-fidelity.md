@@ -11,6 +11,11 @@ them: new SQL, another retrieval, reads in another order or after a write. For t
 run, stateful fakes matched by normalized arguments and session state, simulation only as a marked
 last resort) and a measured fidelity score that every verdict reports.
 
+That score measures how far the sandbox moves the agent's outcomes from production's, beyond the
+agent's own run-to-run variation ([the definition](sandbox.md#the-fidelity-score)). An agent that
+samples is not scored as a broken sandbox, provided production's variation is measured (`fiden
+sandbox fidelity --retest 1`, or several production runs per case).
+
 ## The gate's rule
 
 When more than 10% of replayable calls on either side had to run live (`GatePolicy.max_replay_miss_rate

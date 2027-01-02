@@ -100,23 +100,122 @@ the cut for every span (see [Gaps](#gaps)).
 
 ## The fidelity score
 
-Fidelity is measured, not assumed. `fiden sandbox fidelity` (`fiden.sandbox.measure`) takes each
-sampled production run (by default the latest release's, chosen by a hash of the trace id). It
-replays that run's recorded config on its recorded inputs, in the run's own environment, and scores
-the replay with the project's scorer. A run is **reproduced** when the replay's pass/fail equals
-production's. For a run production did not score, reproduced means the outputs match. The share
-reproduced comes with a 95% interval clustered on the case group (`cluster_share`: a case's
-repeated runs are not independent evidence).
+Fidelity is measured, not assumed. `fiden sandbox fidelity` (`fiden.sandbox.measure`) replays the
+*unchanged* production version in the sandbox, on production's own runs: by default the latest
+release's, sampled by a hash of the trace id. A sandbox that changes the outcomes of the version
+already deployed will change a candidate's too. Each sampled run is replayed on its recorded inputs,
+in its own environment, `repeats` times (default 2), and each replay is scored with the project's
+scorer.
 
-The replay runs the *unchanged* production version. If the sandbox flips outcomes for the version
-already deployed, it will flip them for a candidate too. For every run that did not reproduce, the
-report names the first step that diverged:
+**Why not agreement.** Counting how often a replay's pass/fail equals production's confuses the
+sandbox with the model's sampling. An agent that passes a case with probability p agrees with itself
+only p² + (1-p)² of the time. At p = 0.7 a perfect sandbox would score 58%, and no floor on that share
+can be met by an agent that samples, whatever the sandbox does.
+
+**The definition.** For each case, let p be the distribution of production's outcome and q the
+sandbox's. The outcome is pass/fail, or the output itself when production did not score the run. The
+sandbox's error on the case is d = ½ Σ_k (p_k - q_k)², which for pass/fail is (p - q)², and
+
+    fidelity = 1 - mean over cases of d
+
+This is 1 for a perfect sandbox, however much the agent samples. For a deterministic agent it is
+exactly the share of cases whose outcome the sandbox reproduces, which is the earlier definition
+(the NFL agent below still scores 100%). It is estimated without bias from three agreement rates,
+because for independent draws d = (A_pp + A_ss)/2 - A_sp:
+
+- `A_sp`: a replay agrees with the production run it replays (each replay is paired with its own
+  recorded run, whose world it is served);
+- `A_pp`: two production runs of the case agree. This is production's own test-retest: pairs among the
+  case's recorded runs in the release, plus `--retest N` runs of the production config with real
+  tools;
+- `A_ss`: two replays of the same recorded run agree.
+
+A case that production ran only once, with no retest, has no measured run-to-run variation. It is
+assumed deterministic (A_pp = 1). For an agent that samples, that overstates the error, so it can only
+lower the score. The report counts those cases and, when the replays show the agent samples, says to
+measure them (`--retest 1`, or more production runs per case). The per-case estimates are averaged
+over case groups (a case's runs are not independent evidence). The 95% interval comes from a bootstrap
+over groups, widened to at least the Wilson interval with one observation per group, so 12 of 12 is
+not certainty. The report also gives the **pass-rate shift**: the sandbox's mean pass rate minus
+production's, per case, with its interval.
+
+**Operating characteristics.** The estimator was simulated with 200 replications per cell, with
+cases drawn with a pass probability p:
+
+- deterministic agent: p is 0 or 1, 60% passing;
+- "p=0.7": every case passes 70% of the time;
+- beta(.5,.5): most cases near 0 or 1, some in between.
+
+A "slightly wrong" sandbox breaks 10% of cases and a "badly wrong" one 40%. Breaking a case pushes it
+to the other outcome (p becomes 0.05 or 0.95). Each production run is replayed twice. The columns
+are:
+
+- **true** is the fidelity by the definition;
+- **est** is the mean estimate and **low** the mean lower bound;
+- **cover** is how often the 95% interval held the true value;
+- **pass** is how often the gate's floor (lower bound ≥ 80%) was met;
+- **old pass** is the same for the earlier agreement share.
+
+| agent | sandbox | cases | retest | true | est | low | cover | pass | old pass |
+|---|---|---|---|---|---|---|---|---|---|
+| deterministic | perfect | 50 | - | 100% | 100% | 93% | 100% | 100% | 100% |
+| deterministic | perfect | 150 | - | 100% | 100% | 98% | 100% | 100% | 100% |
+| deterministic | slightly wrong (10%) | 50 | - | 90% | 90% | 79% | 100% | 43% | 43% |
+| deterministic | slightly wrong (10%) | 150 | - | 90% | 90% | 84% | 100% | 91% | 91% |
+| deterministic | badly wrong (40%) | 50 | - | 60% | 60% | 46% | 100% | 0% | 0% |
+| deterministic | badly wrong (40%) | 150 | - | 60% | 60% | 52% | 100% | 0% | 0% |
+| p=0.7 | perfect | 50 | 1 | 100% | 97% | 86% | 99% | 90% | 0% |
+| p=0.7 | perfect | 150 | 1 | 100% | 99% | 93% | 100% | 100% | 0% |
+| p=0.7 | slightly wrong (10%) | 50 | 1 | 96% | 94% | 82% | 98% | 62% | 0% |
+| p=0.7 | slightly wrong (10%) | 150 | 1 | 96% | 96% | 88% | 98% | 97% | 0% |
+| p=0.7 | badly wrong (40%) | 50 | 1 | 83% | 83% | 68% | 94% | 7% | 0% |
+| p=0.7 | badly wrong (40%) | 150 | 1 | 83% | 83% | 74% | 98% | 12% | 0% |
+| p=0.7 | perfect | 50 | 0 | 100% | 80% | 66% | 0% | 1% | 0% |
+| p=0.7 | perfect | 150 | 0 | 100% | 79% | 72% | 0% | 0% | 0% |
+| beta(.5,.5) | perfect | 50 | 1 | 100% | 98% | 89% | 98% | 94% | 0% |
+| beta(.5,.5) | perfect | 150 | 1 | 100% | 99% | 94% | 98% | 100% | 0% |
+| beta(.5,.5) | slightly wrong (10%) | 50 | 1 | 94% | 93% | 82% | 99% | 64% | 0% |
+| beta(.5,.5) | slightly wrong (10%) | 150 | 1 | 94% | 94% | 88% | 98% | 99% | 0% |
+| beta(.5,.5) | badly wrong (40%) | 50 | 1 | 76% | 76% | 62% | 98% | 2% | 0% |
+| beta(.5,.5) | badly wrong (40%) | 150 | 1 | 75% | 76% | 67% | 100% | 0% | 0% |
+| beta(.5,.5) | perfect | 50 | 0 | 100% | 88% | 76% | 10% | 20% | 0% |
+| beta(.5,.5) | perfect | 150 | 0 | 100% | 88% | 82% | 0% | 74% | 0% |
+
+A deterministic agent scores exactly as before. A perfect sandbox passes, a badly wrong one never
+does, and a slightly wrong one (true fidelity 90%) passes once there are enough cases to show it is
+above 80%.
+
+For an agent that samples, the earlier share failed even a perfect sandbox every time. With
+`--retest 1`:
+
+- a perfect sandbox passes 90%-100% of the time;
+- the interval holds the true value 94%-100% of the time;
+- a badly wrong sandbox passes in at most 12% of trials.
+
+That 12% is for an agent that passes its cases 70% of the time. There, breaking 40% of cases costs
+only 17 points of squared error: the true fidelity is 83%, above the floor, so passing is what the
+definition asks for. The **pass-rate shift** printed beside the score (about -26 points there) is
+what shows the damage.
+
+Without a retest, cases are assumed deterministic, so the score sits below the truth. An agent that
+samples is then told to retest rather than passed: a perfect sandbox scores about 80% when cases pass
+70% of the time, and 88% for the beta agent.
+
+**Where replays diverge.** Outcomes can agree by chance; inputs say what the sandbox got wrong. Every
+replay is compared step by step with the run it replays, and the report names the first step that
+differs:
 
 - `model input`: a model call's prompt differed, so the sandbox does not hold something the agent
   reads (the classic case is today's date);
-- `model output`: the same prompt was answered differently (model nondeterminism);
-- `tool arguments` or `tool result`: a tool call differed, or its answer did;
-- `path`: the run took other steps.
+- `tool result`: a tool call was answered differently in the sandbox, or failed;
+- `model output`: the same prompt was answered differently (sampling, not the sandbox);
+- `tool arguments` or `path`: the agent made other calls after no difference it could see in its
+  inputs (an uninstrumented model call, randomness in code);
+- `run error` or `output`: the same steps ended in a different error or final answer;
+- `score`: the same steps and answer were scored differently (a scorer that is not deterministic).
+
+`model input` and `tool result` mean the sandbox handed the agent something production did not. The
+report counts them over all replays, whether or not the outcome agreed.
 
 ## What the gate does with it
 
@@ -125,9 +224,9 @@ prints a `FIDELITY` line just above the verdict. From the NFL agent's gate
 ([guide](../guides/sandbox.md#the-nfl-agent-end-to-end)):
 
 ```
-PASS  sandbox fidelity: reproduces production in 100% of 69 runs (95% CI 93%-100%), measured
-      2027-01-02T04:58:20+00:00 on release nfl-v1; this gate's 207 tool calls in 74 runs: 102 fake, 68 real, 37 live
-FIDELITY sandbox 100% of production runs reproduced (95% CI 93%-100%, n=69); tool calls served: fake 49%, real 33%, live 18%
+PASS  sandbox fidelity: fidelity 99% (95% CI 91%-100%) on 69 cases, measured 2027-01-02T07:32:21+00:00 on release
+      nfl-v1; this gate's 205 tool calls in 74 runs: 107 fake, 66 real, 32 live
+FIDELITY sandbox fidelity 99% (95% CI 91%-100%, 69 cases); tool calls served: fake 52%, real 32%, live 16%
 ```
 
 `gate.json` keeps the same information under `fidelity`. The verdict is **INCONCLUSIVE** when any of
@@ -137,6 +236,12 @@ these holds:
 - the sandbox is stale (below);
 - the score's lower bound is under `GatePolicy.min_fidelity` (0.8);
 - more than `GatePolicy.max_simulated_rate` (5%) of the gate's tool calls were simulated by a model.
+
+`min_fidelity` is a floor on the lower bound, so it works as an equivalence test: the sandbox adds at
+most 20% squared outcome error on top of the agent's own variation, a root-mean-square error of
+about 0.45 in a case's pass probability. When the lower bound is under the floor but the measured
+score is above it, the problem is too few case groups, not a poor sandbox. The check says so, and
+says about how many groups would clear the floor.
 
 A verdict earned in a sandbox that does not mirror production is not evidence about production.
 Unmatched calls count as replay misses, under the existing limit

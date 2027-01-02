@@ -122,9 +122,17 @@ The sandbox answered each new query from real data in a transaction per run, rol
 counted none as a miss. The unit tests reproduce the other two failures, order and state (a reordered
 read given the wrong payload, a read after a reordered write given the pre-write balance).
 
-**Fidelity.** Replaying the unchanged `nfl-v1` config on its own 69 production runs reproduced
-production's outcome in **69 of 69 runs: 100%, 95% CI 93%-100%** (52 case groups). All 169 tool
-calls were answered by the stateful fake, with none unmatched. It needed one fix first: the
+**Fidelity.** Replaying the unchanged `nfl-v1` config twice on each of its 69 production runs
+reproduced production's outcome in 136 of 138 replays. That gives **fidelity 99%, 95% CI 91%-100%**
+(69 cases in 52 groups, above the 80% floor). The two misses are both replays of one case
+(`dev-average_total_line-1~team:PIT`). They agree with each other and first diverge at `model output`:
+the same prompt, answered differently by the model even under greedy decoding, not something the
+sandbox fed it. Of the 338 tool calls, 332 were answered by the stateful fake and 6 by the real
+database (the diverging SQL), with none unmatched. No replay read a model input or tool result that
+production did not see. Each case ran once in production and its two replays always agreed, so the
+agent shows no run-to-run variation to allow for, and the score is the share reproduced, as before.
+(Measured before this definition, with one replay per run, it was 69 of 69, 100%, 95% CI 93%-100%.)
+It needed one fix first: the
 agent's prompt includes today's date (`prompts.season_context()`, read from the clock and the
 database), which a replay on another day reads differently. Recording that read as the tool
 `env.season_context` pins it. `tests/test_sandbox.py::test_fidelity_names_an_input_the_sandbox_does_not_hold`
@@ -142,10 +150,14 @@ INCONCLUSIVE
         guard groups) coming out like these would show it non-inferior, 80% of the time
   PASS  guard: hand-written test: Δ +0.625, CI [+0.250, +1.000], n=8
   PASS  replay fidelity: base 0% (0 of 49), candidate 0% (0 of 21) of replayable calls ran live
-  PASS  sandbox fidelity: reproduces production in 100% of 69 runs (95% CI 93%-100%), measured on release nfl-v1;
-        this gate's 207 tool calls in 74 runs: 102 fake, 68 real, 37 live
-  FIDELITY sandbox 100% of production runs reproduced (95% CI 93%-100%, n=69); tool calls served: fake 49%, real 33%, live 18%
+  PASS  sandbox fidelity: fidelity 99% (95% CI 91%-100%) on 69 cases, measured 2027-01-02T07:32:21+00:00 on release
+        nfl-v1; this gate's 205 tool calls in 74 runs: 107 fake, 66 real, 32 live
+  FIDELITY sandbox fidelity 99% (95% CI 91%-100%, 69 cases); tool calls served: fake 52%, real 32%, live 16%
 ```
+
+The two fidelity lines come from running this gate a second time, after fidelity was measured under
+its current definition. That run served slightly different tool calls, so the counts in those lines
+differ from the rest: the 37 live calls below are the first run's.
 
 The candidate fixed 13 of the 21 test cases and made none worse. One of them is `dev-ats_record-1`
 ("Cleveland's record against the spread in 2007"). In production, `nfl-v1` listed the games (16
