@@ -58,6 +58,8 @@ def cmd_gate(a) -> int:
     from fiden.evals.gate import GatePolicy
     from fiden.sinks.cli import gate_sink, gate_writeback
 
+    if _sealed(a):
+        return _gate_sealed(a)
     if getattr(a, "continue_dir", None):
         return _gate_continue(a)
     if a.base or a.head:
@@ -100,6 +102,70 @@ def cmd_gate(a) -> int:
     )  # --out: gate_run.json; --push: the run and verdict, written back
     _print_next(a, run)
     return code
+
+
+def _sealed(a) -> bool:
+    """Whether this project's held-out cases are sealed (fiden.sealed): a fiden.toml that names a store,
+    or a root the registry says is sealed (whatever fiden.toml now says)."""
+    from fiden.sealed.store import SealedError, for_settings
+
+    try:
+        return for_settings(_settings(a)) is not None
+    except SealedError:  # sealed, and something is off: the sealed gate says what, as its verdict
+        return True
+
+
+# flags a sealed gate does not take: each would read or change what it keeps from the caller
+_NOT_SEALED = {"continue_dir": "--continue", "test_set": "--test-set", "component": "--component",
+               "design": "--design", "run_anyway": "--run-anyway", "push": "--push"}  # fmt: skip
+
+
+def _gate_sealed(a) -> int:
+    """A sealed project's gate: in the sealed gate's own process, which answers with a verdict and a
+    coarse reason only (fiden.sealed.gate). gate.json (--out) and the comment say as much and no more;
+    the full report is for a person at a terminal: `fiden seal report RUN`."""
+    from fiden.sealed.gate import request
+
+    used = [flag for dest, flag in _NOT_SEALED.items() if getattr(a, dest, None)]
+    if used:
+        raise SystemExit(f"fiden gate: {', '.join(used)}: not with a sealed test set (fiden seal status); the sealed "
+                         "gate keeps its design, its cases and its evidence to itself")  # fmt: skip
+    if a.head and not a.base:
+        raise SystemExit("fiden gate: --head needs --base, the commit the change is judged against")
+    if not a.base and not a.candidate:
+        raise SystemExit("fiden gate: pass --candidate CONFIG (a config change), or --base REF [--head REF] "
+                         "(any change between two commits)")  # fmt: skip
+    st = _settings(a)
+    candidate = read_json(a.candidate, "--candidate") if a.candidate else None
+    if a.expect_fingerprint and not a.quiet:
+        print("NOTE  --expect-fingerprint: the sealed gate holds the run to what a person approved instead")
+    if not a.quiet:
+        print(
+            "sealed gate: judging in its own process (the held-out cases never reach this one) ...",
+            flush=True,
+        )
+    verdict = request(st, mode="change" if a.base else "config", project=a.project, candidate=candidate,
+                      base=a.base, head=a.head, max_runs=a.max_runs, trials=a.trials,
+                      early_stop=_early_stop(a), max_wait=getattr(a, "max_wait", None),
+                      no_wait=bool(getattr(a, "no_wait", False)), concurrency=getattr(a, "concurrency", None),
+                      copy_ignored=a.copy_ignored, trust_unverified_model=a.trust_unverified_model)  # fmt: skip
+    print(verdict.line())
+    if verdict.run_id and not a.quiet:
+        print(f"report: fiden seal report {verdict.run_id} (a person, in a terminal)")
+    if a.out:
+        from fiden.provenance import output_dir
+
+        out = output_dir(a.out)
+        (out / "gate.json").write_text(json.dumps({**verdict.to_dict(), "accepted": verdict.verdict == "ACCEPTED",
+                                                   "candidate": candidate, "base": a.base,
+                                                   "head": a.head}, indent=2, default=str))  # fmt: skip
+    if getattr(a, "comment", None):
+        from fiden.compare.markdown import ICON, MARKER
+
+        Path(a.comment).write_text(f"{MARKER}\n### {ICON.get(verdict.verdict, '')} fiden gate: {verdict.verdict.lower()}\n\n"
+                                   f"{verdict.reason.replace('_', ' ')}: {verdict.message}\n\n"
+                                   "Judged on sealed held-out cases; the detail is kept from proposing agents.\n")  # fmt: skip
+    return verdict.exit_code
 
 
 def _print_next(a, run, gate_dir: str | None = None) -> None:

@@ -48,6 +48,7 @@ nav:
       - Why the evidence holds: concepts/why.md
       - Gate statistics: concepts/gate-statistics.md
       - The test-set ledger: concepts/test-set-ledger.md
+      - The sealed gate: concepts/sealed-gate.md
       - Replay fidelity: concepts/replay-fidelity.md
       - Where errors come from: concepts/errors.md
       - Judge audit: concepts/judge-audit.md

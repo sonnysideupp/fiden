@@ -18,6 +18,13 @@ break is listed under "Breaking changes").
   `fiden comment` outside a pull request without `--optional`. A network failure (a platform or
   server fiden cannot reach) exits 70, not 64. `fiden import` of an export with no traces exits 64,
   not 1.
+- **MCP gate results are a verdict and a coarse reason.** The `gate` tool, `show_report` and
+  `list_runs` no longer return a gate's test score, interval, checks, changed cases or error
+  counts. A proposing agent could fit the test set to them. What remains is `verdict`
+  (ACCEPTED, REJECTED or INCONCLUSIVE; INSUFFICIENT_EVIDENCE reads as INCONCLUSIVE there), `reason`
+  (`improved`, `not_shown_better`, `shown_worse`, `tampered`, ...), `message` and `change`.
+  `show_report` withholds the `report.md` of any run that had a test gate. The CLI and `gate.json`
+  of an unsealed project are unchanged.
 - **New verdict: INSUFFICIENT_EVIDENCE (exit 3).** `fiden gate` exits 3 when no change could have
   been accepted on this test split. Before, it reported REJECTED (exit 1). `gate.json`'s `verdict`
   can hold this new value. `fiden optimize` exits 4 when it stops before searching because no change
@@ -204,6 +211,49 @@ break is listed under "Breaking changes").
   the Vercel AI SDK 7 and the OpenAI Agents SDK (JS), each traced with the SDK (`agent.ts`) and with
   plain OpenTelemetry (`agent-otel.ts`), their exports recorded and read by the tests offline, and
   an HTTP agent served with `fiden/server` that `fiden eval` runs.
+
+### Sealed gate
+
+- **`fiden seal`: held-out cases outside the repository.** A coding agent that proposes changes can
+  read the gate's test cases, their expected outcomes and the gate's cached runs of them, all of
+  which live in the repository. `tests/test_sealed_attack.py` shows the attack: an agent reads the
+  answers and its memorizing candidate is ACCEPTED. `fiden seal migrate` moves the test split
+  into a per-project store under `$FIDEN_SEALED_HOME`, or else the user data dir. The store is
+  signed with HMAC-SHA256 and can be encrypted at rest with AES-256-GCM (`--encrypt`, the new
+  `fiden[seal]` extra). It also moves the expectations out of `fiden/tests.jsonl` and the work
+  dir's runs of them. After that, `fiden gate` and the MCP `gate` tool are judged in a separate
+  process (`python -m fiden.sealed.worker`) that never hands the caller a held-out case, and both
+  answer with a verdict and a coarse reason only. `fiden seal report` and `fiden seal approve` are
+  for a person at a terminal (stdin and stdout a TTY). Placeholders keep the test split's size for
+  power estimates, and nothing in the agent-side process can run them.
+- **Query budget, margin and audit set.**
+  - Each sealed gate set answers a limited number of queries (default 10). When they are spent, the
+    gate is REJECTED with `budget_spent` until `fiden seal refresh NEW_CASES.jsonl`, which retires
+    the spent set to `fiden/retired.jsonl` as validation-only cases.
+  - A candidate must beat the current champion by a margin (Ladder-style, default +0.02). A config
+    gate against a base that is not the champion is INCONCLUSIVE with `stale_base`.
+  - An audit set (default 25% of the held-out groups) never decides. It re-measures each accepted
+    change, and the gap between the gate set's gains and the audit set's raises an alarm in
+    `fiden doctor`.
+- **Tamper checks.** A sealed gate is REJECTED as `tampered` in these cases:
+  - the store fails its signature or a hash;
+  - the scorer, the guard suites, the error rules, the gate config or fiden's own source changed
+    since a person approved them;
+  - a `--base/--head` change edits the tests file, the scorer's source, `fiden.toml`'s `[gate]` or
+    `[sealed]`, fiden, or anything in the sealed home;
+  - the working tree, `fiden.toml`, fiden or the gate set changed while the gate ran;
+  - `[sealed]` was removed from `fiden.toml`.
+
+  Sealed cases that the repository also holds are left out of the gate.
+- **`fiden doctor` checks held-out cases.** It warns when an unsealed project's test cases and
+  expected outcomes are readable in the repository. For a sealed project, it checks that the
+  store opens and passes its signature check, and it shows the query budget left and the audit
+  alarm. It also warns about any repository file that holds a sealed case's expected outcome, and
+  lists those files only in a terminal.
+- **`fiden optimize` on a sealed project** searches on train and validation only and leaves the
+  verdict to `fiden gate`. `scripts/gate_v2_sim.py --margin` and the new `scripts/sealed_gate_sim.py`
+  measure the margin and the adaptive-overfitting attacks (see
+  `docs/concepts/sealed-gate.md`).
 
 ### Gate
 

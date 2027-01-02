@@ -1039,6 +1039,9 @@ def certify(
     copy_ignored: list[str] | tuple[str, ...] = (),
     limits: dict[str, int] | None = None,
     candidate: dict | None = None,
+    prepare: Callable[[Project, str], None] | None = None,
+    refuse: Callable[[dict, Side, Side], Any] | None = None,
+    then: Callable[[Any, Project, Project], None] | None = None,
     **gate: Any,
 ):
     """The held-out gate for the change from `base` to `head` (git refs, or directories holding a
@@ -1051,7 +1054,12 @@ def certify(
     only its changes to the head's own config; default: the head's own config), for a candidate that
     is both a commit and a config (`fiden optimize --proposers code`); the base side always runs its
     own. The rest goes to `fiden.actions.run_gate`; its `concurrency` (agent runs at once) applies
-    inside each side's subprocess too. Returns its GateRun, with `diff` set."""
+    inside each side's subprocess too. Returns its GateRun, with `diff` set.
+
+    The sealed gate (`fiden.sealed.gate`) hooks in three places: `prepare(project, side name)` on each
+    side's project once it is loaded (it seals the test split), `refuse(diff, base, head)` before
+    anything runs (a GateRun it returns is the verdict: the change touches what judges it), and
+    `then(run, base project, head project)` after the gate, while both checkouts still exist."""
     from fiden.actions import run_gate
 
     if not spec:
@@ -1070,6 +1078,8 @@ def certify(
                 _copy_into(copies, caller, side.top)
             side.files = tree(side)
             side.project = load_side(side, side_spec(spec, caller, side), caller)
+            if prepare is not None:
+                prepare(side.project, side.name)
         b, h = sides
         if b.project.code() == h.project.code() and b.files != h.files:
             # a code version the project declares itself, the same on both sides of a change: the cache
@@ -1091,9 +1101,15 @@ def certify(
                                                  workers=gate.get("concurrency"), limits=limits,
                                                  scratch=side is h)  # fmt: skip
         diff = {"project": b.project.name, **describe_change(b, h)}
+        refused = refuse(diff, b, h) if refuse is not None else None
+        if refused is not None:
+            refused.diff = diff
+            return refused
         config = h.project.base_config if candidate is None else candidate
         run = run_gate(b.project, config, head=h.project, **gate)
         run.diff = diff
+        if then is not None:
+            then(run, b.project, h.project)
         return run
 
 

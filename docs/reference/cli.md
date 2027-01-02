@@ -19,6 +19,7 @@ another). `fiden --version` prints the version.
 | [`fiden compare`](#fiden-compare) | a saved gate (fiden gate --out DIR), baseline vs candidate case by case |
 | [`fiden fingerprint`](#fiden-fingerprint) | print the fingerprint of the test cases, scorer and guards |
 | [`fiden power`](#fiden-power) | could a gate on this project accept any change? (runs nothing) |
+| [`fiden seal`](#fiden-seal) | keep the gate's held-out cases outside the repository, where only the gate reads them |
 | [`fiden mcp`](#fiden-mcp) | serve fiden's tools to coding agents over MCP (needs fiden[mcp]) |
 | [`fiden splits`](#fiden-splits) | show how cases split into train / val / test |
 | [`fiden checks`](#fiden-checks) | deterministic checks: synthesize from judged traces, gate in CI |
@@ -262,6 +263,46 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 | `--fix FIX` | ... or as the share of failing runs it fixes (default 0.5) |
 | `--design {paired-v2,paired-v1}` | the gate's design (default: [gate] design in fiden.toml, else paired-v2). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; paired-v1, fiden 0.1's default, decides with the bootstrap CI and sign test and stops early; see docs/guides/fast-gates.md |
 | `--json` | print the result as JSON |
+
+## fiden seal
+
+### fiden seal migrate
+
+| Argument | |
+| --- | --- |
+| `--encrypt` | encrypt the store at rest (AES-256-GCM; needs fiden[seal]) |
+| `--margin MARGIN` | the gain over the champion a candidate must show (default 0.02) |
+| `--budget BUDGET` | queries a gate set answers before it must be refreshed (default 10) |
+| `--audit AUDIT` | share of the held-out groups kept as the audit set, which never decides (default 0.25) |
+
+### fiden seal add
+
+| Argument | |
+| --- | --- |
+| `file` |  |
+| `--move` | remove them from FILE once sealed |
+| `--role {gate,audit}` | all into this set (default: by the audit share) |
+
+### fiden seal refresh
+
+| Argument | |
+| --- | --- |
+| `file` |  |
+| `--move` | remove them from FILE once sealed |
+| `--budget BUDGET` | queries the new gate set answers (default: the store's) |
+
+### fiden seal status
+
+### fiden seal report
+
+| Argument | |
+| --- | --- |
+| `run` (optional) | the gate's run id (default: the latest) |
+| `--json` | print the whole report as JSON |
+
+### fiden seal approve
+
+### fiden seal unseal
 
 ## fiden mcp
 

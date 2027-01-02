@@ -42,6 +42,9 @@
     must_pass = ["category:adversarial"]   # tags whose significant regressions reject on their own
     max_trials = 5                     # and min_trials, budget, pool, harm_alpha, regression_q, looks, seed, ...
 
+    [sealed]                           # the held-out cases live outside the repo (fiden seal migrate)
+    id = "s-0123456789abcdef"          # the sealed store, under $FIDEN_SEALED_HOME
+
     [errors]                           # what counts as a tool error (fiden.attribution.ErrorRules)
     error_patterns = ["no data recorded"]   # tool outputs matching these are error results
     expect_data = ["search_*"]         # tools whose empty result is an error
@@ -243,6 +246,9 @@ class Settings:
     behavior: Path | None = None  # the intended-behavior file (default: BEHAVIOR.md beside this file)
     # [optimize]: proposer settings; "code" is a fiden.optimize.code.CodeSettings ([optimize.code])
     optimize: dict = field(default_factory=dict)
+    # [sealed]: the sealed store holding the held-out cases (fiden.sealed), by id; the store itself is
+    # under $FIDEN_SEALED_HOME (the user's data directory), never in the repository
+    sealed: dict = field(default_factory=dict)
     path: Path | None = None  # the file these came from, if any
 
     @property
@@ -284,7 +290,7 @@ def find(start: str | Path | None = None) -> Path | None:
 _KEYS: dict[str, set[str]] = {
     "": {"project", "name", "traces", "tests", "labels", "checks", "workdir", "redact", "draft", "review",
          "privacy", "budget", "loop", "judge", "worker", "monitor", "behavior", "concurrency", "errors",
-         "gate", "optimize", "issues", "alerts"},
+         "gate", "optimize", "issues", "alerts", "sealed"},
     "review": {"port", "by", "host", "hosts", "url", "allow", "supabase"},
     "loop": {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
              "max_runs", "every", "config_file", "github_repo", "base", "remote", "token_env", "webhook",
@@ -295,6 +301,7 @@ _KEYS: dict[str, set[str]] = {
     "monitor": MONITOR_KEYS,
     "optimize": {"code"},
     "privacy": {"pii", "patterns", "user_ids"},
+    "sealed": {"id"},
 }  # fmt: skip
 
 
@@ -480,6 +487,9 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         destinations(alerts)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{file}: {exc}") from None
+    sealed = data.get("sealed", {})
+    if not isinstance(sealed.get("id", ""), str):
+        raise ValueError(f"{file}: sealed.id must be a string, the store id `fiden seal migrate` wrote")
     name = data.get("name")
     if name is not None and (not isinstance(name, str) or not name.strip()):
         raise ValueError(f"{file}: name must be a non-empty string")
@@ -529,5 +539,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         errors=errors,
         gate=dict(gate),
         optimize=optimize,
+        sealed=dict(sealed),
         path=file,
     )

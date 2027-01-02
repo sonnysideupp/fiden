@@ -33,7 +33,8 @@ otlp = ["opentelemetry-proto>=1.20"]  # `fiden collect` with OTLP/protobuf expor
 mcp = ["mcp>=2.4,<3"]  # `fiden mcp`: fiden's tools for coding agents (Claude Code, Cursor, ...)
 deepeval = ["deepeval>=4.0"]  # DeepEval metrics as scorers (fiden.integrations.deepeval)
 langgraph = ["langgraph>=1.0", "langchain-core>=0.3", "langgraph-checkpoint-sqlite>=2.0"]  # fiden.integrations.langgraph: replay a graph's tools; per-node tests fork from SQLite checkpoints
-all = ["fiden[yaml,langchain,otlp,mcp,langgraph]"]  # every extra but deepeval, which pulls in a large stack
+seal = ["cryptography>=42"]  # `fiden seal migrate --encrypt`: the sealed held-out store encrypted at rest (AES-256-GCM)
+all = ["fiden[yaml,langchain,otlp,mcp,langgraph,seal]"]  # every extra but deepeval, which pulls in a large stack
 
 [project.urls]
 Homepage = "https://github.com/sonnysideupp/fiden"

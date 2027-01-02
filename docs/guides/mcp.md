@@ -52,7 +52,7 @@ same tools over HTTP.
 | `show_trace` | One run as readable lines, spans trimmed; `raw=true` returns all of it. |
 | `show_project` | The base config, the parameters a candidate may change, and the gate's run count. |
 | `evaluate` | Score a candidate on `train` or `val` (never `test`). |
-| `gate` | The held-out gate for one candidate, the same procedure and verdict as `fiden gate`. |
+| `gate` | The held-out gate for one candidate, the same procedure and verdict as `fiden gate`, answered as a verdict and a coarse reason. |
 | `show_report`, `list_runs` | Gate, optimize and eval reports and their history; `wait_seconds` waits for a running run. |
 | `judge_audit`, `judge_agreement` | Is the LLM judge shown the facts the agent saw, and does it agree with people's labels? |
 | `optimize_dry_run` | The most agent runs `fiden optimize` could take, by phase, and the cost per run from cached runs. |
@@ -65,6 +65,13 @@ What the tools hold to:
 - **Background runs.** `evaluate` and `gate` return a run id at once. The run's record is kept in
   `.fiden/mcp/runs/`, under the same id as its history entry, so it outlives the server. One run
   goes at a time.
+- **Verdicts, not scores.** A gate's result, whichever tool reads it (`gate`, `show_report`,
+  `list_runs`), is its verdict (ACCEPTED, REJECTED or INCONCLUSIVE), a coarse reason and the change
+  it judged. It carries no test score, interval, check detail or test case, and `show_report`
+  withholds the `report.md` of any run that had a test gate. An agent that proposes changes could fit
+  the test set to any of those. People read the full report with `fiden gate` in a terminal or with
+  `fiden seal report`. For a sealed project ([the sealed gate](../concepts/sealed-gate.md)), the gate
+  runs in a process of its own, and the server never holds a held-out case.
 - **Summaries and ids, not raw traces.** Excerpts from traces go through the `[privacy]` filter
   (the agent reading them is a model too), and a whole trace is returned only when asked for.
 - **Structured results.** Every tool has an output schema. Each result carries the JSON, plus a
@@ -93,7 +100,7 @@ A session on `examples/tiny_sql_agent` (summaries as the agent sees them):
 > gate(candidate={'few_shot_k': 4}, confirm=True, max_runs=26)
   gate b6f831e6edc6 started (26 runs at most); read the verdict with show_report(...)
 > show_report(run_id='b6f831e6edc6', wait_seconds=60)
-  ACCEPTED: test mean 0.300 -> 0.900 (delta +0.600, 95% CI +0.300 to +0.900, 10 groups)
+  ACCEPTED: improved: shown better than the champion by more than the margin
 ```
 
 The same checks are available without an MCP host: `fiden power` says whether a gate could

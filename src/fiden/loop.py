@@ -690,9 +690,13 @@ class Loop:
                        base_mean=result["base"], cand_mean=result["candidate"], delta=result["delta"],
                        ci=result["ci"], change=change, cost=rep.cost, report=result["report"], by="loop")  # fmt: skip
         if not change or g is None or g.verdict != "ACCEPTED":
-            why = (
-                "no candidate beat the current config" if not change else f"the gate said {result['verdict']}"
-            )
+            if not change:
+                why = "no candidate beat the current config"
+            elif g is None and getattr(project, "sealed", None) is not None:  # the test split is not here
+                why = (f"the test split is sealed, so the loop does not gate: fiden gate --candidate "
+                       f"{paths['config']} judges it in the sealed gate's own process")  # fmt: skip
+            else:
+                why = f"the gate said {result['verdict']}"
             self.emit(
                 "change_rejected", f"No change shipped: {why}", **{k: result[k] for k in ("verdict", "delta")}
             )

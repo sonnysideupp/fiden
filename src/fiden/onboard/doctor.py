@@ -6,7 +6,7 @@ read into a message. The checks:
 
 - **python**: the interpreter, fiden's version and where it is installed;
 - **fiden.toml**: found and valid (paths, sections);
-- **extras**: which optional extras are installed (mcp, deepeval, langchain, langgraph, otlp, yaml);
+- **extras**: which optional extras are installed (mcp, deepeval, langchain, langgraph, otlp, seal, yaml);
 - **platforms**: which trace platforms the environment configures (Langfuse, LangSmith, Phoenix, Braintrust, and
   any registered one), and whether one is half set up;
 - **models**: the model providers fiden can use (keys present, the `claude` CLI on PATH), and
@@ -14,6 +14,10 @@ read into a message. The checks:
 - **project**: whether the project loads, with its cases and splits;
 - **replay coverage**: how many recorded tool calls a gate could replay (`fiden.tracing.coverage`);
 - **test-set ledger**: how many looks the test set has left before the gate stops trusting it;
+- **held-out cases**: an unsealed project's test cases and expected outcomes are in the repository,
+  where a coding agent can read them (`fiden seal migrate` moves them out); a sealed project's store
+  opens and passes its signature check, no held-out expected outcome is readable in the repository,
+  the query budget left, and the audit set's overfitting alarm (`fiden.sealed`);
 - **cache**: the result and verdict caches open and pass SQLite's integrity check; the work dir is
   writable."""
 
@@ -75,7 +79,11 @@ class Doctor:
         self.models(st)
         project = self.load_project(st)
         self.replay(st)
-        self.ledger(project)
+        if project is not None and getattr(project, "sealed", None) is not None:
+            self.sealed(st, project)
+        else:
+            self.ledger(project)
+            self.held_out(st, project)
         self.cache(st, project)
         return self
 
@@ -288,6 +296,102 @@ class Doctor:
         else:
             self.add("test-set ledger", PASS, detail)
 
+    def held_out(self, st, project) -> None:
+        """An unsealed project: its held-out cases are wherever its cases are, inside the repository."""
+        if project is None:
+            return
+        test = project.splits().test
+        if not test:
+            return
+        where = str(st.tests) if st is not None and Path(st.tests).exists() else "the project's code"
+        self.add("held-out cases", WARN,
+                 f"the test split's {len(test)} cases and their expected outcomes are in the repository ({where}), "
+                 f"and the gate's runs of them in {project.workdir}: a coding agent working here can read them",
+                 "fiden seal migrate (moves them to a sealed store outside the repository; the gate then answers "
+                 "agents with a verdict only)")  # fmt: skip
+
+    def sealed(self, st, project) -> None:
+        from fiden.sealed import gate as sealed_gate
+        from fiden.sealed import integrity, manage
+        from fiden.sealed.store import SealedError, Store, StoreTampered
+
+        view = project.sealed
+        store = Store(view.store_id)
+        try:
+            body = store.manifest()
+        except StoreTampered as exc:
+            self.add("sealed store", FAIL, str(exc).removeprefix("fiden: "),
+                     "restore the store from a backup; the gate REJECTS every change until then")  # fmt: skip
+            return
+        except SealedError as exc:
+            self.add("sealed store", FAIL, str(exc).removeprefix("fiden: "),
+                     "set $FIDEN_SEALED_HOME (and $FIDEN_SEALED_KEY) to the store's, or seal again: fiden seal migrate")  # fmt: skip
+            return
+        root = Path(st.root).resolve()
+        if store.dir.resolve().is_relative_to(root):
+            self.add(
+                "sealed store",
+                FAIL,
+                f"{store.dir} is inside the repository",
+                "set $FIDEN_SEALED_HOME outside it",
+            )
+            return
+        gate = Store.active(body, "gate")
+        enc = "encrypted" if body.get("encrypted") else "not encrypted"
+        if gate is None:
+            self.add(
+                "sealed store", WARN, f"{store.id} ({enc}) has no gate set", "fiden seal add CASES.jsonl"
+            )
+            return
+        detail = f"{store.id} ({enc}): gate set {gate.name}, {gate.cases} cases in {gate.groups} groups"
+        left = gate.left
+        if left is not None:
+            detail += f", {gate.looks} of {gate.budget} queries used"
+        policy = {**sealed_gate.DEFAULT_POLICY, **(body.get("policy") or {})}
+        moved = integrity.changed(body.get("approved") or {}, integrity.parts(project, st, policy))
+        if left == 0:
+            self.add("sealed store", FAIL, detail + ": spent, every gate is REJECTED (budget_spent)",
+                     "fiden seal refresh NEW_CASES.jsonl (retires the spent set to the dev pool)")  # fmt: skip
+        elif moved:
+            self.add("sealed store", WARN, detail + f"; changed since approved: {', '.join(moved)} (every gate is "
+                     "REJECTED as tampered until a person approves)", "fiden seal approve, in a terminal")  # fmt: skip
+        elif left is not None and left <= 2:
+            self.add(
+                "sealed store", WARN, detail, "seal new cases before the next few gates: fiden seal refresh"
+            )
+        else:
+            self.add("sealed store", PASS, detail)
+        gap = manage.audit_gap(body.get("audits") or [])
+        if gap is not None and gap["alarm"]:
+            self.add("audit gap", WARN, f"over {gap['accepted']} accepted changes, the gate set's gains are larger "
+                     "than the audit set's: the gate set is being overfit", "fiden seal refresh NEW_CASES.jsonl")  # fmt: skip
+        try:
+            cases, _ = store.read_set(gate.name, body)
+        except SealedError as exc:
+            self.add(
+                "held-out cases", FAIL, str(exc).removeprefix("fiden: "), "restore the store from a backup"
+            )
+            return
+        _, dropped = sealed_gate.leaked(project, cases)
+        files = readable_files(root, cases, skip=[store.home])
+        if not dropped and not files:
+            self.add(
+                "held-out cases", PASS, f"none of the {len(cases)} sealed cases is readable in the repository"
+            )
+            return
+        what = []
+        if dropped:
+            what.append(f"{len(dropped)} sealed cases are also project cases (the gate leaves them out)")
+        if files:
+            shown = (
+                ", ".join(files[:5])
+                if manage.human()
+                else f"{len(files)} files (run fiden doctor in a terminal to list them)"
+            )
+            what.append(f"expected outcomes of sealed cases are in {shown}")
+        self.add("held-out cases", WARN, "; ".join(what),
+                 "delete them from the repository (the sealed store keeps them), or fiden seal refresh to retire them")  # fmt: skip
+
     def cache(self, st, project) -> None:
         workdir = (
             Path(project.workdir)
@@ -348,3 +452,54 @@ class Doctor:
                      "move the damaged file aside (mv FILE FILE.bad): fiden rebuilds caches, at the cost of re-running")  # fmt: skip
         else:
             self.add("cache", PASS, f"{workdir}: " + ("; ".join(notes) or "empty"))
+
+
+_SKIP_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".pytest_cache",
+}
+
+
+def readable_files(root: Path, cases, skip: list[Path] = (), limit: int = 20_000_000) -> list[str]:
+    """Files under `root` whose bytes hold an expected outcome of `cases` (each string of 6 characters or
+    more in a case's `expected`), relative to `root`."""
+    needles: set[bytes] = set()
+
+    def walk(v) -> None:
+        if isinstance(v, str) and len(v.strip()) >= 6:
+            needles.add(v.strip().encode())
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list | tuple):
+            for x in v:
+                walk(x)
+
+    for c in cases:
+        walk(c.expected)
+    if not needles:
+        return []
+    skip = [Path(p).resolve() for p in skip]
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        here = Path(dirpath)
+        dirnames[:] = [
+            d for d in dirnames if d not in _SKIP_DIRS and not any((here / d).resolve() == s for s in skip)
+        ]
+        for name in filenames:
+            f = here / name
+            try:
+                if f.is_symlink() or f.stat().st_size > limit:
+                    continue
+                data = f.read_bytes()
+            except OSError:
+                continue
+            if any(n in data for n in needles):
+                out.append(str(f.relative_to(root)))
+    return sorted(out)

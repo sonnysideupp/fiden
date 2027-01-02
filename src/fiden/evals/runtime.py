@@ -67,6 +67,17 @@ def _job(t: Trace) -> tuple[str, int]:
     return (t.case_id or "", int(t.meta.get("trial", 0) or 0))
 
 
+def _refuse_placeholders(cases) -> None:
+    """A sealed project's test split, outside the sealed gate's process, is placeholders
+    (`fiden.sealed.is_stub`): nothing runs on them."""
+    if any(c.meta.get("sealed") and not c.inputs for c in cases):
+        from fiden.sealed import SealedError
+
+        raise SealedError("fiden: the test split of this project is sealed (fiden seal): its cases are not in "
+                          "this process and nothing here can run on them. `fiden gate` judges a candidate on "
+                          "them, in the sealed gate's own process")  # fmt: skip
+
+
 class EvalRuntime:
     def __init__(
         self,
@@ -219,6 +230,7 @@ class EvalRuntime:
         never happened (budget, outage) or were never scored are made again. A candidate's runs on
         test cases are recorded as a look (see the module doc)."""
         cases = suite.cases if cases is None else cases
+        _refuse_placeholders(cases)
         trials = suite.trials or self.project.trials
         jobs = [(c, k) for c in cases for k in range(trials)]
         scoring = self.scoring_suite(suite)
@@ -276,6 +288,7 @@ class EvalRuntime:
         limit) and is made again after `backoff` seconds (doubling), up to `retries` times; a run
         still spoiled after that stays unscored, never a failure. (Each run also gets the error rules'
         own in-place retries first.) Returns (arm -> its runs in job order, what the pool did)."""
+        _refuse_placeholders([c for _, c, _ in jobs])
         from fiden.concurrency import AdaptiveLimit
 
         workers = max(1, self.project.workers or 1)

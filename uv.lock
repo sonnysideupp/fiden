@@ -820,6 +820,7 @@ source = { editable = "." }
 
 [package.optional-dependencies]
 all = [
+    { name = "cryptography" },
     { name = "langchain-core" },
     { name = "langgraph" },
     { name = "langgraph-checkpoint-sqlite" },
@@ -844,6 +845,9 @@ mcp = [
 otlp = [
     { name = "opentelemetry-proto" },
 ]
+seal = [
+    { name = "cryptography" },
+]
 yaml = [
     { name = "pyyaml" },
 ]
@@ -865,6 +869,8 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", marker = "extra == 'all'", specifier = ">=42" },
+    { name = "cryptography", marker = "extra == 'seal'", specifier = ">=42" },
     { name = "deepeval", marker = "extra == 'deepeval'", specifier = ">=4.0" },
     { name = "langchain-core", marker = "extra == 'all'", specifier = ">=0.3" },
     { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=0.3" },
@@ -880,7 +886,7 @@ requires-dist = [
     { name = "pyyaml", marker = "extra == 'all'", specifier = ">=6" },
     { name = "pyyaml", marker = "extra == 'yaml'", specifier = ">=6" },
 ]
-provides-extras = ["all", "deepeval", "langchain", "langgraph", "mcp", "otlp", "yaml"]
+provides-extras = ["all", "deepeval", "langchain", "langgraph", "mcp", "otlp", "seal", "yaml"]
 
 [package.metadata.requires-dev]
 dev = [

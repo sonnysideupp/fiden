@@ -103,6 +103,11 @@ fiden improve --traces runs.jsonl --llm SPEC --plan        # a multi-agent syste
   and a continuation that keeps the error rate. [To a verdict](https://github.com/sonnysideupp/fiden/blob/main/docs/guides/to-a-verdict.md)
 - **A test-set ledger**: each test set is good for a limited number of looks.
   [The ledger](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/test-set-ledger.md)
+- **A sealed gate for coding agents**: `fiden seal migrate` moves the held-out cases out of the
+  repository, where the agent proposing changes could read them, into a store only the gate's own
+  process reads. Agents get a verdict and a coarse reason, never scores. A query budget, a margin
+  over the champion, an audit set and tamper checks keep the verdict from being overfit.
+  [The sealed gate](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/sealed-gate.md)
 - **Replayed tool calls**: a gate with too many live calls gives no verdict.
   [Replay fidelity](https://github.com/sonnysideupp/fiden/blob/main/docs/concepts/replay-fidelity.md)
 - **Tool failures apart from the agent's**: every run's error is classed (tool, model, harness,
