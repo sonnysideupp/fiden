@@ -444,6 +444,38 @@ async def test_a_run_id_names_a_run_of_this_project_and_never_a_path(client, ws,
     assert Jobs().get(settings_mod.load(start=ws).workdir, "linked") is None
 
 
+@pytest.mark.anyio
+async def test_a_file_that_is_not_traces_is_refused_with_what_is_wrong_and_nothing_of_it(client, ws):
+    """A traces file that is not JSON Lines of traces (a .env, a JSON document) was a crash the agent
+    saw only as "Error executing tool show_trace". It is refused, naming the file and the line, and
+    nothing of the file's content is in the message."""
+    (ws / ".env").write_text("OPENAI_API_KEY=sk-live-ENVSECRET1234567890abcdef\n")
+    (ws / "bad.jsonl").write_text('{"trace_id": "abcd1234", "name": "run", "spans": 5}\n')
+    for tool, args in (
+        ("show_trace", {"trace_id": "xxxx", "traces": ".env"}),
+        ("failure_clusters", {"traces": ".env"}),
+        ("judge_audit", {"view": "view.py:view", "confirm": True, "traces": ".env"}),
+    ):
+        text = await refused(client, tool, **args)
+        assert (
+            f"{ws / '.env'}: not a traces file (JSON Lines, one trace per line): line 1 is not JSON" in text
+        )
+        assert "ENVSECRET" not in text and "OPENAI_API_KEY" not in text
+    text = await refused(client, "show_trace", trace_id="abcd1234", traces="bad.jsonl")
+    assert "bad.jsonl: not a traces file (JSON Lines, one trace per line): line 1 is not a trace" in text
+
+
+@pytest.mark.anyio
+async def test_a_refusal_reaches_the_agent_with_its_message(client, ws):
+    """fiden's refusals (a damaged store, a split it can't record) say what to do; through MCP they
+    were a bare "Error executing tool ...". Their message is the tool's error."""
+    db = ws / ".fiden" / "cache" / "runs.sqlite"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    db.write_bytes(b"this is not a SQLite database, it was cut short by a full disk" * 20)
+    text = await refused(client, "power_check", confirm=True)
+    assert "runs.sqlite" in text and text != "Error executing tool power_check"
+
+
 # -- the command ----------------------------------------------------------------------------------
 @pytest.mark.anyio
 async def test_fiden_mcp_serves_over_stdio(ws, sizes):

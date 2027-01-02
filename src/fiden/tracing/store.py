@@ -12,6 +12,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from fiden import jsonl
+from fiden.errors import TracesUnreadable
 from fiden.tracing.span import Trace
 
 
@@ -33,11 +34,27 @@ class TraceStore:
             jsonl.append(self.path, *traces)
 
     def __iter__(self) -> Iterator[Trace]:
-        """Traces in order. Lines that are not traces (a result cache's config header) are skipped."""
-        for line in jsonl.lines(self.path):
-            record = json.loads(line)
-            if isinstance(record, dict) and "trace_id" in record:
-                yield Trace.from_dict(record)
+        """Traces in order. JSON records that are not traces (a result cache's config header) are
+        skipped; a file that is not JSON Lines raises `TracesUnreadable` naming the line."""
+        not_traces = f"fiden: {self.path}: not a traces file (JSON Lines, one trace per line)"
+        try:
+            rows = jsonl.numbered(self.path)
+        except UnicodeDecodeError:
+            raise TracesUnreadable(f"{not_traces}: it is not UTF-8 text") from None
+        for n, line in rows:
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise TracesUnreadable(f"{not_traces}: line {n} is not JSON ({exc.msg})") from None
+            if not (isinstance(record, dict) and "trace_id" in record):
+                continue
+            try:
+                trace = Trace.from_dict(record)
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                raise TracesUnreadable(
+                    f"{not_traces}: line {n} is not a trace ({type(exc).__name__})"
+                ) from None
+            yield trace
 
     def load(self) -> list[Trace]:
         return list(self)

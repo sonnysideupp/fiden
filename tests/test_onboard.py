@@ -680,6 +680,19 @@ def test_doctor_checks_project_coverage_ledger_and_cache(example, tmp_path, caps
     assert "FAIL  cache:" in out and "verdicts.sqlite" in out and "mv FILE FILE.bad" in out
 
 
+def test_doctor_says_which_line_of_a_traces_file_is_not_a_trace(tmp_path, capsys):
+    (tmp_path / "fiden.toml").write_text('traces = "runs.jsonl"\n')
+    TraceStore(tmp_path / "runs.jsonl").save_all([_trace("t", [("q", {"a": 1}, None, None)])])
+    with (tmp_path / "runs.jsonl").open("a") as f:
+        f.write("<html>a page saved by mistake</html>\n")
+    code, out, _ = run_cli(capsys, "doctor")
+    line = next(ln for ln in out.splitlines() if "replay coverage:" in ln)
+    assert code == 1 and line == (
+        f"FAIL  replay coverage: {tmp_path / 'runs.jsonl'}: not a traces file (JSON Lines, one trace per "
+        "line): line 2 is not JSON (Expecting value)"
+    )
+
+
 def test_doctor_reports_a_project_that_does_not_load(tmp_path, capsys):
     (tmp_path / "broken.py").write_text("raise RuntimeError('missing OPENAI client')\n")
     code, out, _ = run_cli(capsys, "doctor", "--project", "broken.py:project")

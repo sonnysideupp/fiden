@@ -62,6 +62,12 @@ class SplitsNotRecorded(Refused):
     than use an assignment it may not be able to reproduce."""
 
 
+class TracesUnreadable(Refused, ValueError):
+    """A file read as traces is not JSON Lines of traces (not text, a line that is not JSON, or a
+    record that is not a trace). The message names the file and the line, and quotes none of it: the
+    file may be one that was named by mistake, such as a `.env`."""
+
+
 class ProviderError(RuntimeError):
     """A model provider failed the request for a reason that is the provider's, not the request's: a
     5xx or an overload that retries did not get past. fiden's own model clients raise it, so a gate

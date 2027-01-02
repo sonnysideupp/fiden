@@ -645,6 +645,13 @@ break is listed under "Breaking changes").
   elsewhere could be ACCEPTED. With no training record the check is UNVERIFIED, as for a model
   served at a URL: the gate is INCONCLUSIVE until the adapter is trained with `fiden train run` or
   the gate is run with `--trust-unverified-model`.
+- A traces file that is not JSON Lines of traces (a `.env` named by mistake, a binary file, a record
+  that is not a trace) crashed `fiden show`, `clusters`, `graph` and the rest with a traceback
+  (exit 70), and `fiden mcp`'s tools answered only "Error executing tool show_trace". It is now a
+  usage error (exit 64) naming the file and the line, quoting none of its content; `fiden doctor`
+  reports the same line.
+- `fiden mcp` tools report fiden's refusals with their message and what to do (a damaged
+  `runs.sqlite`, a split that can't be recorded), instead of a bare "Error executing tool NAME".
 
 ## [0.1.0]
 

@@ -88,10 +88,15 @@ def append(path: str | Path, *records: dict[str, Any]) -> None:
 
 def lines(path: str | Path) -> list[str]:
     """Complete, non-empty lines; an unterminated last line is not a record yet."""
+    return [line for _, line in numbered(path)]
+
+
+def numbered(path: str | Path) -> list[tuple[int, str]]:
+    """`lines`, each with its line number in the file (from 1), for saying where a bad record is."""
     path = Path(path)
     if not path.exists():
         return []
     text = path.read_text()
     if text and not text.endswith("\n"):
         text = text[: text.rfind("\n") + 1]
-    return [line for line in text.splitlines() if line.strip()]
+    return [(n, line) for n, line in enumerate(text.splitlines(), 1) if line.strip()]

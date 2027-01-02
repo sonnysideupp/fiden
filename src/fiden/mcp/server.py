@@ -29,6 +29,7 @@ Each tool is a thin wrapper over a library function (`fiden.actions`, `fiden.clu
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import math
 import time
@@ -42,6 +43,7 @@ from pydantic import BaseModel, Field
 
 from fiden import actions, history
 from fiden import settings as settings_mod
+from fiden.errors import Refused
 from fiden.httpd import LOOPBACK
 from fiden.mcp.jobs import DONE, RUNNING, Busy, Jobs, valid_id
 from fiden.text import clip
@@ -395,6 +397,24 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
     jobs = Jobs()
     server = MCPServer("fiden", instructions=INSTRUCTIONS, version=_version(), log_level="WARNING")
 
+    def tool(**kw):
+        """`server.tool`, with fiden's refusals (`fiden.errors.Refused`: a damaged store, a file that
+        is not traces) reaching the client as the tool's error, with what to do about them. The SDK
+        reports any other exception only as "Error executing tool NAME"."""
+        register = server.tool(**kw)
+
+        def decorate(fn):
+            @functools.wraps(fn)
+            def refusing(*args, **kwargs):
+                try:
+                    return fn(*args, **kwargs)
+                except Refused as exc:
+                    raise ToolError(str(exc).removeprefix("fiden: ")) from None
+
+            return register(refusing)
+
+        return decorate
+
     def settings():
         try:
             return settings_mod.load(start=root, path=settings_path)
@@ -522,7 +542,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         return None
 
     # -- reading ---------------------------------------------------------------------------------
-    @server.tool(annotations=READ)
+    @tool(annotations=READ)
     def list_runs(
         kind: Annotated[
             Literal["gate", "optimize", "eval", "checks", "loop"] | None, Field(description="Only this kind.")
@@ -556,7 +576,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
             line += f"; latest: {runs[0].kind} {runs[0].id}: {runs[0].summary}"
         return _result(ListRunsOut(summary=line, runs=runs))
 
-    @server.tool(annotations=READ)
+    @tool(annotations=READ)
     def show_report(
         run_id: Annotated[str | None, Field(description="An id from list_runs, evaluate or gate.")] = None,
         path: Annotated[
@@ -645,7 +665,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         return _result(ReportOut(summary=line, kind=kind, status=DONE, verdict=verdict, details=details,
                                  markdown=markdown, files=files))  # fmt: skip
 
-    @server.tool(annotations=READ)
+    @tool(annotations=READ)
     def failure_clusters(
         traces: TracesArg = None,
         run_id: RunIdArg = None,
@@ -676,7 +696,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                           clusters=_clusters(clusters[:limit], scrub, examples))  # fmt: skip
         return _result(out)
 
-    @server.tool(annotations=READ)
+    @tool(annotations=READ)
     def show_trace(
         trace_id: Annotated[str, Field(min_length=4, description="A trace id, or a unique prefix of one.")],
         traces: TracesArg = None,
@@ -746,7 +766,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                          for e in d.get("examples") or []]  # fmt: skip
         return d
 
-    @server.tool(annotations=READ)
+    @tool(annotations=READ)
     def list_issues(
         status: Annotated[
             Literal["active", "all", "open", "acknowledged", "resolved", "regressed", "ignored"],
@@ -784,7 +804,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                 if s.issues else "no issues yet: fiden monitor finds them in production traffic")  # fmt: skip
         return _result(IssuesOut(summary=line, updated_at=_when(s.updated_at), issues=shown))
 
-    @server.tool(annotations=READ)
+    @tool(annotations=READ)
     def show_issue(
         issue_id: Annotated[str, Field(min_length=1, description="An issue id (ISS-3, or 3).")],
     ) -> Annotated[CallToolResult, IssueOut]:
@@ -802,7 +822,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         line = f"{iss.id} ({iss.severity}, {iss.status}): {b.title}; {b.confidence}; caused by: {b.caused_by}"
         return _result(IssueOut(summary=line, issue=whole(iss, _Scrub(st))))
 
-    @server.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True,
+    @tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True,
                                              open_world_hint=False))  # fmt: skip
     def update_issue(
         issue_id: Annotated[str, Field(min_length=1, description="An issue id (ISS-3, or 3).")],
@@ -844,7 +864,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         return _result(IssueOut(summary=line, issue=whole(iss, _Scrub(st))))
 
     # -- the judge -------------------------------------------------------------------------------
-    @server.tool(annotations=LOADS_CODE)
+    @tool(annotations=LOADS_CODE)
     def judge_audit(
         traces: TracesArg = None,
         project: ProjectArg = None,
@@ -901,7 +921,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                        text=scrub(report.render(examples)))  # fmt: skip
         return _result(out)
 
-    @server.tool(annotations=LOADS_CODE)
+    @tool(annotations=LOADS_CODE)
     def judge_agreement(
         traces: TracesArg = None,
         labels: Annotated[
@@ -945,7 +965,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         return _result(AgreementOut(summary="; ".join(parts), **d))
 
     # -- before spending -------------------------------------------------------------------------
-    @server.tool(annotations=LOADS_CODE)
+    @tool(annotations=LOADS_CODE)
     def show_project(
         project: ProjectArg = None, confirm: LoadConfirmArg = False
     ) -> Annotated[CallToolResult, ProjectOut]:
@@ -969,7 +989,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                          fingerprint=project_fingerprint(p), gate_runs=actions.gate_runs(p))  # fmt: skip
         return _result(out)
 
-    @server.tool(annotations=LOADS_CODE)
+    @tool(annotations=LOADS_CODE)
     def power_check(
         project: ProjectArg = None, confirm: LoadConfirmArg = False
     ) -> Annotated[CallToolResult, PowerOut]:
@@ -981,7 +1001,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         check = actions.power_check(open_project(st, project))
         return _result(PowerOut(**check.to_dict()))
 
-    @server.tool(annotations=LOADS_CODE)
+    @tool(annotations=LOADS_CODE)
     def optimize_dry_run(
         project: ProjectArg = None,
         rounds: Annotated[int, Field(ge=1, le=100)] = 3,
@@ -1018,7 +1038,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         return _result(DryRunOut(summary=line, **est))
 
     # -- spending --------------------------------------------------------------------------------
-    @server.tool(annotations=SPEND)
+    @tool(annotations=SPEND)
     def evaluate(
         candidate: CandidateArg = None,
         candidate_file: CandidateFileArg = None,
@@ -1092,7 +1112,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         return _result(StartedOut(summary=line, run_id=rec["id"], kind="eval", status=rec["status"],
                                   runs_at_most=needed, change=actions.change_of(p, config)))  # fmt: skip
 
-    @server.tool(annotations=SPEND)
+    @tool(annotations=SPEND)
     def gate(
         candidate: CandidateArg = None,
         candidate_file: CandidateFileArg = None,

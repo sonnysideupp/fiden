@@ -233,11 +233,15 @@ class Doctor:
             self.add("replay coverage", WARN, f"{path} does not exist yet",
                      "fiden import ... --out it, or fiden start writes .fiden/start/traces.jsonl")  # fmt: skip
             return
+        from fiden.errors import TracesUnreadable
         from fiden.tracing.coverage import coverage
         from fiden.tracing.store import TraceStore
 
         try:
             traces = TraceStore(path).load()
+        except TracesUnreadable as exc:  # says which file and line
+            self.add("replay coverage", FAIL, str(exc).removeprefix("fiden: "), "re-import it")
+            return
         except (OSError, ValueError) as exc:
             self.add("replay coverage", FAIL, f"{path} cannot be read: {exc}", "re-import it")
             return

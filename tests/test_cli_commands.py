@@ -276,3 +276,25 @@ def test_command_runs(name, ran, tmp_path, monkeypatch, capsys):
     assert expected.format(**values) in out + err
     if name == "otlp":
         assert json.loads((tmp_path / "o.json").read_text())["resourceSpans"]
+
+
+@pytest.mark.parametrize("command", [["show"], ["clusters"], ["graph"]])
+def test_a_file_that_is_not_traces_is_a_usage_error_naming_the_line(command, tmp_path, monkeypatch, capsys):
+    """A traces argument that is not JSON Lines of traces (a .env named by mistake, a binary file, a
+    JSON record that is not a trace) was a crash with a traceback (exit 70). It is a usage error (64)
+    naming the file and the line, and quoting none of its content."""
+    from fiden.exit_codes import USAGE
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("# keys\nOPENAI_API_KEY=sk-live-ENVSECRET1234567890abcdef\n")
+    (tmp_path / "bin.jsonl").write_bytes(b"\xff\xfe\x00\x01binary\n")
+    (tmp_path / "bad.jsonl").write_text('{"trace_id": "abcd1234", "name": "run", "spans": 5}\n')
+    for name, what in (
+        (".env", "line 1 is not JSON (Expecting value)"),
+        ("bin.jsonl", "it is not UTF-8 text"),
+        ("bad.jsonl", "line 1 is not a trace (TypeError)"),
+    ):
+        assert run([*command, name]) == USAGE
+        out, err = capsys.readouterr()
+        assert err.strip() == f"fiden: {name}: not a traces file (JSON Lines, one trace per line): {what}"
+        assert "ENVSECRET" not in out + err and "Traceback" not in err
