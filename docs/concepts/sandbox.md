@@ -53,8 +53,13 @@ identical calls follow the recording, then repeat its last answer. A tool declar
 may also be answered from other production runs. Otherwise only the case's own run answers.
 
 Fixtures keep what production returned, errors and empty results included. A response that was
-cut (by the size cap, or by an exporter: see `fiden.tracing.coverage`), that a model simulated, or
-that fiden itself served from a recording never becomes a fixture.
+cut, that a model simulated, or that fiden itself served from a recording never becomes a fixture.
+"Cut" is what `fiden.tracing.coverage` calls it: a truncation marker at the end, or three or more
+different results that stop at exactly one length with nothing recorded longer (an exporter's or a
+platform's size cap). The second rule needs many results, so it is applied over every run the
+sandbox holds, and a cap that only shows once more traffic arrives withdraws the recordings it had
+cut (`fiden sandbox build` says how many). A call `fd.record_tools` recorded says itself whether it
+is whole.
 
 **Unmatched calls are never invented.** When no backend answers a call, the call is recorded as
 unmatched, with what each backend said ("fake: recorded with these arguments only in another session
@@ -146,9 +151,20 @@ Production changes under the sandbox. `fiden sandbox sync --traces NEW.jsonl`
 2. It marks what changed:
    - **A new release.** The score was measured on another build.
    - **A new tool.** It is served by the default policy and flagged for review.
-   - **A changed response shape** (a field added, a type changed). The tool's recordings from earlier
-     releases with shapes production no longer returns are *superseded*: kept on disk, no longer
-     served.
+   - **A changed response shape**: a field removed, a field added, or a field's type changed,
+     judged over many responses (`fiden.sandbox.shapes`), not by comparing one response's structure
+     with another's. Different data is not a change of shape: a dict whose keys are data (ids, dates,
+     names: `{"Jokic": {...}}` vs `{"Curry": {...}}`, or keys that churn among one release's
+     responses) is a map, a field that is null or missing in some responses is optional, an empty
+     list says nothing about its elements, and ints and floats are both numbers. A field is removed
+     or added when it was (or is) there in 90% of the responses whose parent object is, and in none
+     on the other side. A change needs at least 3 responses on each side (`min_samples`); with fewer
+     it is reported as possible and acts on nothing. For a confirmed change, the tool's recordings
+     from earlier releases that show it (they have the removed field, lack the added one, or have
+     only the old type) are *superseded*: kept on disk, no longer served. Relabelling the same code
+     as a new release changes no shape: on 400 production runs of a real agent split in two, the
+     old comparison found 10 tools changed and superseded 38 recordings, this one none; dropping one
+     field from one tool's new responses supersedes exactly that tool's old recordings.
 3. It marks the fidelity stale, with the reasons. The gate is INCONCLUSIVE until the score is
    measured again. `--measure` measures it in the same step.
 

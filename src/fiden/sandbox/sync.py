@@ -77,8 +77,8 @@ class SyncReport:
             parts.append(f"{tool} responses changed shape ({what or f'{n} change' + 's' * (n > 1)})")
         if self.superseded:
             parts.append(f"{self.superseded} recordings of the old shapes superseded")
-        for tool, what in self.possible_shapes.items():
-            parts.append(f"{tool} responses may have changed shape ({'; '.join(what[:2])}), in too few "
+        for tool, maybe in self.possible_shapes.items():
+            parts.append(f"{tool} responses may have changed shape ({'; '.join(maybe[:2])}), in too few "
                          "responses to act on: nothing superseded")  # fmt: skip
         if self.stale:
             parts.append("fidelity stale: measure it again (fiden sandbox fidelity)" if not self.measured else

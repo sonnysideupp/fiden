@@ -183,7 +183,8 @@ def _split_jsonl(path: Path, dest: Path, held) -> int:
 
     if not path.exists():
         return 0
-    keep, moved = [], []
+    keep: list[str] = []
+    moved: list[str] = []
     for line in jsonl.lines(path):
         try:
             rec = json.loads(line)

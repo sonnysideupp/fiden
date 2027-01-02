@@ -242,8 +242,9 @@ class FidelityReport:
                 f"{self.groups} groups): {self.reproduced} of {self.runs} replays reproduced the outcome of the "
                 f"production run they replay")  # fmt: skip
         a = self.agreement
-        if a.get("production_vs_production") is not None and a["production_vs_production"] < 1:
-            line += (f"; production agrees with itself in {a['production_vs_production']:.0%} of pairs, the sandbox "
+        pp = a.get("production_vs_production")
+        if pp is not None and pp < 1:
+            line += (f"; production agrees with itself in {pp:.0%} of pairs, the sandbox "
                      f"with production in {a.get('sandbox_vs_production') or 0:.0%}")  # fmt: skip
         noisy = a.get("sandbox_vs_sandbox")
         if self.variation.get("assumed") and noisy is not None and noisy < 1:

@@ -248,13 +248,34 @@ break is listed under "Breaking changes").
 - **`fiden doctor` checks held-out cases.** It warns when an unsealed project's test cases and
   expected outcomes are readable in the repository. For a sealed project, it checks that the
   store opens and passes its signature check, and it shows the query budget left and the audit
-  alarm. It also warns about any repository file that holds a sealed case's expected outcome, and
-  lists those files only in a terminal.
+  alarm. It also warns about any file that holds a sealed case's expected outcome, and lists those
+  files only in a terminal. It reads every file in the repository whatever its size (streamed;
+  SQLite row by row), a work dir outside it, `[sealed] scan` dirs, and the transcripts Claude Code,
+  Codex, Cursor and OpenCode keep of this repository's sessions, and checks that Claude Code is
+  denied reading them ("agent access").
+- **`fiden setup` denies agents the held-out answers.** For a sealed project it writes Claude Code
+  `permissions.deny` read rules for the sealed home and the coding agents' transcript stores to
+  `.claude/settings.local.json`, and prints them. `fiden seal status` lists the same.
+- **`fiden seal migrate`** also moves the sandbox's runs and recordings of held-out cases, and any
+  other work-dir file that holds a held-out answer, to the store's work dir.
 - **`fiden optimize` on a sealed project** searches on train and validation only and leaves the
   verdict to `fiden gate`. `scripts/gate_v2_sim.py --margin` and the new `scripts/sealed_gate_sim.py`
   measure the margin and the adaptive-overfitting attacks (see
   `docs/concepts/sealed-gate.md`).
 ### Sandbox from production traces
+
+Fixed before release (found by running the sandbox and the sealed gate on a real agent):
+
+- A response an exporter cut at a size cap became a fixture: the cap rule of
+  `fiden.tracing.coverage` now applies, over every run the sandbox holds.
+- `fiden sandbox sync` superseded recordings of unchanged tools: the keys of data-keyed maps counted
+  as schema.
+- A replay whose answer differed was blamed on the scorer ("score"): outputs are compared first.
+- A fiden.toml `workdir` silently replaced the project's, so `fiden doctor` counted looks in the wrong
+  ledger and `fiden seal migrate` would purge the wrong directory. fiden.toml's work dir is the one;
+  a project naming another is refused (`WorkdirConflict`) with both paths.
+- `fiden seal status` printed `Read(/abs/**)`, which Claude Code anchors at the project: it matched
+  nothing. Rules are now `Read(//abs/**)` or `Read(~/...)`.
 
 - **`fiden.sandbox`: an environment per case, compiled from production traces.** Each tool is served
   by a `ToolPolicy` listing backends from the fidelity ladder. `Real(adapter, handler)` runs the call
@@ -273,10 +294,17 @@ break is listed under "Breaking changes").
   `pii=(...)` uses stable placeholders, so redacted recordings still match new calls. A hook that
   raises stores nothing. The TypeScript SDK does not have this yet (its `maxStringLength` raises the
   cut for every span).
-- **A fidelity score with an interval.** `fiden sandbox fidelity` replays the unchanged production
-  config on production's own runs and reports how often it reproduces production's recorded outcome,
-  with a 95% interval clustered on case groups. For each run that did not reproduce, it names the
-  first diverging step (model input, model output, tool arguments, tool result, path).
+- **A fidelity score with an interval, against the agent's own variation.** `fiden sandbox
+  fidelity` replays the unchanged production config on production's own runs (`--repeats`, default
+  2) and estimates fidelity = 1 - the mean over cases of the squared distance between production's
+  and the sandbox's outcome distributions, from how often a replay agrees with its production run,
+  production with itself (the case's other runs, and `--retest N` runs with real tools) and a replay
+  with another. A perfect sandbox scores 100% whatever the model's sampling; for a deterministic
+  agent the score is the share of runs reproduced. A case production ran once is assumed
+  deterministic, which can only lower the score, and the report says so. The 95% interval clusters
+  on case groups. It also reports the pass-rate shift, and, over every replay, the first step that
+  diverged (model input, tool result, model output, tool arguments, path, run error, output,
+  score), counting the replays the sandbox fed an input production did not see.
 - **The gate shows fidelity with the verdict.** Runs made in a sandbox add a "sandbox fidelity"
   check and a `FIDELITY` line, and `gate.json` gets `fidelity`. The verdict is INCONCLUSIVE when
   the fidelity was never measured, is stale, has a lower bound under `GatePolicy.min_fidelity`
@@ -284,9 +312,10 @@ break is listed under "Breaking changes").
   simulated.
 - **Sync with production.** `fiden sandbox sync` (and `fiden monitor`, on every run, through
   `fiden.sandbox.sync.monitor_hook`) adds new traffic's recordings. It marks stale a new release, a
-  new tool (flagged for review) or a changed response shape, whose old recordings are superseded. The
-  fidelity score stays stale until it is measured again (`--measure`, or
-  `[monitor] sandbox_remeasure = true`).
+  new tool (flagged for review) or a changed response schema (a field removed, added or retyped,
+  judged over at least 3 responses on each side; data-keyed maps, optional fields and empty lists are
+  not changes), whose old recordings that show it are superseded. The fidelity score stays stale
+  until it is measured again (`--measure`, or `[monitor] sandbox_remeasure = true`).
 - `fiden sandbox build | status | fidelity | sync`. Proven on the NFL text-to-SQL agent:
   `docs/guides/sandbox.md` has its fidelity with the interval, and a gated fix.
 

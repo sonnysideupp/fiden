@@ -65,8 +65,15 @@ fiden sandbox fidelity            # replays the production config on the latest 
 fiden sandbox status              # tools, recordings, shapes, the score, what is stale
 ```
 
-`fidelity` exits 0 when the score's lower bound reaches the gate's floor (80%), and 2 otherwise. It
-names the first diverging step of each run that did not reproduce.
+`fidelity` replays each production run twice (`--repeats`) and exits 0 when the score's lower bound
+reaches the gate's floor (80%), and 2 otherwise. The score is how far the sandbox moves the agent's
+outcomes from production's, beyond the agent's own run-to-run variation
+([the definition](../concepts/sandbox.md#the-fidelity-score)), so a model that samples is not
+mistaken for a broken sandbox, provided production's variation is measured. If production ran each
+case once and the agent samples, the report warns: pass `--retest 1` (one more run per case with real
+tools) or record more production runs per case. It names the first diverging step of each replay
+that did not reproduce, and counts the replays the sandbox fed a model input or tool result
+production did not see.
 
 ## 4. Gate in it
 

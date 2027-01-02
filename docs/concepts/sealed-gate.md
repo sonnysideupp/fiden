@@ -80,8 +80,40 @@ a test gate.
 
 The full report goes to a person through a separate path. `fiden seal report` and `fiden seal
 approve` run only when both stdin and stdout are a TTY, which a coding agent's shell tool does not
-have. For extra safety, deny the agent read access to the store directory. `fiden seal status`
-prints the Claude Code `permissions.deny` rule for it.
+have.
+
+## What else an agent could read
+
+Sealing moves the held-out cases out of the repository, but copies of their expected outcomes turn
+up elsewhere. The easiest one to forget is the coding agent's own history: Claude Code, Codex,
+Cursor and OpenCode keep a transcript of every session, and a session that once read
+`fiden/tests.jsonl` holds its lines verbatim, where the agent can read them again. On a real
+project, held-out lines were found in Claude Code's `~/.claude/projects/` transcripts, in the
+sandbox's cached production runs, in old gate reports in the work dir, and in an eval harness's own
+run directory outside the repository.
+
+- **`fiden seal migrate`** moves the held-out runs out of every cache fiden keeps in the work dir:
+  the result cache, the judge's verdicts, the sandbox's production runs and recordings
+  (`runs.jsonl`, `fixtures.jsonl`, its manifest and fidelity report), and then every other file in
+  the work dir that still holds a held-out answer (an old gate's `report.html`, job traces). All of it
+  goes to the store's work dir, not away.
+- **`fiden doctor`** reads every file, whatever its size (streamed; SQLite row by row, gzip
+  decompressed), for each sealed case's expected outcome, as written and as JSON or HTML would
+  escape it. It reads the repository, a work dir outside it, the directories listed in `[sealed]
+  scan = [...]` in fiden.toml, and the transcripts of this repository's sessions in Claude Code
+  (`~/.claude/projects/<path>*`), Codex (`~/.codex/sessions`, sessions whose cwd is here, and
+  `~/.codex/history.jsonl`), Cursor (its workspace storage for this folder, and its global chat
+  store) and OpenCode (`~/.local/share/opencode`). It says how much it read, and which files it could
+  not. A transcript that holds a held-out answer is a WARN: delete that session, and refresh the gate
+  set if the agent may have used it.
+- **Deny the agent read access.** `fiden seal status` lists what to deny (the sealed home, `[sealed]
+  scan`, each agent's transcript store) and the Claude Code rules. For a sealed project, `fiden setup`
+  writes them to `.claude/settings.local.json` (local: the store's path is machine-specific) and
+  prints them; `fiden doctor` checks they are there. The rules use `Read(//absolute/path/**)` and
+  `Read(~/path/**)`: Claude Code reads a single leading slash as relative to the project, so
+  `Read(/Users/...)` matches nothing. Deny rules cover Claude Code's file tools and the shell commands
+  it recognizes; turn on its sandbox (`"sandbox": {"enabled": true}`) to hold other shell commands to
+  them. Other agents have no per-path read rules: run them in a sandbox that hides these paths.
 
 ## The query budget, the margin and the audit set
 
@@ -139,8 +171,10 @@ The gate runs in a separate process, `python -m fiden.sealed.worker`:
 
 A sealed case that the repository also holds is dropped from the gate, because the agent could
 have read it. This covers a case with the same id, the same inputs and expected outcome, or a
-near-duplicate (by the project's similarity rule, when it has one). `fiden doctor` warns about such cases and about any file in the repository that
-holds a sealed case's expected outcome. It lists the files only in a terminal.
+near-duplicate (by the project's similarity rule, when it has one). `fiden doctor` warns about such
+cases and about any file that holds a sealed case's expected outcome, in the repository or anywhere
+else an agent could read it ([above](#what-else-an-agent-could-read)). It lists the files only in a
+terminal.
 
 ## Measured
 

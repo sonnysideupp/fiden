@@ -29,6 +29,9 @@ than even chance of one false accept. So fiden counts looks.
   (more new cases than it has) before trusting it".
 - **Concurrency.** Writes are SQLite transactions: concurrent gates, a worker and a developer on one
   work dir never lose or tear a look.
+- **One work dir.** The ledger is in the work dir fiden.toml names (`workdir`, default `.fiden`
+  beside it). A project that sets another one (`Project(workdir=...)`) is refused, naming both and
+  what each holds, rather than silently counting looks in the wrong one: make them agree.
 - **What does not count.** The search never looks at the test set. Proposers see training cases only;
   validation picks between candidates; the test set judges the one config the search returns.
 - **`fiden eval` stays off the test set.** It scores the validation split by default. `--split test`
