@@ -7,10 +7,13 @@ traffic and, explicitly:
 
 1. **adds its recordings** (new fixtures, from complete calls only);
 2. **marks what changed**: a release not seen before, a tool not seen before (served by the default
-   policy until you give it one: listed for review), a tool whose responses now have a shape no
-   recording had. For a changed shape, the tool's recordings from earlier releases with the old shapes
-   are *superseded*: kept on disk, no longer served, so the agent is never handed a response that
-   production no longer returns (a call only they could answer is unmatched, and says so);
+   policy until you give it one: listed for review), a tool whose responses changed schema (a field
+   removed, added or retyped, judged over many responses by `fiden.sandbox.shapes.compare`: different
+   data, data-keyed maps, optional fields and empty lists are not a change, and a change needs
+   `min_samples` responses on each side). For a confirmed change, the tool's recordings from earlier
+   releases that show it are *superseded*: kept on disk, no longer served, so the agent is never
+   handed a response that production no longer returns (a call only they could answer is unmatched,
+   and says so). A change seen in too few responses is reported as possible and supersedes nothing;
 3. **marks the fidelity score stale**, with the reasons. The gate returns INCONCLUSIVE in a stale
    sandbox until the score is measured again (`measure`, or `fiden sandbox fidelity`).
 
@@ -20,12 +23,13 @@ remeasure = true` and a project whose recordings are a Sandbox, measures the sco
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from fiden.sandbox.fixtures import compile_traces
+from fiden.sandbox.shapes import MIN_SAMPLES, compare
 from fiden.tracing.production import production
 from fiden.tracing.span import Trace
 
@@ -37,7 +41,9 @@ class SyncReport:
     releases: list[str] = field(default_factory=list)  # releases not seen before
     new_tools: list[str] = field(default_factory=list)
     unconfigured: list[str] = field(default_factory=list)  # new tools the sandbox has no policy for
-    changed_shapes: dict[str, int] = field(default_factory=dict)  # tool -> new shapes seen
+    changed_shapes: dict[str, int] = field(default_factory=dict)  # tool -> confirmed schema changes
+    shape_changes: dict[str, list[str]] = field(default_factory=dict)  # tool -> what changed
+    possible_shapes: dict[str, list[str]] = field(default_factory=dict)  # seen in too few responses to act on
     superseded: int = 0  # recordings no longer served (a tool's responses changed shape)
     stale: list[str] = field(default_factory=list)  # why the fidelity score must be measured again
     measured: dict | None = None  # the new score, when it was measured again
@@ -48,7 +54,9 @@ class SyncReport:
 
     def to_dict(self) -> dict:
         return {"runs": self.runs, "fixtures": self.fixtures, "releases": self.releases, "new_tools": self.new_tools,
-                "unconfigured": self.unconfigured, "changed_shapes": self.changed_shapes, "superseded": self.superseded, "stale": self.stale,
+                "unconfigured": self.unconfigured, "changed_shapes": self.changed_shapes,
+                "shape_changes": self.shape_changes, "possible_shapes": self.possible_shapes,
+                "superseded": self.superseded, "stale": self.stale,
                 **({"measured": self.measured} if self.measured else {})}  # fmt: skip
 
     def summary(self) -> str:
@@ -65,9 +73,13 @@ class SyncReport:
             )
             parts.append(f"new tools {', '.join(self.new_tools)}{todo}")
         for tool, n in self.changed_shapes.items():
-            parts.append(f"{tool} responses changed shape ({n} new shape{'s' * (n > 1)})")
+            what = "; ".join((self.shape_changes.get(tool) or [])[:3])
+            parts.append(f"{tool} responses changed shape ({what or f'{n} change' + 's' * (n > 1)})")
         if self.superseded:
             parts.append(f"{self.superseded} recordings of the old shapes superseded")
+        for tool, what in self.possible_shapes.items():
+            parts.append(f"{tool} responses may have changed shape ({'; '.join(what[:2])}), in too few "
+                         "responses to act on: nothing superseded")  # fmt: skip
         if self.stale:
             parts.append("fidelity stale: measure it again (fiden sandbox fidelity)" if not self.measured else
                          f"fidelity measured again: {self.measured.get('share', 0):.0%}")  # fmt: skip
@@ -75,10 +87,11 @@ class SyncReport:
 
 
 def sync(sandbox: Any, traces: Iterable[Trace], measure: Callable[[], Any] | None = None,
-         source: str | None = None) -> SyncReport:  # fmt: skip
+         source: str | None = None, min_samples: int = MIN_SAMPLES) -> SyncReport:  # fmt: skip
     """Bring the sandbox up to date with new production traffic (see the module doc). `measure`, when
     given, measures the fidelity score again if anything went stale (e.g. `lambda: fidelity.measure(
-    sandbox, project.build, project.scorer, cases=project.cases)`)."""
+    sandbox, project.build, project.scorer, cases=project.cases)`). `min_samples`: responses of a tool
+    on each side (earlier releases, the new traffic) before a schema change supersedes recordings."""
     known = sandbox.manifest["traces"]
     new = [t for t in traces if t.trace_id not in known]
     out = SyncReport(runs=len(new))
@@ -87,37 +100,40 @@ def sync(sandbox: Any, traces: Iterable[Trace], measure: Callable[[], Any] | Non
     seen_releases = set(sandbox.manifest["releases"])
     tools = sandbox.manifest["tools"]
     seen_tools = set(tools)
-    old_shapes = {name: set(row.get("shapes") or {}) for name, row in tools.items()}
-    # what the new traffic shows, before it is added
-    compiled = compile_traces(new, sandbox.policy)
     rel_of = {t.trace_id: production(t).release for t in new}
     for rel in dict.fromkeys(r for r in rel_of.values() if r):
         if rel not in seen_releases:
             out.releases.append(rel)
-    out.new_tools = sorted(n for n in compiled.tools if n not in seen_tools)
-    new_shapes: dict[str, set[str]] = {}
-    for name, info in compiled.tools.items():
-        if name in seen_tools:
-            fresh = set(info["shapes"]) - old_shapes.get(name, set())
-            if fresh:
-                new_shapes[name] = fresh
-                out.changed_shapes[name] = len(fresh)
     added = sandbox.add(new, source=source)
     out.fixtures = added["fixtures"]
-    # a tool whose responses changed shape: recordings of shapes the new traffic no longer returns, from
-    # releases before it, stop being served
+    out.new_tools = sorted(n for n in added["tools"] if n not in seen_tools)
+    # a tool whose responses changed schema: its recordings from earlier releases that show the change
+    # stop being served
     new_rel = {r for r in rel_of.values() if r}
-    for name in new_shapes:
-        current = set(compiled.tools[name]["shapes"])
-        for f in sandbox.fixtures:
-            if (f.tool == name and not f.superseded and f.shape and f.shape not in current
-                    and f.release not in new_rel and f.trace_id not in rel_of):  # fmt: skip
-                f.superseded = (
-                    f"{name} responses changed shape in release {', '.join(sorted(new_rel)) or 'new traffic'}"
-                )
-                out.superseded += 1
+    label = ", ".join(sorted(new_rel)) or "new traffic"
+    for name in sorted(n for n in added["tools"] if n in seen_tools):
+        mine = [f for f in sandbox.fixtures if f.tool == name and not f.error and not f.superseded]
+        fresh = [f for f in mine if f.trace_id in rel_of]
+        old = [f for f in mine if f.trace_id not in rel_of and f.release not in new_rel]
+        if not fresh or not old:
+            continue
+        diff = compare(_by_release(old), _by_release(fresh), min_samples)
         row = tools[name]
-        row["stale_shapes"] = sorted(set(row.get("shapes") or {}) - current)
+        row.pop("stale_shapes", None)  # (what earlier versions kept)
+        if diff.possible:
+            out.possible_shapes[name] = [c.describe() for c in diff.possible]
+        if not diff.changed:
+            continue
+        out.changed_shapes[name] = len(diff.confirmed)
+        out.shape_changes[name] = [c.describe() for c in diff.confirmed]
+        row["schema_changes"] = [
+            *dict.fromkeys([*(row.get("schema_changes") or []), *out.shape_changes[name]])
+        ]
+        for f in old:
+            change = diff.breaks(f.output)
+            if change is not None:
+                f.superseded = f"{name} responses changed shape in release {label}: {change.describe()}"
+                out.superseded += 1
     out.unconfigured = [name for name in out.new_tools if name not in sandbox.tools]
     for name in out.unconfigured:
         tools[name]["review"] = (
@@ -138,6 +154,13 @@ def sync(sandbox: Any, traces: Iterable[Trace], measure: Callable[[], Any] | Non
     if out.stale and measure is not None:
         rep = measure()
         out.measured = rep.to_dict(rows=False) if hasattr(rep, "to_dict") else rep
+    return out
+
+
+def _by_release(fixtures: list) -> dict[str, list]:
+    out: dict[str, list] = defaultdict(list)
+    for f in fixtures:
+        out[f.release or "(no release)"].append(f.output)
     return out
 
 

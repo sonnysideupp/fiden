@@ -556,28 +556,30 @@ def test_run_gate_reads_the_projects_sandbox(tmp_path):
 # -- sync ----------------------------------------------------------------------------------------------
 def test_sync_marks_a_new_release_a_new_tool_and_a_changed_shape(tmp_path):
     sb = Sandbox(tmp_path / "sb")
-    sb.add([_record(["policy"], "a", release="v1")])
+    sb.add([_record(["policy"], f"a{i}", release="v1") for i in range(3)])
     sb.manifest["fidelity"] = {"share": 1.0, "low": 0.9, "high": 1.0, "runs": 10, "environment": sb.digest()}
     sb.save()
     assert sb.fidelity_state()["stale"] == []
     WORLD["policy"] = {"id": 1, "limit": 100, "currency": "USD"}  # v2 adds a field to the response
     try:
-        new = _record(["policy", "deposit:1"], "a", release="v2")
+        new = [_record(["policy", "deposit:1"], f"a{i}", release="v2") for i in range(3)]
     finally:
         WORLD["policy"] = {"id": 1, "limit": 100}
     measured = []
-    rep = sandbox_sync.sync(sb, [new], measure=lambda: measured.append(1) or {"share": 1.0})
+    rep = sandbox_sync.sync(sb, new, measure=lambda: measured.append(1) or {"share": 1.0})
     assert rep.releases == ["v2"] and rep.new_tools == ["deposit"] and rep.changed_shapes == {"get": 1}
-    assert rep.superseded == 1 and measured == [1]
+    assert rep.shape_changes == {"get": ["field $.currency added"]}
+    assert rep.superseded == 3 and measured == [1]
     stale = sb.fidelity_state()["stale"]
     assert any("new release v2" in s for s in stale) and any(
         "get responses changed shape" in s for s in stale
     )
     assert sb.manifest["tools"]["deposit"]["review"].startswith("new in production")
-    # the old shape is no longer served: the v1 recording is kept but superseded
+    # the old shape is no longer served: the v1 recordings are kept but superseded
     old = [f for f in Sandbox(tmp_path / "sb").fixtures if f.release == "v1"]
-    assert old[0].superseded.startswith("get responses changed shape")
-    assert sandbox_sync.sync(sb, [new]).runs == 0  # nothing new the second time
+    assert all(f.superseded.startswith("get responses changed shape") for f in old)
+    assert "$.currency added" in old[0].superseded
+    assert sandbox_sync.sync(sb, new).runs == 0  # nothing new the second time
 
 
 def test_a_new_tool_the_sandbox_already_has_a_policy_for_needs_no_review(tmp_path):
@@ -730,3 +732,116 @@ def test_a_replay_with_the_same_steps_but_another_answer_diverged_at_the_output(
     assert kind == "output" and "right" in detail and "wrong" in detail
     kind, _ = fid.divergence(_run_with("right", True), _run_with("right", False))
     assert kind == "score"  # the same steps and the same answer, scored differently: the scorer
+
+
+# -- sync: a changed shape needs evidence of a changed schema, not of different data ------------------
+def _resolve(i, response, release):
+    from fiden.tracing.codec import encode
+    from fiden.tracing.span import Span, Trace
+
+    t = Trace(f"{release}-{i}", "run", encode({"i": i}), case_id=f"c{i}", start=float(i), end=float(i))
+    t.spans.append(Span(f"s{i}", None, "resolve", "tool", encode({"i": i}), encode(response), start=float(i),
+                        end=float(i)))  # fmt: skip
+    t.meta["production"] = {"deploy": release}
+    return t
+
+
+def _synced(tmp_path, old, new, **kw):
+    sb = Sandbox(tmp_path / "sb")
+    sb.add([_resolve(i, r, "v1") for i, r in enumerate(old)])
+    rep = sandbox_sync.sync(sb, [_resolve(100 + i, r, "v2") for i, r in enumerate(new)], **kw)
+    return sb, rep
+
+
+def test_sync_reads_data_keyed_maps_as_maps_and_supersedes_nothing(tmp_path):
+    names = ["Jokic", "Embiid", "Tatum", "Curry", "Doncic", "Brunson"]
+    sb, rep = _synced(tmp_path, [{"resolved": {n: {"id": i}}} for i, n in enumerate(names[:3])],
+                      [{"resolved": {n: {"id": i}}} for i, n in enumerate(names[3:])])  # fmt: skip
+    assert rep.changed_shapes == {} and rep.possible_shapes == {} and rep.superseded == 0
+    assert all(not f.superseded for f in sb.fixtures)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # ids, dates and names with spaces as keys are data, whatever their number
+        (
+            [{"by_id": {"1001": {"x": 1}}}, {"by_id": {"1002": {"x": 2}}}, {"by_id": {"1003": {"x": 3}}}],
+            [{"by_id": {"2001": {"x": 1}, "2002": {"x": 0}}}] * 3,
+        ),
+        ([{"games": {f"2024-01-0{d}": [1]}} for d in (1, 2, 3)], [{"games": {"2025-02-01": [2]}}] * 3),
+        # optional fields: null or missing in some responses, missing from all the new ones
+        ([{"id": 1, "note": "a"}, {"id": 2, "note": None}, {"id": 3}], [{"id": 4}, {"id": 5}, {"id": 6}]),
+        # an empty list says nothing about its elements
+        ([{"rows": [{"a": 1}]}] * 3, [{"rows": []}] * 3),
+        # ints and floats are both numbers; a list's elements are one shape however many there are
+        ([{"v": 1, "xs": [1, "a"]}] * 3, [{"v": 1.5, "xs": ["b"]}] * 3),
+    ],
+)
+def test_sync_tolerates_data_optional_fields_and_empty_lists(tmp_path, old, new):
+    _, rep = _synced(tmp_path, old, new)
+    assert rep.changed_shapes == {} and rep.superseded == 0, rep.shape_changes
+
+
+def test_the_same_code_relabelled_as_a_new_release_changes_no_shape(tmp_path):
+    import random
+
+    def response(rng):  # one schema, varied data: what a real tool returns from one build
+        players = {f"{rng.choice('ABCDEFGH')}{rng.randrange(10**6)}": {"id": rng.randrange(99), "team": rng.choice(["x", None])}
+                   for _ in range(rng.randrange(0, 4))}  # fmt: skip
+        out = {"resolved": players, "rows": [{"season": rng.randrange(2000, 2025), "pts": rng.random()}
+                                             for _ in range(rng.randrange(0, 5))], "total": rng.randrange(50)}  # fmt: skip
+        if rng.random() < 0.5:
+            out["warning"] = rng.choice(["stale", None])
+        return out
+
+    for seed in range(5):
+        rng = random.Random(seed)
+        _, rep = _synced(
+            tmp_path / str(seed), [response(rng) for _ in range(30)], [response(rng) for _ in range(30)]
+        )
+        assert rep.changed_shapes == {} and rep.superseded == 0, (seed, rep.shape_changes)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "change", "superseded"),
+    [
+        ([{"id": 1, "name": "a"}] * 3, [{"id": 2}] * 3, "field $.name removed", 3),
+        # the recording whose id is null shows no old type: it is still served
+        ([{"id": 1}] * 3 + [{"id": None}], [{"id": "p-1"}] * 3, "$.id changed type (number -> str)", 3),
+        ([{"p": {"a": 1}}] * 3, [{"p": {"a": 1, "b": "x"}}] * 3, "field $.p.b added", 3),
+    ],
+)
+def test_sync_supersedes_only_the_recordings_that_show_a_real_schema_change(
+    tmp_path, old, new, change, superseded
+):
+    sb, rep = _synced(tmp_path, old, new)
+    assert rep.shape_changes == {"resolve": [change]} and rep.superseded == superseded
+    assert sum(bool(f.superseded) for f in sb.fixtures) == superseded
+    assert sb.manifest["tools"]["resolve"]["schema_changes"] == [change]
+
+
+def test_a_change_seen_in_too_few_responses_is_reported_but_supersedes_nothing(tmp_path):
+    sb, rep = _synced(tmp_path, [{"id": 1}], [{"id": 1, "currency": "USD"}])
+    assert rep.changed_shapes == {} and rep.superseded == 0
+    assert rep.possible_shapes == {"resolve": ["field $.currency added"]}
+    assert "too few responses to act on" in rep.summary()
+    _, rep = _synced(tmp_path / "b", [{"id": 1}], [{"id": 1, "currency": "USD"}], min_samples=1)
+    assert rep.superseded == 1
+
+
+def test_keys_that_are_data():
+    from fiden.sandbox.shapes import data_key
+
+    for key in (
+        "1001",
+        "2024-01-05",
+        "3f2a9c1b77",
+        "8c8e1a0e-5d1b-4a63-9a4e-1d6f0f3c2b11",
+        "Nikola Jokic",
+        "a/b",
+        "",
+    ):
+        assert data_key(key), key
+    for key in ("id", "player_id", "Jokic", "totalPoints", "x-request-id", "@type"):
+        assert not data_key(key), key

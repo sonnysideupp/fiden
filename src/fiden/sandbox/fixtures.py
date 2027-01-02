@@ -3,8 +3,10 @@
 A fixture is one recorded call: which tool, its normalized arguments (hashed: `key`), the session
 state it ran in (`state`: which writes the run had made before it, as a set, so the order of
 commutative writes does not matter), and what it returned or raised. It also keeps where it came
-from (trace, span, case, release, time) and the *shape* of the response (its structure without the
-values: keys, types, tags), which is how a changed tool is noticed (`fiden.sandbox.sync`).
+from (trace, span, case, release, time) and a digest of the response's *shape* (its structure without
+the values, `fiden.sandbox.shapes.shape_of`), counted per tool in the manifest. Whether a tool's
+responses changed schema is judged over many responses (`fiden.sandbox.shapes.compare`, called by
+`fiden.sandbox.sync`), not by comparing these digests.
 
 Only calls recorded whole become fixtures: a response cut by a size cap, a call with no recorded
 result, and a response a model simulated are counted (`Compiled.skipped`) and never served. A cut is
@@ -29,6 +31,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from fiden.sandbox.normalize import canonical, digest, exact
+from fiden.sandbox.shapes import shape_of
 from fiden.text import clip
 from fiden.tracing.codec import OpaqueValue, decode, plain
 from fiden.tracing.coverage import REPLAYABLE_KINDS, call_text, is_cut, size_caps
@@ -47,40 +50,6 @@ def state_key(writes: Iterable[str], domain: str = "default") -> str:
 
 def write_key(domain: str, tool: str, key: str) -> str:
     return f"{domain}|{tool}|{key}"
-
-
-def shape_of(value: Any, _depth: int = 0) -> Any:
-    """The structure of an encoded value without its data: dict keys, value types, codec tags."""
-    if _depth > 12:
-        return "…"
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "bool"
-    if isinstance(value, int | float):
-        return "number"
-    if isinstance(value, str):
-        return "str"
-    if isinstance(value, list):
-        kinds = []
-        for v in value[:20]:
-            s = shape_of(v, _depth + 1)
-            if s not in kinds and s != "null":
-                kinds.append(s)
-        return ["list", *sorted(kinds, key=canonical)]
-    if isinstance(value, dict):
-        if "__dataclass__" in value or "__pydantic__" in value:
-            tag = "__dataclass__" if "__dataclass__" in value else "__pydantic__"
-            return {tag: value[tag], "fields": shape_of(value.get("fields"), _depth + 1)}
-        if "__tuple__" in value or "__set__" in value:
-            return shape_of(value.get("__tuple__", value.get("__set__")), _depth)
-        if "__dict__" in value:
-            return {k: shape_of(v, _depth + 1) for k, v in sorted(value["__dict__"].items())}
-        for tag in ("__datetime__", "__date__", "__decimal__", "__float__", "__enum__"):
-            if tag in value:
-                return tag.strip("_")
-        return {k: shape_of(v, _depth + 1) for k, v in sorted(value.items())}
-    return type(value).__name__
 
 
 def shape_digest(value: Any) -> str:

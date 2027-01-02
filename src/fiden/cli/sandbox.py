@@ -121,8 +121,10 @@ def _print_tools(sb) -> None:
         flags = []
         if row.get("review"):
             flags.append("NEW: review its policy")
-        if row.get("stale_shapes"):
-            flags.append(f"{len(row['stale_shapes'])} old response shape(s) superseded")
+        if row.get("schema_changes"):
+            gone = sum(1 for f in sb.fixtures if f.tool == name and f.superseded)
+            flags.append(f"responses changed shape ({'; '.join(row['schema_changes'][:2])}): {gone} old "
+                         "recording(s) superseded")  # fmt: skip
         print(f"  {name}: {row['fixtures']} recordings of {row['calls']} calls, {len(row['shapes'])} response "
               f"shape(s); served by {' -> '.join(pol['backends'])}" + (f" [{'; '.join(flags)}]" if flags else ""))  # fmt: skip
 
