@@ -936,14 +936,22 @@ def answer_lookup(q: str) -> dict:
 
 
 def _sampling_build(seed=0, p_right=0.7, p_wrong=0.1):
-    """A sampled model: passes with probability p_right when the tool says 42, p_wrong otherwise."""
+    """A sampled model: passes with probability p_right when the tool says 42, p_wrong otherwise. Its
+    k-th run of a question draws from a generator seeded by (seed, question, k), never from one shared
+    across threads: which case got which draw used to depend on the order the runs finished in, so a
+    test could see a rare sample under load."""
     import random
+    import threading
 
-    rng = random.Random(seed)
+    calls: dict[str, int] = {}
+    lock = threading.Lock()
 
     def build(config):
         def agent(q):
             hit = answer_lookup(q)["answer"] == 42
+            with lock:
+                k = calls[q] = calls.get(q, 0) + 1
+            rng = random.Random(f"{seed}:{q}:{k}")
             return "right" if rng.random() < (p_right if hit else p_wrong) else "wrong"
 
         return agent

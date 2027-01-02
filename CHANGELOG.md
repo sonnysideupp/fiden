@@ -366,7 +366,9 @@ Fixed before release (found by running the sandbox and the sealed gate on a real
   score the base config when its result is not recorded (usually from the result cache) and print
   the comparison. `fiden optimize` and `fiden loop` record the base config and the best candidate
   they validated, so a gate on what they wrote passes. It does not apply to a project with no
-  validation split (`fiden doctor` warns), `--base/--head`, `--component` or `--continue`. The GitHub
+  validation split (`fiden doctor` warns), `--base/--head`, `--component`, `--continue`, or an
+  unsealed re-gate of a candidate that had a look at the test set already (a carried verdict across a
+  docs commit, say: it opens no fresh look); a sealed gate is checked every time. The GitHub
   template `fiden-gate.yml` runs the validation step before its gate. See
   `docs/concepts/test-set-ledger.md#the-val-check`.
 - **An ACCEPTED verdict carries across a commit its runs never read.** Under paired-v2 a re-gate

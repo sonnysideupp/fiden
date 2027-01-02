@@ -1222,7 +1222,7 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         sealed = p.sealed is not None
         try:  # before anything runs: a refused gate spends no look
             vc = valcheck.require(p, config, skip=skip_val_check, mcp=True,
-                                  looks=valcheck.sealed_looks(st) if sealed else "")  # fmt: skip
+                                  looks=valcheck.sealed_looks(st) if sealed else "", sealed=sealed)  # fmt: skip
         except valcheck.ValCheckRefused as exc:
             raise ToolError(str(exc)) from None
         needed = actions.gate_runs(p)

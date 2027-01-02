@@ -410,7 +410,11 @@ def test_cli_optimize_stops_on_an_earlier_gate_of_the_same_test_set(tmp_path, mo
     monkeypatch.syspath_prepend(str(tmp_path))
     (tmp_path / "known_proj.py").write_text(KNOWN_PY)
     (tmp_path / "cand.json").write_text('{"mode": "fix"}')
-    assert cli.main(["gate", "known_proj.py:project", "--candidate", "cand.json", "--quiet"]) == 3
+    # a gate whose only point is its base results (unchecked on validation: --skip-val-check)
+    assert (
+        cli.main(["gate", "known_proj.py:project", "--candidate", "cand.json", "--quiet", "--skip-val-check"])
+        == 3
+    )
     capsys.readouterr()
     assert GateLedger(tmp_path / ".fiden").base_results()
 
@@ -442,6 +446,7 @@ def test_fiden_power_says_whether_a_gate_could_decide_from_earlier_runs_only(
     assert "can the gate decide? unknown (split sizes)" in capsys.readouterr().out
     assert not (tmp_path / ".fiden" / "cache").exists()  # nothing ran
     (tmp_path / "c.json").write_text(json.dumps({"few_shot_k": 4}))
+    assert main(["eval", "--split", "val", "--config", "c.json", "--quiet"]) == 0  # the val check first
     assert main(["gate", "--candidate", "c.json", "--quiet"]) == 0
     capsys.readouterr()
     assert main(["power"]) == 0

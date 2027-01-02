@@ -94,7 +94,9 @@ def test_init_writes_a_template_once(tmp_path, monkeypatch):
 def test_eval_and_gate_from_the_project_file_record_history(repo, capsys):
     (repo / "cand.json").write_text(json.dumps({"shout": True}))
     assert cli.main(["eval", "--split", "all", "--spend-test-look"]) == 0
-    assert cli.main(["gate", "--candidate", str(repo / "cand.json"), "--comment", str(repo / "c.md")]) == 0
+    # no val eval of the candidate: the history holds exactly the two records (the override, on the record)
+    assert cli.main(["gate", "--candidate", str(repo / "cand.json"), "--comment", str(repo / "c.md"),
+                     "--skip-val-check"]) == 0  # fmt: skip
     runs = history.load(repo / ".fiden")
     assert [r["kind"] for r in runs] == ["eval", "gate"]
     ev, gate = runs

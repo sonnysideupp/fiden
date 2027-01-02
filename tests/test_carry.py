@@ -79,6 +79,12 @@ def repo(tmp_path, monkeypatch, request):
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "fiden_project", raising=False)  # another test's project of that name
+    # the change on validation first, as the gate's val check asks; a re-gate after a commit is not
+    # asked again (it opens no fresh look), which every test below relies on
+    assert cli.main(["eval", "fiden_project.py:project", "--split", "val", "--config", "my_change.json",
+                     "--quiet"]) == 0  # fmt: skip
+    for name in ("fiden_project", module):  # the gate imports them afresh, as a new process would, so
+        sys.modules.pop(name, None)  # its runs are seen reading what the modules read on import
     footprint._reset_for_tests()  # what earlier tests in this process did is not this gate's
     return tmp_path
 

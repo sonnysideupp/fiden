@@ -36,6 +36,9 @@ def test_a_gate_written_inside_the_project_does_not_change_its_code(tmp_path, mo
     (tmp_path / "proj.py").write_text(PROJECT)
     (tmp_path / "c.json").write_text(json.dumps({"mode": "good"}))
     before = _digest()
+    # the val check's run: its record (.fiden/val_evals.jsonl) is in the work dir, not the code
+    assert cli.run(["eval", "proj.py:project", "--split", "val", "--config", "c.json", "--quiet"]) == 0
+    assert (tmp_path / ".fiden" / "val_evals.jsonl").is_file() and _digest() == before
     argv = ["gate", "proj.py:project", "--candidate", "c.json", "--out", "out"]
     assert cli.run(argv) == exit_codes.ACCEPTED
     assert (tmp_path / "out" / "gate.json").exists() and (tmp_path / "out" / OUTPUT_MARKER).exists()

@@ -72,8 +72,11 @@ $ fiden eval --split val --config real.json
   validation numbers, and `"skipped": true`.
 - **Where it does not apply.** A project with no validation split (`fiden doctor` warns: "val
   check"); a code change (`fiden gate --base/--head`, since `fiden eval` scores one checkout; evaluate
-  the head on validation first); a component gate (`--component`); and `fiden gate --continue`,
-  whose look is already spent. `fiden optimize`, `fiden improve` and `fiden loop` gate what their own
+  the head on validation first); a component gate (`--component`); `fiden gate --continue`, whose
+  look is already spent; and an unsealed re-gate of a candidate that had a look at the test set
+  already (after a commit, say): it carries that ACCEPTED verdict, re-reads the same runs or spends
+  the alpha that candidate has left, so it opens no fresh look. A sealed gate is checked every time,
+  since each one spends a query. `fiden optimize`, `fiden improve` and `fiden loop` gate what their own
   validation chose, so they never ask.
 
 ## What doctor shows

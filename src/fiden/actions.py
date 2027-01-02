@@ -1469,6 +1469,22 @@ def run_eval(
     return run
 
 
+def looked_before(project: Project, config: dict) -> bool:
+    """Whether the candidate `config` (a config change on this code) has had a look at the project's
+    test set (its generation) already: a gate of it now reads or carries that look, or spends only
+    the alpha it has left, rather than opening a fresh one. Reads only; False before any run."""
+    from fiden.evals.continuation import gate_id
+    from fiden.evals.identity import Candidate
+
+    test = project.splits().test
+    store = GateLedger(project.workdir)
+    if not test or not store.path.exists():
+        return False
+    generation = store.generation(project_fingerprint(project, test), [c.id for c in test], register=False)
+    who = Candidate(config, project.code(), project.base_config, project.code())
+    return bool(continuation_looks(project.workdir, gate_id(generation, who), GatePolicy().alpha).looks)
+
+
 def val_check_base(project: Project, config: dict, **eval_kw) -> EvalRun | None:
     """After a candidate's evaluation on validation: the base config's, when the val check
     (`fiden.evals.valcheck`) has none recorded on this code, so the check can compare the two

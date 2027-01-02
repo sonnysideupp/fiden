@@ -27,8 +27,11 @@ the validation split, which proposers see anyway.
 
 It does not apply where it cannot: a project with no validation split (`fiden doctor` says so), a
 code change (`fiden gate --base/--head`: `fiden eval` scores one checkout, not a change between
-two), a component gate (`--component`), and a gate continued on added evidence (`--continue`: its
-look is already spent)."""
+two), a component gate (`--component`), a gate continued on added evidence (`--continue`: its
+look is already spent), and an unsealed re-gate of a candidate that had a look at the test set
+already (it carries that verdict, re-reads those runs or spends the alpha left, opening no fresh
+look). `fiden optimize`'s own gate judges what its validation chose and is not asked. A sealed gate
+is checked every time: each one spends a query."""
 
 from __future__ import annotations
 
@@ -217,9 +220,21 @@ def refusal(vc: ValCheck, *, candidate: str = "CANDIDATE.json", mcp: bool = Fals
 
 
 def require(project, config: dict, *, skip: bool = False, candidate: str = "CANDIDATE.json", mcp: bool = False,
-            looks: str = "") -> ValCheck:  # fmt: skip
+            looks: str = "", sealed: bool = False) -> ValCheck:  # fmt: skip
     """The val check of a gate about to spend a look: raises `ValCheckRefused` unless it passes or
-    does not apply, or `skip` (the override, recorded in the returned check) is set."""
+    does not apply, or `skip` (the override, recorded in the returned check) is set.
+
+    An unsealed gate of a candidate that had a look at this test set already is not checked: it opens
+    no fresh look (it carries an ACCEPTED verdict across a commit its runs never read, reads the same
+    runs again, or spends what is left of that candidate's alpha). A sealed gate is always checked:
+    every gate of it spends one of the set's queries."""
+    if not sealed:
+        from fiden.actions import looked_before
+
+        if looked_before(project, config):
+            return not_applicable(
+                "this candidate had a look at this test set already, so this gate opens no fresh one"
+            )
     vc = check(project, config)
     if vc.ok:
         return vc

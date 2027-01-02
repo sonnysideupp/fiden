@@ -106,7 +106,7 @@ def cmd_gate(a) -> int:
     return code
 
 
-def _val_check(a, project, candidate: dict, looks: str = ""):
+def _val_check(a, project, candidate: dict, looks: str = "", sealed: bool = False):
     """The val check (`fiden.evals.valcheck`) of a config candidate, before its gate spends a look:
     refused (exit 64, nothing run) unless it passes, does not apply, or --skip-val-check is given."""
     from fiden.actions import full_config
@@ -120,7 +120,9 @@ def _val_check(a, project, candidate: dict, looks: str = ""):
         except ValueError as exc:  # the candidate changes something the search space doesn't declare
             raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
         try:
-            vc = valcheck.require(project, config, skip=a.skip_val_check, candidate=a.candidate, looks=looks)
+            vc = valcheck.require(
+                project, config, skip=a.skip_val_check, candidate=a.candidate, looks=looks, sealed=sealed
+            )
         except valcheck.ValCheckRefused as exc:
             raise SystemExit(str(exc)) from None
     if not vc.ok:
@@ -209,7 +211,7 @@ def _sealed_val_check(a, st, candidate: dict | None):
         project = _project(a)
     except SealedError:
         return valcheck.not_applicable("the sealed store could not be read here; the sealed gate says why")
-    return _val_check(a, project, candidate or {}, looks=valcheck.sealed_looks(st))
+    return _val_check(a, project, candidate or {}, looks=valcheck.sealed_looks(st), sealed=True)
 
 
 def _print_next(a, run, gate_dir: str | None = None) -> None:

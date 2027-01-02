@@ -135,3 +135,20 @@ def test_optimize_records_what_it_validated_so_its_candidate_can_be_gated(exampl
     assert (
         run(["gate", example.spec, "--candidate", "opt/config.json", "--quiet"]) != 64
     )  # ... gated, not refused
+
+
+def test_a_re_gate_of_a_candidate_that_had_a_look_is_not_asked_again(repo, capsys):
+    """A look at this test set already spent for the candidate: a re-gate opens no fresh one (it carries,
+    re-reads or spends the alpha left), so a val result made stale by a commit does not block it."""
+    from fiden.cli import run
+
+    assert run(["gate", "--candidate", "worse.json", "--out", "g", "--quiet", "--skip-val-check"]) == 1
+    assert looks(repo) == 1
+    (repo / "app.py").write_text((repo / "app.py").read_text() + "\n# a prompt edit\n")
+    sys.modules.pop("app", None)
+    capsys.readouterr()
+    assert run(["gate", "--candidate", "worse.json", "--out", "g2", "--quiet"]) != 64
+    check = json.loads((repo / "g2" / "gate.json").read_text())["val_check"]
+    assert check["status"] == "not_applicable" and "had a look at this test set already" in check["why"]
+    # a candidate that never had one still is
+    assert run(["gate", "--candidate", "same.json", "--quiet"]) == 64
