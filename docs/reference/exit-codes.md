@@ -26,8 +26,9 @@ agent's, when it differs), `groups_needed` (about how many groups
 would settle a gain the size of the one observed, or the one measured on validation) and
 `next_step` (add cases and `fiden gate --continue`, or check it in a staged rollout). For `guard` it
 holds `guards` (each undecided guard's `groups`, `groups_needed`, `more` and `to_show`) and
-`next_step`: add that many cases to the guard and gate again; the test split's runs come from the
-result cache, so the re-gate reads the same look instead of spending a new one.
+`next_step`: add that many cases to the guard and gate again. The test split's runs come from the
+result cache and are decided at the same alpha; the grown guard changes the test set's fingerprint,
+so the [ledger](../concepts/test-set-ledger.md) counts the re-gate as one more look.
 
 64 and 70 are never a verdict, so a crash can't read as REJECTED or a typo as INCONCLUSIVE. A CI
 step that reads the code should also check gate.json's `verdict` agrees (the workflow template does).

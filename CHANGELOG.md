@@ -670,14 +670,25 @@ break is listed under "Breaking changes").
   unscored. A guard shown neither non-inferior nor worse is UNDECIDED: the gate is INCONCLUSIVE (exit
   2; `gate.json` `inconclusive.kind` `guard`), says how many guard groups would decide it ("about 48
   groups (40 more guard groups) ... would show it non-inferior, 80% of the time") and that the re-gate
-  reads the test split's cached runs again instead of spending a new look; `fiden gate --continue`
+  reads the test split's cached runs again at the same alpha; `fiden gate --continue`
   says to add guard cases instead. The sealed gate answers INCONCLUSIVE `guard_undecided`
-  (`guard_failed` is now a guard shown worse). The rule for passing a guard is unchanged, so nothing
-  that was not ACCEPTED is ACCEPTED now: see the measured table in
-  [gate statistics](docs/concepts/gate-statistics.md#guard-suites). `fiden power`, the MCP
-  `power_check` and `fiden doctor` warn, before any run, about a guard that one worse group fails (and
-  say about how many groups absorb one: about 150 at the default margin). `fiden compare`, the PR
-  comment and report.html show an undecided guard as UNDECIDED, not FAIL.
+  (`guard_failed` is now a guard shown worse). `fiden power`, the MCP `power_check` and `fiden doctor`
+  warn, before any run, about a guard too small to pass unchanged (under 189 groups at the default
+  margin) or that one worse group fails (under 280). `fiden compare`, the PR comment and report.html
+  show an undecided guard as UNDECIDED, not FAIL.
+- **A tiny guard suite passed whenever none of its groups came out worse.** The guard's bootstrap CI
+  collapses to [0, 0] when no group changed, so an 8-case guard with 10% of its passing runs broken
+  (which a run once a side often misses) let 42% of real gains through. The CI's lower bound is now
+  floored by a Wilson bound on how much worse the groups may be, counting one observation per group
+  (as `fiden.evals.stats.cluster_share` does): an unchanged guard is shown non-inferior from 189
+  groups, and a smaller one is UNDECIDED (INCONCLUSIVE, with the groups that would decide it). The
+  floor only lowers the bound, so nothing that was not ACCEPTED is ACCEPTED now; measured on 1,000
+  gates a cell, ACCEPTED fell only next to 8- and 30-case guards (42% to 0.4% for that broken
+  guard), and every REJECTED rate and published false-accept rate is unchanged: see
+  [gate statistics](docs/concepts/gate-statistics.md#guard-suites).
+- The "test set fresh" check said "this test set has judged 2 candidate(s)" when one candidate was
+  gated twice: it counts looks, and now says "has had 2 looks (limit 10)" (`fiden improve` and
+  `fiden drift improve` too).
 - A sandbox fidelity whose interval was under the 80% floor only because few case groups were
   measured (12 of 12 runs of a new release reproduced, 95% CI 74%-100%) read like a poor sandbox. The
   check and `fiden sandbox fidelity` now say when the measured share clears the floor and the interval

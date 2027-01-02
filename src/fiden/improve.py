@@ -92,7 +92,7 @@ def rank(project: Project, b: Blame, skip: set[str] | None = None) -> list[Ranke
 
 
 def looks(project: Project, policy: GatePolicy | None = None) -> dict:
-    """The end-to-end test set's looks: candidates it has judged and how many it may still judge."""
+    """The end-to-end test set's looks: how many it has had and how many it may still have."""
     policy = policy or GatePolicy()
     fp = project_fingerprint(project, project.splits().test)
     used = GateLedger(project.workdir).uses(fp)

@@ -25,8 +25,8 @@ than even chance of one false accept. So fiden counts looks.
   of them and the count starts again, and `fiden gate --expect-fingerprint` (the base branch's) fails
   "tests untouched" on changed tests, naming the part that changed.
 - **The limit.** `GatePolicy.max_test_uses` (10 by default). Past it, the gate's "test set fresh"
-  check fails: "this test set has judged 11 candidate(s) (limit 10); add new test cases before
-  trusting it".
+  check fails: "this test set has had 11 looks (limit 10); judge on a test set mostly of new cases
+  (more new cases than it has) before trusting it".
 - **Concurrency.** Writes are SQLite transactions: concurrent gates, a worker and a developer on one
   work dir never lose or tear a look.
 - **What does not count.** The search never looks at the test set. Proposers see training cases only;

@@ -13,9 +13,9 @@ def _verdicts(name: str, n: int, gates: int) -> list[str]:
     return [sim.one_gate((cases, base, n, sc, 200), s) for s in range(gates)]
 
 
-def test_a_real_gain_next_to_an_unchanged_8_case_guard_is_never_rejected():
+def test_a_real_gain_next_to_an_unchanged_8_case_guard_is_inconclusive_not_rejected():
     v = _verdicts("test +fix 0.35, guard unchanged", 8, 12)
-    assert "REJECTED" not in v and "ACCEPTED" in v
+    assert set(v) == {"INCONCLUSIVE"}  # 8 guard groups can neither show it safe nor show it harmful
 
 
 def test_a_guard_broken_badly_is_rejected_once_it_has_the_cases_to_show_it():

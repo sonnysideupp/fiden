@@ -298,7 +298,7 @@ version's test set, which the gate judges on.
 `status`: `no_alarm` (the metric is not a confirmed drift of the current epoch), `no_failures`,
 `no_project` (a monitoring-only project: nothing to improve), `needs_llm`, `needs_review` (the cases
 wait for people), `change_open` (an earlier change waits for review), `test_set_spent` (the version's
-test set has judged its limit of candidates), `refused` (`fiden improve` would not start: thin blame,
+test set has had its limit of looks), `refused` (`fiden improve` would not start: thin blame,
 or too few looks for its plan), `needs_evidence` (the gate could not tell; `message` has the next
 step, `fiden tests generate --to-power --gate DIR` then `fiden gate --continue DIR`), then `accepted`
 or `rejected` with `optimize` and `change`. An accepted change is shipped as a pull request or branch;

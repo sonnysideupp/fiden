@@ -14,8 +14,9 @@ A candidate passes only if every check holds:
   not of the change, so a limit on that share blocked real gains and grew stricter as the test set
   grew. With one run per case on a side no single case can be flagged; the improvement test (and
   `harm`) is then what rejects a net loss;
-- every guard suite (other components, end-to-end, safety) is non-inferior: its bootstrap CI's lower
-  bound at or above -`guard_margin` (`fiden.evals.guards`);
+- every guard suite (other components, end-to-end, safety) is non-inferior: its CI's lower bound (the
+  bootstrap's, floored by a Wilson bound on one observation per group so it can't collapse when no
+  group got worse) at or above -`guard_margin` (`fiden.evals.guards`);
 - the cases and scorers it was judged on are byte-for-byte the ones fixed before optimizing
   (an optimizer that can rewrite its tests will "pass" them);
 - the runs replayed cleanly enough to trust: at most `max_replay_miss_rate` (10%) of replayable calls
@@ -78,7 +79,7 @@ from fiden.attribution import ErrorRules
 from fiden.evals import exclusion
 from fiden.evals.cases import Case
 from fiden.evals.evidence import EvidenceStore, config_hash  # noqa: F401 - config_hash: its old home
-from fiden.evals.guards import groups_needed, guard_check, undecided_line
+from fiden.evals.guards import floored, groups_needed, guard_check, undecided_line
 from fiden.evals.paired import PermTest
 from fiden.evals.power import Power, best_case
 from fiden.evals.runner import RunResult
@@ -308,7 +309,9 @@ class GatePolicy:
     # share of runs, per side (test and guards), that may hit an infra error; above it the verdict is
     # INCONCLUSIVE. Below it their cases are left out of the comparison on both sides
     max_infra_rate: float = 0.1
-    max_test_uses: int | None = 10  # distinct candidates one test set may judge before it must be refreshed
+    max_test_uses: int | None = (
+        10  # looks one test set may have before it must be refreshed (fiden.evals.evidence)
+    )
     # runs made in a sandbox (fiden.sandbox): the measured fidelity's lower bound must reach this, and at
     # most this share of the gate's tool calls may come from a model simulating the tool; else INCONCLUSIVE
     min_fidelity: float = 0.8
@@ -821,15 +824,16 @@ def gate(
                                 "remove it"))  # fmt: skip
             continue
         ga = applied[name]
+        lo, hi = guard_scales.get(name, (0.0, 1.0))
+        _, g_diffs, _, _ = paired_diffs(ga.base, ga.candidate, _groups(g_cases))
+        g_diffs = [d / ((hi - lo) or 1.0) for d in g_diffs]
         r = paired_compare(ga.base, ga.candidate, _groups(g_cases), confidence=guard_policy.confidence)
+        r = floored(r, g_diffs, guard_policy, (hi - lo) or 1.0)  # a lower bound that can't collapse
         guard_results[name] = r
         g_missing = {side: len(v) for side, v in ga.missing.items()}  # unscored (not excluded) cases
         extra = (f"; {len(ga.as_losses)} the candidate's runs of which hit an infra error counted as losses"
                  if ga.as_losses else "")  # fmt: skip
-        lo, hi = guard_scales.get(name, (0.0, 1.0))
-        _, g_diffs, _, _ = paired_diffs(ga.base, ga.candidate, _groups(g_cases))
-        g_diffs = [d / ((hi - lo) or 1.0) for d in g_diffs]
-        chk = guard_check(name, r, g_diffs, guard_policy, g_missing, len(g_cases), extra)
+        chk = guard_check(name, r, g_diffs, guard_policy, g_missing, len(g_cases), extra, (hi - lo) or 1.0)
         checks.append(chk)
         if chk.status == "undecided":
             need = groups_needed(g_diffs, guard_policy)
@@ -859,7 +863,8 @@ def gate(
             Check(
                 "test set fresh",
                 test_uses <= policy.max_test_uses,
-                f"this test set has judged {test_uses} candidate(s) (limit {policy.max_test_uses})"
+                f"this test set has had {test_uses} look{'' if test_uses == 1 else 's'} (limit "
+                f"{policy.max_test_uses})"
                 + (
                     ""
                     if test_uses <= policy.max_test_uses

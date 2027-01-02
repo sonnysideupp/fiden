@@ -114,7 +114,7 @@ result cache, `--concurrency`, and early stopping (`--sequential`, `--no-early-s
 
 `--max-runs` caps the agent runs made by the whole loop (blame, measuring, searches and gates); the
 recorded runs and cached results are free. Each gate is one more look at the end-to-end test set,
-which judges at most `GatePolicy.max_test_uses` (10) candidates before it must be refreshed. The
+which may have at most `GatePolicy.max_test_uses` (10) looks before it must be refreshed. The
 loop refuses to start when the looks left can't cover `--max-steps`, and says how many are left;
 `--plan` prints the looks, the ranking and the first step's run estimate without running anything.
 Everything goes into one experiment record (`history.jsonl`, kind `improve`) and into

@@ -1,9 +1,13 @@
 """Guard suites: non-inferior, shown worse beyond the tolerance, or too few groups to tell.
 
 A guard suite protects what the optimizer is not targeting (another component, the end-to-end task,
-safety cases). The gate asks of each guard whether the candidate is **non-inferior** on it: the paired
-bootstrap CI of the per-group difference (candidate − base) has its lower bound at or above
-−`GatePolicy.guard_margin` (0.02). A guard answers one of three things:
+safety cases). The gate asks of each guard whether the candidate is **non-inferior** on it: the CI of
+the per-group difference (candidate − base) has its lower bound at or above −`GatePolicy.guard_margin`
+(0.02). The lower bound is the paired bootstrap's, floored (`lower_floor`) by the Wilson bound on how
+much worse the groups may be, counting one observation per group: the bootstrap alone collapses to
+[0, 0] when no group changed, so an 8-group guard passed whenever none of its groups got worse,
+though 0 of 8 is consistent with a third of them breaking. An unchanged guard is now shown
+non-inferior from 189 groups (`groups_to_pass_unchanged`). A guard answers one of three things:
 
 - **non-inferior** (PASS): the lower bound clears −margin.
 - **shown worse** beyond its tolerance (REJECTED): the CI's upper bound is below −margin (the same
@@ -22,15 +26,18 @@ bootstrap CI of the per-group difference (candidate − base) has its lower boun
 A guard with unscored cases fails as before (REJECTED): a candidate that crashes on guard cases must
 not pass on the rest. A guard with no cases at all leaves no verdict (`fiden.evals.gate`).
 
-Only the REJECTED/INCONCLUSIVE line moved: a guard passes exactly when it did, so no candidate that
-was not ACCEPTED before is ACCEPTED now.
+A guard passes only where it passed before the floor (the floor only lowers the bound), so no
+candidate that was not ACCEPTED before is ACCEPTED now; a too-small guard it stops passing is
+undecided, never REJECTED for it.
 
-Before any run, `tolerance(n, policy)` says what an n-group guard can absorb: how many groups may get
-worse (with none better) before it fails, and about how many groups it needs to absorb one.
+Before any run, `tolerance(n, policy)` says what an n-group guard can absorb: whether it passes
+unchanged, how many groups may get worse (with none better) before it fails, and about how many
+groups it needs to pass unchanged and to absorb one.
 `fiden power` and `fiden doctor` print it for every guard suite."""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass
 from statistics import NormalDist
@@ -62,7 +69,47 @@ def shown_worse(r: PairedResult, policy) -> bool:
 
 
 def non_inferior(r: PairedResult, policy) -> bool:
+    """The guard's CI's lower bound (`floored`, so it cannot collapse) at or above −margin."""
     return r.ci_low >= -policy.guard_margin
+
+
+def _wilson_high(share: float, n: int, z: float) -> float:
+    """The Wilson score interval's upper bound for a share observed on n units."""
+    centre = (share + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(max(0.0, share * (1 - share)) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return min(1.0, centre + half)
+
+
+def _loss(diffs: list[float]) -> float:
+    """The mean loss per group: how much worse the candidate is, counting no group's gain."""
+    return sum(max(0.0, -d) for d in diffs) / len(diffs)
+
+
+def _drop_bound(loss: float, n: int, policy) -> float:
+    """How far past the observed loss the true loss per group may be: the Wilson upper bound of the
+    loss share on one observation per group, less the observed share."""
+    return _wilson_high(loss, n, _z(1 - ci_level(policy))) - loss
+
+
+def lower_floor(diffs: list[float], policy) -> float | None:
+    """A lower bound of the guard's mean difference (0..1 scale) that never collapses: the observed mean
+    less how far the loss per group may exceed its observed share (`_drop_bound`). The bootstrap
+    alone resamples 0 worse groups of 8 to exactly 0 worse, so an 8-group guard passed whenever none
+    of its groups came out worse, though 0 of 8 is consistent with a true loss near a third (and a
+    guard with 10% of its passing runs broken passed 42% of the time). Counting each group once keeps
+    it honest when a group's runs agree, which they usually do (`fiden.evals.stats.cluster_share`)."""
+    if not diffs:
+        return None
+    return sum(diffs) / len(diffs) - _drop_bound(_loss(diffs), len(diffs), policy)
+
+
+def floored(r: PairedResult, diffs: list[float], policy, scale: float = 1.0) -> PairedResult:
+    """`r` with its CI's lower bound no higher than `lower_floor` (diffs on the guard's 0..1 scale,
+    `scale` the score range `r` is on)."""
+    low = lower_floor(diffs, policy)
+    if low is None:
+        return r
+    return dataclasses.replace(r, ci_low=min(r.ci_low, low * scale))
 
 
 def _z(p: float) -> float:
@@ -100,6 +147,20 @@ def groups_needed(diffs: list[float], policy, power: float = GUARD_POWER) -> dic
         root = (_z(1 - s) / 2 + _z(power) * math.sqrt(q * (1 - q))) / (q - 0.5)
         k = max(k, root * root / changed)
     groups = max(n0 + 1, math.ceil(k - 1e-9))
+    if show == "non-inferior":  # the floor must clear the margin too, with the same slack for chance
+        loss, zp = _loss(diffs), _z(power)
+
+        def clears(n: int) -> bool:
+            return _drop_bound(loss, n, policy) + zp * sd / math.sqrt(n) <= gap + 1e-12
+
+        if not clears(MAX_GROUPS):
+            return None
+        if not clears(groups):
+            lo, hi = groups, MAX_GROUPS  # clears(hi), not clears(lo): the bound shrinks as n grows
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                lo, hi = (lo, mid) if clears(mid) else (mid, hi)
+            groups = hi
     if groups > MAX_GROUPS:
         return None
     return {"groups": groups, "more": groups - n0, "to_show": show}
@@ -123,31 +184,53 @@ def _worse_quantile(n: int, p: float, q: float) -> int:
 
 
 def _survives(k: int, n: int, policy) -> bool:
-    """Whether k of n groups a full point worse (the rest unchanged) still pass non-inferiority."""
+    """Whether k of n groups a full point worse (the rest unchanged) still pass non-inferiority: the
+    bootstrap's bound and the `lower_floor` both at or above −margin (k = 0: an unchanged guard)."""
+    m = policy.guard_margin
+    if -k / n - _drop_bound(k / n, n, policy) < -m - 1e-12:
+        return False
     x = _worse_quantile(n, k / n, 1 - (1 - policy.confidence) / 2)
-    return -x / n >= -policy.guard_margin - 1e-12
+    return -x / n >= -m - 1e-12
+
+
+def passes_unchanged(n: int, policy) -> bool:
+    """Whether an n-group guard the candidate leaves exactly as it was is shown non-inferior: the
+    `lower_floor` of n unchanged groups, −z²/(n + z²), at or above −margin (about 189 groups at the
+    default margin 0.02 and 95%)."""
+    return n > 0 and _survives(0, n, policy)
 
 
 def absorbs(n: int, policy) -> int:
     """How many of an n-group guard's groups may get a full point worse, with none better, before it
-    fails non-inferiority (0: one worse group fails it)."""
+    fails non-inferiority (0: one worse group fails it, or it fails unchanged)."""
     k = 0
     while k < n and _survives(k + 1, n, policy):
         k += 1
     return k
 
 
+def _fewest(k: int, policy) -> int | None:
+    """The fewest guard groups that pass non-inferiority with k groups a full point worse and none
+    better, or None past `MAX_GROUPS`."""
+    key = (k, policy.guard_margin, policy.confidence)
+    if key not in _FEWEST:
+        _FEWEST[key] = next((n for n in range(max(1, k), MAX_GROUPS + 1) if _survives(k, n, policy)), None)
+    return _FEWEST[key]
+
+
+def groups_to_pass_unchanged(policy) -> int | None:
+    """The fewest guard groups shown non-inferior when the candidate changes none of them (189 at the
+    default margin 0.02 and 95%)."""
+    return _fewest(0, policy)
+
+
 def groups_to_absorb_one(policy) -> int | None:
     """The fewest guard groups that still pass non-inferiority with one group a full point worse and
-    none better (about 150 at the default margin 0.02 and 95%), or None past `MAX_GROUPS`."""
-    key = (policy.guard_margin, policy.confidence)
-    if key not in _ONE:
-        lo = max(1, math.ceil(1 / max(policy.guard_margin, 1e-9)))
-        _ONE[key] = next((n for n in range(lo, MAX_GROUPS + 1) if _survives(1, n, policy)), None)
-    return _ONE[key]
+    none better (280 at the default margin 0.02 and 95%), or None past `MAX_GROUPS`."""
+    return _fewest(1, policy)
 
 
-_ONE: dict[tuple[float, float], int | None] = {}
+_FEWEST: dict[tuple[int, float, float], int | None] = {}
 
 
 @dataclass
@@ -159,11 +242,13 @@ class Tolerance:
     absorbs: int  # groups a full point worse, with none better, it survives
     to_absorb_one: int | None  # groups it would need to survive one
     margin: float
+    unchanged: bool = True  # shown non-inferior when the candidate leaves every group as it was
+    to_pass_unchanged: int | None = None  # groups it would need for that
 
     @property
     def tight(self) -> bool:
-        """One worse group (and none better) already fails it: a candidate that breaks any of its
-        cases must improve others, or the gate is INCONCLUSIVE for it."""
+        """One worse group (and none better) already fails it, or it cannot pass even unchanged: a
+        candidate that does not improve some of its groups leaves the gate INCONCLUSIVE."""
         return self.groups > 0 and self.absorbs == 0
 
     def line(self) -> str:
@@ -173,29 +258,39 @@ class Tolerance:
         if not self.tight:
             return (f"{head}: non-inferior (margin {self.margin:g}) with up to {self.absorbs} groups worse and none "
                     "better")  # fmt: skip
-        more = (f"; a guard of about {self.to_absorb_one} groups survives one" if self.to_absorb_one is not None
-                else "")  # fmt: skip
+        one = (f"; about {self.to_absorb_one} groups survive one worse group" if self.to_absorb_one is not None
+               else "")  # fmt: skip
+        if not self.unchanged:
+            need = (f"about {self.to_pass_unchanged} groups show an unchanged guard non-inferior"
+                    if self.to_pass_unchanged is not None else "no affordable guard shows it")  # fmt: skip
+            return (f"{head}: too few to show non-inferiority (margin {self.margin:g}) even if the candidate "
+                    f"changes none of them ({self.groups} unchanged groups still allow a drop past the margin), "
+                    f"so a gate is INCONCLUSIVE unless the candidate improves some of them; {need}{one}")  # fmt: skip
         return (f"{head}: one group worse with none better already fails its non-inferiority margin "
                 f"({self.margin:g}), so a candidate that breaks one of its cases is INCONCLUSIVE unless it "
-                f"improves several others{more}")  # fmt: skip
+                f"improves several others{one}")  # fmt: skip
 
     def to_dict(self) -> dict:
         return {"name": self.name, "groups": self.groups, "absorbs": self.absorbs,
-                "to_absorb_one": self.to_absorb_one, "margin": self.margin, "tight": self.tight}  # fmt: skip
+                "to_absorb_one": self.to_absorb_one, "margin": self.margin, "tight": self.tight,
+                "unchanged": self.unchanged, "to_pass_unchanged": self.to_pass_unchanged}  # fmt: skip
 
 
 def tolerance(name: str, groups: int, policy) -> Tolerance:
     return Tolerance(name, groups, absorbs(groups, policy) if groups else 0, groups_to_absorb_one(policy),
-                     policy.guard_margin)  # fmt: skip
+                     policy.guard_margin, passes_unchanged(groups, policy),
+                     groups_to_pass_unchanged(policy))  # fmt: skip
 
 
 def guard_check(name: str, r: PairedResult, diffs: list[float], policy, missing: dict[str, int],
-                cases: int | None = None, extra: str = ""):  # fmt: skip
-    """The gate's "guard: NAME" check (`fiden.evals.gate.Check`) for the paired comparison `r` and its
-    per-group differences `diffs` (0..1 scale); `missing`: unscored guard cases per side. Undecided:
+                cases: int | None = None, extra: str = "", scale: float = 1.0):  # fmt: skip
+    """The gate's "guard: NAME" check (`fiden.evals.gate.Check`) for the paired comparison `r` (on a
+    score range `scale` wide) and its per-group differences `diffs` (0..1 scale), its CI's lower bound
+    `floored`; `missing`: unscored guard cases per side. Undecided:
     status "undecided", which leaves the gate INCONCLUSIVE, never REJECTED or ACCEPTED."""
     from fiden.evals.gate import Check
 
+    r = floored(r, diffs, policy, scale)  # the gate floors `r` already (and reports it so): a no-op there
     detail = f"Δ {r.delta:+.3f}, CI [{r.ci_low:+.3f}, {r.ci_high:+.3f}], n={r.n}" + extra
     if any(missing.values()):  # a candidate that crashes on guard cases must not pass on the rest
         total = cases if cases is not None else r.n
@@ -242,8 +337,9 @@ def undecided_evidence(guards: dict[str, dict]) -> dict:
         else:
             steps.append(f"guard suite {k!r}: no affordable number of cases would decide it; check the change on "
                          "that suite by hand, or in a staged rollout")  # fmt: skip
-    step = ("; ".join(steps) + ". The test split's runs are reused from the result cache, so the re-gate reads "
-            "that look again rather than spending a new one")  # fmt: skip
+    step = ("; ".join(steps) + ". The test split's runs are reused from the result cache and decided at the same "
+            "alpha; the grown guard changes the test set's fingerprint, so the ledger counts the re-gate as one "
+            "more look")  # fmt: skip
     # each guard's why is its check's detail already: the lines add only what to do about it
     return {"guards": guards, "lines": [f"next: {step}"], "next_step": step, "why": "; ".join(lines)}
 
@@ -255,9 +351,13 @@ __all__ = [
     "absorbs",
     "ci_level",
     "groups_needed",
+    "floored",
     "groups_to_absorb_one",
+    "groups_to_pass_unchanged",
     "guard_check",
+    "lower_floor",
     "non_inferior",
+    "passes_unchanged",
     "shown_worse",
     "sign_level",
     "tolerance",

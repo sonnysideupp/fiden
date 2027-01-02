@@ -63,8 +63,8 @@ def cmd_improve(a) -> int:
     )  # fmt: skip
     plan = imp.plan(start)
     lk = plan["looks"]
-    print(f"improve {project.name}: the end-to-end test set {lk['fingerprint']} has judged {lk['used']} "
-          f"candidate(s) of {lk['limit']}; {lk['left']} look(s) left; this plan spends up to {plan['steps']} "
+    print(f"improve {project.name}: the end-to-end test set {lk['fingerprint']} has had {lk['used']} of "
+          f"{lk['limit']} looks; {lk['left']} left; this plan spends up to {plan['steps']} "
           "(one per component gate)")  # fmt: skip
     bl = plan["blame"]
     if bl["source"] == "given":

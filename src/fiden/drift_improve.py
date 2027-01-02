@@ -187,7 +187,7 @@ def improve(
     lk = looks(view, GatePolicy())
     report["ledger"] = lk
     if lk["left"] is not None and lk["left"] < 1:
-        return done("test_set_spent", f"test set {vid} has judged {lk['used']} candidates (limit {lk['limit']}): "
+        return done("test_set_spent", f"test set {vid} has had {lk['used']} looks (limit {lk['limit']}): "
                     "confirm more cases aimed at the drift, or start a new one with --rebaseline", "needs_review")  # fmt: skip
 
     # 4. one improvement loop: fiden improve for a system of components, else fiden loop's optimizer

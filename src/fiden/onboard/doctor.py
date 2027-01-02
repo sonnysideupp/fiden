@@ -229,7 +229,7 @@ class Doctor:
 
     def guards(self, project) -> None:
         """Each guard suite's size against its non-inferiority margin (`fiden.evals.guards.tolerance`):
-        one that a single worse group fails can't rule out harm for a candidate that changes its cases."""
+        one too small to pass unchanged, or that a single worse group fails, can't rule out harm."""
         if project is None or not project.guards:
             return
         from fiden.evals.gate import GatePolicy
@@ -242,14 +242,14 @@ class Doctor:
         if not tight:
             self.add("guard suites", PASS, detail)
             return
-        size = (
-            f" (about {tight[0].to_absorb_one} groups survive one worse group)"
-            if tight[0].to_absorb_one
-            else ""
-        )
+        t = tight[0]
+        sizes = [f"about {t.to_pass_unchanged} groups pass unchanged" if t.to_pass_unchanged else "",
+                 f"about {t.to_absorb_one} survive one worse group" if t.to_absorb_one else ""]  # fmt: skip
+        size = f" ({', '.join(s for s in sizes if s)})" if any(sizes) else ""
         self.add("guard suites", WARN, detail,
                  f"add cases to {', '.join(repr(t.name) for t in tight)}{size}; until then a candidate that "
-                 "breaks any of their cases gets INCONCLUSIVE, with the guard cases that would decide it")  # fmt: skip
+                 "does not improve some of their cases gets INCONCLUSIVE, with the guard cases that would "
+                 "decide it")  # fmt: skip
 
     def replay(self, st) -> None:
         path = self.traces or (

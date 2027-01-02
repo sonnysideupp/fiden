@@ -21,7 +21,16 @@ from fiden.cli import run
 from fiden.evals.cases import Case
 from fiden.evals.design import PairedV2
 from fiden.evals.gate import GatePolicy, gate
-from fiden.evals.guards import GUARD_POWER, absorbs, groups_needed, guard_check
+from fiden.evals.guards import (
+    GUARD_POWER,
+    absorbs,
+    groups_needed,
+    groups_to_absorb_one,
+    groups_to_pass_unchanged,
+    guard_check,
+    lower_floor,
+    passes_unchanged,
+)
 from fiden.evals.runner import RunResult
 from fiden.evals.stats import paired_compare
 from fiden.tracing import Trace
@@ -116,9 +125,12 @@ def test_a_guard_next_to_a_test_split_shown_worse_is_rejected_for_the_test_split
 
 
 def test_the_guard_check_says_what_each_outcome_means():
+    same = {str(i): 1.0 for i in range(189)}
+    passed = guard_check("g", paired_compare(same, same), [0.0] * 189, GatePolicy(), {})
+    assert passed.passed and passed.status == ""  # 189 unchanged groups: shown non-inferior
     tolerant = paired_compare({"a": 1.0, "b": 1.0}, {"a": 1.0, "b": 1.0})
-    passed = guard_check("g", tolerant, [0.0, 0.0], GatePolicy(), {})
-    assert passed.passed and passed.status == ""
+    small = guard_check("g", tolerant, [0.0, 0.0], GatePolicy(), {})
+    assert small.status == "undecided" and "about 189 groups" in small.detail  # 2 are too few to tell
     diffs = [1.0, 1.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0]
     b = {str(i): 0.5 for i in range(8)}
     r = paired_compare(b, {k: v + d / 2 for (k, v), d in zip(b.items(), diffs, strict=True)})
@@ -151,6 +163,36 @@ def test_groups_needed_is_what_the_guard_rule_decides_80_percent_of_the_time():
 def test_absorbs_is_the_number_of_worse_groups_a_guard_survives():
     assert absorbs(8, GatePolicy()) == 0  # one worse group, none better, fails an 8-group guard
     assert absorbs(400, GatePolicy()) >= 1
+
+
+def test_the_guard_bound_does_not_collapse_when_no_group_changed():
+    """The bootstrap of 8 unchanged groups resamples to [0, 0]; 0 of 8 worse is consistent with a third
+    of them breaking, so the floor (Wilson on one observation per group) keeps the bound honest."""
+    p = GatePolicy()
+    z2 = 1.959963984540054**2
+    assert lower_floor([0.0] * 8, p) == pytest.approx(-z2 / (8 + z2))  # about -0.33
+    assert not passes_unchanged(188, p) and passes_unchanged(189, p)
+    assert groups_to_pass_unchanged(p) == 189 and groups_to_absorb_one(p) == 280
+    assert (
+        lower_floor([1.0, 1.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0], p) > -0.25
+    )  # the NFL's: the bootstrap's is lower
+
+
+@pytest.mark.parametrize(("size", "verdict"), [(8, "INCONCLUSIVE"), (188, "INCONCLUSIVE"), (189, "ACCEPTED")])
+def test_a_real_gain_next_to_an_unchanged_guard_is_accepted_once_the_guard_can_show_it(size, verdict):
+    """Before the floor an 8-case guard passed whenever no group came out worse, so one with 10% of its
+    passing runs broken (which a run once a side often misses) let 42% of real gains through."""
+    test, base, cand, _ = _nfl()
+    g = [Case(f"u{i}", {"i": i}) for i in range(size)]
+    same = {c.id: 1.0 if i % 3 else 0.0 for i, c in enumerate(g)}
+    guards = {"other": (_run(same, "gb"), _run(same, "gc"), g)}
+    r = gate(base, cand, test, guards=guards, paired=_paired(test))
+    assert r.verdict == verdict and not r.rejected
+    if verdict == "INCONCLUSIVE":
+        chk = next(c for c in r.checks if c.name == "guard: other")
+        assert chk.status == "undecided" and r.guards["other"].ci_low < -0.02 < r.guards["other"].ci_high
+        need = r.to_dict()["inconclusive"]["guards"]["other"]
+        assert (need["groups_needed"], need["more"]) == (189, 189 - size)
 
 
 # -- end to end: fiden gate on a project with the NFL's shape ------------------------------------------
@@ -218,7 +260,7 @@ def test_more_guard_cases_decide_it_and_the_test_split_is_read_again_not_looked_
     nfl_project, monkeypatch
 ):
     """The fix the verdict names: grow the guard to the size it gave and gate again. The test split's
-    runs come from the result cache, so the re-gate reads the look already made, at its level."""
+    runs come from the result cache, so the re-gate decides at the level of the look already made."""
     from fiden.project import load_project
 
     first = run_gate(load_project("nfl_shape.py:project"), {"fix": True})
@@ -233,6 +275,8 @@ def test_more_guard_cases_decide_it_and_the_test_split_is_read_again_not_looked_
         x for x in again.timing["phases"] if x["name"] == "gate: base and candidate, interleaved"
     )
     assert test_phase["runs_made"] == 0 and test_phase["runs_reused"] == 42  # no test run made again
+    fresh = next(c for c in again.checks if c.name == "test set fresh")
+    assert fresh.detail == "this test set has had 2 looks (limit 10)"  # the grown guard: a new fingerprint
 
 
 def test_a_continuation_of_a_guard_undecided_gate_says_to_add_guard_cases(nfl_project):
@@ -288,12 +332,14 @@ def test_fiden_power_and_doctor_warn_about_a_guard_too_small_to_rule_out_harm(nf
     assert [g.name for g in check.tight_guards] == ["templated test", "hand-written test"]
     assert check.to_dict()["guards"][0] == {"name": "templated test", "groups": 8, "absorbs": 0,
                                             "to_absorb_one": check.guards[0].to_absorb_one, "margin": 0.02,
-                                            "tight": True}  # fmt: skip
-    assert 100 <= check.guards[0].to_absorb_one <= 200
+                                            "tight": True, "unchanged": False,
+                                            "to_pass_unchanged": 189}  # fmt: skip
+    assert check.guards[0].to_absorb_one == 280
     run(["power", "nfl_shape.py:project"])
     out = capsys.readouterr().out
     assert (
-        "warning: guard templated test: 8 groups: one group worse with none better already fails its" in out
+        "warning: guard templated test: 8 groups: too few to show non-inferiority (margin 0.02) even if the "
+        "candidate changes none of them" in out
     )
     doc = Doctor(project="nfl_shape.py:project", environ={}).run()
     row = next(c for c in doc.checks if c.name == "guard suites")
