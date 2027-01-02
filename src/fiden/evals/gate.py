@@ -316,6 +316,15 @@ class GatePolicy:
     # most this share of the gate's tool calls may come from a model simulating the tool; else INCONCLUSIVE
     min_fidelity: float = 0.8
     max_simulated_rate: float = 0.05
+    # and the pass-rate shift's interval (sandbox minus production) must lie within ±max_shift: a
+    # sandbox biased one way moves every comparison made in it, whatever its per-case error
+    max_shift: float = 0.25
+
+    @classmethod
+    def from_settings(cls, settings=None, **kw) -> GatePolicy:
+        """The default policy with fiden.toml's `[sandbox]` limits (min_fidelity, max_shift,
+        max_simulated_rate; `fiden.settings`) and then `kw`."""
+        return cls(**{**(getattr(settings, "sandbox", None) or {}), **kw})
 
     @property
     def alpha(self) -> float:
@@ -625,7 +634,7 @@ def _sandbox_check(baseline: RunResult, candidate: RunResult, guards: dict | Non
     traces = [*baseline.traces, *candidate.traces]
     for b, c, _ in (guards or {}).values():
         traces += [*b.traces, *c.traces]
-    out = check(traces, state, policy.min_fidelity, policy.max_simulated_rate)
+    out = check(traces, state, policy.min_fidelity, policy.max_simulated_rate, policy.max_shift)
     if out is None:
         return None
     passed, detail, summary = out
@@ -692,8 +701,9 @@ def gate(
     Runs made in a sandbox (`fiden.sandbox`: their traces carry `meta["fidelity"]`) add the "sandbox
     fidelity" check, shown with every verdict: the sandbox's measured fidelity (`fidelity`, the
     sandbox's `fidelity_state()`; default: what the runs recorded) and what served the gate's tool
-    calls. A fidelity never measured, stale, under `policy.min_fidelity`, or a gate that leaned on
-    simulated tools past `policy.max_simulated_rate`, leaves no verdict (INCONCLUSIVE).
+    calls. A fidelity never measured, stale, under `policy.min_fidelity`, a pass-rate shift not shown
+    within ±`policy.max_shift`, or a gate that leaned on simulated tools past
+    `policy.max_simulated_rate`, leaves no verdict (INCONCLUSIVE).
 
     `early`: the candidate ran a batch of test groups at a time (`fiden.evals.sequential`). When it
     stopped before the last group, the candidate is expected to have scores only for the groups it

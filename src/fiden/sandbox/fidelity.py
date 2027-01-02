@@ -38,7 +38,9 @@ widened to at least the Wilson interval on one observation per group (so 12 of 1
 **The gate.** `GatePolicy.min_fidelity` (0.8) is a floor on the interval's lower bound: an
 equivalence test that the sandbox adds at most 1 - min_fidelity of squared outcome error on top of
 the agent's own variation. The pass-rate shift (the sandbox's mean pass rate minus production's, per
-case, with its interval) is reported beside it.
+case, with its interval) must also be shown small: its interval within ±`GatePolicy.max_shift`
+(0.25; `shift_problem`). A sandbox that breaks cases in one direction moves every comparison made in
+it, and can do so with its per-case squared error under the floor (docs/concepts/sandbox.md).
 
 **Input-level checks.** Outcomes can agree by chance; inputs say what the sandbox got wrong. Every
 replay is compared step by step with the run it replays, and the first step that differs is named:
@@ -58,7 +60,9 @@ replay is compared step by step with the run it replays, and the first step that
 `check()` is what the gate shows with every verdict made in a sandbox: the score, when it was measured
 and on which release, the share of this gate's tool calls each backend answered. The verdict is
 INCONCLUSIVE when the score was never measured, is stale (`fiden.sandbox.sync`), its lower bound is
-under `GatePolicy.min_fidelity`, or more than `GatePolicy.max_simulated_rate` of the gate's tool calls
+under `GatePolicy.min_fidelity`, its pass-rate shift is not shown within ±`GatePolicy.max_shift`
+(shown larger: the sandbox is biased; undetermined: `groups_to_bound` says how many groups would
+decide it), or more than `GatePolicy.max_simulated_rate` of the gate's tool calls
 were simulated by a model. A lower bound under the floor whose measured share is above it is too few
 groups, not a poor sandbox: the check says so and how many groups would clear the floor
 (`groups_to_clear`), as an undecided guard says how many guard cases would decide it
@@ -198,7 +202,7 @@ def estimate(cases: Iterable[CaseOutcomes], confidence: float = 0.95) -> Estimat
                      "replayed_more_than_once": sum(e.a_ss is not None for e in rows)}  # fmt: skip
     if shifts:
         m, lo, hi = cluster_mean(dict(shifts), confidence=confidence)
-        out.shift = {"mean": round(m, 4), "low": round(lo, 4), "high": round(hi, 4)}
+        out.shift = {"mean": round(m, 4), "low": round(lo, 4), "high": round(hi, 4), "groups": len(shifts)}
     return out
 
 
@@ -528,11 +532,13 @@ def sandbox_calls(traces: Iterable[Trace]) -> tuple[Counter, int, int, set[str],
     return by, runs, unmatched, unknown, stale
 
 
-def check(traces: Iterable[Trace], state: dict | None, min_fidelity: float, max_simulated_rate: float
-          ) -> tuple[bool, str, dict] | None:  # fmt: skip
+def check(traces: Iterable[Trace], state: dict | None, min_fidelity: float, max_simulated_rate: float,
+          max_shift: float) -> tuple[bool, str, dict] | None:  # fmt: skip
     """The gate's "sandbox fidelity" check over a gate's runs (both sides, guards included): None when
     no run was made in a sandbox, else (passed, detail, the fidelity gate.json keeps). `state` is the
-    sandbox's current `fidelity_state()` (None: read what the runs recorded)."""
+    sandbox's current `fidelity_state()` (None: read what the runs recorded). The fidelity's lower
+    bound must reach `min_fidelity` and the pass-rate shift's interval lie within ±`max_shift`
+    (`shift_problem`)."""
     traces = list(traces)
     by, runs, unmatched, unknown, stale_seen = sandbox_calls(traces)
     if not runs:
@@ -552,11 +558,19 @@ def check(traces: Iterable[Trace], state: dict | None, min_fidelity: float, max_
         problems.append("the sandbox's fidelity was never measured: run `fiden sandbox fidelity` (it replays the "
                         "production config on production's runs)")  # fmt: skip
     else:
+        sh = score.get("shift") or {}
         head = (f"fidelity {score.get('share', 0):.0%} (95% CI {score.get('low', 0):.0%}-{score.get('high', 0):.0%}) "
                 f"on {_n(score)}, measured {score.get('measured_at')}"
-                + (f" on release {score['release']}" if score.get("release") else ""))  # fmt: skip
+                + (f" on release {score['release']}" if score.get("release") else "")
+                + (f"; pass-rate shift {sh['mean']:+.0%} (95% CI {sh['low']:+.0%} to {sh['high']:+.0%}, limit "
+                   f"±{max_shift:.0%})" if sh.get("mean") is not None
+                   else "; no pass-rate shift measured ("
+                   + ("no case was compared by pass/fail)" if score.get("cases") else "a score saved before fiden "
+                      "measured it: run `fiden sandbox fidelity` again)")))  # fmt: skip
         if (score.get("low") or 0.0) < min_fidelity:
             problems.append(under_floor(score, min_fidelity))
+        if biased := shift_problem(score, max_shift):
+            problems.append(biased)
     if stale:
         problems.append(
             "stale: " + "; ".join(stale[:3]) + " (run `fiden sandbox sync`, then `fiden sandbox fidelity`)"
@@ -573,7 +587,7 @@ def check(traces: Iterable[Trace], state: dict | None, min_fidelity: float, max_
         detail += "; no verdict: " + "; ".join(problems)
     summary = {"score": score or None, "stale": stale, "calls": calls, "runs": runs, "backends": dict(by),
                "simulated_rate": round(simulated, 4), "unmatched": unmatched, "unknown_tools": sorted(unknown),
-               "min_fidelity": min_fidelity, "passed": not problems}  # fmt: skip
+               "min_fidelity": min_fidelity, "max_shift": max_shift, "passed": not problems}  # fmt: skip
     return not problems, detail, summary
 
 
@@ -603,6 +617,44 @@ def under_floor(score: dict, floor: float) -> str:
             "more distinct cases (`fiden sandbox fidelity -n N`, once there is that much traffic)")  # fmt: skip
 
 
+def groups_to_bound(shift: dict, limit: float, groups: int) -> int | None:
+    """About how many case groups, with the shift measured at its mean and its interval narrowing as
+    1/√groups, put the whole interval within ±`limit`; None when the mean itself is not inside."""
+    mean, low, high = shift["mean"], shift["low"], shift["high"]
+    if abs(mean) >= limit or groups < 1:
+        return None
+    ratio = max((high - mean) / (limit - mean), (mean - low) / (limit + mean), 0.0)
+    return max(groups + 1, math.ceil(groups * ratio * ratio - 1e-9))
+
+
+def shift_problem(score: dict, limit: float) -> str | None:
+    """Why the score's pass-rate shift leaves no verdict, or None when its interval lies within
+    ±`limit` (`GatePolicy.max_shift`): an equivalence test that the sandbox does not move the
+    agent's pass rate, over and above the fidelity floor. A sandbox that breaks cases in one direction
+    can keep the per-case squared error under the floor while moving every comparison made in it one
+    way. None too when no shift was measured (outcomes compared by output: no pass rate)."""
+    shift = score.get("shift")
+    if not shift or shift.get("mean") is None:
+        return None
+    mean, low, high = shift["mean"], shift["low"], shift["high"]
+    if -limit <= low and high <= limit:
+        return None
+    measured = f"the sandbox moves the pass rate by {mean:+.0%} (95% CI {low:+.0%} to {high:+.0%})"
+    bound = f"±{limit:.0%} (GatePolicy.max_shift)"
+    if low > limit or high < -limit:
+        return (f"{measured}, beyond {bound}: it is biased, passing {'more' if mean > 0 else 'fewer'} cases than "
+                "production, so a comparison made in it is not one production would make (the candidate is not "
+                "at fault); `fiden sandbox fidelity` names where replays diverge")  # fmt: skip
+    groups = shift.get("groups") or score.get("groups") or 0
+    need = groups_to_bound(shift, limit, groups)
+    if need is None:
+        return (f"{measured}: the measured shift is beyond {bound}, though {groups} case groups cannot yet show it; "
+                "the sandbox is most likely biased, and `fiden sandbox fidelity` names where replays diverge")  # fmt: skip
+    return (f"{measured}: within {bound} as measured, but {groups} case groups are too few to show it; about "
+            f"{need} groups at this spread would, or fewer with more runs per case (`fiden sandbox fidelity "
+            "--retest N --repeats N` measure both sides' sampling)")  # fmt: skip
+
+
 def _n(score: dict) -> str:
     """What a score was measured on: cases (this definition) or runs (scores saved before it)."""
     if score.get("cases"):
@@ -613,8 +665,10 @@ def _n(score: dict) -> str:
 def line(summary: dict) -> str:
     """One line for a verdict made in a sandbox: its fidelity and what served the gate's tool calls."""
     score = summary.get("score") or {}
+    sh = score.get("shift") or {}
     head = (f"fidelity {score['share']:.0%} (95% CI {score.get('low', 0):.0%}-{score.get('high', 0):.0%}, "
-            f"{_n(score)})" if score.get("share") is not None else "fidelity never measured")  # fmt: skip
+            f"{_n(score)})" + (f", pass-rate shift {sh['mean']:+.0%}" if sh.get("mean") is not None else "")
+            if score.get("share") is not None else "fidelity never measured")  # fmt: skip
     by = summary.get("backends") or {}
     calls = summary.get("calls") or 0
     served = (
@@ -622,11 +676,11 @@ def line(summary: dict) -> str:
         if calls
         else "none"
     )
-    tail = "" if summary.get("passed") else " -- too low or stale for a verdict"
+    tail = "" if summary.get("passed") else " -- too low, biased or stale for a verdict"
     stale = "; STALE" if summary.get("stale") else ""
     return f"sandbox {head}{stale}; tool calls served: {served}{tail}"
 
 
 __all__ = ["METHOD", "SANDBOX_KINDS", "CaseError", "CaseOutcomes", "Estimate", "FidelityReport", "case_error", "check",
-           "divergence", "estimate", "groups_to_clear", "latest_release", "line", "measure", "sandbox_calls",
-           "under_floor"]  # fmt: skip
+           "divergence", "estimate", "groups_to_bound", "groups_to_clear", "latest_release", "line", "measure",
+           "sandbox_calls", "shift_problem", "under_floor"]  # fmt: skip

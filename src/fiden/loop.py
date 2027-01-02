@@ -662,13 +662,14 @@ class Loop:
 
     # -- 6. search and gate ------------------------------------------------------------------------
     def _optimize(self, project, state: LoopState) -> dict:
+        from fiden.evals.gate import GatePolicy
         from fiden.optimize import Optimizer, ReflectiveProposer, SweepProposer
         from fiden.ship import write_outputs
 
         proposers = [SweepProposer()] + ([ReflectiveProposer(self.llm)] if self.llm is not None else [])
         self.emit("optimize_started", f"Searching for a better config ({self.policy.rounds} rounds)")
         opt = Optimizer(project, proposers, rounds=self.policy.rounds, max_runs=self.policy.max_runs,
-                        verbose=False, **self.gate)  # fmt: skip
+                        verbose=False, policy=GatePolicy.from_settings(self.s), **self.gate)  # fmt: skip
         rep = opt.run()
         out = self.dir / "candidates" / time.strftime("%Y%m%d-%H%M%S")
         paths = write_outputs(rep, out, opt.gate_run)

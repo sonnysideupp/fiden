@@ -27,6 +27,7 @@ from fiden.tracing.store import TraceStore
 
 def cmd_improve(a) -> int:
     from fiden.blame import Blame
+    from fiden.evals.gate import GatePolicy
     from fiden.improve import Improver, ImproveRefused, component_scorers, record, write
 
     project = _project(a)
@@ -59,7 +60,7 @@ def cmd_improve(a) -> int:
         max_runs=_budget(a).agent_runs, max_steps=a.max_steps, rounds=a.rounds, max_candidates=a.max_candidates,
         calls=a.calls, blame_kw=kw, blame_runs=a.blame_runs, usage_wait=_usage_wait(a), progress=not a.quiet,
         out=a.out, preflight="warn" if a.anyway else "stop", min_failing=a.min_failing, early_stop=_early_stop(a),
-        **_design(a),
+        policy=GatePolicy.from_settings(st), **_design(a),
     )  # fmt: skip
     plan = imp.plan(start)
     lk = plan["looks"]

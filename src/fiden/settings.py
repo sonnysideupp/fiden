@@ -52,6 +52,11 @@
     expect_data = ["search_*"]         # tools whose empty result is an error
     fail_ungrounded = false            # fail judged passes that mask a tool error (default: report)
 
+    [sandbox]                          # gates run in a sandbox (fiden.sandbox): what a verdict needs
+    min_fidelity = 0.8                 # the fidelity interval's lower bound reaches this
+    max_shift = 0.25                   # the pass-rate shift's interval lies within ±this
+    max_simulated_rate = 0.05          # at most this share of tool calls simulated by a model
+
     [optimize.code]                    # `fiden optimize --proposers code` (fiden.optimize.code)
     editable = ["agent/gates.py"]      # what the coding agent may change: files, "dir/", globs
     read = ["../shared/src"]           # read-only roots it may read (outside the repository)
@@ -170,6 +175,12 @@ by = "{by}"
 # retries = 2                  # reruns of a run a transient infra error stopped (rate limit, overload)
 # backoff = 2.0                # seconds before the first rerun; doubles each time
 
+[sandbox]
+# Gates run in a sandbox (fiden sandbox) have a verdict only while it is measured faithful to production.
+# min_fidelity = 0.8           # the fidelity interval's lower bound reaches this
+# max_shift = 0.25             # the pass-rate shift's interval (sandbox - production) lies within ±this
+# max_simulated_rate = 0.05    # at most this share of the gate's tool calls simulated by a model
+
 [optimize.code]
 # fiden optimize --proposers code: a coding agent (Claude Code on your plan) edits these files in a
 # git worktree; each commit is raced, validated and gated like a config. Paths are relative to this file.
@@ -254,6 +265,9 @@ class Settings:
     # [sealed]: the sealed store holding the held-out cases (fiden.sealed), by id; the store itself is
     # under $FIDEN_SEALED_HOME (the user's data directory), never in the repository
     sealed: dict = field(default_factory=dict)
+    # [sandbox]: min_fidelity, max_shift, max_simulated_rate for gates run in a sandbox (GatePolicy's
+    # fields of those names; `fiden.evals.gate.GatePolicy.from_settings`)
+    sandbox: dict = field(default_factory=dict)
     path: Path | None = None  # the file these came from, if any
 
     @property
@@ -291,11 +305,15 @@ def find(start: str | Path | None = None) -> Path | None:
     return None
 
 
+# [sandbox]: what a gate's runs in a sandbox need for a verdict (fiden.evals.gate.GatePolicy's fields of these
+# names), each a share in [0, 1], max_shift above 0 (no interval lies within ±0)
+SANDBOX_LIMITS = ("min_fidelity", "max_shift", "max_simulated_rate")
+
 # Every key fiden.toml may have, per table: checked all at once, so one run reports every mistake.
 _KEYS: dict[str, set[str]] = {
     "": {"project", "name", "traces", "tests", "labels", "checks", "workdir", "redact", "draft", "review",
          "privacy", "budget", "loop", "judge", "worker", "monitor", "behavior", "concurrency", "errors",
-         "gate", "optimize", "issues", "alerts", "sealed"},
+         "gate", "optimize", "issues", "alerts", "sealed", "sandbox"},
     "review": {"port", "by", "host", "hosts", "url", "allow", "supabase"},
     "loop": {"window", "min_cases", "growth", "judge_sample", "draft_per_tick", "min_confirmed", "rounds",
              "max_runs", "every", "config_file", "github_repo", "base", "remote", "token_env", "webhook",
@@ -307,6 +325,7 @@ _KEYS: dict[str, set[str]] = {
     "optimize": {"code"},
     "privacy": {"pii", "patterns", "user_ids"},
     "sealed": {"id", "scan"},
+    "sandbox": set(SANDBOX_LIMITS),
 }  # fmt: skip
 
 
@@ -337,6 +356,21 @@ def _mistyped(data: dict) -> list[str]:
     if isinstance(draft, dict):
         out += [f"draft.{k} must be a string, not {_kind(draft[k])}" for k in ("llm", "brief", "brief_file")
                 if k in draft and not isinstance(draft[k], str)]  # fmt: skip
+    return out
+
+
+def _sandbox_limits(table: dict, file: Path) -> dict[str, float]:
+    """[sandbox]'s limits, each a number in [0, 1] (max_shift above 0), as floats."""
+    out: dict[str, float] = {}
+    for key in SANDBOX_LIMITS:
+        if key not in table:
+            continue
+        v = table[key]
+        number = isinstance(v, (int, float)) and not isinstance(v, bool)
+        if not number or not (v > 0 if key == "max_shift" else v >= 0) or v > 1:
+            span = "above 0 and at most 1" if key == "max_shift" else "from 0 to 1"
+            raise ValueError(f"{file}: sandbox.{key} must be a share {span}, not {_kind(v)}")
+        out[key] = float(v)
     return out
 
 
@@ -498,6 +532,7 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     scan = sealed.get("scan", [])
     if not isinstance(scan, list) or not all(isinstance(x, str) for x in scan):
         raise ValueError(f"{file}: sealed.scan must be a list of paths (strings)")
+    sandbox = _sandbox_limits(data.get("sandbox", {}), file)
     name = data.get("name")
     if name is not None and (not isinstance(name, str) or not name.strip()):
         raise ValueError(f"{file}: name must be a non-empty string")
@@ -549,5 +584,6 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
         gate=dict(gate),
         optimize=optimize,
         sealed=dict(sealed),
+        sandbox=sandbox,
         path=file,
     )

@@ -25,6 +25,7 @@ from fiden.cli._common import (
     make_llm,
     read_json,
 )
+from fiden.evals.gate import GatePolicy
 from fiden.optimize.engine import Optimizer
 from fiden.optimize.fewshot import FewShotProposer
 from fiden.optimize.gepa import GEPAProposer
@@ -125,6 +126,7 @@ def cmd_optimize(a) -> int:
         progress=not a.quiet,
         usage_wait=_usage_wait(a),
         early_stop=_early_stop(a),
+        policy=GatePolicy.from_settings(_settings(a)),
         **_design(a),
     )
     if a.estimate:

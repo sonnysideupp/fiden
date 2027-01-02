@@ -89,9 +89,10 @@ def cmd_sandbox(a) -> int:
         )
     if a.action == "fidelity":
         from fiden.evals.gate import GatePolicy
-        from fiden.sandbox.fidelity import measure, under_floor
+        from fiden.sandbox.fidelity import measure, shift_problem, under_floor
 
-        floor = GatePolicy().min_fidelity
+        policy = GatePolicy.from_settings(_settings(a))
+        floor, limit = policy.min_fidelity, policy.max_shift
         rep = measure(sb, project.build, project.scorer, cases=_cases(project), release=a.release, limit=a.n,
                       repeats=a.repeats, retest=a.retest, workers=project.workers)  # fmt: skip
         if a.json:
@@ -108,9 +109,14 @@ def cmd_sandbox(a) -> int:
                                                                       in ("model input", "tool result"))]  # fmt: skip
             for r in shown[:5]:
                 print(f"    {r['case']}: {r['divergence']['kind']}: {r['divergence']['detail'][:200]}")
-            if rep.runs and (rep.low or 0) < floor:
-                print(f"a gate in this sandbox has no verdict: {under_floor(rep.to_dict(rows=False), floor)}")
-        return 0 if rep.runs and (rep.low or 0) >= floor else 2
+        score = rep.to_dict(rows=False)
+        problems = ([under_floor(score, floor)] if (rep.low or 0) < floor else []) + [
+            p for p in [shift_problem(score, limit)] if p
+        ]
+        if not a.json and rep.runs:
+            for p in problems:
+                print(f"a gate in this sandbox has no verdict: {p}")
+        return 0 if rep.runs and not problems else 2
     if a.action == "sync":
         from fiden.sandbox.fidelity import measure
         from fiden.sandbox.sync import sync

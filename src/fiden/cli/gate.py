@@ -80,7 +80,7 @@ def cmd_gate(a) -> int:
     expected = a.expect_fingerprint
     if expected is None:  # a candidate from `fiden optimize --out`: its own record
         expected = fingerprint_beside(a.candidate)
-    policy = GatePolicy()
+    policy = GatePolicy.from_settings(_settings(a))
     sink = gate_sink(a, _settings(a))  # --push: missing keys fail before anything runs
     if getattr(a, "test_set", None):  # a test-set version (fiden tests generate --to-power)
         from fiden.evals.testsets import test_cases
@@ -190,7 +190,7 @@ def _gate_continue(a) -> int:
             "fiden gate --continue DIR takes the candidate from DIR/gate.json: drop --candidate/--base"
         )
     project, _ = _component_project(a, _project(a))
-    policy = GatePolicy()
+    policy = GatePolicy.from_settings(_settings(a))
     gate_dir = Path(a.continue_dir)
     try:
         run = continue_gate(project, gate_dir, version=a.test_set, trials=a.trials, target_effect=a.effect,
@@ -229,7 +229,7 @@ def _gate_change(a) -> int:
     if not spec:
         raise SystemExit("no project: pass PROJECT (module:attr) or set `project` in fiden.toml")
     from_settings = st.path is not None and a.project is None
-    policy = GatePolicy()
+    policy = GatePolicy.from_settings(st)
     sink = gate_sink(a, st)  # --push: missing keys fail before anything runs
     try:
         run = certify(a.base, a.head or "HEAD", spec, start=st.root if from_settings else None,

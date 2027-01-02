@@ -45,3 +45,45 @@ def test_well_typed_values_load(tmp_path):
     )
     s = settings.load(tmp_path)
     assert s.project.endswith("p.py:project") and s.review_port == 9000 and s.draft_llm == "x:y"
+
+
+@pytest.mark.parametrize(
+    ("toml", "says"),
+    [
+        (
+            "[sandbox]\nmax_shift = 0",
+            "sandbox.max_shift must be a share above 0 and at most 1, not the number 0",
+        ),
+        (
+            '[sandbox]\nmax_shift = "10%"',
+            "sandbox.max_shift must be a share above 0 and at most 1, not '10%'",
+        ),
+        (
+            "[sandbox]\nmin_fidelity = 80",
+            "sandbox.min_fidelity must be a share from 0 to 1, not the number 80",
+        ),
+        (
+            "[sandbox]\nmax_simulated_rate = true",
+            "sandbox.max_simulated_rate must be a share from 0 to 1, not true/false",
+        ),
+        ("[sandbox]\nmax_shfit = 0.1", "unknown key 'max_shfit' in [sandbox] (did you mean 'max_shift'?)"),
+    ],
+)
+def test_sandbox_limits_are_shares(tmp_path, toml, says):
+    (tmp_path / "fiden.toml").write_text(toml + "\n")
+    with pytest.raises(ValueError, match="fiden.toml: .*" + re.escape(says)):
+        settings.load(tmp_path)
+
+
+def test_sandbox_limits_reach_the_gate_policy(tmp_path):
+    from fiden.evals.gate import GatePolicy
+
+    (tmp_path / "fiden.toml").write_text("[sandbox]\nmax_shift = 0.1\nmin_fidelity = 0.9\n")
+    s = settings.load(tmp_path)
+    assert s.sandbox == {"max_shift": 0.1, "min_fidelity": 0.9}
+    p = GatePolicy.from_settings(s)
+    assert (p.max_shift, p.min_fidelity, p.max_simulated_rate) == (0.1, 0.9, GatePolicy().max_simulated_rate)
+    assert (
+        GatePolicy.from_settings(None) == GatePolicy()
+        and GatePolicy.from_settings(s, max_shift=0.3).max_shift == 0.3
+    )

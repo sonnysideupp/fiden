@@ -10,7 +10,7 @@ import pytest
 
 import fiden as fd
 from fiden.actions import run_gate
-from fiden.evals.gate import gate
+from fiden.evals.gate import GatePolicy, gate
 from fiden.evals.runner import evaluate
 from fiden.llm import ScriptedChat
 from fiden.sandbox import (
@@ -482,11 +482,15 @@ def _gate_runs(sb, n=30):
     return base, cand, cases
 
 
-def _sandbox_with_score(tmp_path, low=0.9, stale=()):
+def _sandbox_with_score(tmp_path, low=0.9, stale=(), shift=None):
     sb = Sandbox(tmp_path / "sb", tools={"price": ToolPolicy(["fake"], shared=True)})
     sb.add([t for _, t in _production(4)])
     sb.manifest["fidelity"] = {"share": 0.95, "low": low, "high": 0.99, "runs": 40, "measured_at": "2027-01-01",
                                "release": "v1", "environment": sb.digest()}  # fmt: skip
+    if shift is not None:
+        mean, lo, hi, groups = shift
+        sb.manifest["fidelity"].update(cases=groups, groups=groups,
+                                       shift={"mean": mean, "low": lo, "high": hi, "groups": groups})  # fmt: skip
     sb.manifest["stale"] = list(stale)
     return sb
 
@@ -666,6 +670,82 @@ def test_a_fidelity_under_the_floor_for_want_of_groups_says_how_many_would_clear
     assert "only because 11 case groups are too few to show it" in check.detail
     assert "about 16 groups reproduced at that rate would" in check.detail
     assert fid.groups_to_clear(1.0, 0.8) == 16 and fid.groups_to_clear(0.75, 0.8) is None
+
+
+def test_a_pass_rate_shift_within_the_limit_passes_the_check(tmp_path):
+    sb = _sandbox_with_score(tmp_path, shift=(0.01, -0.06, 0.08, 80))
+    base, cand, cases = _gate_runs(sb)
+    r = gate(base, cand, cases, fidelity=sb.fidelity_state())
+    check = {c.name: c for c in r.checks}["sandbox fidelity"]
+    assert r.verdict == "ACCEPTED" and check.passed
+    assert "pass-rate shift +1% (95% CI -6% to +8%, limit ±25%)" in check.detail
+    assert r.fidelity["max_shift"] == 0.25 and "pass-rate shift +1%" in fid.line(r.fidelity)
+
+
+def test_a_sandbox_shown_biased_is_inconclusive_never_rejected(tmp_path):
+    """A fidelity over the floor with every broken case failing: the pass rate moved 30 points down.
+    The sandbox is at fault, not the candidate: no verdict (docs/concepts/sandbox.md)."""
+    sb = _sandbox_with_score(tmp_path, low=0.82, shift=(-0.3, -0.37, -0.26, 150))
+    base, cand, cases = _gate_runs(sb)
+    r = gate(base, cand, cases, fidelity=sb.fidelity_state())
+    check = {c.name: c for c in r.checks}["sandbox fidelity"]
+    assert r.verdict == "INCONCLUSIVE" and not check.passed and "sandbox fidelity" in r.reason
+    assert (
+        "moves the pass rate by -30% (95% CI -37% to -26%), beyond ±25% (GatePolicy.max_shift)"
+        in check.detail
+    )
+    assert (
+        "passing fewer cases than production" in check.detail
+        and "the candidate is not at fault" in check.detail
+    )
+    assert "biased" in fid.line(r.fidelity)
+
+
+def test_a_shift_too_wide_to_decide_says_how_many_groups_would(tmp_path):
+    sb = _sandbox_with_score(tmp_path, shift=(0.02, -0.11, 0.3, 50))
+    base, cand, cases = _gate_runs(sb)
+    r = gate(base, cand, cases, fidelity=sb.fidelity_state())
+    check = {c.name: c for c in r.checks}["sandbox fidelity"]
+    assert r.verdict == "INCONCLUSIVE" and not check.passed
+    assert (
+        "within ±25% (GatePolicy.max_shift) as measured, but 50 case groups are too few to show it"
+        in check.detail
+    )
+    need = fid.groups_to_bound({"mean": 0.02, "low": -0.11, "high": 0.3}, 0.25, 50)
+    assert need == 75 and f"about {need} groups at this spread would" in check.detail
+    assert "--retest N --repeats N" in check.detail
+
+
+def test_a_measured_shift_beyond_the_limit_with_a_wide_interval_is_most_likely_bias(tmp_path):
+    sb = _sandbox_with_score(tmp_path, shift=(-0.28, -0.44, -0.12, 30))
+    base, cand, cases = _gate_runs(sb)
+    r = gate(base, cand, cases, fidelity=sb.fidelity_state())
+    check = {c.name: c for c in r.checks}["sandbox fidelity"]
+    assert r.verdict == "INCONCLUSIVE"
+    assert (
+        "the measured shift is beyond ±25% (GatePolicy.max_shift), though 30 case groups cannot yet show it"
+        in (check.detail)
+    )
+    assert fid.groups_to_bound({"mean": -0.28, "low": -0.44, "high": -0.12}, 0.25, 30) is None
+
+
+def test_the_shift_limit_is_the_policys(tmp_path):
+    sb = _sandbox_with_score(tmp_path, shift=(0.01, -0.06, 0.08, 80))
+    base, cand, cases = _gate_runs(sb)
+    r = gate(base, cand, cases, GatePolicy(max_shift=0.05), fidelity=sb.fidelity_state())
+    assert r.verdict == "INCONCLUSIVE" and "as measured, but 80 case groups are too few" in r.reason
+    assert fid.groups_to_bound({"mean": 0.01, "low": -0.06, "high": 0.08}, 0.05, 80) == 245
+
+
+def test_a_score_without_a_shift_is_decided_on_fidelity_and_says_so(tmp_path):
+    sb = _sandbox_with_score(tmp_path)
+    base, cand, cases = _gate_runs(sb)
+    check = {c.name: c for c in gate(base, cand, cases, fidelity=sb.fidelity_state()).checks}[
+        "sandbox fidelity"
+    ]
+    assert (
+        check.passed and "no pass-rate shift measured (a score saved before fiden measured it" in check.detail
+    )
 
 
 # -- responses cut by an exporter's size cap never become fixtures ------------------------------------
@@ -895,7 +975,7 @@ def test_a_perfect_sandbox_of_a_sampling_agent_is_faithful_once_production_varia
     assert rep.share >= 0.9 and rep.low >= 0.8, rep.summary()
     assert rep.inputs == {} and abs(rep.shift["mean"]) < 0.1
     ok, detail, _ = fid.check(evaluate(_sampling_build(3), {}, cases[:5], _right, cassettes=sb).traces,
-                              sb.fidelity_state(), 0.8, 0.05)  # fmt: skip
+                              sb.fidelity_state(), 0.8, 0.05, 0.25)  # fmt: skip
     assert ok, detail
 
 

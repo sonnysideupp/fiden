@@ -50,6 +50,7 @@ from pydantic import BaseModel, Field
 from fiden import actions, history
 from fiden import settings as settings_mod
 from fiden.errors import Refused
+from fiden.evals.gate import GatePolicy
 from fiden.httpd import LOOPBACK
 from fiden.mcp.jobs import DONE, RUNNING, Busy, Jobs, valid_id
 from fiden.text import clip
@@ -1193,7 +1194,8 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                             early_stop="sequential" if sequential else "exact")  # fmt: skip
                 return {**v.to_dict(), "change": change, "summary": v.line()}
             run = actions.run_gate(p, config, expected_fingerprint=expected, run_id=run_id,
-                                   early_stop="sequential" if sequential else "exact")  # fmt: skip
+                                   early_stop="sequential" if sequential else "exact",
+                                   policy=GatePolicy.from_settings(st))  # fmt: skip
             verdict, reason, message = coarse(run)
             line = f"{verdict}: {reason.replace('_', ' ')}: {message}"
             return {"verdict": verdict, "reason": reason, "message": message, "change": change, "sealed": False,
