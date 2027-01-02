@@ -71,8 +71,13 @@ def cmd_sandbox(a) -> int:
         _print_tools(sb)
         score = state["score"]
         if score:
-            print(f"fidelity {score['share']:.0%} (95% CI {score['low']:.0%}-{score['high']:.0%}) of {score['runs']} "
-                  f"runs, measured {score.get('measured_at')}" + (f" on {score['release']}" if score.get("release") else ""))  # fmt: skip
+            from fiden.sandbox.fidelity import _n
+
+            print(f"fidelity {score['share']:.0%} (95% CI {score['low']:.0%}-{score['high']:.0%}) on {_n(score)}, "
+                  f"measured {score.get('measured_at')}" + (f" on {score['release']}" if score.get("release") else ""))  # fmt: skip
+            if (score.get("variation") or {}).get("assumed"):
+                print(f"  {score['variation']['assumed']} cases ran once in production: their run-to-run variation "
+                      "is assumed nil (measure it: fiden sandbox fidelity --retest N)")  # fmt: skip
         else:
             print("fidelity never measured: fiden sandbox fidelity")
         for s in state["stale"]:
@@ -88,15 +93,21 @@ def cmd_sandbox(a) -> int:
 
         floor = GatePolicy().min_fidelity
         rep = measure(sb, project.build, project.scorer, cases=_cases(project), release=a.release, limit=a.n,
-                      workers=project.workers)  # fmt: skip
+                      repeats=a.repeats, retest=a.retest, workers=project.workers)  # fmt: skip
         if a.json:
             print(json.dumps(rep.to_dict(), indent=1, default=str))
         else:
             print(rep.summary())
+            if rep.shift is not None:
+                sh = rep.shift
+                print(f"  pass-rate shift (sandbox - production): {sh['mean']:+.1%} (95% CI {sh['low']:+.1%} to "
+                      f"{sh['high']:+.1%})")  # fmt: skip
             for kind, n in rep.divergence.items():
                 print(f"  {n} not reproduced, first diverging at: {kind}")
-            for r in [r for r in rep.rows if not r["reproduced"]][:5]:
-                print(f"    {r['case']}: {r['divergence']['detail'][:200]}")
+            shown = [r for r in rep.rows if r.get("divergence") and (not r["reproduced"] or r["divergence"]["kind"]
+                                                                      in ("model input", "tool result"))]  # fmt: skip
+            for r in shown[:5]:
+                print(f"    {r['case']}: {r['divergence']['kind']}: {r['divergence']['detail'][:200]}")
             if rep.runs and (rep.low or 0) < floor:
                 print(f"a gate in this sandbox has no verdict: {under_floor(rep.to_dict(rows=False), floor)}")
         return 0 if rep.runs and (rep.low or 0) >= floor else 2
@@ -146,6 +157,11 @@ def register(sub) -> None:
         "--release", help="fidelity: the release whose runs to replay (default: the latest; 'all')"
     )
     p.add_argument("-n", type=int, default=200, help="fidelity: at most this many runs (default 200)")
+    p.add_argument("--repeats", type=int, default=2,
+                   help="fidelity: replays of each production run (default 2: measures the agent's sampling)")  # fmt: skip
+    p.add_argument("--retest", type=int, default=0,
+                   help="fidelity: runs per case of the production config with real tools, which measure "
+                        "production's run-to-run variation where it ran a case once (default 0)")  # fmt: skip
     p.add_argument(
         "--measure", action="store_true", help="sync: measure the fidelity again when anything went stale"
     )

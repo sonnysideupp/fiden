@@ -441,9 +441,11 @@ def test_fidelity_of_a_faithful_sandbox_is_high_with_an_interval(tmp_path):
     sb = Sandbox(tmp_path / "sb")
     sb.add([t for _, t in runs])
     rep = fid.measure(sb, _build, _score, cases=[c for c, _ in runs])
-    assert (rep.runs, rep.reproduced, rep.share) == (12, 12, 1.0)
+    assert (rep.runs, rep.reproduced, rep.share, rep.cases) == (24, 24, 1.0, 12)  # each run replayed twice
     assert 0.7 < rep.low < 1.0 and rep.high == 1.0  # 12 of 12 is not certainty
-    assert rep.backends == {"fake": 12} and rep.release == "v1"
+    assert rep.backends == {"fake": 24} and rep.release == "v1" and rep.inputs == {}
+    # a deterministic agent: its replays agree with each other, and the score is the share reproduced
+    assert rep.agreement["sandbox_vs_sandbox"] == 1.0 and rep.variation["assumed"] == 12
     assert sb.manifest["fidelity"]["share"] == 1.0 and (tmp_path / "sb" / "fidelity.json").exists()
 
 
@@ -495,10 +497,10 @@ def test_the_gate_shows_fidelity_with_its_verdict(tmp_path):
     r = gate(base, cand, cases, fidelity=sb.fidelity_state())
     check = {c.name: c for c in r.checks}["sandbox fidelity"]
     assert r.verdict == "ACCEPTED" and check.passed
-    assert "reproduces production in 95% of 40 runs (95% CI 90%-99%)" in check.detail
+    assert "fidelity 95% (95% CI 90%-99%) on 40 runs" in check.detail
     assert "60 tool calls in 60 runs: 60 fake" in check.detail
     assert r.to_dict()["fidelity"]["score"]["share"] == 0.95
-    assert "95% of production runs reproduced" in fid.line(r.fidelity)
+    assert "fidelity 95% (95% CI 90%-99%, 40 runs)" in fid.line(r.fidelity)
 
 
 @pytest.mark.parametrize(
@@ -845,3 +847,134 @@ def test_keys_that_are_data():
         assert data_key(key), key
     for key in ("id", "player_id", "Jokic", "totalPoints", "x-request-id", "@type"):
         assert not data_key(key), key
+
+
+# -- fidelity of a stochastic agent: sandbox error against the agent's own run-to-run variation --------
+@fd.tool(name="answer_lookup")
+def answer_lookup(q: str) -> dict:
+    return {"q": q, "answer": 42}
+
+
+def _sampling_build(seed=0, p_right=0.7, p_wrong=0.1):
+    """A sampled model: passes with probability p_right when the tool says 42, p_wrong otherwise."""
+    import random
+
+    rng = random.Random(seed)
+
+    def build(config):
+        def agent(q):
+            hit = answer_lookup(q)["answer"] == 42
+            return "right" if rng.random() < (p_right if hit else p_wrong) else "wrong"
+
+        return agent
+
+    return build
+
+
+def _right(case, out, trace=None):
+    return fd.Score(float(out == case.expected), out == case.expected, "")
+
+
+def _sampling_sandbox(tmp_path, n=150):
+    cases = [fd.Case(f"c{i}", {"q": f"q{i}"}, "right", meta={"group": f"g{i}"}) for i in range(n)]
+    prod = evaluate(_sampling_build(1), {}, cases, _right).traces
+    for t in prod:
+        t.meta["production"] = {"deploy": "v1"}
+    sb = Sandbox(tmp_path / "sb", tools={"answer_lookup": ToolPolicy(["fake"])})
+    sb.add(prod)
+    sb.save()
+    return sb, cases
+
+
+def test_a_perfect_sandbox_of_a_sampling_agent_is_faithful_once_production_variation_is_measured(tmp_path):
+    sb, cases = _sampling_sandbox(tmp_path)
+    rep = fid.measure(sb, _sampling_build(2), _right, cases=cases, retest=1)
+    # agreement alone would be p^2 + (1-p)^2 = 58%: the sandbox is not why
+    assert 0.45 < rep.agreement["sandbox_vs_production"] < 0.7
+    assert rep.variation == {"measured": 150, "assumed": 0, "replayed_more_than_once": 150}
+    assert rep.share >= 0.9 and rep.low >= 0.8, rep.summary()
+    assert rep.inputs == {} and abs(rep.shift["mean"]) < 0.1
+    ok, detail, _ = fid.check(evaluate(_sampling_build(3), {}, cases[:5], _right, cassettes=sb).traces,
+                              sb.fidelity_state(), 0.8, 0.05)  # fmt: skip
+    assert ok, detail
+
+
+def test_production_run_once_counts_the_agents_sampling_as_sandbox_error_and_says_so(tmp_path):
+    sb, cases = _sampling_sandbox(tmp_path, n=60)
+    rep = fid.measure(sb, _sampling_build(2), _right, cases=cases)
+    assert rep.variation["assumed"] == 60 and rep.share < 0.8  # conservative: no verdict, never a wrong one
+    assert "the agent samples" in rep.summary() and "--retest N" in rep.summary()
+
+
+def test_a_sandbox_that_serves_the_wrong_answer_is_unfaithful_for_a_sampling_agent(tmp_path):
+    from fiden.tracing.codec import encode
+
+    sb, cases = _sampling_sandbox(tmp_path)
+    for f in sb.fixtures:
+        f.output = encode({"q": "?", "answer": 0})  # the sandbox hands the agent a wrong tool result
+    sb._changed()
+    rep = fid.measure(sb, _sampling_build(2), _right, cases=cases, retest=1)
+    assert rep.low < 0.8 and rep.share < 0.75  # (0.7 - 0.1)^2 = 0.36 of squared error per case
+    assert rep.inputs == {"tool result": 300} and rep.shift["high"] < 0
+    assert "300 of 300 replays read something production did not (300 tool result)" in rep.summary()
+
+
+def test_the_estimate_is_one_minus_the_mean_squared_outcome_difference():
+    import random
+
+    rng = random.Random(7)
+    rows = []
+    for i in range(3000):  # production passes with p = 0.7, the sandbox with q = 0.4: error (p - q)^2 = 0.09
+        prod = [rng.random() < 0.7 for _ in range(2)]
+        rows.append(fid.CaseOutcomes(f"c{i}", f"c{i}", prod, [(prod[0], [rng.random() < 0.4 for _ in range(2)])],
+                                     pass_fail=True))  # fmt: skip
+    est = fid.estimate(rows)
+    assert abs(est.share - 0.91) < 0.02 and est.low < 0.91 < est.high
+    assert abs(est.shift["mean"] + 0.3) < 0.03
+    # a deterministic agent: exactly the share of cases reproduced
+    det = [fid.CaseOutcomes(f"d{i}", f"d{i}", [True], [(True, [i >= 3])], pass_fail=True) for i in range(20)]
+    assert fid.estimate(det).share == 0.85
+
+
+_CLI_PROJECT = """
+import fiden as fd
+from fiden.sandbox import Sandbox, ToolPolicy
+
+@fd.tool(name="stock")
+def stock(item: str) -> dict:
+    return {"item": item, "n": len(item)}
+
+def build(config):
+    return lambda item: stock(item)["n"]
+
+cases = [fd.Case(f"c{i}", {"item": "x" * i}, i) for i in range(1, 7)]
+score = lambda case, out, trace=None: out == case.expected
+project = fd.Project("p", build, {}, cases, score, fd.SearchSpace([]), workdir=".fiden", code_version="v1",
+                     case_text=None, cassettes=Sandbox("sb", tools={"stock": ToolPolicy(["fake"])}))
+"""
+
+
+def test_fiden_sandbox_fidelity_measures_with_repeats_and_retest(tmp_path, capsys, monkeypatch):
+    import sys
+
+    from fiden.cli import main
+
+    (tmp_path / "sbx_cli_project.py").write_text(_CLI_PROJECT)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "sbx_cli_project", raising=False)
+    import sbx_cli_project as m
+
+    prod = evaluate(m.build, {}, m.cases, m.score).traces
+    for t in prod:
+        t.meta["production"] = {"deploy": "v1"}
+    m.project.cassettes.add(prod)
+    m.project.cassettes.save()
+    assert main(["sandbox", "fidelity", "sbx_cli_project:project", "--repeats", "3", "--retest", "1"]) == 2
+    out = capsys.readouterr().out  # 6 cases: 100%, but an interval too wide for the 80% floor
+    assert "fidelity 100% (95% CI 61%-100%, 6 cases in 6 groups): 18 of 18 replays reproduced" in out
+    assert "pass-rate shift (sandbox - production): +0.0%" in out
+    saved = json.loads((tmp_path / "sb" / "manifest.json").read_text())["fidelity"]
+    assert saved["repeats"] == 3 and saved["retest"] == 1 and saved["variation"]["measured"] == 6
+    assert main(["sandbox", "status", "sbx_cli_project:project"]) == 0
+    assert "fidelity 100% (95% CI 61%-100%) on 6 cases" in capsys.readouterr().out

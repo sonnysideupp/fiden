@@ -402,7 +402,7 @@ class Environment(Cassette):
             out["unknown_tools"] = sorted(self.run.unknown_tools)
         if score:
             out["score"] = {
-                k: score.get(k) for k in ("share", "low", "high", "runs", "measured_at", "release")
+                k: score.get(k) for k in ("share", "low", "high", "runs", "cases", "measured_at", "release", "method")
             }
         if state["stale"]:
             out["stale"] = state["stale"]

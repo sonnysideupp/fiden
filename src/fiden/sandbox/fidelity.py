@@ -1,20 +1,59 @@
-"""Fidelity: how often the sandbox reproduces what production did, measured, with an interval.
+"""Fidelity: how far the sandbox moves the agent's outcomes from production's, beyond the agent's own
+run-to-run variation, measured with an interval.
 
-A sandbox is an instrument, and an instrument is trusted once it is calibrated. The check here is the
-plainest one: replay the *unchanged* production version in the sandbox on production's own runs and
-count how often it reproduces the outcome production recorded. If the production config passed a case
-in production, it should pass it in the sandbox; if it failed, it should fail. A sandbox that flips
-outcomes for the version that is already deployed will flip them for a candidate too, and a gate that
+A sandbox is an instrument, and an instrument is trusted once it is calibrated. The calibration
+replays the *unchanged* production version in the sandbox on production's own runs: a sandbox that
+moves the outcomes of the version already deployed will move a candidate's too, and a gate that
 compares two configs in it is measuring the sandbox.
 
-`measure()` runs it: for each sampled production run (the latest release by default), the recorded
-config on the recorded inputs, in that run's own environment, scored by the project's scorer; a run is
-*reproduced* when the replay's pass/fail equals production's (or, for a run production did not score,
-when the outputs match). The share comes with a 95% interval clustered on the case group
-(`fiden.evals.stats.cluster_share`: a case's repeated runs are not independent evidence). For every run
-that did not reproduce, the first step that diverged is named (a model call whose prompt differed: an
-input the sandbox does not hold, such as the date; the same prompt answered differently: model
-nondeterminism; a tool call with other arguments), so a low score says what to record next.
+**Why not agreement.** Counting how often a replay's pass/fail equals production's conflates the
+sandbox with the model's sampling. An agent that passes a case with probability p agrees with
+*itself* only p² + (1-p)² of the time: at p = 0.7 a perfect sandbox would score 58%, and no floor on
+that share can be met by a stochastic agent whatever the sandbox does.
+
+**The definition.** For each case, let p be the distribution of production's outcome (pass/fail, or
+the output itself when production did not score the run) and q the sandbox's. The sandbox's error on
+the case is the squared distance between them, d = ½ Σ_k (p_k - q_k)² (for pass/fail, (p - q)²), and
+
+    fidelity = 1 - mean over cases of d
+
+which is 1 for a perfect sandbox whatever the agent's sampling, and, for a deterministic agent,
+exactly the share of cases whose outcome the sandbox reproduces (the earlier definition). It is
+estimated without bias from three agreement rates, because for independent draws
+d = (A_pp + A_ss)/2 - A_sp:
+
+- A_sp: a replay agrees with the production run it replays (each replay is paired with its own
+  recorded run, whose world it is served);
+- A_pp: two production runs of the case agree (production's own test-retest): pairs among the case's
+  recorded runs of the release, and `retest` runs of the production config with real tools;
+- A_ss: two replays of the same recorded run agree (`repeats` replays per run).
+
+A case production ran only once, and with no retest, has no measured run-to-run variation: it is
+*assumed* deterministic (A_pp = 1), which overstates the error of a sampling agent and so can only
+lower the score; the report counts such cases and says to measure them (more runs, or `retest`).
+Likewise a run replayed once has A_ss = 1. Per-case estimates are averaged, clustered on the case
+group (a case's runs are not independent evidence), with a 95% interval from a bootstrap over groups,
+widened to at least the Wilson interval on one observation per group (so 12 of 12 is not certainty).
+
+**The gate.** `GatePolicy.min_fidelity` (0.8) is a floor on the interval's lower bound: an
+equivalence test that the sandbox adds at most 1 - min_fidelity of squared outcome error on top of
+the agent's own variation. The pass-rate shift (the sandbox's mean pass rate minus production's, per
+case, with its interval) is reported beside it.
+
+**Input-level checks.** Outcomes can agree by chance; inputs say what the sandbox got wrong. Every
+replay is compared step by step with the run it replays, and the first step that differs is named:
+
+- `model input`: a model call's prompt differed: the sandbox does not hold something the agent reads
+  (the classic case is today's date);
+- `tool result`: a tool call was answered differently (or failed) in the sandbox;
+- `model output`: the same prompt was answered differently (sampling, not the sandbox);
+- `tool arguments` / `path`: the agent made other calls, after no difference it could see in its
+  inputs (an uninstrumented model call, randomness in code);
+- `run error`, `output`: the same steps, a different run error or final answer;
+- `score`: the same steps and answer, scored differently (a scorer that is not deterministic).
+
+`model input` and `tool result` are the sandbox handing the agent something production did not
+(`SANDBOX_KINDS`): the report counts them over all replays, agreeing or not.
 
 `check()` is what the gate shows with every verdict made in a sandbox: the score, when it was measured
 and on which release, the share of this gate's tool calls each backend answered. The verdict is
@@ -31,38 +70,163 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
+import math
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass, field
 from statistics import NormalDist
 from typing import Any
 
 from fiden.evals.cases import Case
-from fiden.evals.stats import cluster_share, wilson
+from fiden.evals.stats import cluster_mean, wilson
 from fiden.sandbox.normalize import digest
-from fiden.tracing.codec import OpaqueValue, decode, plain
+from fiden.tracing.codec import OpaqueValue, decode, encode, plain
 from fiden.tracing.production import production
 from fiden.tracing.span import Span, Trace
 
 DEFAULT_LIMIT = 200
+DEFAULT_REPEATS = 2
+METHOD = "outcome-distribution"  # 1 - mean squared per-case distance; see the module doc
+SANDBOX_KINDS = ("model input", "tool result")  # first divergences the sandbox caused
+
+
+# -- the estimate -------------------------------------------------------------------------------------
+@dataclass
+class CaseOutcomes:
+    """What the estimate needs about one case: every production outcome (recorded runs and retest
+    runs), and for each replayed production run its outcome and its replays' outcomes. Outcomes are
+    compared by equality (pass/fail booleans, or output digests)."""
+
+    case: str
+    group: str
+    production: list[Hashable]
+    replays: list[tuple[Hashable, list[Hashable]]]
+    pass_fail: bool = False  # outcomes are booleans: a pass-rate shift is defined
+
+
+def _pairs(xs: Iterable[Hashable]) -> tuple[int, int]:
+    """(agreeing pairs, pairs) among these outcomes, each unordered pair of distinct draws once."""
+    n = Counter(xs)
+    total = sum(n.values())
+    return sum(k * (k - 1) for k in n.values()) // 2, total * (total - 1) // 2
 
 
 @dataclass
+class CaseError:
+    a_sp: float  # a replay agrees with the production run it replays
+    a_pp: float | None  # two production runs agree (None: one run, assumed deterministic)
+    a_ss: float | None  # two replays of one run agree (None: one replay each)
+    error: float  # (A_pp + A_ss)/2 - A_sp, the unassumed ones taken as 1: an unbiased d where measured
+    shift: float | None  # the sandbox's pass rate minus production's (pass/fail cases)
+
+
+def case_error(c: CaseOutcomes) -> CaseError | None:
+    """The case's sandbox error (see the module doc); None when no replay was made."""
+    cross = [(y, s) for y, reps in c.replays for s in reps]
+    if not cross:
+        return None
+    a_sp = sum(y == s for y, s in cross) / len(cross)
+    agree, pairs = _pairs(c.production)
+    a_pp = agree / pairs if pairs else None
+    same = [_pairs(reps) for _, reps in c.replays]
+    a_ss = sum(a for a, _ in same) / sum(n for _, n in same) if sum(n for _, n in same) else None
+    error = ((1.0 if a_pp is None else a_pp) + (1.0 if a_ss is None else a_ss)) / 2 - a_sp
+    shift = None
+    if c.pass_fail and c.production:
+        q = sum(bool(s) for _, s in cross) / len(cross)
+        shift = q - sum(bool(y) for y in c.production) / len(c.production)
+    return CaseError(a_sp, a_pp, a_ss, error, shift)
+
+
+@dataclass
+class Estimate:
+    share: float | None = None  # fidelity: 1 - mean error, clipped to [0, 1]
+    low: float | None = None
+    high: float | None = None
+    cases: int = 0
+    groups: int = 0
+    agreement: dict[str, float | None] = field(default_factory=dict)  # mean A_sp, A_pp, A_ss over cases
+    variation: dict[str, int] = field(default_factory=dict)  # cases whose run-to-run variation was measured
+    shift: dict[str, float] | None = None  # the pass-rate shift and its interval
+    errors: dict[str, float] = field(default_factory=dict)  # case -> estimated error (for the rows)
+
+
+def _interval(values: dict[str, list[float]], confidence: float) -> tuple[float, float, float]:
+    """(mean, low, high) of per-case values clustered by group: a bootstrap over groups, widened to at
+    least the Wilson interval on one observation per group (`fiden.evals.stats.cluster_share`'s rule,
+    for values that may stray out of [0, 1] by estimation noise)."""
+    mean, lo, hi = cluster_mean(values, confidence=confidence)
+    n = len([v for v in values.values() if v])
+    m = min(max(mean, 0.0), 1.0)
+    z = NormalDist().inv_cdf(1 - (1 - confidence) / 2)
+    centre = (m + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(m * (1 - m) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    clip = lambda x: min(max(x, 0.0), 1.0)  # noqa: E731
+    return clip(mean), clip(min(lo, centre - half)), clip(max(hi, centre + half))
+
+
+def estimate(cases: Iterable[CaseOutcomes], confidence: float = 0.95) -> Estimate:
+    """Fidelity from per-case outcomes (see the module doc). Pure: `measure` calls it on replays, and
+    simulations on made-up outcomes."""
+    out = Estimate()
+    by_group: dict[str, list[float]] = defaultdict(list)
+    shifts: dict[str, list[float]] = defaultdict(list)
+    rows: list[CaseError] = []
+    for c in cases:
+        e = case_error(c)
+        if e is None:
+            continue
+        rows.append(e)
+        out.errors[c.case] = e.error
+        by_group[c.group].append(1.0 - e.error)
+        if e.shift is not None:
+            shifts[c.group].append(e.shift)
+    out.cases, out.groups = len(rows), len(by_group)
+    if not rows:
+        return out
+    out.share, out.low, out.high = (round(x, 4) for x in _interval(dict(by_group), confidence))
+
+    def mean(xs: list[float | None]) -> float | None:
+        ys = [x for x in xs if x is not None]
+        return round(sum(ys) / len(ys), 4) if ys else None
+
+    out.agreement = {"sandbox_vs_production": mean([e.a_sp for e in rows]),
+                     "production_vs_production": mean([e.a_pp for e in rows]),
+                     "sandbox_vs_sandbox": mean([e.a_ss for e in rows])}  # fmt: skip
+    out.variation = {"measured": sum(e.a_pp is not None for e in rows),
+                     "assumed": sum(e.a_pp is None for e in rows),
+                     "replayed_more_than_once": sum(e.a_ss is not None for e in rows)}  # fmt: skip
+    if shifts:
+        m, lo, hi = cluster_mean(dict(shifts), confidence=confidence)
+        out.shift = {"mean": round(m, 4), "low": round(lo, 4), "high": round(hi, 4)}
+    return out
+
+
+# -- the report ---------------------------------------------------------------------------------------
+@dataclass
 class FidelityReport:
-    runs: int = 0
-    reproduced: int = 0
-    share: float | None = None
+    runs: int = 0  # replays made
+    reproduced: int = 0  # replays whose outcome equals the production run they replay
+    share: float | None = None  # fidelity (see the module doc)
     low: float | None = None
     high: float | None = None
     groups: int = 0
+    cases: int = 0
     release: str | None = None
     measured_at: str | None = None
     environment: str | None = None
+    method: str = METHOD
+    repeats: int = DEFAULT_REPEATS
+    retest: int = 0  # real-tool runs of the production config per case
     backends: dict[str, int] = field(default_factory=dict)  # tool calls per backend, over the replays
     unmatched: int = 0
-    by: dict[str, int] = field(default_factory=dict)  # how reproduction was decided: outcome / output
-    divergence: dict[str, int] = field(default_factory=dict)  # first diverging step, by kind
-    rows: list[dict] = field(default_factory=list)  # per run: recorded, replayed, reproduced, why
+    by: dict[str, int] = field(default_factory=dict)  # how outcomes were compared: outcome / output
+    agreement: dict[str, float | None] = field(default_factory=dict)
+    variation: dict[str, int] = field(default_factory=dict)
+    shift: dict[str, float] | None = None
+    divergence: dict[str, int] = field(default_factory=dict)  # first diverging step of disagreeing replays
+    inputs: dict[str, int] = field(default_factory=dict)  # replays the sandbox fed other inputs, by kind
+    rows: list[dict] = field(default_factory=list)  # per replay: recorded, replayed, reproduced, why
 
     @property
     def simulated_rate(self) -> float:
@@ -74,9 +238,22 @@ class FidelityReport:
             return "no production run to replay: nothing measured"
         calls = sum(self.backends.values())
         parts = ", ".join(f"{v} {k}" for k, v in sorted(self.backends.items(), key=lambda kv: -kv[1]))
-        line = (f"the unchanged production config reproduces production's outcome in {self.reproduced} of "
-                f"{self.runs} runs ({self.share:.0%}, 95% CI {self.low:.0%}-{self.high:.0%}, {self.groups} case "
-                f"groups)")  # fmt: skip
+        line = (f"fidelity {self.share:.0%} (95% CI {self.low:.0%}-{self.high:.0%}, {self.cases} cases in "
+                f"{self.groups} groups): {self.reproduced} of {self.runs} replays reproduced the outcome of the "
+                f"production run they replay")  # fmt: skip
+        a = self.agreement
+        if a.get("production_vs_production") is not None and a["production_vs_production"] < 1:
+            line += (f"; production agrees with itself in {a['production_vs_production']:.0%} of pairs, the sandbox "
+                     f"with production in {a.get('sandbox_vs_production') or 0:.0%}")  # fmt: skip
+        noisy = a.get("sandbox_vs_sandbox")
+        if self.variation.get("assumed") and noisy is not None and noisy < 1:
+            line += (f"; WARN the agent samples (its replays of one run disagree in {1 - noisy:.0%} of pairs) but "
+                     f"{self.variation['assumed']} cases ran once in production: their run-to-run variation is "
+                     "counted as sandbox error (measure it: --retest N, or more production runs per case)")  # fmt: skip
+        fed = sum(self.inputs.values())
+        line += f"; {fed} of {self.runs} replays read something production did not" + (
+            f" ({', '.join(f'{n} {k}' for k, n in self.inputs.items())})" if fed else ""
+        )
         if calls:
             line += f"; its {calls} tool calls: {parts}"
         return line
@@ -119,7 +296,8 @@ def _first_diff(a: Any, b: Any, width: int = 60) -> str:
 
 
 def divergence(recorded: Trace, replayed: Trace) -> tuple[str, str]:
-    """(kind, detail) of the first step where a replay left the recorded run's path."""
+    """(kind, detail) of the first step where a replay left the recorded run's path (see the module
+    doc for the kinds); ("", "") when nothing differs."""
     a, b = _steps(recorded), _steps(replayed)
     for i, (x, y) in enumerate(zip(a, b, strict=False)):
         if x.name != y.name:
@@ -141,10 +319,12 @@ def divergence(recorded: Trace, replayed: Trace) -> tuple[str, str]:
         return "output", (f"the same steps, a different final answer ({_first_diff(recorded.output, replayed.output)}): "
                           "sampling the steps do not record (an uninstrumented model call, randomness) or an "
                           "input the sandbox does not hold")  # fmt: skip
-    return (
-        "score",
-        "the same steps and the same answer, scored differently (a scorer that is not deterministic?)",
-    )
+    if _passed(recorded) != _passed(replayed):
+        return (
+            "score",
+            "the same steps and the same answer, scored differently (a scorer that is not deterministic?)",
+        )
+    return "", ""
 
 
 def _config_of(t: Trace) -> dict | None:
@@ -168,20 +348,28 @@ def measure(
     release: str | None = None,
     runs: Iterable[str] | None = None,
     limit: int | None = DEFAULT_LIMIT,
+    repeats: int = DEFAULT_REPEATS,
+    retest: int = 0,
     workers: int = 1,
     output_key: Callable[[Any], Any] | None = None,
     on_trace: Callable[[Trace], None] | None = None,
     save: bool = True,
+    confidence: float = 0.95,
 ) -> FidelityReport:
-    """Replay production's own runs with production's config in the sandbox (see the module doc).
-    `config`: the production config (default: each run's recorded config); `cases`: the project's
-    cases, matched to runs by id, for their expected outcomes (a run with no case is compared by
-    output); `release`: which release's runs (default the latest; "all" for every run); `runs`: these
-    trace ids instead; `limit`: at most this many runs, chosen by a hash of the trace id; `output_key`:
-    what of an output must match when production did not score the run. With `save`, the score becomes
-    the sandbox's current fidelity and clears its staleness."""
+    """Replay production's own runs with production's config in the sandbox and estimate its
+    fidelity (see the module doc). `config`: the production config (default: each run's recorded
+    config); `cases`: the project's cases, matched to runs by id, for their expected outcomes (a run
+    with no case is compared by output); `release`: which release's runs (default the latest; "all"
+    for every run); `runs`: these trace ids instead; `limit`: at most this many runs, chosen by a hash
+    of the trace id; `repeats`: replays of each run (2 or more measure the agent's sampling in the
+    sandbox); `retest`: runs per case of the production config with real tools (no sandbox), which
+    measure production's run-to-run variation where production ran a case only once; `output_key`:
+    what of an output must match when production did not score the run. With `save`, the score
+    becomes the sandbox's current fidelity and clears its staleness."""
     from fiden.evals.runner import evaluate
 
+    if repeats < 1 or retest < 0:
+        raise ValueError("repeats is at least 1 and retest at least 0")
     stored = sandbox.runs()
     if runs is not None:
         chosen = [stored[r] for r in runs if r in stored]
@@ -190,9 +378,13 @@ def measure(
         chosen = [t for t in stored.values() if release in (None, "all") or production(t).release == release]
         chosen = _sample([t for t in chosen if t.inputs is not None], limit)
     by_id = {c.id: c for c in (cases or [])}
-    report = FidelityReport(release=None if release == "all" else release,
+    report = FidelityReport(release=None if release == "all" else release, repeats=repeats, retest=retest,
                             measured_at=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
                             environment=sandbox.digest())  # fmt: skip
+    # each case's production runs of the same release: its run-to-run variation, where it ran more than once
+    siblings: dict[tuple[str, str | None], list[Trace]] = defaultdict(list)
+    for t in stored.values():
+        siblings[(_key(t), production(t).release)].append(t)
     jobs: dict[str, list[tuple[Case, Trace, Case | None]]] = defaultdict(list)
     configs: dict[str, dict] = {}
     for t in chosen:
@@ -210,56 +402,108 @@ def measure(
         ck = digest(cfg)
         configs[ck] = cfg
         jobs[ck].append((case, t, base))
-    values: dict[str, list[float]] = defaultdict(list)
+    replays: dict[str, list[Trace]] = defaultdict(list)  # replayed case id -> its replays
+    retests: dict[str, list[Trace]] = defaultdict(list)  # case key -> real-tool runs
+    for ck, group in jobs.items():
+        result = evaluate(build, configs[ck], [c for c, _, _ in group], scorer, trials=repeats, workers=workers,
+                          cassettes=sandbox, name="sandbox:fidelity", on_trace=on_trace)  # fmt: skip
+        for rt in result.traces:
+            replays[rt.case_id or ""].append(rt)
+        if retest:
+            firsts: dict[str, Case] = {}
+            for case, rec, _ in group:
+                firsts.setdefault(_key(rec), Case(f"{_key(rec)}@retest", case.inputs, case.expected, case.tags,
+                                                  {k: v for k, v in case.meta.items() if k != "source_trace"}))  # fmt: skip
+            live = evaluate(build, configs[ck], list(firsts.values()), scorer, trials=retest, workers=workers,
+                            name="sandbox:retest", on_trace=on_trace)  # fmt: skip
+            for rt in live.traces:
+                retests[(rt.case_id or "").removesuffix("@retest")].append(rt)
+    # per case: its production outcomes and, for each replayed run, the replays' outcomes
+    per_case: dict[str, list[tuple[Case, Trace, Case | None, list[Trace]]]] = defaultdict(list)
+    for group in jobs.values():
+        for case, rec, base in group:
+            if replays.get(case.id):
+                per_case[_key(rec)].append((case, rec, base, replays[case.id]))
     backends: Counter = Counter()
     divergences: Counter = Counter()
-    for ck, group in jobs.items():
-        result = evaluate(build, configs[ck], [c for c, _, _ in group], scorer if scorer is not None else None,
-                          workers=workers, cassettes=sandbox, name="sandbox:fidelity", on_trace=on_trace)  # fmt: skip
-        replays = {t.case_id: t for t in result.traces}
-        for case, rec, base in group:
-            rep = replays.get(case.id)
-            if rep is None:
-                continue
-            fid = (rep.meta or {}).get("fidelity") or {}
-            backends.update(fid.get("backends") or {})
-            report.unmatched += int(fid.get("n_unmatched") or 0)
-            recorded_pass = rec.outcome.get("passed") if rec.outcome else None
-            replayed_pass = rep.outcome.get("passed") if rep.outcome else None
-            if recorded_pass is not None and replayed_pass is not None and base is not None:
-                how, same = "outcome", bool(recorded_pass) == bool(replayed_pass)
-            else:
-                key = output_key or (lambda v: v)
-                try:
-                    same = key(decode(rec.output)) == key(decode(rep.output))
-                except OpaqueValue:
-                    same = digest(plain(rec.output)) == digest(plain(rep.output))
-                how = "output"
-            report.by[how] = report.by.get(how, 0) + 1
-            row = {"case": rec.case_id, "recorded_trace": rec.trace_id, "replayed_trace": rep.trace_id,
-                   "recorded": recorded_pass, "replayed": replayed_pass, "reproduced": same, "by": how,
-                   "backends": fid.get("backends") or {}}  # fmt: skip
-            if not same:
+    fed: Counter = Counter()
+    outcomes: list[CaseOutcomes] = []
+    key = output_key or (lambda v: v)
+    for ckey, items in per_case.items():
+        base = items[0][2]
+        prod = _dedupe([t for _, rec, _, _ in items for t in siblings[(ckey, production(rec).release)]]
+                       + [rec for _, rec, _, _ in items]) + retests.get(ckey, [])  # fmt: skip
+        every = prod + [r for *_, reps in items for r in reps]
+        mode = "outcome" if base is not None and all(_passed(t) is not None for t in every) else "output"
+
+        def token(t: Trace, mode: str = mode) -> Hashable:
+            return bool(_passed(t)) if mode == "outcome" else _output_token(t, key)
+
+        outcomes.append(CaseOutcomes(ckey, items[0][0].meta["group"], [token(t) for t in prod],
+                                     [(token(rec), [token(r) for r in reps]) for _, rec, _, reps in items],
+                                     pass_fail=mode == "outcome"))  # fmt: skip
+        for _case, rec, _, reps in items:
+            for rep in reps:
+                fid = (rep.meta or {}).get("fidelity") or {}
+                backends.update(fid.get("backends") or {})
+                report.unmatched += int(fid.get("n_unmatched") or 0)
+                same = token(rec) == token(rep)
+                report.by[mode] = report.by.get(mode, 0) + 1
+                row = {"case": rec.case_id, "recorded_trace": rec.trace_id, "replayed_trace": rep.trace_id,
+                       "trial": (rep.meta or {}).get("trial", 0), "recorded": _passed(rec), "replayed": _passed(rep),
+                       "reproduced": same, "by": mode, "backends": fid.get("backends") or {}}  # fmt: skip
                 kind, detail = divergence(rec, rep)
-                divergences[kind] += 1
-                row["divergence"] = {"kind": kind, "detail": detail[:400]}
-            if fid.get("unmatched"):
-                row["unmatched"] = fid["unmatched"][:3]
-            report.rows.append(row)
-            values[case.meta["group"]].append(1.0 if same else 0.0)
+                if kind and not same:
+                    divergences[kind] += 1
+                if kind in SANDBOX_KINDS:
+                    fed[kind] += 1
+                if kind and (not same or kind in SANDBOX_KINDS):
+                    row["divergence"] = {"kind": kind, "detail": detail[:400]}
+                if fid.get("unmatched"):
+                    row["unmatched"] = fid["unmatched"][:3]
+                report.rows.append(row)
+    est = estimate(outcomes, confidence)
+    for row in report.rows:
+        row["case_error"] = round(est.errors.get(_key_of_row(row), 0.0), 4)
     report.runs = len(report.rows)
     report.reproduced = sum(r["reproduced"] for r in report.rows)
-    report.groups = len(values)
+    report.share, report.low, report.high = est.share, est.low, est.high
+    report.cases, report.groups = est.cases, est.groups
+    report.agreement, report.variation, report.shift = est.agreement, est.variation, est.shift
     report.backends = dict(sorted(backends.items()))
     report.divergence = dict(divergences.most_common())
-    if report.runs:
-        report.share, report.low, report.high = (round(x, 4) for x in cluster_share(dict(values)))
+    report.inputs = dict(fed.most_common())
     if save and report.runs:
         sandbox.manifest["fidelity"] = report.to_dict(rows=False)
         sandbox.manifest["stale"] = []
         sandbox.save()
         (sandbox.path / "fidelity.json").write_text(json.dumps(report.to_dict(), indent=2, default=str))
     return report
+
+
+def _key(t: Trace) -> str:
+    """The case a production run is a run of (its own trace id when it names none)."""
+    return t.case_id or t.trace_id
+
+
+def _key_of_row(row: dict) -> str:
+    return row["case"] or row["recorded_trace"]
+
+
+def _dedupe(traces: list[Trace]) -> list[Trace]:
+    return list({t.trace_id: t for t in traces}.values())
+
+
+def _passed(t: Trace) -> bool | None:
+    p = t.outcome.get("passed") if t.outcome else None
+    return None if p is None else bool(p)
+
+
+def _output_token(t: Trace, key: Callable[[Any], Any]) -> str:
+    try:
+        return digest(plain(encode(key(decode(t.output)))))
+    except OpaqueValue:
+        return digest(plain(t.output))
 
 
 # -- the gate's view -----------------------------------------------------------------------------------
@@ -307,8 +551,8 @@ def check(traces: Iterable[Trace], state: dict | None, min_fidelity: float, max_
         problems.append("the sandbox's fidelity was never measured: run `fiden sandbox fidelity` (it replays the "
                         "production config on production's runs)")  # fmt: skip
     else:
-        head = (f"reproduces production in {score.get('share', 0):.0%} of {score.get('runs')} runs "
-                f"(95% CI {score.get('low', 0):.0%}-{score.get('high', 0):.0%}), measured {score.get('measured_at')}"
+        head = (f"fidelity {score.get('share', 0):.0%} (95% CI {score.get('low', 0):.0%}-{score.get('high', 0):.0%}) "
+                f"on {_n(score)}, measured {score.get('measured_at')}"
                 + (f" on release {score['release']}" if score.get("release") else ""))  # fmt: skip
         if (score.get("low") or 0.0) < min_fidelity:
             problems.append(under_floor(score, min_fidelity))
@@ -334,8 +578,7 @@ def check(traces: Iterable[Trace], state: dict | None, min_fidelity: float, max_
 
 def groups_to_clear(share: float, floor: float, confidence: float = 0.95, limit: int = 4096) -> int | None:
     """About how many case groups, reproduced at `share`, put the fidelity interval's lower bound at
-    `floor` or above (the Wilson bound on one observation per group, which `cluster_share` never goes
-    above), or None when `share` itself is not above the floor."""
+    `floor` or above (the Wilson bound on one observation per group, which `estimate` never goes above), or None when `share` itself is not above the floor."""
     if share <= floor:
         return None
     z = NormalDist().inv_cdf(1 - (1 - confidence) / 2)
@@ -351,19 +594,26 @@ def under_floor(score: dict, floor: float) -> str:
     head = f"its lower bound {low:.0%} is under the {floor:.0%} floor (GatePolicy.min_fidelity)"
     need = groups_to_clear(share, floor)
     if need is None:
-        return (f"{head}: the sandbox does not reproduce production reliably enough for a verdict; `fiden sandbox "
-                "fidelity` names where replays diverge")  # fmt: skip
+        return (f"{head}: the sandbox moves the agent's outcomes away from production's by more than "
+                "the agent's own run-to-run variation allows for a verdict; `fiden sandbox fidelity` names where replays "
+                "diverge")  # fmt: skip
     return (f"{head} only because {groups} case groups are too few to show it: the measured {share:.0%} clears "
             f"the floor, and about {need} groups reproduced at that rate would; measure it on production runs of "
             "more distinct cases (`fiden sandbox fidelity -n N`, once there is that much traffic)")  # fmt: skip
 
 
+def _n(score: dict) -> str:
+    """What a score was measured on: cases (this definition) or runs (scores saved before it)."""
+    if score.get("cases"):
+        return f"{score['cases']} cases"
+    return f"{score.get('runs')} runs"
+
+
 def line(summary: dict) -> str:
     """One line for a verdict made in a sandbox: its fidelity and what served the gate's tool calls."""
     score = summary.get("score") or {}
-    head = (f"{score['share']:.0%} of production runs reproduced (95% CI {score.get('low', 0):.0%}-"
-            f"{score.get('high', 0):.0%}, n={score.get('runs')})" if score.get("share") is not None
-            else "never measured")  # fmt: skip
+    head = (f"fidelity {score['share']:.0%} (95% CI {score.get('low', 0):.0%}-{score.get('high', 0):.0%}, "
+            f"{_n(score)})" if score.get("share") is not None else "fidelity never measured")  # fmt: skip
     by = summary.get("backends") or {}
     calls = summary.get("calls") or 0
     served = (
@@ -376,14 +626,6 @@ def line(summary: dict) -> str:
     return f"sandbox {head}{stale}; tool calls served: {served}{tail}"
 
 
-__all__ = [
-    "FidelityReport",
-    "check",
-    "divergence",
-    "groups_to_clear",
-    "latest_release",
-    "line",
-    "measure",
-    "sandbox_calls",
-    "under_floor",
-]
+__all__ = ["METHOD", "SANDBOX_KINDS", "CaseError", "CaseOutcomes", "Estimate", "FidelityReport", "case_error", "check",
+           "divergence", "estimate", "groups_to_clear", "latest_release", "line", "measure", "sandbox_calls",
+           "under_floor"]  # fmt: skip
