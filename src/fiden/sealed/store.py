@@ -357,6 +357,62 @@ class Store:
         store._save(body)
         return store
 
+    def encrypt(self) -> dict:
+        """Encrypt this (unencrypted) store in place with its own key: every set, every gate's report
+        and the gate's work dir (packed into work.bin). Returns what was encrypted, by kind.
+
+        The manifest is the commit point: each file's encrypted copy is written beside it first
+        (`*.encrypting`), then the manifest is saved with `encrypted` and the copies' hashes, then the
+        copies replace the originals. Interrupted before the manifest is saved, nothing changed (the
+        copies are removed on the next run); after, the next run finishes the replacing."""
+        if not can_encrypt():
+            raise SealedError("fiden: encrypting needs the `cryptography` package: pip install 'fiden[seal]'")
+        done = {"sets": 0, "reports": 0, "work": 0}
+        with _locked(self.dir / "lock"):
+            body = self.manifest()
+            pending = sorted(self.dir.glob("*/*.encrypting"))
+            if body.get("encrypted"):  # encrypted already, or a run interrupted after its commit point
+                for tmp in pending:
+                    os.replace(tmp, tmp.with_suffix(""))
+                    done["reports" if tmp.parent.name == "reports" else "sets"] += 1
+            else:
+                for tmp in pending:  # a run interrupted before its commit point: start over
+                    tmp.unlink()
+                staged: list[tuple[Path, Path]] = []
+
+                def stage(path: Path, want: str | None, what: str) -> str:
+                    blob = path.read_bytes()
+                    if want and hashlib.sha256(blob).hexdigest() != want:
+                        raise StoreTampered(
+                            f"fiden: the {what} of store {self.id} changed since fiden wrote it"
+                        )
+                    tmp = path.with_name(path.name + ".encrypting")
+                    enc = self._seal(blob, True)
+                    _write_atomic(tmp, enc)
+                    staged.append((tmp, path))
+                    return hashlib.sha256(enc).hexdigest()
+
+                for name, info in sorted(body.get("sets", {}).items()):
+                    if self.set_file(name).is_file():
+                        info["sha256"] = stage(self.set_file(name), info.get("sha256"), f"sealed set {name}")
+                        done["sets"] += 1
+                for g in body.get("gates") or []:
+                    f = self.report_file(str(g.get("run")))
+                    if f.is_file():
+                        g["report_sha256"] = stage(
+                            f, g.get("report_sha256"), f"report of sealed gate {g.get('run')}"
+                        )
+                        done["reports"] += 1
+                body["encrypted"] = True
+                self._save(body)  # the commit point
+                for tmp, path in staged:
+                    os.replace(tmp, path)
+        if self.workdir.is_dir():
+            done["work"] = 1
+        with self.working(True):  # packs a plain work dir into the encrypted work.bin
+            pass
+        return done
+
     # -- sets ----------------------------------------------------------------------------------------
     def set_file(self, name: str) -> Path:
         return self.dir / "sets" / f"{name}.bin"

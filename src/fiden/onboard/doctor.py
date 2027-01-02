@@ -447,7 +447,7 @@ class Doctor:
             shown = (
                 ", ".join(seen.hits[:5])
                 if manage.human()
-                else f"{len(seen.hits)} files (run fiden doctor in a terminal to list them)"
+                else f"{len(seen.hits)} files (run fiden doctor in a separate terminal window to list them)"
             )
             what.append(f"expected outcomes of sealed cases are in {shown}")
         self.add("held-out cases", WARN, "; ".join(what) + f" ({seen.summary()})",
@@ -475,7 +475,7 @@ class Doctor:
         else:
             detail = (
                 "; ".join(f"{agent}: {len(files)} files" for agent, files in hits)
-                + " (run in a terminal to list them)"
+                + " (run fiden doctor in a separate terminal window to list them)"
             )
         self.add("agent transcripts", WARN,
                  f"expected outcomes of sealed cases are in coding agents' transcripts, which the agents can read: {detail}",

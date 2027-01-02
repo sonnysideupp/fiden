@@ -24,13 +24,32 @@ def _guarded(fn):
 
 def cmd_seal_migrate(a) -> int:
     from fiden.sealed import manage
+    from fiden.sealed.store import for_settings
 
     st = _settings(a)
+    if a.encrypt and _guarded(lambda: for_settings(st)) is not None:  # sealed already: encrypt it in place
+        if a.margin is not None or a.budget is not None or a.audit is not None:
+            raise SystemExit("fiden seal migrate: this project is sealed already, so --encrypt only encrypts its "
+                             "store; --margin, --budget and --audit are set when a project is first sealed")  # fmt: skip
+        return _encrypt(st)
     done = _guarded(lambda: manage.migrate(st, encrypt=a.encrypt, margin=a.margin, budget=a.budget,
                                            audit_share=a.audit))  # fmt: skip
     for line in done.lines():
         print(line)
     print("the gate now reads these cases only in its own process; `fiden seal status` shows the store")
+    return 0
+
+
+def _encrypt(st) -> int:
+    from fiden.sealed import manage
+
+    done = _guarded(lambda: manage.encrypt(st))
+    if done["already"] and not (done["sets"] or done["reports"] or done["work"]):
+        print(f"sealed store {done['store']} is encrypted already: nothing to do")
+        return 0
+    n = lambda k, one: f"{done[k]} {one}{'' if done[k] == 1 else 's'}"  # noqa: E731
+    print(f"encrypted sealed store {done['store']} in place (AES-256-GCM, with its own key): {n('sets', 'set')}, "
+          f"{n('reports', 'gate report')}" + (" and the gate's work dir" if done["work"] else ""))  # fmt: skip
     return 0
 
 
@@ -114,9 +133,9 @@ def register(sub) -> None:
     m = s.add_parser(
         "migrate", help="move this project's test split out of the repository into a sealed store"
     )
-    m.add_argument(
-        "--encrypt", action="store_true", help="encrypt the store at rest (AES-256-GCM; needs fiden[seal])"
-    )
+    m.add_argument("--encrypt", action="store_true",
+                   help="encrypt the store at rest (AES-256-GCM; needs fiden[seal]); on a project sealed already, "
+                        "encrypts its store in place")  # fmt: skip
     m.add_argument(
         "--margin", type=float, help="the gain over the champion a candidate must show (default 0.02)"
     )

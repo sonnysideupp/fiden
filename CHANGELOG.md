@@ -216,6 +216,16 @@ break is listed under "Breaking changes").
 
 ### Sealed gate
 
+- **`fiden seal migrate --encrypt` encrypts a store sealed in the clear, in place.** `fiden seal
+  status` used to say "pip install fiden[seal], then re-seal with --encrypt" even with the extra
+  installed, and re-sealing was refused ("sealed already"). It now names the exact command, `fiden
+  seal migrate --encrypt`, which on a sealed project encrypts its sets, reports and work dir with
+  the store's own key (the signed manifest is the commit point: an interrupted run is finished by
+  the next one), and asks for the install only when `cryptography` is missing.
+- **The person-only commands say where to run them.** `fiden seal report`, `approve` and `unseal`
+  refused with "stdin and stdout a TTY", which left a user who ran one through Claude Code's `!`
+  prefix confused. The message now says to run it in a separate terminal window, and that no coding
+  agent's shell counts, the `!` prefix included.
 - **`fiden seal`: held-out cases outside the repository.** A coding agent that proposes changes can
   read the gate's test cases, their expected outcomes and the gate's cached runs of them, all of
   which live in the repository. `tests/test_sealed_attack.py` shows the attack: an agent reads the

@@ -143,8 +143,12 @@ def test_the_full_report_is_for_a_person_at_a_terminal(sealed, monkeypatch, caps
     from fiden.sealed import manage
 
     gate("--candidate", "real.json")
-    with pytest.raises(SystemExit, match="person at a terminal"):
+    with pytest.raises(SystemExit, match="person at a terminal") as refused:
         main(["seal", "report"])
+    # where to run it instead, and that an agent's shell (Claude Code's `!` prefix too) is not a terminal
+    assert "in a separate terminal window" in str(refused.value) and "Claude Code's `!` prefix" in str(
+        refused.value
+    )
     monkeypatch.setattr(manage, "human", lambda: True)
     capsys.readouterr()
     assert main(["seal", "report"]) == 0
@@ -209,6 +213,76 @@ def test_a_store_is_encrypted_at_rest(tmp_path, monkeypatch):
     home = store_dir(root)
     assert repo_holds(home, held) == []  # the sets, the reports and the run cache hold no answer in the clear
     assert repo_holds(root, held) == []
+
+
+def test_a_store_sealed_in_the_clear_is_encrypted_in_place_with_the_command_status_gives(sealed, monkeypatch,
+                                                                                         capsys):  # fmt: skip
+    pytest.importorskip("cryptography")
+    from fiden import settings as settings_mod
+    from fiden.cli import main
+    from fiden.sealed import manage, store
+
+    assert gate("--candidate", "real.json")["verdict"] == "ACCEPTED"  # a report, and runs in the work dir
+    home = store_dir(sealed)
+    assert repo_holds(home, sealed.held)  # in the clear
+    capsys.readouterr()
+    assert main(["seal", "status"]) == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    # cryptography is installed: no install step, the exact command
+    assert first.endswith("(not encrypted: encrypt it in place with `fiden seal migrate --encrypt`)"), first
+    with monkeypatch.context() as mp:  # without it: the install step first, then the same command
+        mp.setattr(store, "can_encrypt", lambda: False)
+        note = manage.encryption_note({"encrypted": False})
+        assert "fiden[seal]" in note and note.endswith(
+            "then `fiden seal migrate --encrypt` encrypts it in place"
+        )
+    with pytest.raises(SystemExit, match="sealed already"):
+        main(["seal", "migrate", "--encrypt", "--budget", "5"])  # a policy is set when first sealed
+    # interrupted after the manifest commits: the next run finishes the job
+    real = store.os.replace
+
+    def dies(src, dst):
+        if str(src).endswith(".encrypting"):
+            raise KeyboardInterrupt
+        return real(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(store.os, "replace", dies)
+        with pytest.raises(KeyboardInterrupt):
+            main(["seal", "migrate", "--encrypt"])
+    assert list(home.glob("*/*.encrypting"))
+    assert main(["seal", "migrate", "--encrypt"]) == 0
+    assert "encrypted sealed store" in capsys.readouterr().out
+    assert (
+        not list(home.glob("*/*.encrypting"))
+        and not (home / "work").exists()
+        and (home / "work.bin").is_file()
+    )
+    assert repo_holds(home, sealed.held) == []  # sets, reports and the work dir: none in the clear now
+    assert all(
+        f.read_bytes().startswith(b"FSE1") for f in [*home.glob("sets/*.bin"), *home.glob("reports/*.bin")]
+    )
+    assert main(["seal", "migrate", "--encrypt"]) == 0 and "encrypted already" in capsys.readouterr().out
+    assert store.for_settings(settings_mod.load(start=sealed)).manifest()["encrypted"] is True
+    # and it still judges, and the person's report from before reads
+    checked("same.json")
+    assert gate("--candidate", "same.json")["reason"] == "stale_base"
+    monkeypatch.setattr(manage, "human", lambda: True)
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "seal",
+                "report",
+                next(
+                    g["run"] for g in store.for_settings(settings_mod.load(start=sealed)).manifest()["gates"]
+                ),
+            ]
+        )
+        == 0
+    )
+    assert "ACCEPTED" in capsys.readouterr().out
+    assert repo_holds(home, sealed.held) == []
 
 
 def test_a_change_that_touches_the_tests_is_tampered(sealed):

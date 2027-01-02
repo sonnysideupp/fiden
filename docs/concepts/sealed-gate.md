@@ -37,7 +37,10 @@ fiden seal approve                       # a deliberate change to the scorer, ga
   secret.
 - **Encryption.** `--encrypt` encrypts the sets, the reports and the work dir at rest with AES-256-GCM
   (`pip install 'fiden[seal]'`). The work dir is one encrypted archive, unpacked only while a gate
-  runs.
+  runs. A store sealed without it is encrypted in place, with its own key, by the same command:
+  `fiden seal migrate --encrypt` on a sealed project (`fiden seal status` says so, and says to
+  install the extra first when it is missing). The manifest is the commit point, so an interrupted
+  run changes nothing or is finished by the next one.
 - **`fiden.toml`** gets `[sealed] id = "s-..."`. The store's registry also records the project's
   root. Removing `[sealed]` does not unseal the project: every gate is then REJECTED as tampered.
   Only `fiden seal unseal`, run by a person at a terminal, unseals a project.
@@ -78,9 +81,11 @@ case. Every bit of those is a bit an adaptive agent can fit the test set to. The
 this way for unsealed projects too. There, `show_report` withholds `report.md` whenever the run had
 a test gate.
 
-The full report goes to a person through a separate path. `fiden seal report` and `fiden seal
-approve` run only when both stdin and stdout are a TTY, which a coding agent's shell tool does not
-have.
+The full report goes to a person through a separate path. `fiden seal report`, `fiden seal
+approve` and `fiden seal unseal` run only when both stdin and stdout are a TTY, which a coding
+agent's shell tool does not have. That includes a command typed with Claude Code's `!` prefix: it
+runs in the agent's shell and its output lands in the agent's context. Run them in a separate
+terminal window.
 
 ## What else an agent could read
 

@@ -272,7 +272,7 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 
 | Argument | |
 | --- | --- |
-| `--encrypt` | encrypt the store at rest (AES-256-GCM; needs fiden[seal]) |
+| `--encrypt` | encrypt the store at rest (AES-256-GCM; needs fiden[seal]); on a project sealed already, encrypts its store in place |
 | `--margin MARGIN` | the gain over the champion a candidate must show (default 0.02) |
 | `--budget BUDGET` | queries a gate set answers before it must be refreshed (default 10) |
 | `--audit AUDIT` | share of the held-out groups kept as the audit set, which never decides (default 0.25) |

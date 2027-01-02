@@ -43,8 +43,11 @@ def human() -> bool:
 
 def need_human(what: str) -> None:
     if not human():
-        raise SealedError(f"fiden: {what} is for a person at a terminal (stdin and stdout a TTY): it shows or "
-                          "changes what the sealed gate keeps from proposing agents")  # fmt: skip
+        raise SealedError(f"fiden: {what} is for a person at a terminal: run it yourself, in a separate terminal "
+                          "window. It shows or changes what the sealed gate keeps from proposing agents, so it "
+                          "needs stdin and stdout to be a TTY, and no coding agent's shell is one: not even a "
+                          "command you type with Claude Code's `!` prefix, which runs in the agent's shell and "
+                          "puts its output in the agent's context")  # fmt: skip
 
 
 @dataclass
@@ -526,13 +529,38 @@ def _t_quantile(p: float, df: int) -> float:
     return (lo + hi) / 2
 
 
+ENCRYPT = "fiden seal migrate --encrypt"
+
+
+def encryption_note(body: dict) -> str:
+    """Whether the store is encrypted at rest and, if not, the exact command that encrypts it."""
+    from fiden.sealed.store import can_encrypt
+
+    if body.get("encrypted"):
+        return "encrypted"
+    if can_encrypt():
+        return f"not encrypted: encrypt it in place with `{ENCRYPT}`"
+    from fiden.onboard.install import install_command
+
+    return f"not encrypted: `{install_command('seal')}`, then `{ENCRYPT}` encrypts it in place"
+
+
+def encrypt(settings) -> dict:
+    """Encrypt this project's (unencrypted) sealed store in place (`Store.encrypt`): `fiden seal
+    migrate --encrypt` on a project that is sealed already. {"already": True} when it was encrypted."""
+    store = _store(settings)
+    was = bool(store.manifest().get("encrypted"))
+    done = store.encrypt()
+    return {**done, "already": was, "store": store.id}
+
+
 def status(settings) -> list[str]:
     """What the store holds, the query budget left, the champion, recent verdicts; the audit gap to a
     person at a terminal only."""
     store = _store(settings)
     body = store.manifest(verify=False)
     policy = {**DEFAULT_POLICY, **(body.get("policy") or {})}
-    out = [f"sealed store {store.id} ({'encrypted' if body.get('encrypted') else 'not encrypted: pip install fiden[seal], then re-seal with --encrypt'})",
+    out = [f"sealed store {store.id} ({encryption_note(body)})",
            f"  where: {store.dir} (set $FIDEN_SEALED_HOME to move it); key: "
            + ("$FIDEN_SEALED_KEY" if os.environ.get("FIDEN_SEALED_KEY") else str(store.key_file)),
            f"  policy: margin {float(policy['margin']):+.3f} over the champion, {policy['budget']} queries per gate set, "
