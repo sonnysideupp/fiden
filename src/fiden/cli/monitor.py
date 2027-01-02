@@ -209,6 +209,11 @@ def _print_monitor(r: dict) -> None:
         if a.get("sent") or a.get("held") or a.get("failed"):
             print(f"  alerts: {a.get('sent', 0)} sent" + (f", {a['held']} waiting" if a.get("held") else "")
                   + "".join(f"; not delivered: {f}" for f in a.get("failed") or []))  # fmt: skip
+    if sb := r.get("sandbox"):
+        from fiden.sandbox.sync import SyncReport
+
+        rep = SyncReport(**{k: v for k, v in sb.items() if k in SyncReport.__dataclass_fields__})
+        print(f"sandbox: {rep.summary()}")
     q = r.get("queue") or {}
     if q.get("target"):
         strata = ", ".join(f"{n} {s.replace('_', ' ')}" for s, n in sorted((q.get("strata") or {}).items()))

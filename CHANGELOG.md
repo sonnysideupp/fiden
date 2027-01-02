@@ -254,6 +254,41 @@ break is listed under "Breaking changes").
   verdict to `fiden gate`. `scripts/gate_v2_sim.py --margin` and the new `scripts/sealed_gate_sim.py`
   measure the margin and the adaptive-overfitting attacks (see
   `docs/concepts/sealed-gate.md`).
+### Sandbox from production traces
+
+- **`fiden.sandbox`: an environment per case, compiled from production traces.** Each tool is served
+  by a `ToolPolicy` listing backends from the fidelity ladder. `Real(adapter, handler)` runs the call
+  against real state copied per run and discarded after: `Transaction` (a rolled-back transaction on
+  any DB-API connection), `PostgresTemplate`, `SQLiteCopy` and `NeonBranch`. `"live"` runs read-only
+  tools. `"fake"` is a stateful fake from recordings that matches calls by normalized arguments
+  (`normalize="sql"`, `"drop:KEY"`, any function) and session state, whatever their order.
+  `Simulated(model)` is the last resort, and every call it answers is marked. A call nothing answers
+  is recorded as unmatched, with the reason, and fails with `ReplayMiss` (or runs live, for a read).
+  It is never invented. Plain replay handed a reordered read the wrong payload, and a read after a
+  reordered write the pre-write answer. Both cases are reproduced in `tests/test_sandbox.py`.
+  `project.cassettes = Sandbox(...)` uses it.
+- **Full tool recording, opt-in: `fd.record_tools()`.** Tool and retriever calls keep their whole
+  arguments and response, up to `max_bytes` per call. A call over the cap is kept cut and marked
+  incomplete (`span.attrs["io"]`). `redact(tool, args, output)` sees the raw values before storage.
+  `pii=(...)` uses stable placeholders, so redacted recordings still match new calls. A hook that
+  raises stores nothing. The TypeScript SDK does not have this yet (its `maxStringLength` raises the
+  cut for every span).
+- **A fidelity score with an interval.** `fiden sandbox fidelity` replays the unchanged production
+  config on production's own runs and reports how often it reproduces production's recorded outcome,
+  with a 95% interval clustered on case groups. For each run that did not reproduce, it names the
+  first diverging step (model input, model output, tool arguments, tool result, path).
+- **The gate shows fidelity with the verdict.** Runs made in a sandbox add a "sandbox fidelity"
+  check and a `FIDELITY` line, and `gate.json` gets `fidelity`. The verdict is INCONCLUSIVE when
+  the fidelity was never measured, is stale, has a lower bound under `GatePolicy.min_fidelity`
+  (0.8), or when more than `GatePolicy.max_simulated_rate` (5%) of the gate's tool calls were
+  simulated.
+- **Sync with production.** `fiden sandbox sync` (and `fiden monitor`, on every run, through
+  `fiden.sandbox.sync.monitor_hook`) adds new traffic's recordings. It marks stale a new release, a
+  new tool (flagged for review) or a changed response shape, whose old recordings are superseded. The
+  fidelity score stays stale until it is measured again (`--measure`, or
+  `[monitor] sandbox_remeasure = true`).
+- `fiden sandbox build | status | fidelity | sync`. Proven on the NFL text-to-SQL agent:
+  `docs/guides/sandbox.md` has its fidelity with the interval, and a gated fix.
 
 ### Gate
 

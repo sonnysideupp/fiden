@@ -691,6 +691,17 @@ class Monitor:
         # 10. the Issues inbox, and the alerts it owes
         report["issues"] = guard("updating issues", lambda: self._issues(state, stored))
 
+        # 11. the sandbox (fiden.sandbox): new recordings from this traffic, and what a release, a new tool
+        # or a changed response shape made stale
+        from fiden.sandbox.sync import monitor_hook
+
+        remeasure = bool(self.s.monitor.get("sandbox_remeasure"))
+        synced = guard("syncing the sandbox", lambda: monitor_hook(self.s.workdir, new, project, remeasure))
+        if synced:
+            report["sandbox"] = synced
+            if synced.get("stale"):
+                self.emit("sandbox_stale", "Sandbox stale: " + "; ".join(synced["stale"]), **synced)
+
         self._check("before reporting")
         state.runs += 1
         state.last_run = self.clock()

@@ -5,6 +5,12 @@ two sides (a search index updated, a ticket closed, a rate limit hit), the diffe
 world, not the change. So fiden replays recorded tool calls: each side gets what the tool returned
 when the case was recorded.
 
+Replaying a recording works while the candidate makes the calls it holds. A fix usually changes
+them: new SQL, another retrieval, reads in another order or after a write. For that, build a
+[sandbox](sandbox.md) from production traces. It gives each case an environment (real state per
+run, stateful fakes matched by normalized arguments and session state, simulation only as a marked
+last resort) and a measured fidelity score that every verdict reports.
+
 ## The gate's rule
 
 When more than 10% of replayable calls on either side had to run live (`GatePolicy.max_replay_miss_rate

@@ -1,5 +1,6 @@
 """fiden: improve AI agents with fixes proven on unseen test and replayed cases before they merge."""
 
+from fiden import sandbox
 from fiden.attribution import ErrorRules
 from fiden.evals import Case, GatePolicy, Score, evaluate, gate, split
 from fiden.http_agent import HttpAgent, http_agent
@@ -21,6 +22,7 @@ from fiden.tracing import (
     instrument,
     llm,
     record,
+    record_tools,
     retriever,
     set_attrs,
     set_context,
@@ -67,6 +69,8 @@ __all__ = [
     "optimize",
     "retriever",
     "record",
+    "record_tools",
+    "sandbox",
     "set_context",
     "set_tools",
     "set_attrs",

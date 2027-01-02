@@ -1,0 +1,650 @@
+"""The sandbox (fiden.sandbox): per-case environments built from production traces, their fidelity,
+and keeping them in sync. The first tests reproduce why: plain replay breaks once an agent reorders
+or changes its calls."""
+
+import json
+import sqlite3
+from collections import deque
+
+import pytest
+
+import fiden as fd
+from fiden.actions import run_gate
+from fiden.evals.gate import gate
+from fiden.evals.runner import evaluate
+from fiden.llm import ScriptedChat
+from fiden.sandbox import (
+    NeonBranch,
+    PostgresTemplate,
+    Real,
+    Sandbox,
+    Simulated,
+    SQLiteCopy,
+    ToolPolicy,
+    Transaction,
+    savepoint,
+)
+from fiden.sandbox import fidelity as fid
+from fiden.sandbox import sync as sandbox_sync
+from fiden.sandbox.normalize import sql_text
+from fiden.tracing import Cassette, ReplayMiss
+from fiden.tracing.capture import ToolRecording, set_policy
+
+
+@pytest.fixture(autouse=True)
+def _no_recording_policy():
+    set_policy(None)
+    yield
+    set_policy(None)
+
+
+# -- an insurance agent: two commutative reads, then a write and a read of what it changed ----------
+WORLD = {"policy": {"id": 1, "limit": 100}, "submission": {"id": 7, "amount": 250}, "balance": 10}
+
+
+@fd.tool(name="get")
+def get(what: str) -> dict:
+    return (
+        {"what": what, **WORLD[what]}
+        if isinstance(WORLD[what], dict)
+        else {"what": what, "value": WORLD[what]}
+    )
+
+
+@fd.tool(name="deposit")
+def deposit(amount: int) -> dict:
+    WORLD["balance"] += amount
+    return {"ok": True}
+
+
+def insurance_agent(order: list[str]) -> list:
+    out = []
+    for step in order:
+        if step.startswith("deposit:"):
+            out.append(deposit(int(step.split(":")[1])))
+        else:
+            out.append(get(step))
+    return out
+
+
+def _record(order, case_id="c1", release=None):
+    WORLD.update(balance=10)
+    with fd.trace("run", {"order": order}, case_id=case_id) as t:
+        if release:
+            fd.set_context(environment="production", deploy=release)
+        t.output = fd.tracing.encode(insurance_agent(order))
+    return t
+
+
+class Sequential(Cassette):
+    """A cassette replayer: the k-th call to a tool gets the k-th recorded response."""
+
+    def __init__(self, trace):
+        super().__init__()
+        self.q: dict[str, deque] = {}
+        for s in trace.spans:
+            if s.attrs.get("replayable"):
+                self.q.setdefault(s.name, deque()).append((s.output, s.error, []))
+
+    def take(self, name, encoded_inputs):
+        q = self.q.get(name)
+        return q.popleft() if q else None
+
+
+def _replay(cassette, order):
+    WORLD.update(balance=10_000)  # the live world moved on: a replay must not read it
+    with fd.trace("replay", {"order": order}, cassette=cassette) as t:
+        out = insurance_agent(order)
+    return out, t
+
+
+def test_sequential_replay_hands_a_reordered_read_the_wrong_payload():
+    t = _record(["policy", "submission"])
+    out, _ = _replay(Sequential(t), ["submission", "policy"])
+    assert out[0]["what"] == "policy"  # asked for the submission, given the policy: silently wrong
+
+
+def test_exact_replay_survives_reordering_but_not_a_read_after_a_reordered_write():
+    t = _record(["balance", "deposit:5", "balance"])  # 10, then 15
+    out, _ = _replay(Cassette.from_trace(t), ["deposit:5", "balance"])  # the candidate deposits first
+    assert out[1]["value"] == 10  # the pre-deposit balance: a read of a state the run is no longer in
+
+
+def test_the_sandbox_matches_by_arguments_and_session_state_whatever_the_order(tmp_path):
+    t = _record(["policy", "submission", "balance", "deposit:5", "balance"])
+    sb = Sandbox(tmp_path / "sb", tools={"deposit": ToolPolicy(["fake"], effects="write")})
+    sb.add([t])
+    out, rt = _replay(sb.environment([t.trace_id]), ["submission", "policy", "deposit:5", "balance"])
+    assert [o.get("what") for o in out if "what" in o] == ["submission", "policy", "balance"]
+    assert out[3]["value"] == 15  # what production read after the deposit
+    rec = rt.meta["fidelity"]
+    assert rec["backends"] == {"fake": 4} and "unmatched" not in rec
+
+
+def test_a_state_never_recorded_is_unmatched_not_invented(tmp_path):
+    t = _record(["deposit:5", "balance"])
+    sb = Sandbox(tmp_path / "sb", tools={"deposit": ToolPolicy(["fake"], effects="write")})
+    sb.add([t])
+    with pytest.raises(ReplayMiss, match="another session state"):
+        _replay(sb.environment([t.trace_id]), ["balance"])  # before any deposit: production never read it
+    env = sb.environment([t.trace_id])
+    with fd.trace("r", cassette=env), pytest.raises(ReplayMiss):
+        insurance_agent(["balance"])
+    # the trace block ended: its record says what had no answer
+    rec = env.record()
+    assert rec["n_unmatched"] == 1 and rec["unmatched"][0]["tool"] == "get"
+    assert "another session state" in rec["unmatched"][0]["why"]
+
+
+def test_an_unmatched_read_may_run_live_and_is_marked(tmp_path):
+    t = _record(["policy"])
+    sb = Sandbox(tmp_path / "sb", tools={"get": ToolPolicy(["fake"], miss="live")})
+    sb.add([t])
+    out, rt = _replay(sb.environment([t.trace_id]), ["policy", "submission"])
+    assert out[1]["what"] == "submission"
+    assert [s.replay for s in rt.spans] == ["hit", "live"]
+    assert rt.meta["fidelity"]["backends"] == {"fake": 1, "unmatched": 1}
+
+
+def test_a_writing_tool_never_runs_live():
+    with pytest.raises(ValueError, match="never runs live"):
+        ToolPolicy(["fake"], effects="write", miss="live")
+    with pytest.raises(ValueError, match="never runs live"):
+        ToolPolicy(["live"], effects="write")
+
+
+def test_normalized_sql_matches_a_reformatted_query():
+    a = "SELECT  a , B\nFROM nfl.x -- the teams\nWHERE name = 'Kyle  Orton';"
+    assert sql_text(a) == sql_text("select a,b from NFL.X where NAME='Kyle  Orton'")
+    assert sql_text("select 'A'") != sql_text("select 'a'")  # literals are kept as written
+
+
+def test_repeated_calls_follow_the_recording_then_repeat_the_last_answer(tmp_path):
+    WORLD.update(balance=10)
+    with fd.trace("run", {}, case_id="c") as t:
+        get("balance")
+        WORLD["balance"] = 11  # changed behind the agent's back (another user)
+        get("balance")
+    sb = Sandbox(tmp_path / "sb")
+    sb.add([t])
+    out, _ = _replay(sb.environment([t.trace_id]), ["balance", "balance", "balance"])
+    assert [o["value"] for o in out] == [10, 11, 11]
+
+
+def test_pooled_fixtures_answer_only_shared_tools(tmp_path):
+    a, b = _record(["policy"], "a"), _record(["submission"], "b")
+    shared = Sandbox(tmp_path / "s", tools={"get": ToolPolicy(["fake"], shared=True)})
+    shared.add([a, b])
+    out, rt = _replay(shared.environment([a.trace_id]), ["submission"])
+    assert out[0]["what"] == "submission" and rt.spans[0].attrs["match"] == "pooled"
+    own = Sandbox(tmp_path / "o")
+    own.add([a, b])
+    with pytest.raises(ReplayMiss):
+        _replay(own.environment([a.trace_id]), ["submission"])
+
+
+def test_the_sandbox_persists_and_a_project_case_finds_its_own_run(tmp_path):
+    t = _record(["policy"], "case-1")
+    sb = Sandbox(tmp_path / "sb")
+    sb.add([t])
+    sb.save()
+    again = Sandbox(tmp_path / "sb")
+    assert len(again.fixtures) == 1 and again.manifest["traces"][t.trace_id]["case"] == "case-1"
+    env = again(fd.Case("case-1", {"order": ["policy"]}))
+    assert env.own == (t.trace_id,)
+    (case,) = again.cases()
+    assert case.inputs == {"order": ["policy"]} and case.meta["source_trace"] == t.trace_id
+    assert again(case).own == (t.trace_id,)  # a case from a production run carries that run's environment
+    assert again.runs()[t.trace_id].trace_id == t.trace_id
+
+
+# -- full tool recording ----------------------------------------------------------------------------
+@fd.tool(name="big")
+def big(n: int) -> str:
+    return "x" * n
+
+
+@fd.tool(name="lookup")
+def lookup(email: str) -> dict:
+    return {"email": email, "plan": "pro"}
+
+
+def test_full_recording_keeps_what_the_default_cuts():
+    with fd.trace() as t:
+        big(30_000)
+    assert t.spans[0].output.endswith("chars cut]")  # the default: cut at 20,000 characters
+    fd.record_tools(max_bytes=100_000)
+    with fd.trace() as t:
+        assert big(30_000) == "x" * 30_000
+    assert len(t.spans[0].output) == 30_000
+    assert t.spans[0].attrs["io"]["complete"] is True
+
+
+def test_a_call_over_the_size_cap_is_kept_cut_and_marked_incomplete(tmp_path):
+    fd.record_tools(max_bytes=1_000)
+    with fd.trace() as t:
+        big(5_000)
+    io = t.spans[0].attrs["io"]
+    assert io["complete"] is False and io["cap"] == 1_000 and io["bytes"] > 5_000
+    sb = Sandbox(tmp_path / "sb")
+    assert sb.add([t])["skipped"] == {"over max_bytes": 1}  # never served back
+
+
+def test_redaction_is_stable_so_a_new_call_still_matches(tmp_path):
+    rec = fd.record_tools(pii=("email",))
+    with fd.trace() as t:
+        assert lookup("ana@example.com")["email"] == "ana@example.com"  # the agent gets the real value
+    stored = json.dumps(t.spans[0].to_dict())
+    assert "ana@example.com" not in stored and "<email:" in stored
+    assert t.spans[0].attrs["io"]["redacted"] == ["email"]
+    sb = Sandbox(tmp_path / "sb", recording=rec)
+    sb.add([t])
+    fd.record_tools(None)
+    with fd.trace("replay", cassette=sb.environment([t.trace_id])) as rt:
+        out = lookup("ana@example.com")
+    assert rt.spans[0].replay == "hit" and out["plan"] == "pro"
+    assert out["email"].startswith("<email:")  # what was stored is what replays
+
+
+def test_a_redaction_hook_sees_raw_values_and_fails_closed():
+    seen = []
+
+    def hook(name, args, output):
+        seen.append((name, args, output))
+        return {"email": "<customer>"}, (output and {**output, "email": "<customer>"})
+
+    fd.record_tools(redact=hook)
+    with fd.trace() as t:
+        lookup("bo@example.com")
+    assert seen[0] == ("lookup", {"email": "bo@example.com"}, {"email": "bo@example.com", "plan": "pro"})
+    assert "bo@example.com" not in json.dumps(t.spans[0].to_dict())
+
+    def broken(name, args, output):
+        raise RuntimeError("no")
+
+    fd.record_tools(redact=broken)
+    with fd.trace() as t:
+        lookup("cy@example.com")
+    assert "cy@example.com" not in json.dumps(t.spans[0].to_dict())
+    assert t.spans[0].attrs["io"] == {"complete": False, "reason": "redaction hook failed"}
+
+
+def test_tool_recording_validates_its_settings():
+    with pytest.raises(ValueError, match="unknown redaction kinds"):
+        ToolRecording(pii=("passport",))
+    with pytest.raises(ValueError, match="positive"):
+        ToolRecording(max_bytes=0)
+
+
+# -- real state per run ------------------------------------------------------------------------------
+def _db(path):
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, status TEXT)")
+    conn.execute("DELETE FROM orders")
+    conn.execute("INSERT INTO orders VALUES (1, 'open'), (2, 'open')")
+    conn.commit()
+    conn.close()
+
+
+def _sql_handler(conn, args):
+    if isinstance(conn, str):  # SQLiteCopy hands over a path
+        conn = sqlite3.connect(conn, isolation_level=None)
+    with savepoint(conn):
+        cur = conn.execute(args["sql"])
+        return cur.fetchall() if cur.description else cur.rowcount
+
+
+@fd.tool(name="sql")
+def sql_tool(sql: str):
+    raise AssertionError("the sandbox runs queries against its own copy")
+
+
+@pytest.mark.parametrize("adapter", ["transaction", "copy"])
+def test_real_state_answers_new_queries_and_discards_the_writes(tmp_path, adapter):
+    path = tmp_path / "prod.sqlite"
+    _db(path)
+    state = (Transaction(lambda: sqlite3.connect(path, check_same_thread=False)) if adapter == "transaction"
+             else SQLiteCopy(path))  # fmt: skip
+    sb = Sandbox(tmp_path / "sb", tools={"sql": ToolPolicy([Real(state, _sql_handler)], effects="write")})
+    env = sb.environment()
+    with fd.trace("run", cassette=env) as t:
+        sql_tool("UPDATE orders SET status = 'closed' WHERE id = 1")
+        rows = sql_tool("SELECT id, status FROM orders ORDER BY id")
+        with pytest.raises(sqlite3.OperationalError):
+            sql_tool("SELECT nope FROM orders")  # the tool's own error, as production raises it
+        assert sql_tool("SELECT count(*) FROM orders") == [(2,)]  # the run goes on after an error
+    assert rows == [(1, "closed"), (2, "open")]  # the run sees its own write
+    assert [s.replay for s in t.spans] == ["real"] * 4
+    assert t.meta["fidelity"]["backends"] == {"real": 4}
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT status FROM orders WHERE id = 1").fetchone() == (
+        "open",
+    )  # production untouched
+    conn.close()
+
+
+def test_a_copy_that_cannot_be_made_falls_through_to_the_next_rung(tmp_path):
+    t = _record(["policy"])
+
+    def no_db():
+        raise ConnectionError("down")
+
+    sb = Sandbox(tmp_path / "sb", tools={"get": ToolPolicy([Real(Transaction(no_db), _sql_handler), "fake"])})
+    sb.add([t])
+    out, rt = _replay(sb.environment([t.trace_id]), ["policy"])
+    assert out[0]["what"] == "policy" and rt.meta["fidelity"]["backends"] == {"fake": 1}
+
+
+def test_postgres_template_copies_and_drops_a_database():
+    sent = []
+
+    class Conn:
+        autocommit = False
+
+        def cursor(self):
+            return self
+
+        def execute(self, sql):
+            sent.append(sql)
+
+        def close(self):
+            pass
+
+    pg = PostgresTemplate(Conn, "nfl_snapshot", lambda db: f"postgresql://localhost/{db}")
+    dsn = pg.begin()
+    db = dsn.rsplit("/", 1)[1]
+    assert sent == [f'CREATE DATABASE "{db}" TEMPLATE "nfl_snapshot"'] and db.startswith("fiden_sb_")
+    pg.end(dsn)
+    assert sent[-1] == f'DROP DATABASE IF EXISTS "{db}" WITH (FORCE)'
+    with pytest.raises(ValueError, match="plain database name"):
+        PostgresTemplate(Conn, 'x"; DROP', lambda db: db)
+
+
+def test_neon_branch_creates_and_deletes_a_branch():
+    calls = []
+
+    def request(method, url, body):
+        calls.append((method, url, body))
+        if method == "POST":
+            return {"branch": {"id": "br-1"}, "connection_uris": [{"connection_uri": "postgresql://branch"}]}
+        return {}
+
+    nb = NeonBranch("proj-1", parent="br-main", request=request)
+    handle = nb.begin()
+    assert handle == {"branch": "br-1", "dsn": "postgresql://branch"}
+    assert calls[0][0] == "POST" and calls[0][2]["branch"]["parent_id"] == "br-main"
+    nb.end(handle)
+    assert calls[1][:2] == ("DELETE", "https://console.neon.tech/api/v2/projects/proj-1/branches/br-1")
+
+
+# -- simulation: the last rung, marked ---------------------------------------------------------------
+def test_a_simulated_response_is_marked_and_imitates_the_recorded_encoding(tmp_path):
+    t = _record(["policy"])
+    model = ScriptedChat(['{"__dict__": {"what": "submission", "id": 9, "amount": 1}}'])
+    sb = Sandbox(tmp_path / "sb", tools={"get": ToolPolicy(["fake", Simulated(model)])})
+    sb.add([t])
+    out, rt = _replay(sb.environment([t.trace_id]), ["submission"])
+    assert out[0] == {"what": "submission", "id": 9, "amount": 1}
+    assert rt.spans[0].replay == "simulated" and rt.meta["fidelity"]["backends"] == {"simulated": 1}
+    assert "recorded calls" in model.calls[0][1]["content"]
+    again = Sandbox(tmp_path / "sb2")
+    assert again.add([rt])["fixtures"] == 0  # a simulated response never becomes a fixture
+
+
+# -- fidelity ----------------------------------------------------------------------------------------
+PROMPT_DATE = {"today": "2026-12-26"}
+
+
+@fd.tool(name="price")
+def price(item: str) -> int:
+    return {"apple": 3, "pear": 5}[item]
+
+
+@fd.llm(name="model")
+def model_call(prompt: str) -> str:
+    return "apple" if "2026" in prompt else "pear"  # a model that reads the date in its prompt
+
+
+def _build(config):
+    def agent(item: str) -> int:
+        prompt = f"today is {PROMPT_DATE['today']}; item {item}"
+        choice = model_call(prompt) if config.get("ask_model") else item
+        return price(choice)
+
+    return agent
+
+
+def _score(case, output, trace=None):
+    return output == case.expected
+
+
+def _production(n=12, expected_fail=(), ask_model=False):
+    runs = []
+    for i in range(n):
+        item = "apple" if i % 2 else "pear"
+        case = fd.Case(
+            f"c{i}", {"item": item}, {"apple": 3, "pear": 5}[item] if i not in expected_fail else -1
+        )
+        with fd.trace(
+            "prod", case.inputs, case_id=case.id, meta={"config": fd.tracing.encode({"ask_model": ask_model})}
+        ) as t:
+            fd.set_context(environment="production", deploy="v1")
+            out = _build({"ask_model": ask_model})(**case.inputs)
+            fd.tracing.set_output(t, out)
+        t.outcome = {"score": float(_score(case, out)), "passed": _score(case, out)}
+        runs.append((case, t))
+    return runs
+
+
+def test_fidelity_of_a_faithful_sandbox_is_high_with_an_interval(tmp_path):
+    runs = _production(12, expected_fail={3})
+    sb = Sandbox(tmp_path / "sb")
+    sb.add([t for _, t in runs])
+    rep = fid.measure(sb, _build, _score, cases=[c for c, _ in runs])
+    assert (rep.runs, rep.reproduced, rep.share) == (12, 12, 1.0)
+    assert 0.7 < rep.low < 1.0 and rep.high == 1.0  # 12 of 12 is not certainty
+    assert rep.backends == {"fake": 12} and rep.release == "v1"
+    assert sb.manifest["fidelity"]["share"] == 1.0 and (tmp_path / "sb" / "fidelity.json").exists()
+
+
+def test_fidelity_names_an_input_the_sandbox_does_not_hold(tmp_path):
+    runs = _production(8, ask_model=True)
+    sb = Sandbox(tmp_path / "sb")
+    sb.add([t for _, t in runs])
+    PROMPT_DATE["today"] = "2027-01-01"  # the clock moved: the prompt differs from production's
+    try:
+        rep = fid.measure(sb, _build, _score, cases=[c for c, _ in runs])
+    finally:
+        PROMPT_DATE["today"] = "2026-12-26"
+    assert rep.reproduced < rep.runs
+    bad = [r for r in rep.rows if not r["reproduced"]]
+    assert bad[0]["divergence"]["kind"] == "model input" and "2027" in bad[0]["divergence"]["detail"]
+    assert rep.divergence["model input"] == len(bad)
+
+
+# -- the gate: fidelity shown with the verdict, INCONCLUSIVE when too low ---------------------------
+def _gate_runs(sb, n=30):
+    cases = [fd.Case(f"g{i}", {"item": "apple" if i % 2 else "pear"}, 3 if i % 2 else 5) for i in range(n)]
+
+    def build(config):
+        inner = _build({})
+
+        def agent(item):
+            out = inner(item)
+            return out if config.get("fixed") or item == "apple" else -1
+
+        return agent
+
+    base = evaluate(build, {}, cases, _score, cassettes=sb)
+    cand = evaluate(build, {"fixed": True}, cases, _score, cassettes=sb)
+    return base, cand, cases
+
+
+def _sandbox_with_score(tmp_path, low=0.9, stale=()):
+    sb = Sandbox(tmp_path / "sb", tools={"price": ToolPolicy(["fake"], shared=True)})
+    sb.add([t for _, t in _production(4)])
+    sb.manifest["fidelity"] = {"share": 0.95, "low": low, "high": 0.99, "runs": 40, "measured_at": "2027-01-01",
+                               "release": "v1", "environment": sb.digest()}  # fmt: skip
+    sb.manifest["stale"] = list(stale)
+    return sb
+
+
+def test_the_gate_shows_fidelity_with_its_verdict(tmp_path):
+    sb = _sandbox_with_score(tmp_path)
+    base, cand, cases = _gate_runs(sb)
+    r = gate(base, cand, cases, fidelity=sb.fidelity_state())
+    check = {c.name: c for c in r.checks}["sandbox fidelity"]
+    assert r.verdict == "ACCEPTED" and check.passed
+    assert "reproduces production in 95% of 40 runs (95% CI 90%-99%)" in check.detail
+    assert "60 tool calls in 60 runs: 60 fake" in check.detail
+    assert r.to_dict()["fidelity"]["score"]["share"] == 0.95
+    assert "95% of production runs reproduced" in fid.line(r.fidelity)
+
+
+@pytest.mark.parametrize(
+    ("low", "stale", "why"),
+    [(0.6, (), "under the 80% floor"), (0.9, ("new release v2 in production",), "stale: new release v2")],
+)
+def test_low_or_stale_fidelity_leaves_no_verdict(tmp_path, low, stale, why):
+    sb = _sandbox_with_score(tmp_path, low, stale)
+    base, cand, cases = _gate_runs(sb)
+    r = gate(base, cand, cases, fidelity=sb.fidelity_state())
+    check = {c.name: c for c in r.checks}["sandbox fidelity"]
+    assert r.verdict == "INCONCLUSIVE" and not check.passed and why in check.detail
+    assert "sandbox fidelity" in r.reason
+
+
+def test_a_fidelity_never_measured_leaves_no_verdict(tmp_path):
+    sb = Sandbox(tmp_path / "sb", tools={"price": ToolPolicy(["fake"], shared=True)})
+    sb.add([t for _, t in _production(4)])
+    base, cand, cases = _gate_runs(sb)
+    r = gate(base, cand, cases)  # no state passed: the runs' own records say it was never measured
+    assert r.verdict == "INCONCLUSIVE" and "never measured" in r.reason
+
+
+def test_a_gate_leaning_on_simulated_tools_is_inconclusive(tmp_path):
+    sb = _sandbox_with_score(tmp_path)
+    sb.tools["price"] = ToolPolicy([Simulated(ScriptedChat(lambda _: "3"))])
+    base, cand, cases = _gate_runs(sb, n=30)
+    r = gate(base, cand, cases, fidelity=sb.fidelity_state())
+    assert r.verdict == "INCONCLUSIVE" and "simulated by a model (limit 5%" in r.reason
+
+
+def test_runs_outside_a_sandbox_get_no_fidelity_check():
+    cases = [fd.Case(f"c{i}", {"item": "apple"}, 3) for i in range(20)]
+    base = evaluate(_build, {}, cases, _score)
+    r = gate(base, base, cases)
+    assert "sandbox fidelity" not in {c.name for c in r.checks} and "fidelity" not in r.to_dict()
+
+
+def test_run_gate_reads_the_projects_sandbox(tmp_path):
+    sb = _sandbox_with_score(tmp_path, low=0.5)
+    cases = [fd.Case(f"g{i}", {"item": "apple" if i % 2 else "pear"}, 3 if i % 2 else 5) for i in range(30)]
+
+    def build(config):
+        inner = _build({})
+        return lambda item: inner(item) if config["fixed"] or item == "apple" else -1
+
+    p = fd.Project("p", build, {"fixed": False}, cases, _score, fd.SearchSpace([fd.Param("fixed", [False, True])]),
+                   fractions=(0.0, 0.0, 1.0), workdir=str(tmp_path / ".fiden"), code_version="v1", case_text=None,
+                   cassettes=sb)  # fmt: skip
+    run = run_gate(p, {"fixed": True}, early_stop="off")
+    assert run.verdict == "INCONCLUSIVE"
+    assert "under the 80% floor" in {c.name: c for c in run.checks}["sandbox fidelity"].detail
+
+
+# -- sync ----------------------------------------------------------------------------------------------
+def test_sync_marks_a_new_release_a_new_tool_and_a_changed_shape(tmp_path):
+    sb = Sandbox(tmp_path / "sb")
+    sb.add([_record(["policy"], "a", release="v1")])
+    sb.manifest["fidelity"] = {"share": 1.0, "low": 0.9, "high": 1.0, "runs": 10, "environment": sb.digest()}
+    sb.save()
+    assert sb.fidelity_state()["stale"] == []
+    WORLD["policy"] = {"id": 1, "limit": 100, "currency": "USD"}  # v2 adds a field to the response
+    try:
+        new = _record(["policy", "deposit:1"], "a", release="v2")
+    finally:
+        WORLD["policy"] = {"id": 1, "limit": 100}
+    measured = []
+    rep = sandbox_sync.sync(sb, [new], measure=lambda: measured.append(1) or {"share": 1.0})
+    assert rep.releases == ["v2"] and rep.new_tools == ["deposit"] and rep.changed_shapes == {"get": 1}
+    assert rep.superseded == 1 and measured == [1]
+    stale = sb.fidelity_state()["stale"]
+    assert any("new release v2" in s for s in stale) and any(
+        "get responses changed shape" in s for s in stale
+    )
+    assert sb.manifest["tools"]["deposit"]["review"].startswith("new in production")
+    # the old shape is no longer served: the v1 recording is kept but superseded
+    old = [f for f in Sandbox(tmp_path / "sb").fixtures if f.release == "v1"]
+    assert old[0].superseded.startswith("get responses changed shape")
+    assert sandbox_sync.sync(sb, [new]).runs == 0  # nothing new the second time
+
+
+def test_a_new_tool_the_sandbox_already_has_a_policy_for_needs_no_review(tmp_path):
+    sb = Sandbox(tmp_path / "sb", tools={"deposit": ToolPolicy(["fake"], effects="write")})
+    sb.add([_record(["policy"], "a", release="v1")])
+    rep = sandbox_sync.sync(sb, [_record(["policy", "deposit:1"], "a", release="v1")])
+    assert rep.new_tools == ["deposit"] and rep.unconfigured == [] and "default policy" not in rep.summary()
+    assert "review" not in sb.manifest["tools"]["deposit"]
+
+
+def test_measuring_again_clears_staleness(tmp_path):
+    runs = _production(6)
+    sb = Sandbox(tmp_path / "sb")
+    sb.add([t for _, t in runs])
+    sb.manifest["stale"] = ["new release v2 in production"]
+    fid.measure(sb, _build, _score, cases=[c for c, _ in runs])
+    assert sb.fidelity_state()["stale"] == []
+
+
+def test_the_monitor_hook_syncs_the_sandbox_in_the_work_dir(tmp_path):
+    assert sandbox_sync.monitor_hook(tmp_path, [_record(["policy"])]) is None  # no sandbox: nothing to do
+    sb = Sandbox(tmp_path / "sandbox")
+    sb.add([_record(["policy"], release="v1")])
+    sb.save()
+    out = sandbox_sync.monitor_hook(tmp_path, [_record(["submission"], "b", release="v2")])
+    assert out["releases"] == ["v2"] and out["fixtures"] == 1
+
+
+# -- the command line -----------------------------------------------------------------------------------
+def test_fiden_sandbox_build_and_status(tmp_path, capsys, monkeypatch):
+    from fiden.cli import main
+
+    monkeypatch.chdir(tmp_path)
+    prod = tmp_path / "prod.jsonl"
+    fd.TraceStore(str(prod)).save_all([_record(["policy", "submission"], release="v1")])
+    assert main(["sandbox", "build", "--traces", str(prod), "--dir", str(tmp_path / "sb")]) == 0
+    out = capsys.readouterr().out
+    assert "1 production runs, 2 recordings added" in out and "get: 2 recordings of 2 calls" in out
+    assert "next: fiden sandbox fidelity" in out
+    assert main(["sandbox", "status", "--dir", str(tmp_path / "sb")]) == 0
+    out = capsys.readouterr().out
+    assert "releases v1" in out and "fidelity never measured" in out
+
+
+def test_recording_stays_redacted_when_a_cassette_answers(tmp_path):
+    fd.record_tools(pii=("email",))
+    with fd.trace() as t:
+        lookup("dee@example.com")
+    with fd.trace("replay", cassette=Cassette.from_trace(t)) as rt:
+        lookup("dee@example.com")  # the live arguments miss the redacted recording: it runs live
+    assert "dee@example.com" not in json.dumps([s.to_dict() for s in rt.spans])
+
+
+async def _alookup(email):
+    return {"email": email}
+
+
+def test_full_recording_covers_async_tools():
+    import asyncio
+
+    tool = fd.tool(name="alookup")(_alookup)
+    fd.record_tools(pii=("email",))
+
+    async def main():
+        with fd.trace() as t:
+            await tool("eve@example.com")
+        return t
+
+    t = asyncio.run(main())
+    assert t.spans[0].attrs["io"]["complete"] and "eve@example.com" not in json.dumps(t.spans[0].to_dict())

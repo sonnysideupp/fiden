@@ -323,6 +323,10 @@ def _report_gate(a, name: str, base_config: dict | None, run, policy, expected) 
         )
     for line in [] if quiet else _timing_lines(run.timing):
         print(f"TIME  {line}")
+    if result.fidelity:  # made in a sandbox: the verdict is scoped to how well it mirrors production
+        from fiden.sandbox.fidelity import line as fidelity_line
+
+        print(f"FIDELITY {fidelity_line(result.fidelity)}")
     print(f"{result.verdict}: {result.reason}" if result.reason else result.verdict)
     if a.out:
         print(f"report: {Path(a.out) / 'report.html'} (local: it holds each case's input and outputs)")

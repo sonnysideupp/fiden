@@ -579,6 +579,9 @@ def cassette_digest(cassette: Any) -> str | None:
     a change would key runs of the new recording on the old one's."""
     if cassette is None:
         return None
+    own = getattr(cassette, "digest", None)  # a sandbox environment hashes what it serves itself
+    if callable(own):
+        return str(own())
     data = _plain(cassette)
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=repr).encode()).hexdigest()[:16]
 

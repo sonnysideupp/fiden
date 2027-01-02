@@ -302,6 +302,10 @@ class GatePolicy:
     # INCONCLUSIVE. Below it their cases are left out of the comparison on both sides
     max_infra_rate: float = 0.1
     max_test_uses: int | None = 10  # distinct candidates one test set may judge before it must be refreshed
+    # runs made in a sandbox (fiden.sandbox): the measured fidelity's lower bound must reach this, and at
+    # most this share of the gate's tool calls may come from a model simulating the tool; else INCONCLUSIVE
+    min_fidelity: float = 0.8
+    max_simulated_rate: float = 0.05
 
     @property
     def alpha(self) -> float:
@@ -375,6 +379,8 @@ class GateResult:
     # (a power search: about a second, which a simulation of many gates should not pay for each)
     settle: dict = field(default_factory=dict)
     settle_from: Callable[[], dict] | None = field(default=None, repr=False, compare=False)
+    # runs made in a sandbox: its measured fidelity and what served this gate's tool calls (fiden.sandbox)
+    fidelity: dict = field(default_factory=dict)
 
     @property
     def rejected(self) -> bool:
@@ -450,6 +456,7 @@ class GateResult:
             **({"variance_reduction": self.variance} if self.variance else {}),
             **({"continuation": self.evidence} if self.evidence else {}),
             **({"design": self.design} if self.design else {}),
+            **({"fidelity": self.fidelity} if self.fidelity else {}),
             "cases": self.cases,
         }
 
@@ -478,7 +485,8 @@ def _decides_against(c: Check) -> bool:
     return not c.passed and c.status != "unverified" and c.name not in _STATISTICAL and not _no_verdict(c)
 
 
-_NO_VERDICT = ("all test cases scored", "replay fidelity", "infra noise")  # failing any leaves no verdict
+# failing any leaves no verdict
+_NO_VERDICT = ("all test cases scored", "replay fidelity", "infra noise", "sandbox fidelity")
 _EMPTY_GUARD = "the guard suite has no cases"  # nor does a guard suite with nothing in it
 
 
@@ -577,6 +585,21 @@ def _replay_check(baseline: RunResult, candidate: RunResult, limit: float) -> Ch
     return Check("replay fidelity", worst <= limit, detail)
 
 
+def _sandbox_check(baseline: RunResult, candidate: RunResult, guards: dict | None, state: dict | None,
+                   policy: GatePolicy) -> tuple[Check, dict] | None:  # fmt: skip
+    """The "sandbox fidelity" check over every run of the gate (`fiden.sandbox.fidelity.check`)."""
+    from fiden.sandbox.fidelity import check
+
+    traces = [*baseline.traces, *candidate.traces]
+    for b, c, _ in (guards or {}).values():
+        traces += [*b.traces, *c.traces]
+    out = check(traces, state, policy.min_fidelity, policy.max_simulated_rate)
+    if out is None:
+        return None
+    passed, detail, summary = out
+    return Check("sandbox fidelity", passed, detail), summary
+
+
 def fingerprint_parts(project, test: list[Case] | None = None) -> dict[str, str]:
     """The test-set fingerprint by part: the test cases, the scorer, and each guard suite."""
     test = project.splits().test if test is None else test
@@ -624,6 +647,7 @@ def gate(
     level: float | None = None,
     paired: dict | None = None,
     effect: float | None = None,
+    fidelity: dict | None = None,
 ) -> GateResult:
     """`trials` is the runs each case should have: a case with fewer scored runs is unscored. `scale`
     is the scorer's declared (lowest, highest) score (default [0, 1]); a score outside it raises
@@ -632,6 +656,12 @@ def gate(
     `expected_fingerprint` is the fingerprint taken before optimizing (or on the base branch); it is
     compared with `actual_fingerprint`, or with fingerprint(cases, scorer) when that is not given.
     `extra_checks` are decided by the caller (a trained model's data held out) and must pass too.
+
+    Runs made in a sandbox (`fiden.sandbox`: their traces carry `meta["fidelity"]`) add the "sandbox
+    fidelity" check, shown with every verdict: the sandbox's measured fidelity (`fidelity`, the
+    sandbox's `fidelity_state()`; default: what the runs recorded) and what served the gate's tool
+    calls. A fidelity never measured, stale, under `policy.min_fidelity`, or a gate that leaned on
+    simulated tools past `policy.max_simulated_rate`, leaves no verdict (INCONCLUSIVE).
 
     `early`: the candidate ran a batch of test groups at a time (`fiden.evals.sequential`). When it
     stopped before the last group, the candidate is expected to have scores only for the groups it
@@ -794,6 +824,9 @@ def gate(
         )
     replay = _replay_check(baseline, candidate, policy.max_replay_miss_rate)
     checks.append(replay)
+    sandbox = _sandbox_check(baseline, candidate, guards, fidelity, policy)
+    if sandbox is not None:
+        checks.append(sandbox[0])
     checks.append(infra)
     if test_uses is not None and policy.max_test_uses is not None:
         checks.append(
@@ -849,7 +882,12 @@ def gate(
         primary,
         guard_results,
         checks,
-        inconclusive=not complete.passed or not replay.passed or not infra.passed or bool(empty) or blocked,
+        inconclusive=not complete.passed
+        or not replay.passed
+        or not infra.passed
+        or bool(empty)
+        or blocked
+        or (sandbox is not None and not sandbox[0].passed),
         power=power,
         cases=per_case(baseline, candidate, cases, (b_scores, c_scores)),
         costs=cost_compare(baseline, candidate, _groups(cases), guard_policy.confidence),
@@ -860,6 +898,7 @@ def gate(
         design=design,
         harm=harm,
         settle_from=settle,
+        fidelity=sandbox[1] if sandbox is not None else {},
     )
 
 

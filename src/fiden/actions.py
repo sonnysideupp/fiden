@@ -381,6 +381,12 @@ def test_set_change(base: Project, head: Project, test: list | None = None) -> t
                      + (f" (changed: {', '.join(what)})" if what else ""))  # fmt: skip
 
 
+def _sandbox_state(project: Project) -> dict | None:
+    """The project's sandbox's current fidelity, when its recordings are a sandbox (`fiden.sandbox`)."""
+    state = getattr(project.cassettes, "fidelity_state", None)
+    return state() if callable(state) else None
+
+
 def run_gate(
     project: Project,
     candidate: dict,
@@ -737,7 +743,8 @@ def run_gate(
                       extra_checks=[trained] if trained is not None else None,
                       guard_scales={g.name: scale_of(g.scorer)[0] for g in project.guards},
                       level=None if continuation is not None else level,
-                      effect=effect if effect is not None else (continuation or {}).get("target_effect"))  # fmt: skip
+                      effect=effect if effect is not None else (continuation or {}).get("target_effect"),
+                      fidelity=_sandbox_state(project))  # fmt: skip
         if early is not None and early.decision == "reject" and project.guards:
             result.checks.append(
                 Check("guards", True, "not run: the test checks had already decided the verdict")

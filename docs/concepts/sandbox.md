@@ -1,0 +1,185 @@
+# The sandbox and its fidelity
+
+A gate's verdict is only as good as the world it was earned in. fiden replays recorded tool calls so
+both sides of a comparison see the same world (see [Replay fidelity](replay-fidelity.md)), but
+replaying a recording only works while the candidate makes the calls the recording holds. A fix
+usually changes them. An agent that writes better SQL sends different SQL. An agent that retrieves
+more examples sends a different retrieval. An agent that reorders two reads, or reads after a write
+it now makes earlier, asks for a different state of the world. The sandbox is fiden's answer: an
+environment built per case from production traces, with a measured fidelity that every verdict
+reports.
+
+## Why plain replay breaks
+
+Sequential record/replay, the cassette model most agent-replay tools use, gives the k-th call to a
+tool the k-th recorded response. It is exact while the candidate stays on the recorded path and
+silently wrong once it leaves it. If the agent asks for the submission before the policy, it is
+handed the policy. Agentic Behavior Engineering names this failure and its fix
+([arXiv 2611.05454](https://arxiv.org/pdf/2611.05454)): match each call by its normalized
+arguments and the session state, independent of call order.
+
+fiden's cassette already matched by name and exact arguments, so reordered reads were fine. It
+still broke in two ways, reproduced in `tests/test_sandbox.py` and on the NFL agent:
+
+- **Changed calls.** A reformatted query, or a new one, has no recording. It ran live and counted as
+  a replay miss. Once more than 10% of calls missed, the gate returned INCONCLUSIVE. A candidate that
+  changes most of its SQL could not be gated at all.
+- **State.** Identical calls were answered in recorded order. A read of a balance that the candidate
+  makes after a deposit it now makes first got the balance from before the deposit.
+
+## An environment per case
+
+`fiden.sandbox.Sandbox` compiles production traces into fixtures and serves each tool by a
+`ToolPolicy`: a list of backends in order, taken from the fidelity ladder. Given a case, it returns
+that case's `Environment`. The environment is a cassette whose tool calls each backend answers in
+turn, matched first against the case's own production run.
+
+| Backend | What answers the call | Use it for | Cost |
+|---|---|---|---|
+| `Real(adapter, handler)` | the tool's own logic against a private copy of real state, made per run and discarded after | owned state: a database, a file store | a copy per run (a rolled-back transaction, a template database, a Neon branch) |
+| `"live"` | the tool itself | read-only tools (search, price lookups) | real, but answers as the world is now, not as it was recorded |
+| `"fake"` | the recorded response for the same normalized arguments in the same session state | any tool production called | unrecorded calls are unmatched |
+| `Simulated(model)` | a model writes the response, shown recorded calls of the tool | the last resort | too clean ([EnvSimBench](https://arxiv.org/pdf/2605.07247)); marked, and limited by the gate |
+
+**The stateful fake.** Each recorded call becomes a fixture keyed by the tool, the *normalized*
+arguments (`normalize="sql"` collapses whitespace, case and comments; `"drop:request_id"` ignores
+volatile keys; any function works), and the *session state*. The session state is the set of writes
+the run made before the call, in its tool's `domain`. It is a set, so commutative writes can come in
+any order, and a write to one domain (an email outbox) does not change another (a database). A read
+after a write gets what production returned after that write. A read in a state production never
+recorded is unmatched, even when the same arguments were recorded in another state. Repeated
+identical calls follow the recording, then repeat its last answer. A tool declared `shared=True`
+(its answers depend only on its arguments and the run's writes: a reference database, a pinned index)
+may also be answered from other production runs. Otherwise only the case's own run answers.
+
+Fixtures keep what production returned, errors and empty results included. A response that was
+cut (by the size cap, or by an exporter: see `fiden.tracing.coverage`), that a model simulated, or
+that fiden itself served from a recording never becomes a fixture.
+
+**Unmatched calls are never invented.** When no backend answers a call, the call is recorded as
+unmatched, with what each backend said ("fake: recorded with these arguments only in another session
+state"). It then fails with `ReplayMiss`, the default, which the gate counts as an infra miss. For a
+read, it can instead run live (`miss="live"`), marked as a replay miss. A tool that writes never runs
+live in the sandbox.
+
+**Real state per run.** An adapter has two methods: `begin()` makes a copy for one run and `end(handle)`
+discards it. fiden ships four:
+
+- `Transaction(connect)`: one transaction per run, rolled back, on any DB-API connection.
+- `PostgresTemplate(admin_connect, template, dsn)`: `CREATE DATABASE ... TEMPLATE snapshot` per run.
+- `SQLiteCopy(path)`: a copy of a SQLite file per run.
+- `NeonBranch(project_id)`: a copy-on-write branch per run.
+
+Aurora and Lakebase branches fit the same two methods. Anonymize a snapshot before agents read it:
+they copy query results into prompts, traces and pull requests
+([ClickHouse](https://clickhouse.com/resources/engineering/safe-postgres-copies-preview-databases-ai-coding-agents)).
+
+## Full tool recording
+
+A fixture is only as good as its recording. By default a span cuts every string at 20,000
+characters. `fd.record_tools()` turns on full recording for tool and retriever calls, and it is
+opt-in:
+
+- **Whole values.** Arguments and responses are kept whole, up to `max_bytes` per call (default 1 MB
+  of JSON). A call over the cap is kept cut and marked incomplete (`span.attrs["io"]["complete"] =
+  False`), so it is never served back.
+- **Redaction you control.** `redact(tool, args, output) -> (args, output)` sees the raw values before
+  anything is stored. `pii=("email", "secret", ...)` replaces the kinds `fiden.redact` knows with
+  *stable* placeholders (`<email:3f2a9c1b>`), the same value always getting the same placeholder.
+  The agent still receives the real response. Give the sandbox the same policy
+  (`Sandbox(..., recording=policy)`) and it redacts a new run's arguments the same way before
+  matching them. A hook that raises stores neither value.
+
+The TypeScript SDK does not have per-tool full recording yet. Its `maxStringLength` option raises
+the cut for every span (see [Gaps](#gaps)).
+
+## The fidelity score
+
+Fidelity is measured, not assumed. `fiden sandbox fidelity` (`fiden.sandbox.measure`) takes each
+sampled production run (by default the latest release's, chosen by a hash of the trace id). It
+replays that run's recorded config on its recorded inputs, in the run's own environment, and scores
+the replay with the project's scorer. A run is **reproduced** when the replay's pass/fail equals
+production's. For a run production did not score, reproduced means the outputs match. The share
+reproduced comes with a 95% interval clustered on the case group (`cluster_share`: a case's
+repeated runs are not independent evidence).
+
+The replay runs the *unchanged* production version. If the sandbox flips outcomes for the version
+already deployed, it will flip them for a candidate too. For every run that did not reproduce, the
+report names the first step that diverged:
+
+- `model input`: a model call's prompt differed, so the sandbox does not hold something the agent
+  reads (the classic case is today's date);
+- `model output`: the same prompt was answered differently (model nondeterminism);
+- `tool arguments` or `tool result`: a tool call differed, or its answer did;
+- `path`: the run took other steps.
+
+## What the gate does with it
+
+Every gate whose runs were made in a sandbox adds a **sandbox fidelity** check, and `fiden gate`
+prints a `FIDELITY` line just above the verdict. From the NFL agent's gate
+([guide](../guides/sandbox.md#the-nfl-agent-end-to-end)):
+
+```
+PASS  sandbox fidelity: reproduces production in 100% of 69 runs (95% CI 93%-100%), measured
+      2027-01-02T04:58:20+00:00 on release nfl-v1; this gate's 207 tool calls in 74 runs: 102 fake, 68 real, 37 live
+FIDELITY sandbox 100% of production runs reproduced (95% CI 93%-100%, n=69); tool calls served: fake 49%, real 33%, live 18%
+```
+
+`gate.json` keeps the same information under `fidelity`. The verdict is **INCONCLUSIVE** when any of
+these holds:
+
+- the fidelity was never measured;
+- the sandbox is stale (below);
+- the score's lower bound is under `GatePolicy.min_fidelity` (0.8);
+- more than `GatePolicy.max_simulated_rate` (5%) of the gate's tool calls were simulated by a model.
+
+A verdict earned in a sandbox that does not mirror production is not evidence about production.
+Unmatched calls count as replay misses, under the existing limit
+(`GatePolicy.max_replay_miss_rate`).
+
+## Staying in sync
+
+Production changes under the sandbox. `fiden sandbox sync --traces NEW.jsonl`
+(`fiden.sandbox.sync.sync`) reads new traffic and handles three changes:
+
+1. It adds the traffic's recordings.
+2. It marks what changed:
+   - **A new release.** The score was measured on another build.
+   - **A new tool.** It is served by the default policy and flagged for review.
+   - **A changed response shape** (a field added, a type changed). The tool's recordings from earlier
+     releases with shapes production no longer returns are *superseded*: kept on disk, no longer
+     served.
+3. It marks the fidelity stale, with the reasons. The gate is INCONCLUSIVE until the score is
+   measured again. `--measure` measures it in the same step.
+
+`fiden monitor` calls the same hook (`sync.monitor_hook`) with the traffic it reads on every run, and
+reports `sandbox: ...`. With `[monitor] sandbox_remeasure = true` and a project whose recordings are
+a `Sandbox`, it measures the score again as well. That spends agent runs, so it is off by default.
+
+Editing a tool's policy or refreshing recordings changes the sandbox's digest. A score measured on
+another digest is stale too. Runs are cached on the digest, so a changed sandbox never reuses old
+runs.
+
+## What it assumes
+
+- **Commutative writes within a domain.** The session state is a set. Writes whose order changes the
+  outcome need their own domain, or a `Real` backend that applies them in order for real.
+- **Normalizers erase only what the tool ignores.** A normalizer that erases too much serves one call's
+  response to a different call. The default is exact.
+- **Shared tools are really shared.** Pooling answers across runs is right for a reference database and
+  wrong for per-user state.
+- **Fidelity is measured on the production config.** A candidate that takes paths production never
+  took is served by the real backends, and unmatched otherwise. The score says how faithful the
+  recorded world is, not how faithful a backend is for calls nobody recorded. The per-gate backend
+  shares and unmatched counts cover that part.
+- **The sandbox is not the canary.** A simulated improvement has to be confirmed in production. fiden's
+  caused-by-deploy monitoring (`fiden issues`) is that check.
+
+## Gaps
+
+- The TypeScript SDK has no per-tool full recording, redaction hooks or size cap yet. Use
+  `maxStringLength` in the meantime.
+- Fidelity is measured on pass/fail or output equality. A graded score is compared as passed or
+  not.
+- `Simulated` has no conformance check against recorded error states. Keep it off for tools that
+  write.
