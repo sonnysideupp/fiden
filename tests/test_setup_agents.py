@@ -268,6 +268,37 @@ def test_the_cli_detects_agents_and_reports(tmp_path, monkeypatch, capsys):
     assert Path(tmp_path / ".agents").is_dir()  # the earlier run's skills: untouched
 
 
+@pytest.mark.parametrize(
+    ("flags", "says", "never"),
+    [
+        ([], ["/fiden-instrument", "/fiden-setup", "approve the project's MCP server (.mcp.json)"], []),
+        (["--no-mcp"], ["/fiden-instrument", "Without fiden's MCP server"], [".mcp.json", "mcp extra"]),
+        (["--no-skills"], ["fiden's MCP tools", "approve the project's MCP server (.mcp.json)"],
+         ["/fiden-instrument", "/fiden-setup"]),
+    ],
+)  # fmt: skip
+def test_next_steps_name_only_what_was_set_up(tmp_path, monkeypatch, capsys, flags, says, never):
+    from fiden import cli
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["setup", "--agent", "claude-code", *flags]) == 0
+    out = capsys.readouterr().out.split("Next, in your coding agent", 1)[1]
+    assert all(s in out for s in says), out
+    assert not any(s in out for s in never), out
+
+
+def test_setup_with_nothing_to_set_up_says_so_and_changes_nothing(tmp_path, monkeypatch, capsys):
+    from fiden import cli
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    assert cli.run(["setup", "--agent", "claude-code", "--no-skills", "--no-mcp"]) == 64
+    out, err = capsys.readouterr()
+    assert "nothing to do: --no-skills and --no-mcp" in err and "Next" not in out + err
+    assert not (tmp_path / ".claude").exists() and not (tmp_path / ".mcp.json").exists()
+
+
 @pytest.mark.parametrize("name", agents.SKILLS)
 def test_each_skill_is_valid_for_every_agent_and_its_commands_parse(name, capsys, tmp_path, monkeypatch):
     """Agent Skills' rules (name = folder, lowercase-hyphen, a description of at most 1024

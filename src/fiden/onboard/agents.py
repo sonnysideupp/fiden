@@ -930,32 +930,46 @@ def report(changes: list[Change], plan: Plan, env: Env) -> str:
 
 
 def next_steps(plan: Plan, changes: list[Change]) -> str:
-    if plan.uninstall or plan.dry_run:
+    """What to do next with what this run set up: the skills' lines only when it installed the skills,
+    the MCP server's only when it registered the server; nothing when it set up neither."""
+    if plan.uninstall or plan.dry_run or not (plan.skills or plan.mcp):
         return ""
     lines = ["", "Next, in your coding agent, in this repository:"]
-    for a in plan.agents:
-        agent = AGENTS[a]
+    if plan.skills:
+        for a in plan.agents:
+            agent = AGENTS[a]
+            lines.append(
+                f"  {agent.title:<12} {agent.invoke}fiden-instrument   trace the agent, see how it fails"
+            )
+        lines.append("  then " + " or ".join(sorted({f"{AGENTS[a].invoke}fiden-setup" for a in plan.agents}))
+                     + " (wire it up for eval and gate) and " + " / ".join(sorted({f"{AGENTS[a].invoke}fiden" for a in plan.agents}))
+                     + " (improve it, proven)")  # fmt: skip
+        if not plan.mcp:
+            lines.append("  Without fiden's MCP server (--no-mcp), the skills run fiden's commands instead.")
+    else:
+        titles = ", ".join(AGENTS[a].title for a in plan.agents)
         lines.append(
-            f"  {agent.title:<12} {agent.invoke}fiden-instrument   trace the agent, see how it fails"
+            f"  ask {titles} to improve the agent with fiden's MCP tools: power_check, failure_clusters,"
         )
-    lines.append("  then " + " or ".join(sorted({f"{AGENTS[a].invoke}fiden-setup" for a in plan.agents}))
-                 + " (wire it up for eval and gate) and " + " / ".join(sorted({f"{AGENTS[a].invoke}fiden" for a in plan.agents}))
-                 + " (improve it, proven)")  # fmt: skip
+        lines.append(
+            "  evaluate on val, then gate once (fiden setup without --no-skills adds the skills that teach it)"
+        )
     lines.append("  fiden ui shows the runs it records, live, in a local page.")
-    if "claude-code" in plan.agents and not plan.glob:
-        lines.append("  Claude Code asks once to approve the project's MCP server (.mcp.json).")
-    if "codex" in plan.agents and not plan.glob:
-        lines.append(
-            "  Codex reads .codex/config.toml in trusted projects only; fiden setup --global registers it for all."
-        )
-    try:
-        import mcp  # noqa: F401
-    except ImportError:
-        from fiden.onboard.install import install_command
+    if plan.mcp:
+        if "claude-code" in plan.agents and not plan.glob:
+            lines.append("  Claude Code asks once to approve the project's MCP server (.mcp.json).")
+        if "codex" in plan.agents and not plan.glob:
+            lines.append(
+                "  Codex reads .codex/config.toml in trusted projects only; fiden setup --global registers it for all."
+            )
+        try:
+            import mcp  # noqa: F401
+        except ImportError:
+            from fiden.onboard.install import install_command
 
-        lines.append(
-            f"  The MCP server needs the mcp extra, which is not installed: {install_command('mcp')}"
-        )
+            lines.append(
+                f"  The MCP server needs the mcp extra, which is not installed: {install_command('mcp')}"
+            )
     return "\n".join(lines)
 
 
@@ -974,6 +988,9 @@ def cmd_setup(a) -> int:
     plan = Plan(sorted(set(agents), key=list(AGENTS).index), glob=a.glob, uninstall=a.uninstall, force=a.force,
                 dry_run=a.dry_run, skills=not a.no_skills, mcp=not a.no_mcp,
                 deny=[] if a.glob else sealed_deny(env.root))  # fmt: skip
+    if not (plan.skills or plan.mcp or plan.deny):
+        raise SystemExit("fiden setup: nothing to do: --no-skills and --no-mcp leave neither fiden's skills nor "
+                         "its MCP server to " + ("remove" if plan.uninstall else "set up") + " (drop one of them)")  # fmt: skip
     changes = run(plan, env)
     print(report(changes, plan, env))
     print(next_steps(plan, changes), end="" if plan.uninstall or plan.dry_run else "\n")

@@ -139,6 +139,10 @@ break is listed under "Breaking changes").
 
 ### Install, `fiden setup` and skills
 
+- `fiden setup` prints next steps for what it set up only: with `--no-skills`, no
+  `/fiden-instrument` lines; with `--no-mcp`, no MCP approval (`.mcp.json`), Codex trust or
+  mcp-extra lines. `--no-skills --no-mcp` (with no sealed project's read-deny rules to write) sets up
+  nothing, so it says so and exits 64 instead of printing steps for both.
 - The `fiden` skill evaluates every candidate on validation before it gates, and never passes
   `skip_val_check` to get around the gate's val check.
 - **One-command install:** `curl -fsSL https://raw.githubusercontent.com/sonnysideupp/fiden/main/install.sh | sh`
