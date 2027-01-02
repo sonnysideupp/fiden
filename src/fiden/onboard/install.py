@@ -66,6 +66,7 @@ EXTRAS = {  # extra -> the module it provides
     "langchain": "langchain_core",
     "langgraph": "langgraph",
     "otlp": "opentelemetry.proto",
+    "seal": "cryptography",
     "yaml": "yaml",
 }
 

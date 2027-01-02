@@ -45,3 +45,10 @@ WARN  test-set ledger: 9 of 10 looks used on this test set (1 left)
 Refreshing means new cases, not reshuffling old ones: split assignment is a stable hash, so adding
 cases never moves an existing test case into train. `fiden tests generate` and `fiden tests draft`
 make new ones; see [Ground truth](../guides/ground-truth.md).
+
+The ledger lives in the work dir, inside the repository, and so do the test cases. A coding agent
+that proposes changes can read both, and it can reset the count by deleting `.fiden/`. [The sealed
+gate](sealed-gate.md) (`fiden seal migrate`) moves the test cases, their runs and the count into a
+signed store outside the repository. There, the count is a hard query budget: a spent set is
+REJECTED until a person refreshes it (`fiden seal refresh`), and the spent cases are retired to
+validation.

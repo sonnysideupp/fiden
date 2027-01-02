@@ -108,6 +108,29 @@ trial needs +13.0 where `fiden power` says +11.4), the test set is a sample of t
 will meet, and stored base runs that paired-v2 pools still describe the base (`pool = true`; a
 drifted base breaks this, see [the paired-v2 design](../guides/fast-gates.md#the-paired-v2-design)).
 
+### The sealed gate's margin
+
+[The sealed gate](sealed-gate.md) decides with paired-v2 as above, and it also requires the
+candidate to clear a margin over the champion (default +0.02). An unsealed gate's rule is unchanged:
+margin 0, the rates above. The margin has only been measured on gate_v2_sim's synthetic profile
+(101 cases in 79 groups). The published real-eval rates above are all at margin 0.
+`python scripts/gate_v2_sim.py --sims 1000 --power-sims 300 --processes 4 --margin M`:
+
+| scenario (paired-v2) | gates | margin 0 | margin +0.02 |
+|---|---|---|---|
+| A/A | 1,000 | 4.30% (3.2%-5.7%) | 0.50% (0.2%-1.2%) |
+| A/A, only pooled runs stored | 1,000 | 3.30% (2.4%-4.6%) | 0.70% (0.3%-1.4%) |
+| A/A, nothing stored | 300 | 4.00% (2.3%-6.9%) | 0.33% (0.1%-1.9%) |
+| A/A, stored base drifted +0.15 (`pool = true`) | 300 | 75.33% (70.2%-79.9%) | 62.67% (57.1%-67.9%) |
+| fix 0.2 of failing runs | 300 | 93.67% (90.3%-95.9%) | 79.33% (74.4%-83.5%) |
+| fix 0.35 of failing runs | 300 | 100.00% (98.7%-100.0%) | 100.00% (98.7%-100.0%) |
+| the profile's candidate | 300 | 82.67% (78.0%-86.5%) | 62.00% (56.4%-67.3%) |
+
+The margin cuts the A/A false-accept rate by a factor of about 6 to 12. On small gains it costs
+power (fix 0.2: 94% to 79%). Pooling a drifted base still breaks the level with a margin, which is
+why pooling stays off by default. The adaptive-overfitting simulations, where an agent queries the
+gate repeatedly, are in [the sealed gate](sealed-gate.md#measured).
+
 ## Infra noise
 
 A run that a provider rate limit, an overload, a network or auth error, a replay miss, a worker crash

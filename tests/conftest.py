@@ -91,6 +91,15 @@ def _terminal(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+# -- no test seals into the user's data dir -------------------------------------------------------
+# `fiden seal` keeps its stores under the platform's user data dir unless FIDEN_SEALED_HOME says
+# otherwise: every test gets a home of its own, and no key from the shell.
+@pytest.fixture(autouse=True)
+def _sealed_home(tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("FIDEN_SEALED_HOME", str(tmp_path_factory.mktemp("sealed-home")))
+    monkeypatch.delenv("FIDEN_SEALED_KEY", raising=False)
+
+
 @pytest.fixture
 def example(tmp_path_factory):
     """A fresh copy of examples/tiny_sql_agent, loaded under a module name of its own

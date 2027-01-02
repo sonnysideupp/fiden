@@ -89,7 +89,31 @@ def configured_project(settings, spec: str | None = None, fresh: bool = False) -
             bind = getattr(scorer, "bind_workdir", None)
             if bind is not None:
                 bind(project.workdir)
+    seal(project, settings)
     return project
+
+
+def seal(project: Project, settings) -> None:
+    """A sealed project (fiden.toml's `[sealed]`, `fiden.sealed`): its test split becomes the sealed
+    gate set's placeholders, and the cases retired from earlier gate sets join the repository's
+    (validation only: they judged candidates, so they are never trained on)."""
+    from fiden import sealed as sealed_mod
+    from fiden.sealed.store import SealedError
+
+    store = sealed_mod.for_settings(settings)  # a sealed root whose [sealed] was removed raises
+    if store is None:
+        return
+    retired = sealed_mod.retired_file(settings)
+    if retired.exists():
+        from fiden.evals.cases import load_cases
+
+        have = {c.id for c in project.cases}
+        project.cases = [*project.cases, *(c for c in load_cases(retired) if c.id not in have)]
+    try:
+        sealed_mod.attach(project, store)
+    except SealedError:  # the store is not on this machine: nothing can be gated here, the rest works
+        project.sealed = sealed_mod.SealedView(store.id, None, [])
+        project._splits = None
 
 
 def full_config(project: Project, changes: dict) -> dict:

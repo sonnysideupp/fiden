@@ -27,6 +27,7 @@ replays the gate's own runs through the paired-v2 statistic.
 
     python scripts/gate_v2_sim.py --hof ~/Desktop/hof-fiden/data/frozen/fiden --gate gate-luna-t3
     python scripts/gate_v2_sim.py --sims 300                     # synthetic profile
+    python scripts/gate_v2_sim.py --sims 300 --margin 0.02       # the sealed gate's margin (fiden.sealed)
 
 Deterministic: gate i of a scenario uses seed i. Monte Carlo tests use `--draws` sign vectors (any
 number gives a valid p-value; fewer only lose a little power)."""
@@ -152,7 +153,7 @@ def default_gate(prof: Profile, cand: dict[str, float], trials: int, seed: int, 
 
 def paired_gate(
     prof: Profile, cand: dict[str, float], design: PairedV2, stored_n: int, seed: int, alpha: float,
-    sequential: bool = False, drift: float = 0.0, history_n: int = 3, trials: int = 2,
+    sequential: bool = False, drift: float = 0.0, history_n: int = 3, trials: int = 2, margin: float = 0.0,
 ) -> tuple[bool, int, bool]:  # fmt: skip
     """(accepted, fresh runs made, drift detected) for one simulated paired-v2 gate. Each case has
     `history_n` stored runs of an earlier code version (they classify it) and `stored_n` under the
@@ -182,10 +183,12 @@ def paired_gate(
 
     base = {c.id: base_of(c.id) for c in cases}
     if not sequential:
-        out = compare(base, made, groups, tags, design, alpha)
+        out = compare(base, made, groups, tags, design, alpha, margin)
         ok = out.improved and not out.too_many_regressions and not out.must_pass_failed
         return ok, alloc.fresh_runs, found.drifted
-    seq = PermSequential(len(order), looks=len(blks), alpha=alpha, draws=design.draws, seed=design.seed)
+    seq = PermSequential(
+        len(order), looks=len(blks), alpha=alpha, margin=margin, draws=design.draws, seed=design.seed
+    )
     ran: set[str] = set()
     runs = 0
     by_group: dict[str, list[str]] = {}
@@ -203,7 +206,7 @@ def paired_gate(
         if look.decision is None:
             continue
         if look.decision == "accept":
-            out = compare(b, k, groups, tags, design, alpha)
+            out = compare(b, k, groups, tags, design, alpha, margin)
             return not out.too_many_regressions and not out.must_pass_failed, runs, found.drifted
         return False, runs, found.drifted
     return False, runs, found.drifted
@@ -244,8 +247,8 @@ def _cand(prof: Profile, spec: str) -> dict[str, float]:
 
 
 def _chunk(job: tuple, seeds: list[int]) -> dict:
-    prof, cand, design, stored, alpha, drift, history, trials = job
-    kw = dict(drift=drift, history_n=history, trials=trials)
+    prof, cand, design, stored, alpha, drift, history, trials, margin = job
+    kw = dict(drift=drift, history_n=history, trials=trials, margin=margin)
     return {"d1": sum(default_gate(prof, cand, 1, s, alpha) for s in seeds),
             "dk": sum(default_gate(prof, cand, trials, s, alpha) for s in seeds),
             "fixed": [paired_gate(prof, cand, design, stored, s, alpha, **kw) for s in seeds],
@@ -253,7 +256,8 @@ def _chunk(job: tuple, seeds: list[int]) -> dict:
 
 
 def run_rows(prof: Profile, sims: int, power_sims: int, design: PairedV2, alpha: float, trials: int,
-             drift: float, only: str | None = None, processes: int = 1, out=None) -> list[dict]:  # fmt: skip
+             drift: float, only: str | None = None, processes: int = 1, out=None,
+             margin: float = 0.0) -> list[dict]:  # fmt: skip
     out = out or sys.stdout
     rows = []
     n_cases = len(prof.cases)
@@ -267,10 +271,12 @@ def run_rows(prof: Profile, sims: int, power_sims: int, design: PairedV2, alpha:
         dr = drift if sc.drift else 0.0
         cand = _cand(prof, sc.cand)
         t0 = time.time()
-        job = (prof, cand, design, sc.stored, alpha, dr, sc.history, trials)
+        job = (prof, cand, design, sc.stored, alpha, dr, sc.history, trials, margin)
         chunks = [list(range(i, n, processes)) for i in range(processes)]
         if processes > 1:
-            with ProcessPoolExecutor(processes) as pool:
+            import multiprocessing
+
+            with ProcessPoolExecutor(processes, mp_context=multiprocessing.get_context("spawn")) as pool:
                 parts = list(pool.map(_chunk, [job] * processes, chunks))
         else:
             parts = [_chunk(job, chunks[0])]
@@ -379,6 +385,8 @@ def main(argv: list[str] | None = None) -> int:
         "--sentinels", type=int, default=30, help="cases whose extra fresh base run checks for drift"
     )
     ap.add_argument("--alpha", type=float, default=0.05)
+    ap.add_argument("--margin", type=float, default=0.0, help="the improvement paired-v2 must show (the sealed "
+                    "gate's default: 0.02; the default design's rule has none)")  # fmt: skip
     ap.add_argument("--json", type=Path)
     a = ap.parse_args(argv)
     if a.hof:
@@ -393,8 +401,10 @@ def main(argv: list[str] | None = None) -> int:
           f"mean {sum(rates) / len(rates):.3f}, candidate mean {sum(prof.cand.values()) / len(rates):.3f}; "
           f"{sum(1 for p in rates if p * (1 - p) < design.steady_variance)} steady by the posterior; "
           f"must-pass {list(must)}; {a.draws} relabellings per test\n")  # fmt: skip
-    rows = run_rows(prof, a.sims, a.power_sims, design, a.alpha, a.trials, a.drift, a.only, a.processes)
-    res = {"profile": prof.source, "design": design.to_dict(), "rows": rows}
+    rows = run_rows(
+        prof, a.sims, a.power_sims, design, a.alpha, a.trials, a.drift, a.only, a.processes, margin=a.margin
+    )
+    res = {"profile": prof.source, "design": design.to_dict(), "margin": a.margin, "rows": rows}
     if extra is not None:
         res["real"] = real_gate(prof, extra, replace(design, draws=20_000), a.alpha)
     if a.json:

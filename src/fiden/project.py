@@ -73,6 +73,9 @@ class Project:
     # as runner(suite, config, cases, trials=, name=, on_trace=, wait=, jobs=, score_workers=) -> RunResult;
     # `jobs`, when given, is the (case, trial) runs to make, the others being in the result cache.
     runner: Callable[..., Any] | None = field(default=None, repr=False, compare=False)
+    # A sealed project (fiden.sealed): its test split is the sealed store's gate set, placeholders
+    # outside the gate's own process. Set by `fiden.actions.configured_project` and the sealed gate.
+    sealed: Any = field(default=None, repr=False, compare=False)
     _splits: tuple[str, Splits] | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
@@ -89,6 +92,8 @@ class Project:
         """The train / val / test split (`fiden.evals.cases.split`), keeping every assignment the
         evidence store recorded. Reading it writes nothing: a run records it first (`keep_splits`)."""
         key = fingerprint(self.cases, self.scorer)  # re-split if the cases change
+        if self.sealed is not None:
+            key += self.sealed.key
         if self._splits is None or self._splits[0] != key:  # embedding is not free: split once
             from fiden.evals.evidence import EvidenceStore
 
@@ -102,6 +107,8 @@ class Project:
                 store.close()
             made = split(self.cases, self.fractions, self.split_salt, self.case_text, self.max_similarity,
                          self.embed, self.max_cosine, recorded=recorded)  # fmt: skip
+            if self.sealed is not None:  # the test split is the sealed gate set, never a repository case
+                made = self.sealed.apply(made)
             self._splits = (key, made)
         return self._splits[1]
 
@@ -116,7 +123,8 @@ class Project:
         sch = scheme(self.split_salt, self.fractions)
         try:
             recorded = store.split_records(sch)
-            new = {k: v for k, v in assignments(made).items() if k not in recorded}
+            placeholders = {c.id for c in made.test if c.meta.get("sealed")}  # not cases: never recorded
+            new = {k: v for k, v in assignments(made).items() if k not in recorded and k not in placeholders}
             if new:
                 store.record_splits(sch, new)
         except (sqlite3.Error, OSError) as exc:

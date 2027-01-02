@@ -332,20 +332,18 @@ async def test_gate_gives_the_verdict_the_cli_gives(client, ws, sizes):
     n = sizes["gate"]
     accepted = await call(client, "gate", candidate={"few_shot_k": 4}, confirm=True, max_runs=n)
     report = await finished(client, accepted["run_id"])
-    assert report["verdict"] == "ACCEPTED" and report["summary"].startswith("ACCEPTED: test mean ")
+    assert report["verdict"] == "ACCEPTED" and report["summary"].startswith("ACCEPTED: improved")
     d = report["details"]
-    assert d["change"] == {"few_shot_k": 4} and d["runs"] == n and d["cases_total"] == sizes["test"]
-    assert d["changed_cases"] and all(row["change"] for row in d["changed_cases"])
-    assert "test improvement" in {c["name"] for c in d["checks"]} and d["primary"]["ci_low"] > 0
-    assert d["fingerprint_checked"] is False  # nothing to hold it to: no expected fingerprint
-    assert d["errors"]["base"]["runs"] + d["errors"]["candidate"]["runs"] == n and "infra noise" in {
-        c["name"] for c in d["checks"]
-    }
+    assert d["change"] == {"few_shot_k": 4} and d["reason"] == "improved"
+    # a verdict and a coarse reason, never a score, an interval, a check's detail or a test case: every bit of
+    # those the proposing agent sees is a bit it can fit the test set to
+    assert not {"cases", "changed_cases", "primary", "checks", "power", "design", "errors", "runs"} & set(d)
+    assert "ci" not in json.dumps(d).lower().replace("since", "")
     (ws / "cand.json").write_text(json.dumps({"max_attempts": 3}))
-    # a change that is not shown better is not shown worse either: INCONCLUSIVE, with what would settle it
+    # a change that is not shown better is not shown worse either: INCONCLUSIVE
     undecided = await call(client, "gate", candidate_file="cand.json", confirm=True, max_runs=n)
     report = await finished(client, undecided["run_id"])
-    assert report["verdict"] == "INCONCLUSIVE" and report["details"]["finding"] == "inconclusive"
+    assert report["verdict"] == "INCONCLUSIVE" and report["details"]["reason"] == "not_shown_better"
 
     from fiden.cli import main
 
@@ -357,7 +355,8 @@ async def test_gate_gives_the_verdict_the_cli_gives(client, ws, sizes):
     by_cli = runs["runs"][0]
     assert by_cli["id"] not in (accepted["run_id"], undecided["run_id"])
     shown = await call(client, "show_report", run_id=by_cli["id"])
-    assert shown["details"]["change"] == {"max_attempts": 3}
+    assert shown["details"] == {"verdict": "INCONCLUSIVE", "reason": "not_shown_better",
+                                "message": shown["details"]["message"], "change": {"max_attempts": 3}}  # fmt: skip
 
 
 @pytest.mark.anyio
@@ -365,8 +364,8 @@ async def test_a_changed_test_set_is_rejected_before_anything_runs(client, ws, s
     started = await call(client, "gate", candidate={"few_shot_k": 4}, confirm=True, max_runs=sizes["gate"],
                          expected_fingerprint="0000000000000000")  # fmt: skip
     report = await finished(client, started["run_id"])
-    assert report["verdict"] == "REJECTED" and report["details"]["runs"] == 0
-    assert report["details"]["not_run"] == sizes["gate"] and "tests untouched" in report["summary"]
+    assert report["verdict"] == "REJECTED" and report["details"]["reason"] == "tampered"
+    assert "edits the tests" in report["summary"]
 
 
 @pytest.mark.anyio
@@ -375,8 +374,9 @@ async def test_show_report_reads_optimize_output_by_path(client, ws):
 
     assert main(["optimize", "--rounds", "1", "--out", "out", "--quiet", "--anyway"]) == 0
     report = await call(client, "show_report", path="out", include_markdown=True)
-    assert report["kind"] == "optimize" and report["verdict"] in actions.VERDICT_EXIT
-    assert report["markdown"].startswith("#") and "cases" not in report["details"]["gate"]
+    assert report["kind"] == "optimize" and report["verdict"] in ("ACCEPTED", "REJECTED", "INCONCLUSIVE")
+    assert set(report["details"]["gate"]) == {"verdict", "reason", "message"}
+    assert report["markdown"].startswith("withheld")  # report.md holds the test gate's per-case results
     by_id = next(r for r in (await call(client, "list_runs", kind="optimize"))["runs"])
     via_history = await call(client, "show_report", run_id=by_id["id"])
     assert via_history["details"]["run"]["verdict"] == report["verdict"]

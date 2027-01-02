@@ -24,6 +24,7 @@ Start with no agent code: `fiden start --demo`, `fiden start` (Langfuse, LangSmi
 - [Why the evidence holds](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/why.md): Prompt optimizers report a score on the cases they were tuned on.
 - [Gate statistics](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/gate-statistics.md): A gate accepts a change only when two tests agree, both computed on case groups.
 - [The test-set ledger](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/test-set-ledger.md): Every candidate judged on a test set is a look at it.
+- [The sealed gate](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/sealed-gate.md): Held-out cases outside the repository, read only by the gate's own process; verdict-only answers, a query budget, a margin over the champion, an audit set and tamper checks.
 - [Replay fidelity](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/replay-fidelity.md): A gate compares two configs on the same cases.
 - [Where errors come from](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/errors.md): Every run gets an error class (tool, tool_args, model, harness, infra, quality) naming the span the error started in.
 - [Judge audit](https://raw.githubusercontent.com/sonnysideupp/fiden/main/docs/concepts/judge-audit.md): An LLM judge measures everything else, so its mistakes become the optimizer's target.

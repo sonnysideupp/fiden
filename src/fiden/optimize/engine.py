@@ -281,7 +281,10 @@ class Optimizer(EvalRuntime):
         learns = any(getattr(prop, "learns", False) for prop in proposers)
         self.patience = max(1, patience if patience is not None else (rounds if learns else 1))
         self.max_candidates = max_candidates
-        self.gate = gate
+        # a sealed test split (fiden.sealed) is not in this process: the search ends at validation, and
+        # `fiden gate` judges its result in the sealed gate's own process
+        self.sealed = getattr(self.project, "sealed", None) is not None and not self.project.sealed.opened
+        self.gate = gate and not self.sealed
         self.policy = policy or GatePolicy()
         self.verbose = verbose
         self.gate_run = (
@@ -876,7 +879,8 @@ class Optimizer(EvalRuntime):
         guard_runs: dict[str, tuple[RunResult, RunResult]] = {}
         self._charge = ("gate", "gate")
         if state.best.key != base.key and not self.gate:
-            state.log("test gate: not run (--no-gate): no test case was run; `fiden gate` gives the verdict")
+            why = "the test split is sealed" if self.sealed else "--no-gate"
+            state.log(f"test gate: not run ({why}): no test case was run; `fiden gate` gives the verdict")
         elif state.best.key != base.key:
             from fiden.actions import run_gate  # the one gate: `fiden gate`, MCP and assert_gate run it too
 

@@ -23,11 +23,17 @@ Each tool is a thin wrapper over a library function (`fiden.actions`, `fiden.clu
   reading it is a model too.
 - **Structured results.** Each result carries `structured_content` (the JSON its output schema
   describes) and, for the model, a one-line summary followed by the same JSON as text.
-- **The gate decides.** Only an ACCEPTED verdict is evidence that a change helps; REJECTED,
-  INCONCLUSIVE and INSUFFICIENT_EVIDENCE are all no."""
+- **The gate decides, and says only that.** Only an ACCEPTED verdict is evidence that a change
+  helps; REJECTED and INCONCLUSIVE are both no. A gate's result, however it is read here (`gate`,
+  `show_report`, `list_runs`), is its verdict, a coarse reason and the change it judged: never a score,
+  an interval or a test case, since every bit of those the proposing agent sees is a bit it can fit the
+  test set to. A sealed project's gate runs in a process of its own that never hands this one a
+  held-out case (`fiden.sealed`). People read the full report with `fiden gate` in a terminal (an
+  unsealed project), or `fiden seal report`."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import math
@@ -53,8 +59,8 @@ INSTRUCTIONS = """fiden certifies changes to an AI agent's config and prompts on
 Work in this order: power_check (can a gate decide at all?), failure_clusters and show_trace (what
 fails, and why), show_project (the base config and the parameters a candidate may change), then
 write a candidate as changes to the base config, evaluate it on validation, and gate it once.
-Only a gate verdict of ACCEPTED is evidence of an improvement; REJECTED, INCONCLUSIVE and
-INSUFFICIENT_EVIDENCE all mean no. list_issues and show_issue read the production Issues inbox
+Only a gate verdict of ACCEPTED is evidence of an improvement; REJECTED and INCONCLUSIVE both mean
+no. A gate answers with its verdict and a coarse reason only: no scores, no test cases. list_issues and show_issue read the production Issues inbox
 (fiden monitor keeps it); update_issue changes one (confirm=true). evaluate and gate run the agent: they need confirm=true and a
 max_runs budget, start in the background, and return a run id for show_report. show_project,
 power_check, optimize_dry_run and judge_audit import the project's Python code to read it: they need
@@ -344,15 +350,12 @@ def _clusters(clusters, scrub: _Scrub, examples: int, cases: int = 20) -> list[C
     ]
 
 
-def _gate_brief(d: dict | None, cases: int = 20) -> dict | None:
-    """A gate's result without the per-case table: the changed cases only, a few of them."""
-    if not d:
-        return d
-    rows = d.get("cases") or []
-    out = {k: v for k, v in d.items() if k != "cases"}
-    out["changed_cases"] = [r for r in rows if r.get("change")][:cases]
-    out["cases_total"] = len(rows)
-    return out
+def _gate_brief(d: dict | None) -> dict | None:
+    """A gate's result as a proposing agent may see it: its verdict, a coarse reason and the change it
+    judged (`fiden.sealed.gate.coarse_record`). No score, interval, check detail or test case."""
+    from fiden.sealed.gate import agent_view
+
+    return agent_view(d)
 
 
 def _run_json_brief(run: dict) -> dict:
@@ -360,7 +363,7 @@ def _run_json_brief(run: dict) -> dict:
     return {
         "project": run.get("project"),
         "accepted": run.get("accepted"),
-        "verdict": (run.get("gate") or {}).get("verdict"),
+        "verdict": (_gate_brief(run.get("gate")) or {}).get("verdict"),
         "change": {k: v for k, v in best.items() if base.get(k) != v},
         "gate": _gate_brief(run.get("gate")),
         "power": run.get("power"),
@@ -373,12 +376,25 @@ def _run_json_brief(run: dict) -> dict:
     }
 
 
+# report.md of a run with a test gate holds its per-case results: never handed to a proposing agent
+WITHHELD = ("withheld: this report holds the held-out test set's per-case results, which a proposing agent "
+            "must not see; a person reads it in a terminal")  # fmt: skip
+
+
+def _gated(folder: Path) -> bool:
+    """Whether the run in `folder` (gate --out or optimize --out) judged anything on the test split."""
+    if (folder / "gate.json").is_file():
+        return True
+    with contextlib.suppress(OSError, ValueError):
+        return bool(json.loads((folder / "run.json").read_text()).get("gate"))
+    return False
+
+
 def _entry_line(rec: dict) -> str:
     kind, v = rec.get("kind"), rec.get("verdict")
-    if kind == "gate" and rec.get("delta") is not None:
-        lo, hi = (rec.get("ci") or [None, None])[:2]
-        ci = f", 95% CI {lo:+.3f} to {hi:+.3f}" if lo is not None and hi is not None else ""
-        return f"{v}: delta {rec['delta']:+.3f}{ci}"
+    if kind == "gate":
+        brief = _gate_brief(rec) or {}
+        return f"{brief.get('verdict')}: {str(brief.get('reason', '')).replace('_', ' ')}"
     if kind == "eval" and rec.get("n") is not None:
         return f"{rec.get('split')}: {rec.get('passed')}/{rec.get('n')} passed"
     if kind == "optimize":
@@ -537,8 +553,11 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         for rec in history.load(st.workdir, kind):
             rid = history.record_id(rec)
             when[rid] = float(rec.get("at") or 0)
+            verdict = (
+                (_gate_brief(rec) or {}).get("verdict") if rec.get("kind") == "gate" else rec.get("verdict")
+            )
             entries[rid] = RunEntry(id=rid, kind=rec.get("kind", "?"), at=_when(rec.get("at")), status=DONE,
-                                    verdict=rec.get("verdict"), summary=_entry_line(rec),
+                                    verdict=verdict, summary=_entry_line(rec),
                                     change=rec.get("change"))  # fmt: skip
         for job in jobs.list(st.workdir):
             if kind and job["kind"] != kind:
@@ -595,14 +614,19 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                     line = (
                         f"{job['kind']} {run_id} {job['status']}: {job.get('error') or 'the server stopped'}"
                     )
-                details: dict = _gate_brief(res) if "cases" in res else dict(res)
+                details: dict = (_gate_brief(res) or {}) if job["kind"] == "gate" else dict(res)
                 details.update(params=job.get("params"), error=job.get("error"))
                 return _result(ReportOut(summary=line, id=run_id, kind=job["kind"], status=job["status"],
-                                         verdict=res.get("verdict"), details=details))  # fmt: skip
+                                         verdict=details.get("verdict") if job["kind"] == "gate" else res.get("verdict"),
+                                         details=details))  # fmt: skip
             rec = next((r for r in history.load(st.workdir) if history.record_id(r) == run_id), None)
             if rec is None:
                 raise ToolError(f"no run {run_id}: list_runs shows the ids")
-            details = dict(rec)
+            gate_rec = rec.get("kind") == "gate"
+            if gate_rec:
+                details = _gate_brief(rec) or {}
+            else:  # an optimize record's test-gate numbers are the gate's: left out
+                details = {k: v for k, v in rec.items() if k not in ("base_mean", "cand_mean", "delta", "ci")}
             report = Path(rec["report"]) if rec.get("report") else None
             if report is not None and (report.parent / "run.json").is_file():
                 details["run"] = _run_json_brief(json.loads((report.parent / "run.json").read_text()))
@@ -610,9 +634,14 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
             if report is not None and report.is_file():
                 files.append(str(report))
                 if include_markdown:
-                    markdown = report.read_text()
+                    markdown = WITHHELD if _gated(report.parent) else report.read_text()
+            verdict = (
+                details.get("verdict")
+                if gate_rec
+                else (details.get("run") or {}).get("verdict", rec.get("verdict"))
+            )
             out = ReportOut(summary=f"{rec.get('kind')} {run_id}: {_entry_line(rec)}", id=run_id,
-                            kind=rec.get("kind"), status=DONE, verdict=rec.get("verdict"), details=details,
+                            kind=rec.get("kind"), status=DONE, verdict=verdict, details=details,
                             markdown=markdown, files=files)  # fmt: skip
             return _result(out)
         target = resolve(path, st)
@@ -633,15 +662,13 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         if (folder / "report.md").is_file() and ("report.md" in named or kind == "optimize"):
             files.append(str(folder / "report.md"))
             if include_markdown or target.name == "report.md":
-                markdown = (folder / "report.md").read_text()
+                markdown = WITHHELD if _gated(folder) else (folder / "report.md").read_text()
         if not files:
             raise ToolError(f"no gate.json, run.json or report.md at {target}")
         verdict = details.get("verdict")
         line = f"{kind or 'report'} at {folder}: {verdict or 'see markdown'}"
-        if kind == "gate" and details.get("primary"):
-            pr = details["primary"]
-            line = (f"{verdict}: test mean {pr.get('baseline', 0):.3f} -> {pr.get('candidate', 0):.3f} "
-                    f"(delta {pr.get('delta', 0):+.3f}, 95% CI {pr.get('ci_low', 0):+.3f} to {pr.get('ci_high', 0):+.3f})")  # fmt: skip
+        if kind == "gate" and details.get("reason"):
+            line = f"{verdict}: {details['reason'].replace('_', ' ')}"
         return _result(ReportOut(summary=line, kind=kind, status=DONE, verdict=verdict, details=details,
                                  markdown=markdown, files=files))  # fmt: skip
 
@@ -1115,10 +1142,12 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
     ) -> Annotated[CallToolResult, StartedOut]:
         """The held-out gate: base config against the candidate on the test cases and every guard suite,
         in the background; returns a run id for show_report. Cached base runs are reused, and the
-        candidate's test groups run in batches that stop once the verdict is certain. Verdicts: ACCEPTED (the only one that
-        supports claiming an improvement), REJECTED, INCONCLUSIVE (runs missing; re-run later) and
-        INSUFFICIENT_EVIDENCE (the test split cannot show any change; not run further). Gate a
-        candidate once, after evaluating it on validation."""
+        candidate's test groups run in batches that stop once the verdict is certain. The result is a
+        verdict and a coarse reason, nothing more: ACCEPTED (the only one that supports claiming an
+        improvement), REJECTED or INCONCLUSIVE. Every gate uses up one of the test set's limited
+        queries, so gate a candidate once, after evaluating it on validation."""
+        from fiden.sealed.gate import coarse, request
+
         st = settings()
         spend_first("the gate", confirm)
         p = open_project(st, project)
@@ -1132,10 +1161,19 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         )
         needed = actions.gate_runs(p)
         spend_check("the gate", needed, confirm, max_runs)
+        sealed = p.sealed is not None
 
         def work(run_id: str) -> dict:
-            return actions.run_gate(p, config, expected_fingerprint=expected, run_id=run_id,
-                                    early_stop="sequential" if sequential else "exact").to_dict()  # fmt: skip
+            if sealed:  # in the sealed gate's own process: this one never holds a held-out case
+                v = request(st, mode="config", project=project, candidate=change, max_runs=max_runs, run_id=run_id,
+                            early_stop="sequential" if sequential else "exact")  # fmt: skip
+                return {**v.to_dict(), "change": change, "summary": v.line()}
+            run = actions.run_gate(p, config, expected_fingerprint=expected, run_id=run_id,
+                                   early_stop="sequential" if sequential else "exact")  # fmt: skip
+            verdict, reason, message = coarse(run)
+            line = f"{verdict}: {reason.replace('_', ' ')}: {message}"
+            return {"verdict": verdict, "reason": reason, "message": message, "change": change, "sealed": False,
+                    "summary": line}  # fmt: skip
 
         params = {
             "change": change,
