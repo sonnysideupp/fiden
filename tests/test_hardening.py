@@ -216,6 +216,10 @@ def test_the_collector_bounds_the_bytes_it_reads_and_reads_chunked_bodies():
         post = [b"POST /v1/traces HTTP/1.1", host, b"Content-Type: application/json"]
         assert _raw(port, [*post, b"Content-Length: -1"], b"{" * 5000) == 400
         assert _raw(port, [*post, b"Content-Length: 5000"], b"{" * 5000) == 413
+        assert _raw(port, [*post, "Content-Length: ²".encode()], b"{") == 400
+        # more digits than int() reads (4,300) is a body over the limit, not a crash in the handler
+        assert _raw(port, [*post, b"Content-Length: " + b"9" * 5000], b"{" * 5000) == 413
+        assert _raw(port, [*post, b"Content-Length: " + b"0" * 5000 + b"2"], b"{}") == 200
         doc = json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": [SPAN]}]}]}).encode()
         chunked = b"%x\r\n%s\r\n0\r\n\r\n" % (len(doc), doc)
         assert _raw(port, [*post, b"Transfer-Encoding: chunked"], chunked) == 200

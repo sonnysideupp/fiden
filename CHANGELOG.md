@@ -650,6 +650,9 @@ break is listed under "Breaking changes").
   (exit 70), and `fiden mcp`'s tools answered only "Error executing tool show_trace". It is now a
   usage error (exit 64) naming the file and the line, quoting none of its content; `fiden doctor`
   reports the same line.
+- A request whose `Content-Length` has more digits than Python reads as a number (4,300) closed the
+  connection from inside the handler (the collector, `fiden review`, `fiden ui`); it is answered 413,
+  as any body over the limit is.
 - `fiden mcp` tools report fiden's refusals with their message and what to do (a damaged
   `runs.sqlite`, a split that can't be recorded), instead of a bare "Error executing tool NAME".
 

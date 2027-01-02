@@ -49,7 +49,10 @@ def read_body(handler: Any, limit: int, *, required: bool = False) -> bytes:
     text = lengths[0].strip()
     if not (text.isascii() and text.isdigit()):  # "-1", "+5", "1e3", "0x10", "²": never read "to the end"
         raise BodyError(400, "bad Content-Length")
-    n = int(text)
+    digits = text.lstrip("0") or "0"
+    if len(digits) > len(str(limit)):  # over the limit, and int() refuses past 4,300 digits
+        raise BodyError(413, f"body over {limit} bytes")
+    n = int(digits)
     if n > limit:
         raise BodyError(413, f"body over {limit} bytes")
     data = handler.rfile.read(n)
