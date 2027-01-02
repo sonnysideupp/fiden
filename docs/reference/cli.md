@@ -280,7 +280,7 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 
 | Argument | |
 | --- | --- |
-| `file` |  |
+| `file` | the cases to seal: JSON Lines of cases or expectations |
 | `--move` | remove them from FILE once sealed |
 | `--role {gate,audit}` | all into this set (default: by the audit share) |
 
@@ -288,7 +288,7 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 
 | Argument | |
 | --- | --- |
-| `file` |  |
+| `file` | the new gate set: JSON Lines of cases or expectations |
 | `--move` | remove them from FILE once sealed |
 | `--budget BUDGET` | queries the new gate set answers (default: the store's) |
 
