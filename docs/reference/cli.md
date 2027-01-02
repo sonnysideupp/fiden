@@ -38,10 +38,10 @@ another). `fiden --version` prints the version.
 | [`fiden train`](#fiden-train) | post-train an open model for a component: export rows, train, serve |
 | [`fiden rescore`](#fiden-rescore) | apply the current scorer to recorded runs (no agent runs) |
 | [`fiden show`](#fiden-show) | print readable trace summaries |
-| [`fiden import`](#fiden-import) | import traces from OTLP/JSON, ATIF, Phoenix, LangSmith, Langfuse, Braintrust or Raindrop |
+| [`fiden import`](#fiden-import) | import traces (and test cases) from OTLP/JSON, OpenInference, OpenLLMetry, ATIF, Phoenix, LangSmith, Langfuse, Braintrust, Raindrop, the OpenAI Agents SDK or promptfoo |
 | [`fiden push`](#fiden-push) | write fiden's results back to Langfuse, LangSmith, Phoenix, Braintrust or Raindrop: scores, experiments, certified prompts |
 | [`fiden collect`](#fiden-collect) | receive traces from any OpenTelemetry exporter (OTLP/HTTP) |
-| [`fiden export`](#fiden-export) | export traces as ATIF 2.0 or OTLP/JSON |
+| [`fiden export`](#fiden-export) | export traces as ATIF 2.0 or OTLP/JSON, or test cases as promptfoo tests |
 | [`fiden otlp`](#fiden-otlp) | export traces as OTLP/JSON |
 | [`fiden plugins`](#fiden-plugins) | list the platforms, trace sources, sinks, trainers and model providers fiden can use |
 | [`fiden ui`](#fiden-ui) | watch runs live in a local page: spans, graph, blame, failure types, gates |
@@ -820,10 +820,17 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 
 ## fiden import
 
+fiden import PATH | URL (the format detected), fiden import FORMAT PATH | URL, or fiden import SERVICE to read a service's API. Prints what was mapped and what was left out. Nothing is fetched over the network unless a URL or a SERVICE is named.
+
 | Argument | |
 | --- | --- |
-| `file` | an export (JSON, JSON Lines or Raindrop's Parquet), or `langfuse` / `langsmith` / `phoenix` / `braintrust` / `raindrop` to read that service's API |
-| `--format {otlp,atif,raindrop,phoenix,langsmith,langfuse,braintrust,fiden}` | default: detected |
+| `FORMAT|PATH` | an export (JSON, JSON Lines, YAML, gzipped or not, Parquet, or a directory of them), an http(s) URL, a format followed by PATH, or `langfuse` / `langsmith` / `phoenix` / `braintrust` / `raindrop` to read that service's API |
+| `PATH|URL` (optional) | with a FORMAT first: the file, directory or URL |
+| `--format {otlp,atif,raindrop,phoenix,langsmith,langfuse,braintrust,openai-agents,promptfoo,openinference,traceloop,fiden}` | default: detected |
+| `--header 'NAME: VALUE'` | with a URL: a request header (repeatable), e.g. an Authorization the URL needs; never printed |
+| `--cases PATH` | also write the file's test cases (promptfoo) to this cases file; a file with cases and no runs writes them to fiden/cases.jsonl without it |
+| `--dry-run` | read and map, print the report, write nothing |
+| `--report FILE` | also write the import report (what mapped, what did not) as JSON |
 | `--out OUT` | traces file to add to (default: `traces` in fiden.toml) |
 | `--feedback NAME` | score name that marks a trace failed when below --threshold |
 | `--threshold THRESHOLD` | with --feedback: a score below this marks the trace failed (default 0.5) |
@@ -886,9 +893,9 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 
 | Argument | |
 | --- | --- |
-| `traces` | traces file to export |
-| `out` | file to write (FILE.atif.jsonl is written as ATIF) |
-| `--format {atif,otlp}` | atif: an ATIF 2.0 trajectories document; otlp: OTLP/JSON (default: atif when OUT is named *.atif.jsonl, else otlp) |
+| `traces` | traces file to export (with --format promptfoo: a cases file) |
+| `out` | file to write (FILE.atif.jsonl is written as ATIF; promptfoo: .yaml or .json) |
+| `--format {atif,otlp,promptfoo}` | atif: an ATIF 2.0 trajectories document; otlp: OTLP/JSON; promptfoo: a list of promptfoo tests from fiden test cases (default: atif when OUT is named *.atif.jsonl, else otlp) |
 
 ## fiden otlp
 

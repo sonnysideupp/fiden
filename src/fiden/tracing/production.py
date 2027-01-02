@@ -336,10 +336,15 @@ def _sha(s: str) -> bool:
 # attribute -> field, first found wins (span attributes, then the resource's). OTel semantic conventions:
 # user (user.id; enduser.id is its deprecated name), session (session.id), deployment
 # (deployment.environment.name, deployment.id), service (service.name, service.version), VCS
-# (vcs.ref.head.revision, vcs.ref.head.name); then Raindrop's SDK properties.
+# (vcs.ref.head.revision, vcs.ref.head.name); then Raindrop's SDK properties; then OpenLLMetry's
+# association properties (`Traceloop.set_association_properties({"user_id": ..., "session_id": ...})`)
+# and the end-user id a model request was sent with (OpenAI's `user`, OpenLLMetry `gen_ai.user` /
+# `llm.user`).
 OTEL = {
-    "user": ("user.id", "enduser.id", "raindrop.user_id"),
-    "session": ("session.id", "gen_ai.conversation.id", "raindrop.convo_id"),
+    "user": ("user.id", "enduser.id", "raindrop.user_id", "traceloop.association.properties.user_id",
+             "gen_ai.user", "llm.user"),
+    "session": ("session.id", "gen_ai.conversation.id", "raindrop.convo_id",
+                "traceloop.association.properties.session_id"),
     "environment": ("deployment.environment.name", "deployment.environment", "raindrop.environment"),
     "deploy": ("deployment.id", "fiden.deploy"),
     "service": ("service.name",),
@@ -455,7 +460,8 @@ def tool_definitions(value: Any) -> list[dict] | None:
 def otel_tools(attrs: Mapping) -> tuple[list[dict] | None, str | None]:
     """(the tools a model-call span was given, the catalog they came from) from OTel attributes: GenAI
     `gen_ai.tool.definitions`, Raindrop `ai.prompt.tools` (with `ai.prompt.tools.source`),
-    OpenInference `llm.tools.N.tool.json_schema`, and fiden's own export (`fiden.tools`)."""
+    OpenInference `llm.tools.N.tool.json_schema`, OpenLLMetry's `llm.request.functions.N.name` /
+    `.description` / `.parameters` (before 0.50), and fiden's own export (`fiden.tools`)."""
     for key in ("fiden.tools", "gen_ai.tool.definitions", "ai.prompt.tools"):
         if key in attrs:
             tools = tool_definitions(attrs[key])
@@ -469,6 +475,25 @@ def otel_tools(attrs: Mapping) -> tuple[list[dict] | None, str | None]:
         i += 1
     if indexed:
         return tool_definitions(indexed), None
+    functions = []
+    i = 0
+    while f"llm.request.functions.{i}.name" in attrs:
+        pre = f"llm.request.functions.{i}."
+        fn: dict[str, Any] = {"name": attrs[pre + "name"]}
+        if attrs.get(pre + "description"):
+            fn["description"] = attrs[pre + "description"]
+        params = attrs.get(pre + "parameters")
+        if isinstance(params, str):
+            try:
+                params = json.loads(params)
+            except ValueError:
+                params = None
+        if isinstance(params, Mapping):
+            fn["parameters"] = params
+        functions.append(fn)
+        i += 1
+    if functions:
+        return tool_definitions(functions), None
     return None, None
 
 

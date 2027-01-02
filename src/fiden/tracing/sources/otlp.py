@@ -1,8 +1,10 @@
 """OpenTelemetry (OTLP/JSON): OpenInference (every span kind, sessions, the execution graph, inline
 annotations), the OpenTelemetry GenAI conventions (`gen_ai.*`, both the current message attributes
-and the older prompt/completion events), OpenLLMetry (`gen_ai.prompt.0.content`) and fiden's own
-export, detecting per span which one it uses. Any OTel-instrumented agent works, in any language.
-Phoenix (`fiden.tracing.sources.phoenix`) is read through `otel_traces` here."""
+and the older prompt/completion events), OpenLLMetry / Traceloop (`traceloop.*` workflow, task,
+agent and tool spans, association properties, and the flattened `gen_ai.prompt.0.content` messages
+of its releases before 0.50) and fiden's own export, detecting per span which one it uses. Any
+OTel-instrumented agent works, in any language. Phoenix (`fiden.tracing.sources.phoenix`) is read
+through `otel_traces` here."""
 
 from __future__ import annotations
 
@@ -12,7 +14,7 @@ from typing import Any
 from fiden.tracing.codec import encode
 from fiden.tracing.langfuse_api import FIDEN_SCORE_PREFIX
 from fiden.tracing.production import from_otel, otel_tools
-from fiden.tracing.sources import TraceSource
+from fiden.tracing.sources import TraceSource, report
 from fiden.tracing.sources._common import finish_trace, maybe_json, nanos, number, placement, run_outcome
 from fiden.tracing.span import KINDS, Span, Trace
 from fiden.tracing.tree import detach_root, pick_root
@@ -31,8 +33,21 @@ from fiden.tracing.tree import detach_root, pick_root
 #   `gen_ai.operation.name` says what ran, messages are JSON (`gen_ai.input.messages`) and
 #   `gen_ai.conversation.id` names the conversation.
 #
-# OpenLLMetry's flattened prompts (`gen_ai.prompt.0.content`), the older GenAI prompt and completion
-# events, logfire's attributes and fiden's own export (`fiden.*`) are read too.
+# - OpenLLMetry / Traceloop (https://github.com/traceloop/openllmetry, Apache-2.0; the names are
+#   `opentelemetry.semconv_ai.SpanAttributes`, package opentelemetry-semantic-conventions-ai 0.5):
+#   `traceloop.span.kind` (workflow, task, agent, tool) marks the spans its decorators make, with the
+#   function's arguments and return value as JSON in `traceloop.entity.input` / `.output` (the input
+#   is `{"args": [...], "kwargs": {...}}`), `traceloop.entity.name` and `traceloop.workflow.name`;
+#   `traceloop.association.properties.<key>` carries what `Traceloop.set_association_properties`
+#   was given (`user_id`, `session_id`, ...) on every span below it. Its instrumentations write the
+#   GenAI conventions since 0.50; before, model calls said `llm.request.type` (chat, completion,
+#   embedding, rerank) and flattened messages: `gen_ai.prompt.N.role` / `.content` / `.tool_call_id`
+#   / `.tool_calls.M.{id,name,arguments}`, the same under `gen_ai.completion.N` with
+#   `.finish_reason`, and the tools given as `llm.request.functions.N.{name,description,parameters}`
+#   (opentelemetry-instrumentation-openai 0.40, shared/chat_wrappers.py).
+#
+# The older GenAI prompt and completion events, logfire's attributes and fiden's own export
+# (`fiden.*`) are read too.
 
 # Every value of `openinference.span.kind` in the current spec (spec/general/span-kinds.md), and
 # what each is to fiden. The original stays in `attrs["openinference.span.kind"]`.
@@ -68,6 +83,11 @@ GENAI_OPERATIONS = {
     "invoke_runner": "agent",
     "invoke_workflow": "component",
 }
+# `traceloop.span.kind` values (TraceloopSpanKindValues); a workflow is the run, a task a step in it.
+TRACELOOP_KINDS = {"workflow": "component", "task": "component", "agent": "agent", "tool": "tool"}
+# `llm.request.type` values (LLMRequestTypeValues) of OpenLLMetry's model-call spans before 0.50
+LLM_REQUEST_TYPES = {"chat": "llm", "completion": "llm", "embedding": "retriever", "rerank": "retriever"}
+TRACELOOP_PROPS = "traceloop.association.properties."
 GRAPH_KEYS = ("graph.node.id", "graph.node.parent_id", "graph.node.name")
 _OI_KEYS = ("openinference.", "llm.model_name", "llm.input_messages", "llm.output_messages", "llm.token_count.",
             "llm.cost.", "llm.provider", "llm.system", "llm.invocation_parameters", "llm.prompt_template.",
@@ -144,10 +164,47 @@ def _event(events: list[dict], name: str, key: str) -> Any:
 
 
 def semconv(attrs: dict) -> str | None:
-    """Which conventions a span's attributes follow: "openinference", "genai", both, or None."""
+    """Which conventions a span's attributes follow: "openinference", "genai", both, or None; with
+    "+traceloop" (or "traceloop" alone) when OpenLLMetry's own `traceloop.*` attributes are there."""
     oi = any(k.startswith(_OI_KEYS) for k in attrs)
     genai = any(k.startswith("gen_ai.") for k in attrs)
-    return "openinference+genai" if oi and genai else "openinference" if oi else "genai" if genai else None
+    base = "openinference+genai" if oi and genai else "openinference" if oi else "genai" if genai else None
+    if any(k.startswith("traceloop.") or k == "llm.request.type" for k in attrs):
+        return f"{base}+traceloop" if base else "traceloop"
+    return base
+
+
+def _ol_messages(attrs: dict, prefix: str) -> list[dict] | None:
+    """OpenLLMetry's flattened messages before 0.50 (`gen_ai.prompt.0.role`, `.content`,
+    `.tool_call_id`, `.tool_calls.0.name`, ...) as chat messages with their tool calls."""
+    rows = _indexed(attrs, prefix)
+    if not rows:
+        return None
+    out = []
+    for r in rows:
+        m = {k: maybe_json(v) if k == "content" else v for k, v in r.items() if "." not in k}
+        if calls := _indexed(r, "tool_calls"):
+            m["tool_calls"] = [
+                {k: maybe_json(v) if k == "arguments" else v for k, v in c.items()} for c in calls
+            ]
+        out.append(m)
+    return out
+
+
+def _traceloop_entity(value: Any, inputs: bool) -> Any:
+    """A Traceloop decorator's recorded arguments (`{"args": [...], "kwargs": {...}}`) as what the
+    function was called with: its keyword arguments, or its one positional argument, else both as
+    recorded; a return value is kept as it is."""
+    v = maybe_json(value)
+    if not inputs or not isinstance(v, dict) or set(v) - {"args", "kwargs"}:
+        return v
+    args = v.get("args") if isinstance(v.get("args"), list) else []
+    kwargs = v.get("kwargs") if isinstance(v.get("kwargs"), dict) else {}
+    if not args:
+        return kwargs
+    if len(args) == 1 and not kwargs:
+        return args[0]
+    return v
 
 
 def _oi_tool_call(c: dict) -> dict:
@@ -216,6 +273,11 @@ def _genai_messages(attrs: dict, key: str) -> Any:
 def _otel_io(attrs: dict, events: list[dict]) -> tuple[Any, Any]:
     if "fiden.inputs" in attrs or "fiden.output" in attrs:  # fiden's own export: exact values
         return maybe_json(attrs.get("fiden.inputs")), maybe_json(attrs.get("fiden.output"))
+    if (
+        "traceloop.entity.input" in attrs or "traceloop.entity.output" in attrs
+    ):  # a Traceloop decorator's span
+        return (_traceloop_entity(attrs.get("traceloop.entity.input"), True),
+                _traceloop_entity(attrs.get("traceloop.entity.output"), False))  # fmt: skip
     inputs: Any = None
     for k in (
         "input.value",
@@ -249,7 +311,7 @@ def _otel_io(attrs: dict, events: list[dict]) -> tuple[Any, Any]:
             or maybe_json(attrs.get("reranker.query"))
             or _embedding_texts(attrs)
             or maybe_json(attrs.get("llm.prompt_template.variables"))
-            or _indexed(attrs, "gen_ai.prompt")
+            or _ol_messages(attrs, "gen_ai.prompt")
             or _event(events, "gen_ai.content.prompt", "gen_ai.prompt")
         )
     if output is None:
@@ -258,7 +320,7 @@ def _otel_io(attrs: dict, events: list[dict]) -> tuple[Any, Any]:
             or _oi_documents(attrs, "retrieval.documents")
             or _oi_documents(attrs, "reranker.output_documents")
             or maybe_json(attrs.get("gen_ai.retrieval.documents"))
-            or _indexed(attrs, "gen_ai.completion")
+            or _ol_messages(attrs, "gen_ai.completion")
             or _event(events, "gen_ai.content.completion", "gen_ai.completion")
         )
     return inputs, output
@@ -279,6 +341,13 @@ def _otel_kind(attrs: dict, name: str = "") -> str:
     oi = str(attrs.get("openinference.span.kind", "")).upper()
     if oi in OPENINFERENCE_KINDS:
         return OPENINFERENCE_KINDS[oi]
+    # before the GenAI fallbacks: OpenLLMetry puts `gen_ai.agent.name` on every span inside an agent
+    tl = str(attrs.get("traceloop.span.kind") or "").lower()
+    if tl in TRACELOOP_KINDS:
+        return TRACELOOP_KINDS[tl]
+    req = str(attrs.get("llm.request.type") or "").lower()
+    if req in LLM_REQUEST_TYPES:
+        return LLM_REQUEST_TYPES[req]
     op = attrs.get("gen_ai.operation.name")
     if op in GENAI_OPERATIONS:
         return GENAI_OPERATIONS[op]
@@ -309,8 +378,17 @@ _USAGE = (
 )  # fmt: skip
 
 
-# cache writes, which the table above leaves out: GenAI, then OpenInference
-_CACHE_WRITE = ("gen_ai.usage.cache_write.input_tokens", "llm.token_count.prompt_details.cache_write")
+# cache writes, which the table above leaves out: GenAI, then OpenInference, then OpenLLMetry's names
+# (`cache_creation.input_tokens` since semconv-ai 0.5, `cache_creation_input_tokens` before)
+_CACHE_WRITE = ("gen_ai.usage.cache_write.input_tokens", "llm.token_count.prompt_details.cache_write",
+                "gen_ai.usage.cache_creation.input_tokens", "gen_ai.usage.cache_creation_input_tokens")  # fmt: skip
+# what a row of the table leaves out, under the other names OpenLLMetry has used for it
+_USAGE_ALT = {
+    "total_tokens": ("gen_ai.usage.total_tokens", "llm.usage.total_tokens"),
+    "cache_read_input_tokens": ("gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_read_input_tokens"),
+    "reasoning_tokens": ("gen_ai.usage.reasoning.output_tokens", "gen_ai.usage.reasoning_tokens",
+                         "llm.usage.reasoning_tokens"),
+}  # fmt: skip
 
 
 def otel_usage(attrs: dict) -> dict | None:
@@ -324,6 +402,13 @@ def otel_usage(attrs: dict) -> dict | None:
         for key, attr in (("total_tokens", total), ("cache_read_input_tokens", cached),
                           ("reasoning_tokens", reasoning)):  # fmt: skip
             if attr and (n := _count(attrs.get(attr))) is not None:
+                usage[key] = n
+        for key, alts in _USAGE_ALT.items():
+            if (
+                key not in usage
+                and (n := next((c for a in alts if (c := _count(attrs.get(a))) is not None), None))
+                is not None
+            ):
                 usage[key] = n
         if (
             n := next((c for k in _CACHE_WRITE if (c := _count(attrs.get(k))) is not None), None)
@@ -358,8 +443,13 @@ def otel_cost(attrs: dict) -> float | None:
 
 
 def otel_session(attrs: dict) -> str | None:
-    """The conversation a span belongs to: OpenInference `session.id` or GenAI `gen_ai.conversation.id`."""
-    s = attrs.get("session.id") or attrs.get("gen_ai.conversation.id")
+    """The conversation a span belongs to: OpenInference `session.id`, GenAI `gen_ai.conversation.id`,
+    or the `session_id` OpenLLMetry's association properties carry."""
+    s = (
+        attrs.get("session.id")
+        or attrs.get("gen_ai.conversation.id")
+        or attrs.get(TRACELOOP_PROPS + "session_id")
+    )
     return str(s) if s not in (None, "") else None
 
 
@@ -388,6 +478,8 @@ def _tool_calls(attrs: dict) -> list[dict] | None:
     """The tool calls a model call asked for, from its output messages in either convention."""
     calls = [c for m in _oi_messages(attrs, "llm.output_messages") or [] if isinstance(m, dict)
              for c in m.get("tool_calls") or []]  # fmt: skip
+    if not calls:  # OpenLLMetry before 0.50: gen_ai.completion.N.tool_calls.M.*
+        calls = [c for m in _ol_messages(attrs, "gen_ai.completion") or [] for c in m.get("tool_calls") or []]
     if not calls:
         out = maybe_json(attrs.get("gen_ai.output.messages"))
         for m in out if isinstance(out, list) else []:
@@ -468,6 +560,12 @@ def otel_span_attrs(attrs: dict, kind: str) -> dict[str, Any]:
             out[k] = str(attrs[k])
     out.update(otel_placement(attrs))
     reasons = maybe_json(attrs.get("gen_ai.response.finish_reasons"))
+    for k in (
+        "gen_ai.response.finish_reason",
+        "llm.response.finish_reason",
+        "gen_ai.completion.0.finish_reason",
+    ):
+        reasons = reasons or attrs.get(k)  # OpenLLMetry's singular forms
     if reasons and model_call:  # why the model stopped: max tokens, a content filter (fiden.attribution)
         first = reasons[0] if isinstance(reasons, (list, tuple)) else reasons
         out["finish_reason"] = str(first)
@@ -608,6 +706,48 @@ class Feedback:
         return out
 
 
+# -- what the mapping reads, for the import report ---------------------------------------------------------
+
+# Attribute names (or prefixes) something above reads, or that need no place of their own (a value's MIME
+# type, OpenTelemetry's own `telemetry.*`); every other attribute is left out, and named in the report.
+_READ = ("fiden.", "openinference.", "llm.input_messages", "llm.output_messages", "llm.token_count.", "llm.cost.",
+         "llm.model_name", "llm.response.model_name", "llm.request.model_name", "llm.provider", "llm.system",
+         "llm.tools.", "llm.prompt_template.", "llm.invocation_parameters", "input.", "output.", "retrieval.",
+         "reranker.", "embedding.", "decision.", "tool.name", "tool.id", "session.", "graph.node.", "agent.name",
+         "agent_name", "annotations.", "evaluations.", "trace.annotations.", "trace.evaluations.", "user.id",
+         "enduser.id", "tag.tags", "metadata", "gen_ai.input.messages", "gen_ai.output.messages",
+         "gen_ai.system_instructions", "gen_ai.tool.call.", "gen_ai.tool.name", "gen_ai.tool.definitions",
+         "gen_ai.prompt", "gen_ai.completion", "gen_ai.request.model", "gen_ai.response.model", "gen_ai.usage.",
+         "gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.system", "gen_ai.conversation.id",
+         "gen_ai.agent.name", "gen_ai.retrieval.", "gen_ai.response.finish_reason", "gen_ai.evaluation.",
+         "gen_ai.user", "llm.user", "llm.usage.", "llm.request.type", "llm.request.functions.",
+         "llm.response.finish_reason", "traceloop.span.kind", "traceloop.entity.input", "traceloop.entity.output",
+         "traceloop.entity.name", "traceloop.workflow.name", TRACELOOP_PROPS, "ai.telemetry.functionId",
+         "ai.prompt.tools", "logfire.span_type", "tool_arguments", "tool_response", "final_result", "error.type",
+         "exception.", "http.request.resend_count", "feature_flag.", "feedback.", "deployment.", "service.",
+         "vcs.", "raindrop.", "prompt.", "telemetry.")  # fmt: skip
+
+
+def _report_unmapped(attrs: dict) -> None:
+    """Name each attribute no mapping reads, list indexes folded (`llm.request.functions.N.strict`)."""
+    import re
+
+    for k in attrs:
+        if not k.startswith(_READ):
+            report.unmapped(re.sub(r"\.\d+(?=\.|$)", ".N", k))
+
+
+def _association_properties(rows: list[dict]) -> dict[str, Any]:
+    """OpenLLMetry's association properties other than the user and the session (which are the
+    production context's): `customer_id`, `chat_id`, ... as the run's properties, the root's first."""
+    out: dict[str, Any] = {}
+    for r in reversed(rows):  # the root last, so it wins
+        for k, v in r["attrs"].items():
+            if k.startswith(TRACELOOP_PROPS) and k[len(TRACELOOP_PROPS) :] not in ("user_id", "session_id"):
+                out[k[len(TRACELOOP_PROPS) :]] = v
+    return out
+
+
 # -- OpenTelemetry spans to traces -----------------------------------------------------------------------
 
 
@@ -683,13 +823,19 @@ def otel_traces(
             if k.startswith(("fiden.feedback.", "feedback.")) and isinstance(v, (int, float)):
                 results.add("trace", r["trace_id"], {"name": k.rsplit(".", 1)[1], "score": float(v)})
     traces = []
+    reporting = report.current() is not None
     for tid, group in by_trace.items():
         if all(_is_carrier(r) for r in group):
+            report.dropped(
+                "evaluation spans about another trace (their scores were applied to it)", len(group)
+            )
             continue  # only evaluations of other traces
         ids = {r["span_id"] for r in group}
         spans, orphans = [], 0
         for r in group:
             attrs = r["attrs"]
+            if reporting:
+                _report_unmapped(attrs)
             inputs, output = _otel_io(attrs, r["events"])
             kind = _otel_kind(attrs, r["name"])
             error = _otel_error(r["status"], r["events"], attrs)
@@ -706,6 +852,7 @@ def otel_traces(
                     name=str(
                         attrs.get("gen_ai.tool.name")
                         or attrs.get("tool.name")
+                        or attrs.get("traceloop.entity.name")  # a decorator's span is named `refunds.agent`
                         # a GenAI agent span is named after the model ("invoke_agent gpt-5"): its agent's name reads better
                         or (
                             _run_name(attrs, r["name"])
@@ -724,6 +871,7 @@ def otel_traces(
                 )
             )
         if len(spans) < min_spans:
+            report.dropped(f"traces with fewer than {min_spans} spans", 1)
             continue
         # the run is the true root (a span with no parent at all), the earliest one if several; only
         # without one is it an orphan (a span whose parent was not exported), which may start earlier
@@ -759,14 +907,20 @@ def otel_traces(
             meta["production"] = ctx.to_dict()
         if tags := next((r["attrs"]["tag.tags"] for r in ordered if r["attrs"].get("tag.tags")), None):
             meta["tags"] = list(tags) if isinstance(tags, (list, tuple)) else [tags]
-        if isinstance(props := maybe_json(root_row["attrs"].get("fiden.properties")), dict) and props:
-            meta["properties"] = props  # what the SDK's `properties` said about the run
+        props = _association_properties(ordered)
+        if isinstance(own := maybe_json(root_row["attrs"].get("fiden.properties")), dict):
+            props.update(own)  # what the SDK's `properties` said about the run
+        if props:
+            meta["properties"] = props
         case_id = root_row["attrs"].get("fiden.case_id")
         costs = [s.attrs["cost_usd"] for s in spans if "cost_usd" in s.attrs]
         if costs:
             meta["cost_usd"] = sum(costs)
         if orphans > 0:
             meta["orphan_spans"] = orphans
+            report.note(
+                "some spans' parents were not in the export; they hang off the run (meta.orphan_spans)"
+            )
         trace = Trace(
             trace_id=tid,
             name=_run_name(root_row["attrs"], root.name),
@@ -814,3 +968,11 @@ def _to_traces(
 
 
 SOURCE = TraceSource("otlp", "OTLP", _detect, _to_traces, order=10)
+# The same reader under the names of what the spans carry, for `fiden import openinference FILE` and
+# `fiden import traceloop FILE`: detection never picks them (the file is OTLP/JSON either way).
+OPENINFERENCE = TraceSource(
+    "openinference", "OTLP/JSON with OpenInference spans", lambda _: False, _to_traces, order=11
+)
+TRACELOOP = TraceSource(
+    "traceloop", "OTLP/JSON from OpenLLMetry (Traceloop)", lambda _: False, _to_traces, order=12
+)

@@ -12,6 +12,12 @@
   reply's calls become `function_call` output items, so the runner executes tools and handoffs as
   usual. A call whose arguments can't be read goes to the SDK as written, which answers it with the
   same tool error a native model would get.
+- `FidenTraceWriter` is the production path, one line in the app: `add_trace_processor(
+  FidenTraceWriter("traces/prod.jsonl"))`. Each SDK trace, when it ends, is written as one fiden
+  trace (`fiden.tracing.sources.openai_agents` maps it, the same mapping `fiden import
+  openai-agents` applies to exported JSONL), with end-user ids stored hashed; the SDK's own exporter
+  keeps running beside it. It also records what the SDK's export leaves out: a Responses API call's
+  model, input and output, and a tool's result as the value it returned rather than its `str()`.
 - `FidenProcessor` is an SDK `TracingProcessor` that records the SDK's own spans (agent, generation,
   function, handoff, guardrail) into the active `fd.trace(...)`, nested as the SDK nests them, with
   token usage and the reply's text tool-call trouble on llm spans. `use_fiden_tracing()` installs it
@@ -23,6 +29,7 @@ Needs `openai-agents`."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import threading
 import uuid
@@ -220,3 +227,99 @@ def use_fiden_tracing() -> FidenProcessor:
     proc = FidenProcessor()
     set_trace_processors([proc])
     return proc
+
+
+class FidenTraceWriter(TracingProcessor):
+    """Every SDK trace, when it ends, as one fiden trace appended to `path` (a `TraceStore`):
+
+        from agents import add_trace_processor
+        from fiden.integrations.openai_agents import FidenTraceWriter
+
+        add_trace_processor(FidenTraceWriter("traces/prod.jsonl"))
+
+    `user_ids` is how the end user in the trace's metadata (`user_id`) is stored: "hash" (default;
+    keyed with FIDEN_USER_ID_SALT), "keep" or "drop", as `[privacy] user_ids` in fiden.toml. What
+    a span records follows the SDK's own switch (`RunConfig(trace_include_sensitive_data=False)`
+    keeps model inputs and outputs out of spans, and so out of the file). A trace still open when the
+    app shuts down is written as far as it got, marked `meta["unfinished"]`."""
+
+    def __init__(self, path: str | Any = "traces/prod.jsonl", *, user_ids: str = "hash"):
+        import os
+
+        from fiden.tracing.production import SALT_ENV, UserIds
+        from fiden.tracing.store import TraceStore
+
+        self._store = TraceStore(path)
+        self._policy = UserIds(user_ids, (os.environ.get(SALT_ENV) or "").strip() or None)
+        self._lock = threading.Lock()
+        self._open: dict[
+            str, tuple[dict | None, list[dict]]
+        ] = {}  # sdk trace id -> (its export, span exports)
+
+    def on_trace_start(self, trace) -> None:
+        head = trace.export()
+        with self._lock:
+            _, rows = self._open.get(trace.trace_id, (None, []))
+            self._open[trace.trace_id] = (head, rows)
+
+    def on_trace_end(self, trace) -> None:
+        with self._lock:
+            head, rows = self._open.pop(trace.trace_id, (None, []))
+        self._write(trace.export() or head, rows)
+
+    def on_span_start(self, span) -> None:
+        pass
+
+    def on_span_end(self, span) -> None:
+        row = span.export()
+        if row is None:  # tracing disabled for this span
+            return
+        data, sd = span.span_data, row.get("span_data") or {}
+        if data.type == "response":  # what the SDK's export leaves on the live span
+            if getattr(data, "response", None) is not None:
+                sd["response"] = data.response.model_dump(mode="json", exclude_none=True)
+            if getattr(data, "input", None) is not None:
+                sd["input"] = _jsonable(data.input)
+        elif data.type == "function" and data.output is not None:
+            sd["output"] = _jsonable(data.output)  # the value, not its str()
+        row["span_data"] = sd
+        with self._lock:
+            head, rows = self._open.get(span.trace_id, (None, []))
+            rows.append(row)
+            self._open[span.trace_id] = (head, rows)
+
+    def _write(self, head: dict | None, rows: list[dict], unfinished: bool = False) -> None:
+        from fiden.tracing.production import apply_user_ids
+        from fiden.tracing.sources.openai_agents import from_openai_agents
+
+        traces = from_openai_agents(([head] if head else []) + rows)
+        apply_user_ids(traces, self._policy)
+        for t in traces:
+            if unfinished:
+                t.meta["unfinished"] = True
+            self._store.save(t)
+
+    def shutdown(self) -> None:
+        with self._lock:
+            pending, self._open = self._open, {}
+        for head, rows in pending.values():
+            if rows:
+                self._write(head, rows, unfinished=True)
+
+    def force_flush(self) -> None:
+        pass
+
+
+def _jsonable(value: Any) -> Any:
+    """`value` as JSON data: itself when it is, a pydantic model's `model_dump`, else its text."""
+    try:
+        json.dumps(value)
+        return value
+    except (TypeError, ValueError):
+        pass
+    if hasattr(value, "model_dump"):
+        with contextlib.suppress(Exception):  # a model that cannot dump itself is kept as text
+            return value.model_dump(mode="json")
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    return str(value)

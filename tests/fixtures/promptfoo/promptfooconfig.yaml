@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://promptfoo.dev/config-schema.json
+description: Refund bot regression suite
+prompts:
+  - "Customer: {{question}}\nAgent: Order {{order_id}} was already refunded on Dec 3."
+providers:
+  - id: echo
+    label: refund-bot
+defaultTest:
+  assert:
+    - type: not-icontains
+      value: "as an ai"
+tests:
+  - description: refund already issued
+    vars:
+      question: Please refund order 7
+      order_id: "7"
+    assert:
+      - type: icontains
+        value: already refunded
+      - type: contains-all
+        value: ["Order 7", "Dec 3"]
+    metadata:
+      intent: refund
+  - description: exact answer
+    vars:
+      question: What is the status?
+      order_id: "9"
+    assert:
+      - type: equals
+        value: "wrong on purpose"
+  - description: regex and latency
+    vars:
+      question: When?
+      order_id: "11"
+    threshold: 0.5
+    assert:
+      - type: regex
+        value: "Dec \\d+"
+      - type: starts-with
+        value: "Customer:"
+        weight: 2
+  - file://more_tests.csv

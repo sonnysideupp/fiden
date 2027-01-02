@@ -1,6 +1,7 @@
 """Langfuse: v4 observation rows (`/api/public/v2/observations`) with v3 scores, each trace's tree
 rebuilt and its turns grouped by session; exports of the removed v3 API (traces with nested or
-separate observations) still import. `fiden.tracing.langfuse_api` fetches them."""
+separate observations) still import, and so do Langfuse's blob-storage exports (snake_case rows of
+its traces, observations, events and scores tables). `fiden.tracing.langfuse_api` fetches them."""
 
 from __future__ import annotations
 
@@ -52,6 +53,83 @@ _LANGFUSE_KIND = {
 }
 
 
+# Langfuse's blob-storage export (Settings > Integrations > Blob Storage: S3, GCS or Azure; JSON, JSONL,
+# CSV or Parquet files, optionally gzipped) writes ClickHouse rows with the tables' snake_case column
+# names, one folder per table. The columns, as langfuse/langfuse e83606d defines them:
+# - traces (packages/shared/src/domain/export-field-groups.ts, TRACE_EXPORT_FIELDS): id, timestamp,
+#   name, environment, project_id, metadata, user_id, session_id, release, version, public,
+#   bookmarked, tags, input, output, created_at, updated_at;
+# - observations (observation-field-groups.ts, LEGACY_OBSERVATION_EXPORT_FIELDS): id, trace_id,
+#   project_id, environment, type, parent_observation_id, start_time, end_time, name, metadata, level,
+#   status_message, version, input, output, provided_model_name, model_parameters, usage_details,
+#   cost_details, completion_start_time, prompt_name, prompt_version, total_cost, latency and
+#   time_to_first_token (seconds), model_id, created_at, updated_at, prompt_id, tool_calls,
+#   tool_call_names, tool_definitions, usage_pricing_tier_name;
+# - observations_v2, the v4 events table (repositories/events-selects.ts): the same, with the trace's
+#   user_id, session_id, trace_name, tags and release on every row;
+# - scores (SCORE_EXPORT_CORE_FIELDS): id, timestamp, project_id, environment, trace_id,
+#   observation_id, session_id, dataset_run_id, name, value, source, comment, data_type,
+#   string_value, created_at, updated_at (and metadata, author_user_id, ... when asked for).
+# Each row is renamed to the public API's camelCase and read as the API's rows are.
+_BLOB_NAMES = {
+    "trace_id": "traceId", "parent_observation_id": "parentObservationId", "start_time": "startTime",
+    "end_time": "endTime", "status_message": "statusMessage", "provided_model_name": "model",
+    "model_parameters": "modelParameters", "usage_details": "usageDetails", "cost_details": "costDetails",
+    "total_cost": "totalCost", "completion_start_time": "completionStartTime", "prompt_name": "promptName",
+    "prompt_version": "promptVersion", "prompt_id": "promptId", "time_to_first_token": "timeToFirstToken",
+    "model_id": "modelId", "user_id": "userId", "session_id": "sessionId", "trace_name": "traceName",
+    "observation_id": "observationId", "data_type": "dataType", "string_value": "stringValue",
+    "dataset_run_id": "datasetRunId", "created_at": "createdAt", "updated_at": "updatedAt",
+    "project_id": "projectId", "tool_definitions": "toolDefinitions", "tool_calls": "toolCalls",
+    "tool_call_names": "toolCallNames", "is_app_root": "isRootObservation",
+    "experiment_id": "experimentId", "experiment_name": "experimentName",
+    "experiment_item_id": "experimentItemId",
+    "experiment_item_expected_output": "expectedOutput",
+}  # fmt: skip
+_BLOB_MARKS = (
+    "parent_observation_id",
+    "observation_id",
+    "start_time",
+    "data_type",
+    "bookmarked",
+    "session_id",
+)
+
+
+# a LangSmith v2 run row also has snake_case project_id and start_time, and always one of these
+_LANGSMITH_MARKS = ("run_type", "dotted_order", "parent_run_id", "parent_run_ids", "run_id")
+
+
+def is_blob_row(r: Any) -> bool:
+    """A row of Langfuse's blob-storage export: the tables' snake_case columns, with `project_id`."""
+    return (
+        isinstance(r, dict)
+        and "project_id" in r
+        and "projectId" not in r
+        and any(k in r for k in _BLOB_MARKS)
+        and not any(k in r for k in _LANGSMITH_MARKS)
+    )
+
+
+def from_blob_rows(r: dict) -> list[dict]:
+    """A blob-storage export row with the public API's names. A row of the events table that is an
+    experiment item's root (`experiment_item_root_span_id` is its id) also gives the item, with its
+    expected output, as `/experiment-items` would."""
+    out = {_BLOB_NAMES.get(k, k): v for k, v in r.items()}
+    item_id = out.pop("experimentItemId", None)  # an observation's column here, not an experiment-item record
+    if "traceId" not in out and "timestamp" in out and "type" not in out and "dataType" not in out:
+        out.setdefault("observations", [])  # a trace row: the observations come in their own table
+        for k in ("input", "output"):  # stored JSON text, which the v3 API returned parsed
+            if k in out:
+                out[k] = _lf_value(out[k])
+    rows = [out]
+    if item_id and r.get("experiment_item_root_span_id") == r.get("id") and out.get("traceId"):
+        item = {"experimentItemId": item_id, "traceId": out["traceId"], "experimentId": out.get("experimentId"),
+                "experimentName": out.get("experimentName"), "expectedOutput": out.get("expectedOutput")}  # fmt: skip
+        rows.append({k: v for k, v in item.items() if v is not None})
+    return rows
+
+
 def langfuse_row_kind(r: Any) -> str | None:
     """What one Langfuse record is: "observation" (a v2/v4 observation row), "score", "experiment_item",
     "trace" (a v3 trace object), or None."""
@@ -79,6 +157,8 @@ def langfuse_records(doc: Any) -> list[dict]:
         return [x for x in doc["data"] if isinstance(x, dict)]
     if "id" not in doc and any(isinstance(doc.get(k), list) for k in _BUNDLE_KEYS):
         return [x for k in _BUNDLE_KEYS for x in doc.get(k) or [] if isinstance(x, dict)]
+    if is_blob_row(doc):
+        return from_blob_rows(doc)
     return [doc]
 
 
@@ -367,6 +447,8 @@ def _detect(first: dict) -> bool:
     if is_langsmith_page(first):
         return False
     if "id" not in first and any(isinstance(first.get(k), list) for k in _BUNDLE_KEYS):  # a saved bundle
+        return True
+    if is_blob_row(first):  # a blob-storage export row (LangSmith's rows look alike but have no project_id)
         return True
     return langsmith_row_kind(first) is None and "spans" not in first and langfuse_row_kind(first) is not None
 

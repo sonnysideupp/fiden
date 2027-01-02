@@ -1,5 +1,9 @@
 # Trace platforms: Langfuse, LangSmith, Phoenix, Braintrust, OpenTelemetry
 
+This page covers reading these platforms' APIs and exports. For the OpenAI Agents SDK, OpenLLMetry,
+LangSmith run trees, Langfuse's blob-storage export, promptfoo, and the import report, see
+[Importing from other tools](import-formats.md).
+
 ## Langfuse
 
 `fiden import langfuse` reads Langfuse's v4 public API (Langfuse Cloud removed the v3 trace and

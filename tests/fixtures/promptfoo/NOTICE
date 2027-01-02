@@ -1,0 +1,8 @@
+promptfooconfig.yaml and more_tests.csv are a small suite written for these tests. results.json and
+results.jsonl are what promptfoo 0.128.0 (github.com/promptfoo/promptfoo, MIT) wrote for it, offline
+with its `echo` provider:
+
+  promptfoo eval -c promptfooconfig.yaml -o results.json --no-cache     (and -o results.jsonl)
+
+with PROMPTFOO_DISABLE_TELEMETRY=1, PROMPTFOO_DISABLE_SHARING=1 and PROMPTFOO_DISABLE_UPDATE=1.
+The only edit: the absolute paths of the machine that ran it are replaced by /app/evals.

@@ -1,0 +1,7 @@
+These rows (and ../blob_events/) are not downloaded from a live Langfuse export. They are built for
+these tests from the columns Langfuse's blob-storage export writes, as langfuse/langfuse e83606d
+defines them: packages/shared/src/domain/export-field-groups.ts (traces, scores),
+observation-field-groups.ts (observations) and repositories/events-selects.ts (observations_v2,
+the v4 events table). Timestamps are ClickHouse's "YYYY-MM-DD HH:MM:SS.mmm" in UTC, and JSON
+columns (input, output) hold JSON text, as the export writes them. The layout is the export's:
+one folder per table, files named by export time; the observations file is gzipped.
