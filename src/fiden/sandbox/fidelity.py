@@ -137,7 +137,14 @@ def divergence(recorded: Trace, replayed: Trace) -> tuple[str, str]:
         return "path", f"{len(a)} steps recorded, {len(b)} replayed"
     if (recorded.error or None) != (replayed.error or None):
         return "run error", f"run error {recorded.error!r} recorded, {replayed.error!r} replayed"
-    return "score", "the same steps, scored differently (a scorer that is not deterministic?)"
+    if digest(plain(recorded.output)) != digest(plain(replayed.output)):
+        return "output", (f"the same steps, a different final answer ({_first_diff(recorded.output, replayed.output)}): "
+                          "sampling the steps do not record (an uninstrumented model call, randomness) or an "
+                          "input the sandbox does not hold")  # fmt: skip
+    return (
+        "score",
+        "the same steps and the same answer, scored differently (a scorer that is not deterministic?)",
+    )
 
 
 def _config_of(t: Trace) -> dict | None:

@@ -710,3 +710,23 @@ def test_results_of_one_length_recorded_whole_by_fiden_are_served(tmp_path):
     for t in runs:
         t.spans[0].attrs["io"] = {"complete": True}  # fd.record_tools kept them whole: no cap cut them
     assert Sandbox(tmp_path / "sb").add(runs)["fixtures"] == 3
+
+
+# -- where a replay diverged: the final output is compared before the scorer is blamed ---------------
+def _run_with(output, score_passed):
+    from fiden.tracing.codec import encode
+    from fiden.tracing.span import Span, Trace
+
+    t = Trace("t", "run", encode({"q": 1}), output=encode(output))
+    t.spans.append(
+        Span("s", None, "search", "tool", encode({"q": 1}), encode({"hits": 2}), start=1.0, end=1.0)
+    )
+    t.outcome = {"passed": score_passed}
+    return t
+
+
+def test_a_replay_with_the_same_steps_but_another_answer_diverged_at_the_output():
+    kind, detail = fid.divergence(_run_with("right", True), _run_with("wrong", False))
+    assert kind == "output" and "right" in detail and "wrong" in detail
+    kind, _ = fid.divergence(_run_with("right", True), _run_with("right", False))
+    assert kind == "score"  # the same steps and the same answer, scored differently: the scorer
