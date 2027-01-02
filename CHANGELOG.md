@@ -450,6 +450,24 @@ break is listed under "Breaking changes").
   event and span exports (JSON Lines, or Parquet with pyarrow). Signals become feedback.
   `fiden push raindrop` writes verdicts and failure types back as signals on the events
   (`RAINDROP_WRITE_KEY`) (docs/integrations/raindrop.md).
+- **Importing from other tools** (docs/integrations/import-formats.md): `fiden import` reads these
+  without changes to the agent:
+  - **OpenAI Agents SDK:** the SDK's span exports, as JSON Lines or `{"data": [...]}` batches, and
+    `FidenTraceWriter`, a one-line processor that writes fiden traces as the app runs, with the
+    Responses API calls' model, messages and tool calls.
+  - **OpenLLMetry / Traceloop:** `traceloop.*` span kinds, entity names and I/O, association
+    properties, and the legacy `gen_ai.prompt.N.*` / `gen_ai.completion.N.*` messages.
+  - **LangSmith:** run trees (`child_runs`).
+  - **Langfuse:** blob-storage exports (snake_case traces, observations, events and scores tables).
+  - **promptfoo:** configs, tests files, CSVs and eval results. Tests become fiden test cases, with
+    the assertions fiden can check as `expected`, and results become traces.
+    `fiden export --format promptfoo` writes cases back as promptfoo tests.
+
+  `fiden import FORMAT PATH|URL` takes a format name, directories, gzip and YAML, and http(s) URLs
+  with `--header`, which is never printed. Nothing is fetched unless a URL is named. Every import
+  prints a report of what was mapped, what was dropped and which attributes had no fiden field
+  (`--report FILE` writes it as JSON, `--dry-run` writes nothing else). `--cases` also writes a
+  file's test cases.
 - **DeepEval** (`fiden[deepeval]`): DeepEval metrics work as scorers and are checked like any judge.
 - **pytest plugin:** `assert_gate`, the `fiden_project` and `fiden_gate` fixtures, marks, the
   `--fiden-*` options and a gate summary at the end of the run.

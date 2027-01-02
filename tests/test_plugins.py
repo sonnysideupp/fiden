@@ -261,7 +261,9 @@ def test_fiden_start_names_a_files_format_by_its_source():
     titles = {s.name: s.title for s in SOURCES.load_all()}
     assert titles == {"otlp": "OTLP", "atif": "an ATIF document", "raindrop": "a Raindrop export", "phoenix": "a Phoenix export", "langsmith": "a LangSmith export",
                       "langfuse": "a Langfuse export", "braintrust": "a Braintrust export",
-                      "fiden": "fiden traces"}  # fmt: skip
+                      "openai-agents": "an OpenAI Agents SDK export", "promptfoo": "a promptfoo file",
+                      "openinference": "OTLP/JSON with OpenInference spans",
+                      "traceloop": "OTLP/JSON from OpenLLMetry (Traceloop)", "fiden": "fiden traces"}  # fmt: skip
     assert all(isinstance(s, TraceSource) for s in SOURCES.load_all())
 
 

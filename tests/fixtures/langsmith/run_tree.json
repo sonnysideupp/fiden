@@ -1,0 +1,223 @@
+{
+ "id": "01940000-0000-7000-8000-0000000000f1",
+ "name": "support",
+ "start_time": "2025-12-20T10:00:00Z",
+ "run_type": "chain",
+ "end_time": "2025-12-20T10:00:02Z",
+ "extra": {
+  "metadata": {
+   "thread_id": "conv-42",
+   "user_id": "cust-981"
+  }
+ },
+ "error": null,
+ "serialized": null,
+ "events": null,
+ "inputs": {
+  "question": "refund order 7"
+ },
+ "outputs": {
+  "answer": "Already refunded."
+ },
+ "reference_example_id": null,
+ "parent_run_id": null,
+ "tags": null,
+ "attachments": {},
+ "session_id": null,
+ "child_run_ids": null,
+ "child_runs": [
+  {
+   "id": "01940000-0000-7000-8000-0000000000f2",
+   "name": "ChatOpenAI",
+   "start_time": "2025-12-20T10:00:00.100000Z",
+   "run_type": "llm",
+   "end_time": "2025-12-20T10:00:01.200000Z",
+   "extra": {
+    "invocation_params": {
+     "model": "gpt-4o-mini"
+    },
+    "metadata": {
+     "ls_model_name": "gpt-4o-mini",
+     "langgraph_node": "agent"
+    }
+   },
+   "error": null,
+   "serialized": null,
+   "events": null,
+   "inputs": {
+    "messages": [
+     [
+      {
+       "role": "user",
+       "content": "refund order 7"
+      }
+     ]
+    ]
+   },
+   "outputs": {
+    "generations": [
+     [
+      {
+       "text": "",
+       "message": {
+        "tool_calls": [
+         {
+          "name": "lookup_order",
+          "args": {
+           "order_id": "7"
+          },
+          "id": "call_1"
+         }
+        ]
+       }
+      }
+     ]
+    ]
+   },
+   "reference_example_id": null,
+   "parent_run_id": "01940000-0000-7000-8000-0000000000f1",
+   "tags": null,
+   "attachments": {},
+   "session_id": null,
+   "child_run_ids": null,
+   "child_runs": null,
+   "feedback_stats": null,
+   "app_path": null,
+   "manifest_id": null,
+   "status": "success",
+   "prompt_tokens": 82,
+   "completion_tokens": 17,
+   "total_tokens": 99,
+   "prompt_token_details": null,
+   "completion_token_details": null,
+   "first_token_time": null,
+   "total_cost": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "prompt_cost_details": null,
+   "completion_cost_details": null,
+   "parent_run_ids": null,
+   "trace_id": "01940000-0000-7000-8000-0000000000f1",
+   "dotted_order": "",
+   "in_dataset": null
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000f3",
+   "name": "lookup_order",
+   "start_time": "2025-12-20T10:00:01.300000Z",
+   "run_type": "tool",
+   "end_time": "2025-12-20T10:00:01.400000Z",
+   "extra": {
+    "metadata": {
+     "langgraph_node": "tools"
+    }
+   },
+   "error": null,
+   "serialized": null,
+   "events": null,
+   "inputs": {
+    "order_id": "7"
+   },
+   "outputs": {
+    "output": {
+     "status": "refunded"
+    }
+   },
+   "reference_example_id": null,
+   "parent_run_id": "01940000-0000-7000-8000-0000000000f1",
+   "tags": null,
+   "attachments": {},
+   "session_id": null,
+   "child_run_ids": null,
+   "child_runs": null,
+   "feedback_stats": null,
+   "app_path": null,
+   "manifest_id": null,
+   "status": "success",
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_token_details": null,
+   "completion_token_details": null,
+   "first_token_time": null,
+   "total_cost": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "prompt_cost_details": null,
+   "completion_cost_details": null,
+   "parent_run_ids": null,
+   "trace_id": "01940000-0000-7000-8000-0000000000f1",
+   "dotted_order": "",
+   "in_dataset": null
+  },
+  {
+   "id": "01940000-0000-7000-8000-0000000000f4",
+   "name": "issue_refund",
+   "start_time": "2025-12-20T10:00:01.500000Z",
+   "run_type": "tool",
+   "end_time": "2025-12-20T10:00:01.600000Z",
+   "extra": {
+    "metadata": {
+     "langgraph_node": "tools"
+    }
+   },
+   "error": "RefundError: order 7 already refunded",
+   "serialized": null,
+   "events": null,
+   "inputs": {
+    "order_id": "7"
+   },
+   "outputs": null,
+   "reference_example_id": null,
+   "parent_run_id": "01940000-0000-7000-8000-0000000000f1",
+   "tags": null,
+   "attachments": {},
+   "session_id": null,
+   "child_run_ids": null,
+   "child_runs": null,
+   "feedback_stats": null,
+   "app_path": null,
+   "manifest_id": null,
+   "status": "error",
+   "prompt_tokens": null,
+   "completion_tokens": null,
+   "total_tokens": null,
+   "prompt_token_details": null,
+   "completion_token_details": null,
+   "first_token_time": null,
+   "total_cost": null,
+   "prompt_cost": null,
+   "completion_cost": null,
+   "prompt_cost_details": null,
+   "completion_cost_details": null,
+   "parent_run_ids": null,
+   "trace_id": "01940000-0000-7000-8000-0000000000f1",
+   "dotted_order": "",
+   "in_dataset": null
+  }
+ ],
+ "feedback_stats": {
+  "thumbs": {
+   "n": 1,
+   "avg": 0.0
+  }
+ },
+ "app_path": null,
+ "manifest_id": null,
+ "status": "success",
+ "prompt_tokens": null,
+ "completion_tokens": null,
+ "total_tokens": null,
+ "prompt_token_details": null,
+ "completion_token_details": null,
+ "first_token_time": null,
+ "total_cost": null,
+ "prompt_cost": null,
+ "completion_cost": null,
+ "prompt_cost_details": null,
+ "completion_cost_details": null,
+ "parent_run_ids": null,
+ "trace_id": "01940000-0000-7000-8000-0000000000f1",
+ "dotted_order": "2025-12-20T10:00:00+00:0001940000-0000-7000-8000-0000000000f1",
+ "in_dataset": null
+}

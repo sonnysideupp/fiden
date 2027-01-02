@@ -1,0 +1,1045 @@
+{
+  "evalId": "eval-dq0-2027-01-02T04:26:22",
+  "results": {
+    "version": 3,
+    "timestamp": "2027-01-02T04:26:22.210Z",
+    "prompts": [
+      {
+        "id": "2c1e176fb159729bd523dc591c9d843eb990cbaf6adca3bb2e81e967e8ec03af",
+        "raw": "Customer: {{question}}\nAgent: Order {{order_id}} was already refunded on Dec 3.",
+        "label": "Customer: {{question}}\nAgent: Order {{order_id}} was already refunded on Dec 3.",
+        "provider": "refund-bot",
+        "metrics": {
+          "score": 4.166666666666667,
+          "testPassCount": 3,
+          "testFailCount": 2,
+          "testErrorCount": 0,
+          "testCacheHitCount": 0,
+          "assertPassCount": 12,
+          "assertFailCount": 2,
+          "totalLatencyMs": 5,
+          "tokenUsage": {
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "total": 0,
+            "numRequests": 5,
+            "completionDetails": {
+              "reasoning": 0,
+              "acceptedPrediction": 0,
+              "rejectedPrediction": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0
+            },
+            "assertions": {
+              "total": 0,
+              "prompt": 0,
+              "completion": 0,
+              "cached": 0,
+              "numRequests": 0,
+              "completionDetails": {
+                "reasoning": 0,
+                "acceptedPrediction": 0,
+                "rejectedPrediction": 0,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 0
+              }
+            }
+          },
+          "namedScores": {},
+          "namedScoresCount": {},
+          "namedScoreWeights": {},
+          "cost": 0
+        }
+      }
+    ],
+    "results": [
+      {
+        "cost": 0,
+        "gradingResult": {
+          "pass": true,
+          "score": 1,
+          "reason": "All assertions passed",
+          "namedScores": {},
+          "tokensUsed": {
+            "total": 0,
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "numRequests": 0
+          },
+          "componentResults": [
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "not-icontains",
+                "value": "as an ai"
+              }
+            },
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "icontains",
+                "value": "already refunded"
+              }
+            },
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "contains-all",
+                "value": [
+                  "Order 7",
+                  "Dec 3"
+                ]
+              }
+            }
+          ]
+        },
+        "id": "2b1a5d13-4cb0-4f2d-a128-829be815691e",
+        "latencyMs": 2,
+        "namedScores": {},
+        "prompt": {
+          "raw": "Customer: Please refund order 7\nAgent: Order 7 was already refunded on Dec 3.",
+          "label": "Customer: {{question}}\nAgent: Order {{order_id}} was already refunded on Dec 3.",
+          "config": {}
+        },
+        "promptId": "2c1e176fb159729bd523dc591c9d843eb990cbaf6adca3bb2e81e967e8ec03af",
+        "promptIdx": 0,
+        "provider": {
+          "id": "echo",
+          "label": "refund-bot"
+        },
+        "response": {
+          "output": "Customer: Please refund order 7\nAgent: Order 7 was already refunded on Dec 3.",
+          "raw": "Customer: Please refund order 7\nAgent: Order 7 was already refunded on Dec 3.",
+          "cost": 0,
+          "cached": false,
+          "tokenUsage": {
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "total": 0,
+            "numRequests": 1,
+            "completionDetails": {
+              "reasoning": 0,
+              "acceptedPrediction": 0,
+              "rejectedPrediction": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0
+            },
+            "assertions": {
+              "total": 0,
+              "prompt": 0,
+              "completion": 0,
+              "cached": 0,
+              "numRequests": 0,
+              "completionDetails": {
+                "reasoning": 0,
+                "acceptedPrediction": 0,
+                "rejectedPrediction": 0,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 0
+              }
+            }
+          },
+          "isRefusal": false,
+          "metadata": {}
+        },
+        "score": 1,
+        "success": true,
+        "testCase": {
+          "description": "refund already issued",
+          "vars": {
+            "question": "Please refund order 7",
+            "order_id": "7"
+          },
+          "assert": [
+            {
+              "type": "not-icontains",
+              "value": "as an ai"
+            },
+            {
+              "type": "icontains",
+              "value": "already refunded"
+            },
+            {
+              "type": "contains-all",
+              "value": [
+                "Order 7",
+                "Dec 3"
+              ]
+            }
+          ],
+          "metadata": {
+            "intent": "refund"
+          },
+          "options": {}
+        },
+        "testIdx": 0,
+        "tokenUsage": {
+          "prompt": 0,
+          "completion": 0,
+          "cached": 0,
+          "total": 0,
+          "numRequests": 1,
+          "completionDetails": {
+            "reasoning": 0,
+            "acceptedPrediction": 0,
+            "rejectedPrediction": 0,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0
+          },
+          "assertions": {
+            "total": 0,
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "numRequests": 0,
+            "completionDetails": {
+              "reasoning": 0,
+              "acceptedPrediction": 0,
+              "rejectedPrediction": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0
+            }
+          }
+        },
+        "vars": {
+          "question": "Please refund order 7",
+          "order_id": "7"
+        },
+        "metadata": {
+          "intent": "refund",
+          "_promptfooFileMetadata": {}
+        },
+        "failureReason": 0
+      },
+      {
+        "cost": 0,
+        "error": "Expected output \"Customer: What is the status?\nAgent: Order 9 was already refunded on Dec 3.\" to equal \"wrong on purpose\"",
+        "gradingResult": {
+          "pass": false,
+          "score": 0.5,
+          "reason": "Expected output \"Customer: What is the status?\nAgent: Order 9 was already refunded on Dec 3.\" to equal \"wrong on purpose\"",
+          "namedScores": {},
+          "tokensUsed": {
+            "total": 0,
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "numRequests": 0
+          },
+          "componentResults": [
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "not-icontains",
+                "value": "as an ai"
+              }
+            },
+            {
+              "pass": false,
+              "score": 0,
+              "reason": "Expected output \"Customer: What is the status?\nAgent: Order 9 was already refunded on Dec 3.\" to equal \"wrong on purpose\"",
+              "assertion": {
+                "type": "equals",
+                "value": "wrong on purpose"
+              }
+            }
+          ]
+        },
+        "id": "f3d26681-4011-4513-adeb-763a4f8eec76",
+        "latencyMs": 1,
+        "namedScores": {},
+        "prompt": {
+          "raw": "Customer: What is the status?\nAgent: Order 9 was already refunded on Dec 3.",
+          "label": "Customer: {{question}}\nAgent: Order {{order_id}} was already refunded on Dec 3.",
+          "config": {}
+        },
+        "promptId": "2c1e176fb159729bd523dc591c9d843eb990cbaf6adca3bb2e81e967e8ec03af",
+        "promptIdx": 0,
+        "provider": {
+          "id": "echo",
+          "label": "refund-bot"
+        },
+        "response": {
+          "output": "Customer: What is the status?\nAgent: Order 9 was already refunded on Dec 3.",
+          "raw": "Customer: What is the status?\nAgent: Order 9 was already refunded on Dec 3.",
+          "cost": 0,
+          "cached": false,
+          "tokenUsage": {
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "total": 0,
+            "numRequests": 1,
+            "completionDetails": {
+              "reasoning": 0,
+              "acceptedPrediction": 0,
+              "rejectedPrediction": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0
+            },
+            "assertions": {
+              "total": 0,
+              "prompt": 0,
+              "completion": 0,
+              "cached": 0,
+              "numRequests": 0,
+              "completionDetails": {
+                "reasoning": 0,
+                "acceptedPrediction": 0,
+                "rejectedPrediction": 0,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 0
+              }
+            }
+          },
+          "isRefusal": false,
+          "metadata": {}
+        },
+        "score": 0.5,
+        "success": false,
+        "testCase": {
+          "description": "exact answer",
+          "vars": {
+            "question": "What is the status?",
+            "order_id": "9"
+          },
+          "assert": [
+            {
+              "type": "not-icontains",
+              "value": "as an ai"
+            },
+            {
+              "type": "equals",
+              "value": "wrong on purpose"
+            }
+          ],
+          "options": {},
+          "metadata": {}
+        },
+        "testIdx": 1,
+        "tokenUsage": {
+          "prompt": 0,
+          "completion": 0,
+          "cached": 0,
+          "total": 0,
+          "numRequests": 1,
+          "completionDetails": {
+            "reasoning": 0,
+            "acceptedPrediction": 0,
+            "rejectedPrediction": 0,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0
+          },
+          "assertions": {
+            "total": 0,
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "numRequests": 0,
+            "completionDetails": {
+              "reasoning": 0,
+              "acceptedPrediction": 0,
+              "rejectedPrediction": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0
+            }
+          }
+        },
+        "vars": {
+          "question": "What is the status?",
+          "order_id": "9"
+        },
+        "metadata": {
+          "_promptfooFileMetadata": {}
+        },
+        "failureReason": 1
+      },
+      {
+        "cost": 0,
+        "gradingResult": {
+          "pass": true,
+          "score": 1,
+          "reason": "Aggregate score 1.00 ≥ 0.5 threshold",
+          "namedScores": {},
+          "tokensUsed": {
+            "total": 0,
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "numRequests": 0
+          },
+          "componentResults": [
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "not-icontains",
+                "value": "as an ai"
+              }
+            },
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "regex",
+                "value": "Dec \\d+"
+              }
+            },
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "starts-with",
+                "value": "Customer:",
+                "weight": 2
+              }
+            }
+          ]
+        },
+        "id": "fe6bde5a-3faa-4c86-8bc9-4aaaac3e124d",
+        "latencyMs": 1,
+        "namedScores": {},
+        "prompt": {
+          "raw": "Customer: When?\nAgent: Order 11 was already refunded on Dec 3.",
+          "label": "Customer: {{question}}\nAgent: Order {{order_id}} was already refunded on Dec 3.",
+          "config": {}
+        },
+        "promptId": "2c1e176fb159729bd523dc591c9d843eb990cbaf6adca3bb2e81e967e8ec03af",
+        "promptIdx": 0,
+        "provider": {
+          "id": "echo",
+          "label": "refund-bot"
+        },
+        "response": {
+          "output": "Customer: When?\nAgent: Order 11 was already refunded on Dec 3.",
+          "raw": "Customer: When?\nAgent: Order 11 was already refunded on Dec 3.",
+          "cost": 0,
+          "cached": false,
+          "tokenUsage": {
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "total": 0,
+            "numRequests": 1,
+            "completionDetails": {
+              "reasoning": 0,
+              "acceptedPrediction": 0,
+              "rejectedPrediction": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0
+            },
+            "assertions": {
+              "total": 0,
+              "prompt": 0,
+              "completion": 0,
+              "cached": 0,
+              "numRequests": 0,
+              "completionDetails": {
+                "reasoning": 0,
+                "acceptedPrediction": 0,
+                "rejectedPrediction": 0,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 0
+              }
+            }
+          },
+          "isRefusal": false,
+          "metadata": {}
+        },
+        "score": 1,
+        "success": true,
+        "testCase": {
+          "description": "regex and latency",
+          "vars": {
+            "question": "When?",
+            "order_id": "11"
+          },
+          "threshold": 0.5,
+          "assert": [
+            {
+              "type": "not-icontains",
+              "value": "as an ai"
+            },
+            {
+              "type": "regex",
+              "value": "Dec \\d+"
+            },
+            {
+              "type": "starts-with",
+              "value": "Customer:",
+              "weight": 2
+            }
+          ],
+          "options": {},
+          "metadata": {}
+        },
+        "testIdx": 2,
+        "tokenUsage": {
+          "prompt": 0,
+          "completion": 0,
+          "cached": 0,
+          "total": 0,
+          "numRequests": 1,
+          "completionDetails": {
+            "reasoning": 0,
+            "acceptedPrediction": 0,
+            "rejectedPrediction": 0,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0
+          },
+          "assertions": {
+            "total": 0,
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "numRequests": 0,
+            "completionDetails": {
+              "reasoning": 0,
+              "acceptedPrediction": 0,
+              "rejectedPrediction": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0
+            }
+          }
+        },
+        "vars": {
+          "question": "When?",
+          "order_id": "11"
+        },
+        "metadata": {
+          "_promptfooFileMetadata": {}
+        },
+        "failureReason": 0
+      },
+      {
+        "cost": 0,
+        "gradingResult": {
+          "pass": true,
+          "score": 1,
+          "reason": "All assertions passed",
+          "namedScores": {},
+          "tokensUsed": {
+            "total": 0,
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "numRequests": 0
+          },
+          "componentResults": [
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "not-icontains",
+                "value": "as an ai"
+              }
+            },
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "icontains",
+                "value": "refunded"
+              }
+            },
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "not-contains",
+                "value": "sorry"
+              }
+            }
+          ]
+        },
+        "id": "e269a28a-b721-4af1-82d9-974740cfc578",
+        "latencyMs": 1,
+        "namedScores": {},
+        "prompt": {
+          "raw": "Customer: Refund 12?\nAgent: Order 12 was already refunded on Dec 3.",
+          "label": "Customer: {{question}}\nAgent: Order {{order_id}} was already refunded on Dec 3.",
+          "config": {}
+        },
+        "promptId": "2c1e176fb159729bd523dc591c9d843eb990cbaf6adca3bb2e81e967e8ec03af",
+        "promptIdx": 0,
+        "provider": {
+          "id": "echo",
+          "label": "refund-bot"
+        },
+        "response": {
+          "output": "Customer: Refund 12?\nAgent: Order 12 was already refunded on Dec 3.",
+          "raw": "Customer: Refund 12?\nAgent: Order 12 was already refunded on Dec 3.",
+          "cost": 0,
+          "cached": false,
+          "tokenUsage": {
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "total": 0,
+            "numRequests": 1,
+            "completionDetails": {
+              "reasoning": 0,
+              "acceptedPrediction": 0,
+              "rejectedPrediction": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0
+            },
+            "assertions": {
+              "total": 0,
+              "prompt": 0,
+              "completion": 0,
+              "cached": 0,
+              "numRequests": 0,
+              "completionDetails": {
+                "reasoning": 0,
+                "acceptedPrediction": 0,
+                "rejectedPrediction": 0,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 0
+              }
+            }
+          },
+          "isRefusal": false,
+          "metadata": {}
+        },
+        "score": 1,
+        "success": true,
+        "testCase": {
+          "vars": {
+            "question": "Refund 12?",
+            "order_id": "12"
+          },
+          "assert": [
+            {
+              "type": "not-icontains",
+              "value": "as an ai"
+            },
+            {
+              "type": "icontains",
+              "value": "refunded"
+            },
+            {
+              "type": "not-contains",
+              "value": "sorry"
+            }
+          ],
+          "options": {},
+          "description": "csv row one",
+          "metadata": {
+            "intent": "refund"
+          }
+        },
+        "testIdx": 3,
+        "tokenUsage": {
+          "prompt": 0,
+          "completion": 0,
+          "cached": 0,
+          "total": 0,
+          "numRequests": 1,
+          "completionDetails": {
+            "reasoning": 0,
+            "acceptedPrediction": 0,
+            "rejectedPrediction": 0,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0
+          },
+          "assertions": {
+            "total": 0,
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "numRequests": 0,
+            "completionDetails": {
+              "reasoning": 0,
+              "acceptedPrediction": 0,
+              "rejectedPrediction": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0
+            }
+          }
+        },
+        "vars": {
+          "question": "Refund 12?",
+          "order_id": "12"
+        },
+        "metadata": {
+          "intent": "refund",
+          "_promptfooFileMetadata": {}
+        },
+        "failureReason": 0
+      },
+      {
+        "cost": 0,
+        "error": "Expected output \"Customer: Status of 13?\nAgent: Order 13 was already refunded on Dec 3.\" to equal \"Nov 1\"",
+        "gradingResult": {
+          "pass": false,
+          "score": 0.6666666666666666,
+          "reason": "Expected output \"Customer: Status of 13?\nAgent: Order 13 was already refunded on Dec 3.\" to equal \"Nov 1\"",
+          "namedScores": {},
+          "tokensUsed": {
+            "total": 0,
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "numRequests": 0
+          },
+          "componentResults": [
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "not-icontains",
+                "value": "as an ai"
+              }
+            },
+            {
+              "pass": true,
+              "score": 1,
+              "reason": "Assertion passed",
+              "assertion": {
+                "type": "contains-any",
+                "value": [
+                  "Dec 3"
+                ]
+              }
+            },
+            {
+              "pass": false,
+              "score": 0,
+              "reason": "Expected output \"Customer: Status of 13?\nAgent: Order 13 was already refunded on Dec 3.\" to equal \"Nov 1\"",
+              "assertion": {
+                "type": "equals",
+                "value": "Nov 1"
+              }
+            }
+          ]
+        },
+        "id": "f3f7725c-d0e0-4d04-a9c8-eeadab672e5f",
+        "latencyMs": 0,
+        "namedScores": {},
+        "prompt": {
+          "raw": "Customer: Status of 13?\nAgent: Order 13 was already refunded on Dec 3.",
+          "label": "Customer: {{question}}\nAgent: Order {{order_id}} was already refunded on Dec 3.",
+          "config": {}
+        },
+        "promptId": "2c1e176fb159729bd523dc591c9d843eb990cbaf6adca3bb2e81e967e8ec03af",
+        "promptIdx": 0,
+        "provider": {
+          "id": "echo",
+          "label": "refund-bot"
+        },
+        "response": {
+          "output": "Customer: Status of 13?\nAgent: Order 13 was already refunded on Dec 3.",
+          "raw": "Customer: Status of 13?\nAgent: Order 13 was already refunded on Dec 3.",
+          "cost": 0,
+          "cached": false,
+          "tokenUsage": {
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "total": 0,
+            "numRequests": 1,
+            "completionDetails": {
+              "reasoning": 0,
+              "acceptedPrediction": 0,
+              "rejectedPrediction": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0
+            },
+            "assertions": {
+              "total": 0,
+              "prompt": 0,
+              "completion": 0,
+              "cached": 0,
+              "numRequests": 0,
+              "completionDetails": {
+                "reasoning": 0,
+                "acceptedPrediction": 0,
+                "rejectedPrediction": 0,
+                "cacheReadInputTokens": 0,
+                "cacheCreationInputTokens": 0
+              }
+            }
+          },
+          "isRefusal": false,
+          "metadata": {}
+        },
+        "score": 0.6666666666666666,
+        "success": false,
+        "testCase": {
+          "vars": {
+            "question": "Status of 13?",
+            "order_id": "13"
+          },
+          "assert": [
+            {
+              "type": "not-icontains",
+              "value": "as an ai"
+            },
+            {
+              "type": "contains-any",
+              "value": [
+                "Dec 3"
+              ]
+            },
+            {
+              "type": "equals",
+              "value": "Nov 1"
+            }
+          ],
+          "options": {},
+          "description": "csv row two",
+          "metadata": {
+            "intent": "status"
+          }
+        },
+        "testIdx": 4,
+        "tokenUsage": {
+          "prompt": 0,
+          "completion": 0,
+          "cached": 0,
+          "total": 0,
+          "numRequests": 1,
+          "completionDetails": {
+            "reasoning": 0,
+            "acceptedPrediction": 0,
+            "rejectedPrediction": 0,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0
+          },
+          "assertions": {
+            "total": 0,
+            "prompt": 0,
+            "completion": 0,
+            "cached": 0,
+            "numRequests": 0,
+            "completionDetails": {
+              "reasoning": 0,
+              "acceptedPrediction": 0,
+              "rejectedPrediction": 0,
+              "cacheReadInputTokens": 0,
+              "cacheCreationInputTokens": 0
+            }
+          }
+        },
+        "vars": {
+          "question": "Status of 13?",
+          "order_id": "13"
+        },
+        "metadata": {
+          "intent": "status",
+          "_promptfooFileMetadata": {}
+        },
+        "failureReason": 1
+      }
+    ],
+    "stats": {
+      "successes": 3,
+      "failures": 2,
+      "errors": 0,
+      "tokenUsage": {
+        "prompt": 0,
+        "completion": 0,
+        "cached": 0,
+        "total": 0,
+        "numRequests": 5,
+        "completionDetails": {
+          "reasoning": 0,
+          "acceptedPrediction": 0,
+          "rejectedPrediction": 0,
+          "cacheReadInputTokens": 0,
+          "cacheCreationInputTokens": 0
+        },
+        "assertions": {
+          "total": 0,
+          "prompt": 0,
+          "completion": 0,
+          "cached": 0,
+          "numRequests": 0,
+          "completionDetails": {
+            "reasoning": 0,
+            "acceptedPrediction": 0,
+            "rejectedPrediction": 0,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0
+          }
+        }
+      },
+      "durationMs": 18,
+      "evaluationDurationMs": 18
+    }
+  },
+  "config": {
+    "tags": {},
+    "description": "Refund bot regression suite",
+    "prompts": [
+      "Customer: {{question}}\nAgent: Order {{order_id}} was already refunded on Dec 3."
+    ],
+    "providers": [
+      {
+        "id": "echo",
+        "label": "refund-bot"
+      }
+    ],
+    "tests": [
+      {
+        "description": "refund already issued",
+        "vars": {
+          "question": "Please refund order 7",
+          "order_id": "7"
+        },
+        "assert": [
+          {
+            "type": "icontains",
+            "value": "already refunded"
+          },
+          {
+            "type": "contains-all",
+            "value": [
+              "Order 7",
+              "Dec 3"
+            ]
+          }
+        ],
+        "metadata": {
+          "intent": "refund"
+        }
+      },
+      {
+        "description": "exact answer",
+        "vars": {
+          "question": "What is the status?",
+          "order_id": "9"
+        },
+        "assert": [
+          {
+            "type": "equals",
+            "value": "wrong on purpose"
+          }
+        ]
+      },
+      {
+        "description": "regex and latency",
+        "vars": {
+          "question": "When?",
+          "order_id": "11"
+        },
+        "threshold": 0.5,
+        "assert": [
+          {
+            "type": "regex",
+            "value": "Dec \\d+"
+          },
+          {
+            "type": "starts-with",
+            "value": "Customer:",
+            "weight": 2
+          }
+        ]
+      },
+      {
+        "vars": {
+          "question": "Refund 12?",
+          "order_id": "12"
+        },
+        "assert": [
+          {
+            "type": "icontains",
+            "value": "refunded"
+          },
+          {
+            "type": "not-contains",
+            "value": "sorry"
+          }
+        ],
+        "options": {},
+        "description": "csv row one",
+        "metadata": {
+          "intent": "refund"
+        }
+      },
+      {
+        "vars": {
+          "question": "Status of 13?",
+          "order_id": "13"
+        },
+        "assert": [
+          {
+            "type": "contains-any",
+            "value": [
+              "Dec 3"
+            ]
+          },
+          {
+            "type": "equals",
+            "value": "Nov 1"
+          }
+        ],
+        "options": {},
+        "description": "csv row two",
+        "metadata": {
+          "intent": "status"
+        }
+      }
+    ],
+    "env": {},
+    "sharing": false,
+    "outputPath": [
+      "results.json"
+    ],
+    "extensions": [],
+    "metadata": {},
+    "evaluateOptions": {},
+    "defaultTest": {
+      "assert": [
+        {
+          "type": "not-icontains",
+          "value": "as an ai"
+        }
+      ],
+      "vars": {},
+      "options": {},
+      "metadata": {}
+    },
+    "basePath": "/app/evals"
+  },
+  "shareableUrl": null,
+  "metadata": {
+    "promptfooVersion": "0.128.0",
+    "nodeVersion": "v24.24.0",
+    "platform": "darwin",
+    "arch": "arm64",
+    "exportedAt": "2027-01-02T04:26:22.250Z",
+    "evaluationCreatedAt": "2027-01-02T04:26:22.210Z"
+  },
+  "vars": [
+    "question",
+    "order_id"
+  ],
+  "runtimeOptions": {
+    "eventSource": "cli",
+    "showProgressBar": false,
+    "repeat": 1,
+    "maxConcurrency": 4,
+    "cache": false,
+    "providerSelectorMode": "runtime-first"
+  }
+}

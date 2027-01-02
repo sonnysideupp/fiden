@@ -26,6 +26,9 @@ from fiden.tracing.tree import detach_root, pick_root
 # - list_runs wrote lower case, the direct parent in `parent_run_id`, metadata in `extra.metadata` and
 #   the project in `session_id` (which is not a conversation).
 # - Both carry `dotted_order`: one `<%Y%m%dT%H%M%S%fZ><run id>` segment per ancestor, joined by dots.
+# - A run tree (`Client.read_run(id, load_child_runs=True)`, a `RunTree` from `@traceable`: the
+#   `child_runs` field of `langsmith.schemas.Run`) nests each run's children in `child_runs`; it is
+#   flattened, a child without `parent_run_id` or `trace_id` taking them from where it is nested.
 # The tree is rebuilt from whichever of these a row has. Feedback is the runs' `feedback_stats`, plus
 # feedback rows (GET /api/v1/feedback, or a dump's `feedback` lists), attached most specific first as
 # Langfuse scores are.
@@ -53,6 +56,8 @@ def langsmith_row_kind(r: Any) -> str | None:
     """What one LangSmith record is: "run" (v2 or list_runs), "feedback", or None."""
     if not isinstance(r, dict) or "spans" in r:
         return None
+    if "parent_observation_id" in r or "observation_id" in r:  # a Langfuse blob-storage export row
+        return None
     if any(k in r for k in ("run_type", "dotted_order", "parent_run_ids", "parent_run_id")):
         return "run"
     if (
@@ -77,7 +82,26 @@ def langsmith_records(doc: Any) -> list[dict]:
         return [x for x in doc["items"] if isinstance(x, dict)]
     if "id" not in doc and any(isinstance(doc.get(k), list) for k in _LANGSMITH_BUNDLE_KEYS):
         return [x for k in _LANGSMITH_BUNDLE_KEYS for x in doc.get(k) or [] if isinstance(x, dict)]
+    if isinstance(doc.get("child_runs"), list):
+        return _ls_flatten(doc)
     return [doc]
+
+
+def _ls_flatten(run: dict, parent: dict | None = None) -> list[dict]:
+    """A run tree as rows: the run, then its `child_runs` depth first, each child given the parent
+    and trace it is nested under when it does not name them itself."""
+    row = {k: v for k, v in run.items() if k != "child_runs"}
+    if parent is not None:
+        row.setdefault("parent_run_id", parent.get("id"))
+        if not row.get("parent_run_id"):
+            row["parent_run_id"] = parent.get("id")
+        if not row.get("trace_id"):
+            row["trace_id"] = parent.get("trace_id") or parent.get("id")
+    out = [row]
+    for child in run.get("child_runs") or []:
+        if isinstance(child, dict):
+            out += _ls_flatten(child, row)
+    return out
 
 
 def is_langsmith_page(r: dict) -> bool:

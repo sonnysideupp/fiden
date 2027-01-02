@@ -332,6 +332,10 @@ SOURCES: Registry[TraceSource] = Registry(
         "langsmith": "fiden.tracing.sources.langsmith:SOURCE",
         "langfuse": "fiden.tracing.sources.langfuse:SOURCE",
         "braintrust": "fiden.tracing.sources.braintrust:SOURCE",
+        "openai-agents": "fiden.tracing.sources.openai_agents:SOURCE",
+        "promptfoo": "fiden.tracing.sources.promptfoo:SOURCE",
+        "openinference": "fiden.tracing.sources.otlp:OPENINFERENCE",  # OTLP/JSON, named for what it carries
+        "traceloop": "fiden.tracing.sources.otlp:TRACELOOP",
         "fiden": "fiden.tracing.sources.own:SOURCE",
     },
     adapt=_source,

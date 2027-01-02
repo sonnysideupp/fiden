@@ -1,0 +1,601 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "telemetry.sdk.language",
+      "value": {
+       "stringValue": "python"
+      }
+     },
+     {
+      "key": "telemetry.sdk.name",
+      "value": {
+       "stringValue": "opentelemetry"
+      }
+     },
+     {
+      "key": "telemetry.sdk.version",
+      "value": {
+       "stringValue": "1.46.2"
+      }
+     },
+     {
+      "key": "service.instance.id",
+      "value": {
+       "stringValue": "b692ba5f-b0f5-4bc3-a9b2-58f3d105abf8"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "2.3.1"
+      }
+     },
+     {
+      "key": "deployment.environment.name",
+      "value": {
+       "stringValue": "production"
+      }
+     },
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "support-bot"
+      }
+     }
+    ]
+   },
+   "scopeSpans": [
+    {
+     "scope": {
+      "name": "opentelemetry.instrumentation.openai.v1",
+      "version": "0.64.2"
+     },
+     "spans": [
+      {
+       "traceId": "d16f5e291fb77ca610d32edff254297b",
+       "spanId": "f3c2883465da1e8a",
+       "parentSpanId": "c0664f709362b4e0",
+       "name": "openai.chat",
+       "kind": "SPAN_KIND_CLIENT",
+       "startTimeUnixNano": "1798863890243121000",
+       "endTimeUnixNano": "1798863890260300000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "chat"
+         }
+        },
+        {
+         "key": "traceloop.workflow.name",
+         "value": {
+          "stringValue": "support"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "refunds"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.user_id",
+         "value": {
+          "stringValue": "cust-981"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.session_id",
+         "value": {
+          "stringValue": "conv-42"
+         }
+        },
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "openai"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "gpt-4o-mini"
+         }
+        },
+        {
+         "key": "gen_ai.is_streaming",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "gen_ai.openai.api_base",
+         "value": {
+          "stringValue": "http://127.0.0.1:8000/v1/"
+         }
+        },
+        {
+         "key": "gen_ai.input.messages",
+         "value": {
+          "stringValue": "[{\"role\": \"system\", \"parts\": [{\"content\": \"Handle refunds.\", \"type\": \"text\"}]}, {\"role\": \"user\", \"parts\": [{\"content\": \"Please refund order 7\", \"type\": \"text\"}]}]"
+         }
+        },
+        {
+         "key": "gen_ai.tool.definitions",
+         "value": {
+          "stringValue": "[{\"type\": \"function\", \"name\": \"lookup_order\", \"description\": \"Look up an order\", \"parameters\": {\"type\": \"object\", \"properties\": {\"order_id\": {\"type\": \"string\"}}}}]"
+         }
+        },
+        {
+         "key": "gen_ai.response.model",
+         "value": {
+          "stringValue": "gpt-4o-mini-2024-07-18"
+         }
+        },
+        {
+         "key": "gen_ai.response.id",
+         "value": {
+          "stringValue": "chatcmpl-a"
+         }
+        },
+        {
+         "key": "gen_ai.response.finish_reasons",
+         "value": {
+          "arrayValue": {
+           "values": [
+            {
+             "stringValue": "tool_call"
+            }
+           ]
+          }
+         }
+        },
+        {
+         "key": "gen_ai.usage.total_tokens",
+         "value": {
+          "intValue": "99"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "17"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "82"
+         }
+        },
+        {
+         "key": "gen_ai.usage.cache_read.input_tokens",
+         "value": {
+          "intValue": "0"
+         }
+        },
+        {
+         "key": "gen_ai.output.messages",
+         "value": {
+          "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"name\": \"lookup_order\", \"id\": \"call_1\", \"arguments\": {\"order_id\": \"7\"}}], \"finish_reason\": \"tool_call\"}]"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 256
+      },
+      {
+       "traceId": "d16f5e291fb77ca610d32edff254297b",
+       "spanId": "b3a9273d82cb290f",
+       "parentSpanId": "c0664f709362b4e0",
+       "name": "openai.chat",
+       "kind": "SPAN_KIND_CLIENT",
+       "startTimeUnixNano": "1798863890261080000",
+       "endTimeUnixNano": "1798863890262754000",
+       "attributes": [
+        {
+         "key": "gen_ai.operation.name",
+         "value": {
+          "stringValue": "chat"
+         }
+        },
+        {
+         "key": "traceloop.workflow.name",
+         "value": {
+          "stringValue": "support"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "refunds"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.user_id",
+         "value": {
+          "stringValue": "cust-981"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.session_id",
+         "value": {
+          "stringValue": "conv-42"
+         }
+        },
+        {
+         "key": "gen_ai.provider.name",
+         "value": {
+          "stringValue": "openai"
+         }
+        },
+        {
+         "key": "gen_ai.request.model",
+         "value": {
+          "stringValue": "gpt-4o-mini"
+         }
+        },
+        {
+         "key": "gen_ai.is_streaming",
+         "value": {
+          "boolValue": false
+         }
+        },
+        {
+         "key": "gen_ai.openai.api_base",
+         "value": {
+          "stringValue": "http://127.0.0.1:8000/v1/"
+         }
+        },
+        {
+         "key": "gen_ai.input.messages",
+         "value": {
+          "stringValue": "[{\"role\": \"system\", \"parts\": [{\"content\": \"Handle refunds.\", \"type\": \"text\"}]}, {\"role\": \"user\", \"parts\": [{\"content\": \"Please refund order 7\", \"type\": \"text\"}]}, {\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"name\": \"lookup_order\", \"id\": \"call_1\", \"arguments\": {\"order_id\": \"7\"}}]}, {\"role\": \"tool\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"call_1\", \"response\": \"{\\\"order_id\\\": \\\"7\\\", \\\"status\\\": \\\"refunded\\\", \\\"refunded_at\\\": \\\"2025-12-03\\\"}\"}]}]"
+         }
+        },
+        {
+         "key": "gen_ai.tool.definitions",
+         "value": {
+          "stringValue": "[{\"type\": \"function\", \"name\": \"lookup_order\", \"description\": \"Look up an order\", \"parameters\": {\"type\": \"object\", \"properties\": {\"order_id\": {\"type\": \"string\"}}}}]"
+         }
+        },
+        {
+         "key": "gen_ai.response.model",
+         "value": {
+          "stringValue": "gpt-4o-mini-2024-07-18"
+         }
+        },
+        {
+         "key": "gen_ai.response.id",
+         "value": {
+          "stringValue": "chatcmpl-b"
+         }
+        },
+        {
+         "key": "gen_ai.response.finish_reasons",
+         "value": {
+          "arrayValue": {
+           "values": [
+            {
+             "stringValue": "stop"
+            }
+           ]
+          }
+         }
+        },
+        {
+         "key": "gen_ai.usage.total_tokens",
+         "value": {
+          "intValue": "131"
+         }
+        },
+        {
+         "key": "gen_ai.usage.output_tokens",
+         "value": {
+          "intValue": "11"
+         }
+        },
+        {
+         "key": "gen_ai.usage.input_tokens",
+         "value": {
+          "intValue": "120"
+         }
+        },
+        {
+         "key": "gen_ai.output.messages",
+         "value": {
+          "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"content\": \"Order 7 was already refunded on Dec 3.\", \"type\": \"text\"}], \"finish_reason\": \"stop\"}]"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 256
+      }
+     ]
+    },
+    {
+     "scope": {
+      "name": "traceloop.tracer"
+     },
+     "spans": [
+      {
+       "traceId": "d16f5e291fb77ca610d32edff254297b",
+       "spanId": "8494eb06f9c908cc",
+       "parentSpanId": "c0664f709362b4e0",
+       "name": "lookup_order.tool",
+       "kind": "SPAN_KIND_INTERNAL",
+       "startTimeUnixNano": "1798863890260427000",
+       "endTimeUnixNano": "1798863890260463000",
+       "attributes": [
+        {
+         "key": "traceloop.workflow.name",
+         "value": {
+          "stringValue": "support"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "refunds"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.user_id",
+         "value": {
+          "stringValue": "cust-981"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.session_id",
+         "value": {
+          "stringValue": "conv-42"
+         }
+        },
+        {
+         "key": "traceloop.span.kind",
+         "value": {
+          "stringValue": "tool"
+         }
+        },
+        {
+         "key": "traceloop.entity.name",
+         "value": {
+          "stringValue": "lookup_order"
+         }
+        },
+        {
+         "key": "gen_ai.tool.name",
+         "value": {
+          "stringValue": "lookup_order"
+         }
+        },
+        {
+         "key": "traceloop.entity.input",
+         "value": {
+          "stringValue": "{\"args\": [], \"kwargs\": {\"order_id\": \"7\"}}"
+         }
+        },
+        {
+         "key": "traceloop.entity.output",
+         "value": {
+          "stringValue": "{\"order_id\": \"7\", \"status\": \"refunded\", \"refunded_at\": \"2025-12-03\"}"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 256
+      },
+      {
+       "traceId": "d16f5e291fb77ca610d32edff254297b",
+       "spanId": "17749add042869de",
+       "parentSpanId": "c0664f709362b4e0",
+       "name": "refund_policy.task",
+       "kind": "SPAN_KIND_INTERNAL",
+       "startTimeUnixNano": "1798863890260491000",
+       "endTimeUnixNano": "1798863890260811000",
+       "attributes": [
+        {
+         "key": "traceloop.workflow.name",
+         "value": {
+          "stringValue": "support"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "refunds"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.user_id",
+         "value": {
+          "stringValue": "cust-981"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.session_id",
+         "value": {
+          "stringValue": "conv-42"
+         }
+        },
+        {
+         "key": "traceloop.span.kind",
+         "value": {
+          "stringValue": "task"
+         }
+        },
+        {
+         "key": "traceloop.entity.name",
+         "value": {
+          "stringValue": "refund_policy"
+         }
+        },
+        {
+         "key": "traceloop.entity.input",
+         "value": {
+          "stringValue": "{\"args\": [{\"order_id\": \"7\", \"status\": \"refunded\", \"refunded_at\": \"2025-12-03\"}], \"kwargs\": {}}"
+         }
+        }
+       ],
+       "events": [
+        {
+         "timeUnixNano": "1798863890260808000",
+         "name": "exception",
+         "attributes": [
+          {
+           "key": "exception.type",
+           "value": {
+            "stringValue": "ValueError"
+           }
+          },
+          {
+           "key": "exception.message",
+           "value": {
+            "stringValue": "no policy for status refunded"
+           }
+          },
+          {
+           "key": "exception.stacktrace",
+           "value": {
+            "stringValue": "Traceback (most recent call last):\n  File \"/app/.venv/lib/python3.12/site-packages/traceloop/sdk/decorators/base.py\", line 428, in sync_wrap\n    res = fn(*args, **kwargs)\n          ^^^^^^^^^^^^^^^^^^^\n  File \"/app/gen_traceloop.py\", line 68, in refund_policy\n    raise ValueError(f\"no policy for status {order['status']}\")\nValueError: no policy for status refunded\n"
+           }
+          },
+          {
+           "key": "exception.escaped",
+           "value": {
+            "stringValue": "False"
+           }
+          }
+         ]
+        }
+       ],
+       "status": {
+        "message": "no policy for status refunded",
+        "code": "STATUS_CODE_ERROR"
+       },
+       "flags": 256
+      },
+      {
+       "traceId": "d16f5e291fb77ca610d32edff254297b",
+       "spanId": "c0664f709362b4e0",
+       "parentSpanId": "e6eeca110bb3abe8",
+       "name": "refunds.agent",
+       "kind": "SPAN_KIND_INTERNAL",
+       "startTimeUnixNano": "1798863890242721000",
+       "endTimeUnixNano": "1798863890262771000",
+       "attributes": [
+        {
+         "key": "traceloop.workflow.name",
+         "value": {
+          "stringValue": "support"
+         }
+        },
+        {
+         "key": "gen_ai.agent.name",
+         "value": {
+          "stringValue": "refunds"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.user_id",
+         "value": {
+          "stringValue": "cust-981"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.session_id",
+         "value": {
+          "stringValue": "conv-42"
+         }
+        },
+        {
+         "key": "traceloop.span.kind",
+         "value": {
+          "stringValue": "agent"
+         }
+        },
+        {
+         "key": "traceloop.entity.name",
+         "value": {
+          "stringValue": "refunds"
+         }
+        },
+        {
+         "key": "traceloop.entity.input",
+         "value": {
+          "stringValue": "{\"args\": [\"Please refund order 7\"], \"kwargs\": {}}"
+         }
+        },
+        {
+         "key": "traceloop.entity.output",
+         "value": {
+          "stringValue": "\"Order 7 was already refunded on Dec 3.\""
+         }
+        }
+       ],
+       "status": {},
+       "flags": 256
+      },
+      {
+       "traceId": "d16f5e291fb77ca610d32edff254297b",
+       "spanId": "e6eeca110bb3abe8",
+       "name": "support.workflow",
+       "kind": "SPAN_KIND_INTERNAL",
+       "startTimeUnixNano": "1798863890242644000",
+       "endTimeUnixNano": "1798863890262784000",
+       "attributes": [
+        {
+         "key": "traceloop.workflow.name",
+         "value": {
+          "stringValue": "support"
+         }
+        },
+        {
+         "key": "traceloop.span.kind",
+         "value": {
+          "stringValue": "workflow"
+         }
+        },
+        {
+         "key": "traceloop.entity.name",
+         "value": {
+          "stringValue": "support"
+         }
+        },
+        {
+         "key": "traceloop.entity.input",
+         "value": {
+          "stringValue": "{\"args\": [\"Please refund order 7\"], \"kwargs\": {}}"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.user_id",
+         "value": {
+          "stringValue": "cust-981"
+         }
+        },
+        {
+         "key": "traceloop.association.properties.session_id",
+         "value": {
+          "stringValue": "conv-42"
+         }
+        },
+        {
+         "key": "traceloop.entity.output",
+         "value": {
+          "stringValue": "{\"answer\": \"Order 7 was already refunded on Dec 3.\"}"
+         }
+        }
+       ],
+       "status": {},
+       "flags": 256
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

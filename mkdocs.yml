@@ -81,6 +81,7 @@ nav:
       - One system for a team: guides/team.md
   - Integrations:
       - Trace platforms: integrations/platforms.md
+      - Importing from other tools: integrations/import-formats.md
       - OpenTelemetry (any language): integrations/otel.md
       - HTTP agents (any language): integrations/http-agents.md
       - ATIF: integrations/atif.md

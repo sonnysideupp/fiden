@@ -91,8 +91,10 @@ def cmd_otlp(a) -> int:
 def cmd_export(a) -> int:
     from fiden.tracing import atif
 
-    traces = TraceStore(a.traces).load()
     fmt = a.format or ("atif" if ".atif" in Path(a.out).name else "otlp")
+    if fmt == "promptfoo":
+        return _export_promptfoo(a)
+    traces = TraceStore(a.traces).load()
     if fmt == "atif":
         first: dict[str, object] = {}
         for t in traces:  # ATIF: a trajectory id once per document
@@ -106,6 +108,35 @@ def cmd_export(a) -> int:
         Path(a.out).write_text(json.dumps(merged))
     what = "an ATIF 2.0 trajectories document" if fmt == "atif" else "OTLP/JSON"
     print(f"wrote {sum(len(t.spans) for t in traces)} spans from {len(traces)} traces to {a.out} ({what})")
+    return 0
+
+
+def _export_promptfoo(a) -> int:
+    """`fiden export CASES OUT --format promptfoo`: test cases as promptfoo tests."""
+    from fiden.evals.cases import load_cases
+    from fiden.tracing.sources.promptfoo import dumps, to_promptfoo
+
+    try:
+        cases = load_cases(a.traces)
+    except (KeyError, TypeError, json.JSONDecodeError):
+        raise SystemExit(f"fiden export {a.traces}: not a cases file (one fiden Case per line, as "
+                         "fiden.evals.save_cases writes)") from None  # fmt: skip
+    tests, left = to_promptfoo(cases)
+    try:
+        Path(a.out).write_text(dumps(tests, a.out))
+    except ValueError as exc:
+        raise SystemExit(f"fiden export: {exc}") from None
+    print(f"wrote {len(tests)} promptfoo tests to {a.out} (in a config: tests: file://{Path(a.out).name})")
+    for key, n in sorted(left.items()):
+        print(f"  not exported: {n} × expected {key!r} (promptfoo has no assertion for it)")
+    if any(
+        str(x.get("type", "")).lstrip("not-").startswith("trajectory:")
+        for t in tests
+        for x in t.get("assert") or []
+    ):
+        print(
+            "  note: trajectory assertions read promptfoo's traces: turn on tracing in the config (tracing.enabled)"
+        )
     return 0
 
 
@@ -142,44 +173,120 @@ def _user_ids(a, traces) -> None:
     apply_user_ids(traces, UserIds.from_settings(_settings(a)))
 
 
+def _headers(values: list[str] | None) -> dict[str, str]:
+    """`--header "Name: value"` flags as a dict (the values are never printed)."""
+    out: dict[str, str] = {}
+    for h in values or []:
+        name, sep, value = h.partition(":")
+        if not sep or not name.strip():
+            raise SystemExit(f"fiden import: --header wants NAME: VALUE, not {name.strip() or '(empty)'!r}")
+        out[name.strip()] = value.strip()
+    return out
+
+
+def _target(a) -> tuple[str, str | None]:
+    """(what to read, the format named): `fiden import FORMAT PATH`, or `fiden import PATH` with an
+    optional --format."""
+    from fiden.plugins import SOURCES
+
+    if a.path is None:
+        return a.file, a.format
+    if SOURCES.find(a.file) is None:
+        names = ", ".join(s.name for s in SOURCES.load_all())
+        raise SystemExit(f"fiden import: unknown format {a.file!r} (formats: {names})")
+    if a.format and a.format != a.file:
+        raise SystemExit(f"fiden import: the format is {a.file!r}, and --format says {a.format!r}; give one")
+    return a.path, a.file
+
+
+def _write_cases(cases: list, path: Path) -> tuple[int, int]:
+    """Add `cases` to a cases file (`fiden.evals.load_cases` reads it); a case already there by id is
+    kept as it is. Returns (added, already there)."""
+    from fiden.evals.cases import Case, load_cases, save_cases
+
+    old: list[Case] = load_cases(path) if path.exists() else []
+    have = {c.id for c in old}
+    new = [c for c in cases if c.id not in have]
+    if new:
+        save_cases(old + new, path)
+    return len(new), len(cases) - len(new)
+
+
 def cmd_import(a) -> int:
     from fiden.plugins import SOURCES
-    from fiden.tracing.sources import import_file
+    from fiden.tracing.sources import SourceError, is_url, load, report
 
-    source = SOURCES.find(a.file)
+    target, fmt = _target(a)
+    headers = _headers(a.header)
+    url = is_url(target)
+    if headers and not url:
+        raise SystemExit("fiden import: --header goes with a URL (fiden import FORMAT https://...)")
+    source = SOURCES.find(target) if a.path is None and not url else None
     api = source is not None and source.fetch is not None  # the API; a file of that name is ./langfuse
-    if not api and not Path(a.file).is_file():
-        raise SystemExit(f"fiden: no such file: {a.file}")
-    if api:  # where the traces go is known before the API is read
-        out = _traces_out(a)
-        fmt, traces = _fetch(source, a)
-    else:  # what is wrong with the file is said before what is missing from the command
-        try:
-            fmt, traces = import_file(a.file, a.format, a.feedback, a.threshold, a.observations)
-        except json.JSONDecodeError as exc:
-            raise SystemExit(
-                f"fiden import {a.file}: not valid JSON or JSON Lines (line {exc.lineno}, column {exc.colno})"
-            ) from None
-        except ValueError as exc:  # JSON, but not a format fiden reads
-            raise SystemExit(f"fiden import {a.file}: {exc}") from None
-        if not traces:
-            raise SystemExit(f"fiden import {a.file}: no traces in it ({fmt}); nothing was written")
-        out = _traces_out(a)
-    _user_ids(a, traces)
-    new, refreshed = TraceStore(out).merge(traces)  # traces already there get feedback that came later
-    failed = sum(t.passed is False for t in new)
-    scored = sum(t.passed is not None for t in new)
-    print(
-        f"imported {len(new)} traces from {fmt} into {out}"
-        + (f" ({len(traces) - len(new)} already there" if len(new) < len(traces) else "")
-        + (f", {len(refreshed)} with new feedback or scores" if refreshed else "")
-        + (")" if len(new) < len(traces) else "")
-    )
-    print(f"  {sum(len(t.spans) for t in new)} spans; {failed} failed of {scored} scored"
-          + ("" if a.feedback else "; pass --feedback NAME to score them from production feedback"))  # fmt: skip
-    if failed:
-        print("next: fiden clusters " + str(out))
+    if not api and not url and not Path(target).exists():
+        raise SystemExit(f"fiden: no such file: {target}")
+    shown = _shown(target)
+    cases = None
+    with report.collecting() as rep:
+        if api:  # where the traces go is known before the API is read
+            out = _traces_out(a) if not a.dry_run else None
+            fmt, traces = _fetch(source, a)
+        else:  # what is wrong with the file is said before what is missing from the command
+            try:
+                loaded = load(target, fmt, a.observations, headers)
+                traces = loaded.traces(a.feedback, a.threshold)
+                if loaded.source.to_cases is not None and (a.cases or not traces):
+                    cases = loaded.cases()
+            except SourceError as exc:
+                raise SystemExit(f"fiden import {shown}: {exc}") from None
+            except json.JSONDecodeError as exc:
+                raise SystemExit(
+                    f"fiden import {shown}: not valid JSON or JSON Lines (line {exc.lineno}, column {exc.colno})"
+                ) from None
+            except ValueError as exc:  # JSON, but not a format fiden reads
+                raise SystemExit(f"fiden import {shown}: {exc}") from None
+            fmt = loaded.fmt
+            if not traces and not cases:
+                raise SystemExit(f"fiden import {shown}: no traces in it ({fmt}); nothing was written")
+            out = _traces_out(a) if traces and not a.dry_run else None
+    rep.finish(traces, cases)
+    if a.report:
+        Path(a.report).write_text(json.dumps(rep.to_dict(), indent=2) + "\n")
+    if a.dry_run:
+        print(f"read {len(traces)} traces" + (f" and {len(cases)} test cases" if cases is not None else "")
+              + f" from {fmt} (--dry-run: nothing written)")  # fmt: skip
+        print("\n".join(rep.lines()))
+        return 0
+    print("\n".join(rep.lines()))  # the detail first: the last lines say what was written where
+    if cases:
+        path = Path(a.cases or "fiden/cases.jsonl")
+        added, had = _write_cases(cases, path)
+        print(f"wrote {added} test cases from {fmt} to {path}" + (f" ({had} already there)" if had else "")
+              + "; load them with fiden.evals.load_cases")  # fmt: skip
+    if traces:
+        _user_ids(a, traces)
+        out = out or _traces_out(a)
+        new, refreshed = TraceStore(out).merge(traces)  # traces already there get feedback that came later
+        failed = sum(t.passed is False for t in new)
+        scored = sum(t.passed is not None for t in new)
+        print(
+            f"imported {len(new)} traces from {fmt} into {out}"
+            + (f" ({len(traces) - len(new)} already there" if len(new) < len(traces) else "")
+            + (f", {len(refreshed)} with new feedback or scores" if refreshed else "")
+            + (")" if len(new) < len(traces) else "")
+        )
+        print(f"  {sum(len(t.spans) for t in new)} spans; {failed} failed of {scored} scored"
+              + ("" if a.feedback or scored else "; pass --feedback NAME to score them from production feedback"))  # fmt: skip
+        if any(t.passed is False for t in traces):
+            print(f"next: fiden clusters {out}")
     return 0
+
+
+def _shown(target: str) -> str:
+    """What a message calls the file: a URL without its query or credentials."""
+    from fiden.tracing.sources import _safe_url, is_url
+
+    return _safe_url(target) if is_url(target) else target
 
 
 def cmd_push(a) -> int:
@@ -246,14 +353,32 @@ def register(sub) -> None:
 
     p = sub.add_parser(
         "import",
-        help="import traces from OTLP/JSON, ATIF, Phoenix, LangSmith, Langfuse, Braintrust or Raindrop",
+        help="import traces (and test cases) from OTLP/JSON, OpenInference, OpenLLMetry, ATIF, Phoenix, "
+        "LangSmith, Langfuse, Braintrust, Raindrop, the OpenAI Agents SDK or promptfoo",
+        description="fiden import PATH | URL (the format detected), fiden import FORMAT PATH | URL, or "
+        "fiden import SERVICE to read a service's API. Prints what was mapped and what was left out. "
+        "Nothing is fetched over the network unless a URL or a SERVICE is named.",
     )
     p.add_argument(
         "file",
-        help="an export (JSON, JSON Lines or Raindrop's Parquet), or `langfuse` / `langsmith` / `phoenix` / "
-        "`braintrust` / `raindrop` to read that service's API",
+        metavar="FORMAT|PATH",
+        help="an export (JSON, JSON Lines, YAML, gzipped or not, Parquet, or a directory of them), an "
+        "http(s) URL, a format followed by PATH, or `langfuse` / `langsmith` / `phoenix` / `braintrust` / "
+        "`raindrop` to read that service's API",
+    )
+    p.add_argument(
+        "path", nargs="?", metavar="PATH|URL", help="with a FORMAT first: the file, directory or URL"
     )
     SOURCES.offer(p.add_argument("--format", help="default: detected"))
+    p.add_argument("--header", action="append", metavar="'NAME: VALUE'",
+                   help="with a URL: a request header (repeatable), e.g. an Authorization the URL needs; never printed")  # fmt: skip
+    p.add_argument("--cases", metavar="PATH",
+                   help="also write the file's test cases (promptfoo) to this cases file; a file with cases and "
+                        "no runs writes them to fiden/cases.jsonl without it")  # fmt: skip
+    p.add_argument("--dry-run", action="store_true", help="read and map, print the report, write nothing")
+    p.add_argument(
+        "--report", metavar="FILE", help="also write the import report (what mapped, what did not) as JSON"
+    )
     p.add_argument("--out", help="traces file to add to (default: `traces` in fiden.toml)")
     p.add_argument(
         "--feedback", metavar="NAME", help="score name that marks a trace failed when below --threshold"
@@ -356,12 +481,18 @@ def register(sub) -> None:
     )
     p.set_defaults(fn=cmd_collect)
 
-    p = sub.add_parser("export", help="export traces as ATIF 2.0 or OTLP/JSON")
-    p.add_argument("traces", type=existing_file, help="traces file to export")
-    p.add_argument("out", help="file to write (FILE.atif.jsonl is written as ATIF)")
-    p.add_argument("--format", choices=("atif", "otlp"),
-                   help="atif: an ATIF 2.0 trajectories document; otlp: OTLP/JSON "
-                        "(default: atif when OUT is named *.atif.jsonl, else otlp)")  # fmt: skip
+    p = sub.add_parser(
+        "export", help="export traces as ATIF 2.0 or OTLP/JSON, or test cases as promptfoo tests"
+    )
+    p.add_argument(
+        "traces", type=existing_file, help="traces file to export (with --format promptfoo: a cases file)"
+    )
+    p.add_argument(
+        "out", help="file to write (FILE.atif.jsonl is written as ATIF; promptfoo: .yaml or .json)"
+    )
+    p.add_argument("--format", choices=("atif", "otlp", "promptfoo"),
+                   help="atif: an ATIF 2.0 trajectories document; otlp: OTLP/JSON; promptfoo: a list of promptfoo "
+                        "tests from fiden test cases (default: atif when OUT is named *.atif.jsonl, else otlp)")  # fmt: skip
     p.set_defaults(fn=cmd_export)
 
     p = sub.add_parser("otlp", help="export traces as OTLP/JSON")
