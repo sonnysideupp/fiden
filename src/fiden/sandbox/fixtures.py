@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from fiden.sandbox.normalize import canonical, digest, exact
+from fiden.text import clip
 from fiden.tracing.codec import OpaqueValue, decode, plain
 from fiden.tracing.coverage import REPLAYABLE_KINDS, is_cut
 from fiden.tracing.production import production
@@ -191,7 +192,7 @@ def compile_traces(traces: Iterable[Trace], policy: Callable[[str], Any] | None 
 
 def _clip(value: Any, limit: int = 4000) -> Any:
     text = canonical(value)
-    return value if len(text) <= limit else text[:limit] + "…"
+    return value if len(text) <= limit else clip(text, limit, one_line=False)
 
 
 class FixtureIndex:

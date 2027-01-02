@@ -38,6 +38,7 @@ from typing import Any
 from fiden.sandbox.backends import Backend, Call, Fake, Live, Real, RunState, backend
 from fiden.sandbox.fixtures import Fixture, FixtureIndex, compile_traces, state_key, write_key
 from fiden.sandbox.normalize import Normalizer, by_name, digest, name_of
+from fiden.text import clip
 from fiden.tracing.capture import ToolRecording
 from fiden.tracing.codec import plain
 from fiden.tracing.production import production
@@ -378,7 +379,7 @@ class Environment(Cassette):
 
 def _short(value: Any, limit: int = 300) -> str:
     text = json.dumps(value, default=str, ensure_ascii=False, sort_keys=True)
-    return text if len(text) <= limit else text[:limit] + "…"
+    return clip(text, limit, one_line=False)
 
 
 __all__ = ["Backend", "Environment", "Fake", "Live", "Real", "Sandbox", "ToolPolicy"]
