@@ -34,6 +34,7 @@ another). `fiden --version` prints the version.
 | [`fiden clusters`](#fiden-clusters) | group failed traces into failure types |
 | [`fiden blame`](#fiden-blame) | which component caused each failure: re-run it with one component swapped |
 | [`fiden graph`](#fiden-graph) | the system graph: components, calls and data flow, from traces |
+| [`fiden sandbox`](#fiden-sandbox) | the sandbox built from production traces: build, status, fidelity, sync |
 | [`fiden improve`](#fiden-improve) | optimize one component at a time, in blame order, each gated |
 | [`fiden train`](#fiden-train) | post-train an open model for a component: export rows, train, serve |
 | [`fiden rescore`](#fiden-rescore) | apply the current scorer to recorded runs (no agent runs) |
@@ -686,6 +687,19 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 | `--clusters` | text: also list the failure types through each node |
 | `--diff ('A', 'B')` | compare two graphs (traces files or saved graphs): two configs or code versions |
 | `--out OUT` | write here instead of printing |
+
+## fiden sandbox
+
+| Argument | |
+| --- | --- |
+| `action` | build: compile production traces into recordings; status: tools, recordings, the score, what is stale; fidelity: measure the score; sync: add new traffic, mark what changed |
+| `project` (optional) | the project (default: project in fiden.toml) |
+| `--traces TRACES` | production traces (build, sync; default: traces in fiden.toml) |
+| `--dir DIR` | the sandbox's directory when the project does not give one (default .fiden/sandbox) |
+| `--release RELEASE` | fidelity: the release whose runs to replay (default: the latest; 'all') |
+| `-n N` | fidelity: at most this many runs (default 200) |
+| `--measure` | sync: measure the fidelity again when anything went stale |
+| `--json` | print JSON instead of text |
 
 ## fiden improve
 

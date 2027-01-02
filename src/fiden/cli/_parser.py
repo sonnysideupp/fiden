@@ -59,6 +59,9 @@
                              its own cases with the upstream replayed, gated with the end-to-end guard)
   fiden graph     [TRACES.jsonl] [--blame B.json] [--format text|json|mermaid] [--diff A B]
                              (the system graph: components, calls, data flow, per-node stats)
+  fiden sandbox   build --traces PROD.jsonl | status | fidelity [PROJECT] | sync --traces NEW.jsonl [--measure]
+                             (an environment per case from production traces; how often the unchanged
+                             production config reproduces production's outcome; stale after a release)
   fiden improve   PROJECT --traces T.jsonl [--blame B.json] --llm SPEC [--max-runs N] [--max-steps K]
                              [--plan]  (optimize one component at a time in blame order, each gated)
   fiden train export PROJECT --component NAME --component-traces T.jsonl --format sft|dpo --out DIR
@@ -105,6 +108,7 @@ from fiden.cli import (
     plugins,
     review,
     reviewers,
+    sandbox,
     ship,
     splits,
     tests,
@@ -151,6 +155,7 @@ def build() -> argparse.ArgumentParser:
     reviewers.register(sub)
     blame.register(sub)
     graph.register(sub)
+    sandbox.register(sub)
     improve.register(sub)
     train.register(sub)
     traces.register(sub)

@@ -32,10 +32,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fiden.tracing import capture as _capture_policy
 from fiden.tracing import live as _live
 from fiden.tracing import production as _production
 from fiden.tracing import state as _state
-from fiden.tracing.codec import OpaqueValue, decode, encode
+from fiden.tracing.codec import MAX_STR, OpaqueValue, decode, encode
 from fiden.tracing.span import Span, Trace, error_type
 from fiden.tracing.store import TraceStore
 from fiden.tracing.tree import assign
@@ -53,6 +54,28 @@ class ReplayedError(RuntimeError):
 
 def new_id() -> str:
     return uuid.uuid4().hex[:16]
+
+
+_UNSET = object()
+
+
+@dataclass
+class Served:
+    """How a per-case environment (`fiden.sandbox.Environment`, a cassette with a `serve` method)
+    answered one call. `replay` is the span's replay mark: "hit" (a recorded response), "real" (real
+    state: a per-run copy, or a read the environment declares safe to make live), "simulated" (a
+    model wrote it), "miss" (nothing can answer it: the call raises `ReplayMiss`) or "live"
+    (unmatched, and the environment lets it run live). `backend` and `detail` go in the span's
+    attributes. Exactly one of: `output` (encoded), `value` (a Python value), `error` (the call
+    fails with it), `run` (run the function itself)."""
+
+    replay: str
+    backend: str
+    output: Any = None
+    value: Any = _UNSET
+    error: str | BaseException | None = None
+    run: bool = False
+    detail: dict = field(default_factory=dict)
 
 
 def _key(name: str, encoded_inputs: Any) -> str:
@@ -298,6 +321,7 @@ class _Session:
     spans: dict = field(default_factory=dict)  # span id -> span, for the spans this session wrapped
     calls: dict = field(default_factory=dict)  # name -> calls started, for the cassette's `until`
     downstream: bool = False  # the cassette's `until` call has started: held components now run live
+    captured: dict = field(default_factory=dict)  # span id -> (ToolRecording, raw args): full recording
 
     def should_replay(self, name: str, replayable: bool) -> bool:
         if self.cassette is None or name in self.live_names:
@@ -530,6 +554,12 @@ def trace(
         _session.reset(tok_s)
         _parent.reset(tok_p)
         _finish_states(sess)
+        finish_env = getattr(cassette, "finish", None)  # a per-case environment: its fidelity record
+        if finish_env is not None:
+            try:
+                finish_env(t)
+            except Exception as exc:  # noqa: BLE001 - a broken environment must not lose the run's trace
+                t.meta["fidelity"] = {"error": f"{type(exc).__name__}: {exc}"}
         t.end = time.time()
         assign(t)  # each span's component and attempt (fiden.tracing.tree), stored with the run
         _production.finish(
@@ -572,16 +602,41 @@ def feedback(
         t.outcome["feedback_reasons"] = {**t.outcome.get("feedback_reasons", {}), key: str(explanation)}
 
 
-def _capture(fn: Callable, args: tuple, kwargs: dict, skip_first: bool) -> Any:
+def _bind(fn: Callable, args: tuple, kwargs: dict, skip_first: bool) -> dict:
+    """A call's arguments by name (without `self`), as raw values."""
     try:
         sig = inspect.signature(fn)
         bound = sig.bind_partial(*args, **kwargs)
         items = dict(bound.arguments)
         if skip_first and items:
             items.pop(next(iter(items)))
-        return encode(items)
+        return items
     except (TypeError, ValueError):
-        return encode({"args": list(args[1:] if skip_first else args), "kwargs": kwargs})
+        return {"args": list(args[1:] if skip_first else args), "kwargs": kwargs}
+
+
+def _capture(fn: Callable, args: tuple, kwargs: dict, skip_first: bool) -> Any:
+    return encode(_bind(fn, args, kwargs, skip_first))
+
+
+def _record_output(s: _Session, span: Span, value: Any) -> None:
+    """A call's output into its span: whole and redacted under full tool recording, else as usual."""
+    held = s.captured.pop(span.span_id, None)
+    if held is None:
+        span.output = encode(value)
+        return
+    rec, raw = held
+    span.inputs, span.output, span.attrs["io"] = rec.capture(span.name, raw, value)
+
+
+def _store_args(s: _Session, span: Span) -> None:
+    """Under full tool recording, a call answered without running (replayed, served by an environment)
+    still stores its arguments redacted."""
+    held = s.captured.pop(span.span_id, None)
+    if held is not None:
+        rec, raw = held
+        span.inputs, _, io = rec.capture(span.name, raw, None, error=True)
+        span.attrs["io"] = {**io, "args_only": True}
 
 
 def _wrap(
@@ -591,14 +646,24 @@ def _wrap(
         s = _session.get()
         if s is None:
             return None
+        rec = _capture_policy.policy()
+        full = rec is not None and rec.covers(kind, name)  # full tool recording (fiden.tracing.capture)
+        raw = _bind(fn, args, kwargs, skip_first)
         span = Span(
-            new_id(), _parent.get(), name, kind, _capture(fn, args, kwargs, skip_first), start=time.time()
+            new_id(),
+            _parent.get(),
+            name,
+            kind,
+            encode(raw, max_str=None if full else MAX_STR),
+            start=time.time(),
         )
         span.set({"replayable": replayable, **{k: encode(v) for k, v in (attrs or {}).items()}})
         s.trace.spans.append(span)
         s.spans[span.span_id] = span
         s.started(name)
         _live.span(s.trace, span)
+        if full:
+            s.captured[span.span_id] = (rec, raw)
         return s, span
 
     def try_swap(s: _Session, span: Span):
@@ -621,11 +686,44 @@ def _wrap(
             span.attrs["swap"] = "the known-good output can't be rebuilt: ran live"
             return False, None
 
+    def try_env(s: _Session, span: Span):
+        """A per-case environment's answer: (True, value), (False, None) to run the function, or None
+        when the environment does not handle this call."""
+        serve = getattr(s.cassette, "serve", None)
+        if serve is None or name in s.live_names:
+            return None
+        served = serve(name, kind, span.inputs, replayable)
+        if served is None:
+            return None
+        span.replay = served.replay
+        span.attrs["backend"] = served.backend
+        span.attrs.update({k: encode(v) for k, v in served.detail.items()})
+        if served.run:
+            return False, None
+        span.end = time.time()
+        if served.error is not None:
+            err = served.error
+            if isinstance(err, BaseException):
+                span.error, span.error_type = f"{type(err).__name__}: {err}", error_type(err)
+                raise err
+            span.error = err
+            if served.replay == "miss":
+                raise ReplayMiss(f"{name}: {err}")
+            raise ReplayedError(err)
+        if served.value is not _UNSET:
+            _record_output(s, span, served.value)
+            return True, served.value
+        span.output = served.output
+        return True, decode(served.output)
+
     def try_replay(s: _Session, span: Span):
         """Returns (True, value) when the call is answered from the cassette."""
         swapped = try_swap(s, span)
         if swapped[0]:
             return swapped
+        env = try_env(s, span)
+        if env is not None:
+            return env
         if not s.should_replay(name, replayable):
             return False, None
         hit = s.cassette.take(name, span.inputs)
@@ -652,14 +750,30 @@ def _wrap(
             span.replay = "live"  # can't rebuild the recorded value: run it for real instead
             return False, None
 
+    def answer(s: _Session, span: Span):
+        try:
+            ok, value = try_replay(s, span)
+        except BaseException:
+            _store_args(s, span)
+            raise
+        if ok:
+            _store_args(s, span)
+        return ok, value
+
     def finish(span: Span, value: Any = None, exc: BaseException | None = None):
         span.end = time.time()
+        s = _session.get()
         if exc is not None:
             span.error = f"{type(exc).__name__}: {exc}"
             span.error_type = error_type(exc)
+            if s is not None and (held := s.captured.pop(span.span_id, None)) is not None:
+                rec, raw = held
+                span.inputs, _, span.attrs["io"] = rec.capture(name, raw, None, error=True)
+        elif s is not None:
+            _record_output(s, span, value)
         else:
             span.output = encode(value)
-        if (s := _session.get()) is not None:
+        if s is not None:
             _live.span(s.trace, span)
 
     if inspect.iscoroutinefunction(fn):
@@ -670,7 +784,7 @@ def _wrap(
             if started is None:
                 return await _auto_root(fn, kind, args, kwargs, coro=True)
             s, span = started
-            ok, value = try_replay(s, span)
+            ok, value = answer(s, span)
             if ok:
                 _live.span(s.trace, span)
                 return value
@@ -693,7 +807,7 @@ def _wrap(
         if started is None:
             return _auto_root(fn, kind, args, kwargs)
         s, span = started
-        ok, value = try_replay(s, span)
+        ok, value = answer(s, span)
         if ok:
             _live.span(s.trace, span)
             return value

@@ -21,3 +21,20 @@ and `code.lineno` (newer conventions also use `code.file.path`, `code.function.n
 
 So fiden cloud can say which file and function a failure comes from, while the code itself stays in the
 team's infrastructure.
+
+## Full tool recording in the TypeScript SDK
+
+The Python SDK's `fd.record_tools()` keeps a tool call's whole arguments and response (up to a size
+cap, marked incomplete past it), with redaction hooks and stable placeholders, so a
+[sandbox](concepts/sandbox.md) can serve the call back. The TypeScript SDK has only `maxStringLength`,
+which raises the cut for every span. Plan: a `recordTools({ maxBytes, redact, pii, tools })` option
+that applies to `fd.tool` and `fd.retriever` spans only. It would write the same `fiden.io` attribute
+(`complete`, `bytes`, `sha`, `redacted`) over OTLP, and use the same placeholder scheme (a salted
+SHA-256 of the value), so recordings from either SDK match each other's calls.
+
+## A conformance check for simulated tools
+
+`fiden.sandbox.Simulated` marks every response it writes, and the gate limits how many it may lean
+on. Before it can stand in for a tool that writes, it needs a conformance check. Replay the tool's
+recorded calls through the simulator, including its error states, and report agreement per tool,
+as fidelity is reported for the sandbox as a whole.

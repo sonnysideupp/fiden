@@ -49,6 +49,7 @@ nav:
       - Gate statistics: concepts/gate-statistics.md
       - The test-set ledger: concepts/test-set-ledger.md
       - Replay fidelity: concepts/replay-fidelity.md
+      - The sandbox and its fidelity: concepts/sandbox.md
       - Where errors come from: concepts/errors.md
       - Judge audit: concepts/judge-audit.md
       - Blame: concepts/blame.md
@@ -63,6 +64,7 @@ nav:
       - Describing the project: guides/project.md
       - Optimize and gate: guides/optimize.md
       - Fast gates: guides/fast-gates.md
+      - "A sandbox from production: fiden sandbox": guides/sandbox.md
       - Comparing base and candidate: guides/compare.md
       - "From \"can't tell\" to a verdict": guides/to-a-verdict.md
       - Certify any PR: guides/certify-a-pr.md

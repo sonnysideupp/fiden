@@ -150,6 +150,7 @@ REAL = {
     "clusters": (["clusters", "{traces}"], 0, "failure types"),
     "blame": (["blame", "{spec}", "--traces", "{traces}", "--plan"], 0, "swap runs planned"),
     "graph": (["graph", "{traces}"], 0, "data flow"),
+    "sandbox": (["sandbox", "build", "--traces", "{traces}", "--dir", "{tmp}/sb"], 0, "production runs,"),
     "improve": (["improve", "{spec}", "--traces", "{traces}", "--plan"], 0, "plan only: nothing was run"),
     "train export": (
         [

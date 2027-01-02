@@ -135,6 +135,7 @@ by = "{by}"
 # alpha = 0.05                  # chance of any false drift alarm per epoch, over every metric and look
 # min_samples = 50              # scored runs on each side before anything may alarm
 # judge = "claude-code:haiku"   # without a project: the judge model, with rubric = "..."
+# sandbox_remeasure = false     # after syncing the sandbox with new traffic, measure its fidelity again (agent runs)
 
 [issues]
 # The Issues inbox (fiden issues, fiden ui): the failure types and drift alarms fiden monitor follows.
@@ -189,6 +190,7 @@ MONITOR_KEYS = {
     "alpha", "min_samples", "min_effect", "reference_days", "epoch_days",
     "slot_after",
     "store", "judge", "rubric", "component_judge", "session_judge", "every",
+    "sandbox_remeasure",
 }  # fmt: skip
 
 
