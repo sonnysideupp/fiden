@@ -71,6 +71,15 @@ _CODE_PROVIDERS = ("python:", "file://", "http:", "https:", "exec:", "webhook:",
 # -- detection -------------------------------------------------------------------------------------------
 
 
+def _obj(v: Any) -> dict[str, Any]:
+    """`v` if it is a JSON object, else an empty one: a field read from a file may hold anything."""
+    return v if isinstance(v, dict) else {}
+
+
+def _obj_or_none(v: Any) -> dict[str, Any] | None:
+    return v if isinstance(v, dict) else None
+
+
 def is_output(d: Any) -> bool:
     """An eval's output file (`OutputFile`, or a `ResultsFile` from the database)."""
     return isinstance(d, dict) and isinstance(d.get("results"), dict) and isinstance(d["results"].get("results"), list) \
@@ -263,7 +272,7 @@ def _merge_default(test: dict, default: dict) -> dict:
 
 def _expand_vars(test: dict) -> list[dict]:
     """One test per combination of array vars (promptfoo's var expansion), unless disabled."""
-    vars_ = test.get("vars") if isinstance(test.get("vars"), dict) else {}
+    vars_ = _obj(test.get("vars"))
     arrays = {k: v for k, v in vars_.items() if isinstance(v, list)}
     if not arrays or (test.get("options") or {}).get("disableVarExpansion"):
         return [test]
@@ -284,7 +293,7 @@ def suite_tests(records: list[Any], base: Path | None = None) -> list[dict]:
         elif is_result(r):
             _add_result_test(r, tests, seen)
         elif is_config(r):
-            default = r.get("defaultTest") if isinstance(r.get("defaultTest"), dict) else {}
+            default = _obj(r.get("defaultTest"))
             if isinstance(r.get("defaultTest"), str):
                 loaded = _load_tests(r["defaultTest"], base)
                 default = loaded[0] if loaded and isinstance(loaded[0], dict) else {}
@@ -310,7 +319,7 @@ def suite_tests(records: list[Any], base: Path | None = None) -> list[dict]:
 
 
 def _add_result_test(res: dict, tests: list[dict], seen: set[str]) -> None:
-    tc = res.get("testCase") if isinstance(res.get("testCase"), dict) else None
+    tc = _obj_or_none(res.get("testCase"))
     if tc is None:
         return
     tc = {k: v for k, v in tc.items() if k in _TEST_KEYS}
@@ -420,7 +429,8 @@ def test_case(test: dict) -> Case:
                     "passes a case only when all its checks pass")  # fmt: skip
     if any(isinstance(a, dict) and a.get("type") in ("contains", "contains-all") for a in asserts):
         report.note("contains and contains-all became facts, which fiden matches ignoring case")
-    vars_ = test.get("vars") if isinstance(test.get("vars"), dict) else {"vars": test.get("vars")}
+    raw_vars = test.get("vars")
+    vars_: dict[str, Any] = raw_vars if isinstance(raw_vars, dict) else {"vars": raw_vars}
     meta: dict[str, Any] = {"source": "promptfoo",
                             "promptfoo": {"test": plain(test), "unmapped": unmapped, "expected": plain(expected)}}  # fmt: skip
     if test.get("description"):
@@ -444,7 +454,7 @@ def _usage(u: Any) -> dict | None:
     out = {"input_tokens": int(u.get("prompt") or 0), "output_tokens": int(u.get("completion") or 0)}
     if isinstance(u.get("total"), int):
         out["total_tokens"] = u["total"]
-    details = u.get("completionDetails") if isinstance(u.get("completionDetails"), dict) else {}
+    details = _obj(u.get("completionDetails"))
     for key, field in (("reasoning_tokens", "reasoning"), ("cache_read_input_tokens", "cacheReadInputTokens"),
                        ("cache_write_input_tokens", "cacheCreationInputTokens")):  # fmt: skip
         if isinstance(details.get(field), int) and details[field]:
@@ -455,12 +465,11 @@ def _usage(u: Any) -> dict | None:
 def _result_trace(res: dict, eval_id: str | None, at: float) -> Trace:
     tc = {k: v for k, v in (res.get("testCase") or {}).items() if k in _TEST_KEYS}
     cid = case_id(tc) if tc else None
-    provider = (
-        res.get("provider") if isinstance(res.get("provider"), dict) else {"id": str(res.get("provider"))}
-    )
+    raw_provider = res.get("provider")
+    provider: dict[str, Any] = raw_provider if isinstance(raw_provider, dict) else {"id": str(raw_provider)}
     pid = str(provider.get("id") or "provider")
-    response = res.get("response") if isinstance(res.get("response"), dict) else {}
-    prompt = res.get("prompt") if isinstance(res.get("prompt"), dict) else {}
+    response = _obj(res.get("response"))
+    prompt = _obj(res.get("prompt"))
     latency = (res.get("latencyMs") or response.get("latencyMs") or 0) / 1000
     error = res.get("error") or response.get("error") if res.get("failureReason") == 2 else None
     attrs: dict[str, Any] = {"provider": pid}
@@ -479,7 +488,7 @@ def _result_trace(res: dict, eval_id: str | None, at: float) -> Trace:
                 name=str(provider.get("label") or pid), kind="agent" if pid.startswith(_CODE_PROVIDERS) else "llm",
                 inputs=encode(prompt.get("raw")), output=encode(response.get("output")), error=error,
                 start=at, end=at + latency, attrs=attrs)  # fmt: skip
-    grading = res.get("gradingResult") if isinstance(res.get("gradingResult"), dict) else {}
+    grading = _obj(res.get("gradingResult"))
     outcome: dict[str, Any] = {"passed": bool(res.get("success")), "score": float(res.get("score") or 0.0),
                                "detail": str(grading.get("reason") or res.get("error") or "")[:500]}  # fmt: skip
     named = {k: float(v) for k, v in (res.get("namedScores") or {}).items() if isinstance(v, (int, float))}
@@ -603,8 +612,8 @@ def to_promptfoo(cases: list[Case]) -> tuple[list[dict], dict[str, int]]:
     tests: list[dict] = []
     left_out: dict[str, int] = {}
     for c in cases:
-        pf = c.meta.get("promptfoo") if isinstance(c.meta.get("promptfoo"), dict) else None
-        original = pf.get("test") if pf and isinstance(pf.get("test"), dict) else None
+        pf = _obj(c.meta.get("promptfoo"))
+        original = _obj_or_none(pf.get("test"))
         if original is not None and _canonical(pf.get("expected") or {}) == _canonical(c.expected or {}) \
                 and _canonical(original.get("vars") or {}) == _canonical(c.inputs):  # fmt: skip
             tests.append(plain(original))

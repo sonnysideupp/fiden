@@ -49,6 +49,15 @@ _BUILD_KEYS = {"environment": "environment", "release": "version", "version": "v
 _COMPONENT_TYPES = ("handoff", "guardrail", "custom", "mcp_tools", "speech_group")
 
 
+def _obj(v: Any) -> dict[str, Any]:
+    """`v` if it is a JSON object, else an empty one: a field read from a file may hold anything."""
+    return v if isinstance(v, dict) else {}
+
+
+def _obj_or_none(v: Any) -> dict[str, Any] | None:
+    return v if isinstance(v, dict) else None
+
+
 def is_agents_record(r: Any) -> bool:
     return isinstance(r, dict) and r.get("object") in ("trace", "trace.span")
 
@@ -117,7 +126,8 @@ def _chat_tool_calls(messages: Any) -> list[dict] | None:
     calls = []
     for m in messages if isinstance(messages, list) else []:
         for c in (m.get("tool_calls") or []) if isinstance(m, dict) else []:
-            fn = c.get("function") if isinstance(c, dict) and isinstance(c.get("function"), dict) else {}
+            c = _obj(c)
+            fn = _obj(c.get("function"))
             call = {"id": c.get("id"), "name": fn.get("name"), "arguments": maybe_json(fn.get("arguments"))}
             calls.append({k: v for k, v in call.items() if v is not None})
     return calls or None
@@ -150,7 +160,7 @@ def _error(e: Any) -> str | None:
 
 def _span(r: dict, parent: str | None) -> Span | None:
     """One span export as a fiden span, or None for the SDK's turn grouping."""
-    d = r.get("span_data") if isinstance(r.get("span_data"), dict) else {}
+    d = _obj(r.get("span_data"))
     kind_raw = str(d.get("type") or "custom")
     attrs: dict[str, Any] = {"source": "openai-agents", "sdk_type": kind_raw}
     inputs: Any = None
@@ -174,7 +184,7 @@ def _span(r: dict, parent: str | None) -> Span | None:
         ):
             attrs["model_config"] = encode(cfg)
     elif kind_raw == "response":
-        resp = d.get("response") if isinstance(d.get("response"), dict) else None
+        resp = _obj_or_none(d.get("response"))
         kind = "llm"
         attrs["response_id"] = d.get("response_id") or (resp or {}).get("id")
         attrs["usage"] = encode(_usage(d.get("usage") or (resp or {}).get("usage")))
@@ -229,7 +239,7 @@ def _span(r: dict, parent: str | None) -> Span | None:
         inputs, output = d.get("input"), {"audio_format": fmt}
         report.note("transcription and speech spans are kept without their audio")
     elif kind_raw == "custom":
-        data = d.get("data") if isinstance(d.get("data"), dict) else {}
+        data = _obj(d.get("data"))
         if data.get("sdk_span_type") == "turn":
             return None
         kind, name = "component", str(d.get("name") or "custom")
@@ -324,7 +334,7 @@ def from_openai_agents(
                           [s for s in spans if s.parent_id is None], spans), key=lambda s: s.start)  # fmt: skip
         body = detach_root(spans, root)
         head = heads.get(tid) or {}
-        meta_in = head.get("metadata") if isinstance(head.get("metadata"), dict) else {}
+        meta_in = _obj(head.get("metadata"))
         build, user, props = _production(meta_in)
         meta: dict[str, Any] = {"source": "openai-agents"}
         if head.get("group_id"):

@@ -132,13 +132,18 @@ class ImportReport:
         return out
 
 
+def _obj(v: Any) -> dict[str, Any]:
+    """`v` if it is a JSON object, else an empty one: a field read from a file may hold anything."""
+    return v if isinstance(v, dict) else {}
+
+
 def _user(t: Trace) -> bool:
     prod = t.meta.get("production")
     return bool(t.meta.get("user") or (isinstance(prod, dict) and prod.get("user")))
 
 
 def _release(t: Trace) -> bool:
-    prod = t.meta.get("production") if isinstance(t.meta.get("production"), dict) else {}
+    prod = _obj(t.meta.get("production"))
     return bool(t.meta.get("release") or any(prod.get(k) for k in ("deploy", "commit", "version")))
 
 
