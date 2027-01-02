@@ -640,6 +640,11 @@ break is listed under "Breaking changes").
 - The progress line says why runs were left unscored: "N unscored (latest: ...)".
 - paired-v2 gates count the interleaved schedule's wall time once, not once per arm, so "runs at
   once on average" is no longer half the real figure.
+- An adapter registered by hand (`fiden train register NAME --base MODEL --adapter DIR`) passed the
+  gate's **training data held out** check as "a base model", so a LoRA trained on the test cases
+  elsewhere could be ACCEPTED. With no training record the check is UNVERIFIED, as for a model
+  served at a URL: the gate is INCONCLUSIVE until the adapter is trained with `fiden train run` or
+  the gate is run with `--trust-unverified-model`.
 
 ## [0.1.0]
 

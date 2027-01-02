@@ -372,8 +372,9 @@ def register(sub) -> None:
     p.add_argument("--run-anyway", action="store_true",
                    help="run every test case even when the verdict is decided before (changed tests, no power)")  # fmt: skip
     p.add_argument("--trust-unverified-model", action="store_true",
-                   help="pass the training-data check for a local model served at a URL (whose training data "
-                        "can't be checked) as trusted, not verified; without it such a gate is never ACCEPTED")  # fmt: skip
+                   help="pass the training-data check for a local model whose training data can't be checked "
+                        "(served at a URL, or an adapter registered by hand) as trusted, not verified; without "
+                        "it such a gate is never ACCEPTED")  # fmt: skip
     p.add_argument("--quiet", action="store_true",
                    help="no progress lines, and only the verdict, its summary and the checks that did not pass "
                         "(no case table, DESIGN or TIME lines; --out keeps everything)")  # fmt: skip

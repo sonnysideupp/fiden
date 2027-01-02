@@ -208,7 +208,7 @@ Install fiden's skills (/fiden-instrument, /fiden-setup, /fiden) and register it
 | `--trials TRIALS` | runs per test case (default: the project's trials) |
 | `--design {paired-v2,paired-v1}` | the gate's design (default: [gate] design in fiden.toml, else paired-v2). paired-v2 plans each case's trials from stored runs, pools stored base runs behind a drift check (opt-in, [gate] pool = true), interleaves the two arms and decides with a stratified permutation test; paired-v1, fiden 0.1's default, decides with the bootstrap CI and sign test and stops early; see docs/guides/fast-gates.md |
 | `--run-anyway` | run every test case even when the verdict is decided before (changed tests, no power) |
-| `--trust-unverified-model` | pass the training-data check for a local model served at a URL (whose training data can't be checked) as trusted, not verified; without it such a gate is never ACCEPTED |
+| `--trust-unverified-model` | pass the training-data check for a local model whose training data can't be checked (served at a URL, or an adapter registered by hand) as trusted, not verified; without it such a gate is never ACCEPTED |
 | `--quiet` | no progress lines, and only the verdict, its summary and the checks that did not pass (no case table, DESIGN or TIME lines; --out keeps everything) |
 | `--continue DIR` | continue the INSUFFICIENT_EVIDENCE / INCONCLUSIVE gate in DIR on added evidence: its looks share one alpha (an e-process; see docs/guides/to-a-verdict.md) |
 | `--test-set VERSION` | judge on a test-set version from `fiden tests generate --to-power` |

@@ -579,6 +579,40 @@ def test_a_base_open_model_is_a_change_too(crew, tmp_path, capsys):
     assert main(["train", "models"]) == 0 and spec in capsys.readouterr().out
 
 
+def test_an_adapter_registered_by_hand_is_unverified_not_a_base_model(crew, tmp_path, capsys):
+    """An adapter fiden did not train has no record of its training data: it may have been trained on
+    the test cases, so the check is UNVERIFIED (the gate is INCONCLUSIVE, never ACCEPTED) until the
+    user trusts it by flag, as for a model served at a URL. It was passed as "a base model"."""
+    from fiden.exit_codes import INCONCLUSIVE
+
+    adapter = tmp_path / "mine"
+    adapter.mkdir()
+    (adapter / "adapters.safetensors").write_bytes(b"trained somewhere else")
+    assert main(["train", "register", "hand", "--base", "mlx-community/Qwen3-8B-4bit",
+                 "--adapter", str(adapter)]) == 0  # fmt: skip
+    spec = capsys.readouterr().out.split()[1]
+    (tmp_path / "cand.json").write_text(json.dumps({"reviewer_model": spec}))
+    gate = ["gate", "proj.py:project", "--candidate", "cand.json", *COMPONENT, "--out", "gate"]
+    assert main(gate) == INCONCLUSIVE
+    out = capsys.readouterr().out
+    assert "a base model" not in out
+    assert (
+        f"UNVERIFIED training data held out: {spec}: an adapter with no training record, so what it was "
+        "trained on can't be checked" in out
+    )
+    assert out.splitlines()[-1].startswith("NEXT  train the adapter with fiden train run")
+    held = next(
+        c
+        for c in json.loads((tmp_path / "gate" / "gate.json").read_text())["checks"]
+        if c["name"] == "training data held out"
+    )
+    assert held["status"] == "unverified" and held["passed"] is False
+
+    assert main([*gate[:-2], "--out", "gate2", "--trust-unverified-model"]) == 0
+    out = capsys.readouterr().out
+    assert "TRUSTED training data held out:" in out and "trusted, not verified" in out
+
+
 def test_training_refusals_exit_64_and_a_failed_run_exits_70(crew, tmp_path, capsys, monkeypatch):
     """Through `fiden.cli:run`, the real entry point: a refusal (configuration or environment) is a
     usage error; a run that started and failed is 70 with a one-line reason, never a verdict code."""

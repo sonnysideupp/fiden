@@ -70,7 +70,10 @@ fiden gate app.py:project --component qa --component-traces runs.jsonl --judge c
   answering leaves its runs unscored (INCONCLUSIVE), not failed.
 - **The gate** adds the check **training data held out**: the manifest's cases and groups against
   every validation, test and guard case. A model trained on any of them is REJECTED before a test case
-  runs. A base model with no training record passes with a note. The check lives in the one gate path
+  runs. A base model with no training record passes with a note. An adapter registered by hand
+  (`fiden train register NAME --base MODEL --adapter DIR`, not trained by `fiden train run`) has no
+  record of what it was trained on, so the check is UNVERIFIED, as for a model served at a URL, until
+  you pass `--trust-unverified-model`. The check lives in the one gate path
   (`fiden.actions.run_gate`), so `fiden gate`, `fiden optimize`'s final gate and the pytest plugin all
   apply it.
 - **The comparison report** ([`fiden compare`](compare.md), and the terminal, report.md, report.html and

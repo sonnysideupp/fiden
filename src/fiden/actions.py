@@ -923,10 +923,13 @@ def _next_step(project, policy, base_run, test, looks: GateLooks, result, contin
         no_verdict = [c for c in result.checks if not c.passed and c.status != "unverified"]
         if not no_verdict and any(c.status == "unverified" for c in result.checks):
             # only an unverifiable model stood in the way: more runs would not help
+            served = any("served at a URL" in c.detail for c in result.checks if c.status == "unverified")
+            fix = ("register the local model (fiden train register NAME --base MODEL [--adapter DIR]) so fiden "
+                   "can check its training data" if served else "train the adapter with fiden train run, which "
+                   "records what it was trained on")  # fmt: skip
             return {"action": "register the model, or trust it", "kind": "unverified", "amount": None, "runs": 0,
-                    "command": "", "line": "register the local model (fiden train register NAME --base MODEL "
-                    "[--adapter DIR]) so fiden can check its training data and re-run the gate, or re-run it "
-                    "with --trust-unverified-model to accept it unverified (no agent runs needed for the base)"}  # fmt: skip
+                    "command": "", "line": f"{fix}, then re-run the gate; or re-run it with "
+                    "--trust-unverified-model to accept it unverified (no agent runs needed for the base)"}  # fmt: skip
         if "replay fidelity" in why:
             return {"action": "record the tool calls that ran live", "kind": "replay", "amount": None,
                     "runs": None, "command": "", "line": "record the tool calls that ran live (no more groups "

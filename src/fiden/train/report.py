@@ -68,9 +68,10 @@ TRUST_FLAG = "--trust-unverified-model"
 
 def held_out_check(models: list[dict], project, trust_unverified: bool = False) -> Check | None:
     """Fails when a model in the change was trained on a validation or test case (or one of their
-    groups), or when its record can't be read. A model served at a URL can't be checked: the check
-    is then UNVERIFIED (the gate can't accept the change), or, with `trust_unverified`, TRUSTED
-    (passed, and recorded as trusted rather than verified). None when the change holds no local model."""
+    groups), or when its record can't be read. A model served at a URL, or an adapter registered by
+    hand (no training record), can't be checked: the check is then UNVERIFIED (the gate can't accept
+    the change), or, with `trust_unverified`, TRUSTED (passed, and recorded as trusted rather than
+    verified). None when the change holds no local model."""
     if not models:
         return None
     ids, groups = _held_out(project)
@@ -80,10 +81,17 @@ def held_out_check(models: list[dict], project, trust_unverified: bool = False) 
             problems.append(f"{m['spec']}: {m['error']}")
             continue
         if m.get("cached") is False:
-            unseen.append(m["spec"])
+            unseen.append((f"{m['spec']}: served at a URL, so its training data can't be checked",
+                           "register the model (fiden train register NAME --base MODEL [--adapter DIR]) "
+                           "so fiden can check it"))  # fmt: skip
             m["verified"], m["trusted"] = False, trust_unverified
             continue
         data = (m.get("training") or {}).get("data")
+        if not data and m.get("adapter"):  # registered by hand: trained somewhere, on who knows what
+            unseen.append((f"{m['spec']}: an adapter with no training record, so what it was trained on "
+                           "can't be checked", "train it with fiden train run, which records its data"))  # fmt: skip
+            m["verified"], m["trusted"] = False, trust_unverified
+            continue
         if not data:
             notes.append(f"{m['spec']}: no training record (a base model)")
             continue
@@ -104,14 +112,11 @@ def held_out_check(models: list[dict], project, trust_unverified: bool = False) 
     if problems:
         return Check(name, False, "; ".join(problems))
     if unseen:
-        specs = ", ".join(unseen)
         if trust_unverified:
-            detail = (f"{specs}: served at a URL, so its training data can't be checked; trusted, not "
-                      f"verified ({TRUST_FLAG})")  # fmt: skip
+            detail = f"{'; '.join(what for what, _ in unseen)}; trusted, not verified ({TRUST_FLAG})"
             return Check(name, True, "; ".join([detail, *notes]), status="trusted")
-        detail = (f"{specs}: served at a URL, so its training data can't be checked; register the model "
-                  f"(fiden train register NAME --base MODEL [--adapter DIR]) so fiden can check it, or pass "
-                  f"{TRUST_FLAG} to accept it anyway")  # fmt: skip
+        detail = "; ".join(f"{what}; {advice}" for what, advice in unseen)
+        detail += f", or pass {TRUST_FLAG} to accept it anyway"
         return Check(name, False, "; ".join([detail, *notes]), status="unverified")
     return Check(name, True, "; ".join(notes))
 
