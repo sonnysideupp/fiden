@@ -221,12 +221,12 @@ def summary(comp: Comparison, color: bool = False, width: int | None = None) -> 
         for where, line in m.usage.items():
             row("local", f"{where}: {line}")
     for g in comp.guards:
-        state = "PASS" if g.passed else "FAIL" if g.passed is False else ""
+        state = "PASS" if g.passed else "UNDECIDED" if g.undecided else "FAIL" if g.passed is False else ""
         text = _paired_text(g.paired, "score", comp.top) if g.paired else g.detail
         row(
             f"guard {g.name}",
             f"{text}  {state}",
-            "good" if g.passed else "bad" if g.passed is False else None,
+            "good" if g.passed else "warn" if g.undecided else "bad" if g.passed is False else None,
         )
     for s in comp.slices[:8]:
         row(f"tag {s.tag}", f"{_paired_text(s.paired, 'score', comp.top)} {fmt.pvalue(s.paired.p_better)}, "

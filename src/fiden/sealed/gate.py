@@ -57,7 +57,8 @@ REASONS = {
     "insufficient_evidence": "the sealed gate set could not show any change",
     "runs_incomplete": "runs were left unscored, ran live or hit infra errors; re-run once fixed",
     "shown_worse": "shown worse, or a case regressed",
-    "guard_failed": "a guard suite was not shown non-inferior",
+    "guard_failed": "a guard suite was shown worse beyond its tolerance, or left cases unscored",
+    "guard_undecided": "shown better, but a guard suite has too few cases to rule out harm; add guard cases",
     "training_data": "the change's model was trained on held-out cases",
     "tampered": "what judges the change was modified",
     "budget_spent": "the sealed gate set has answered all its queries; a person refreshes it",
@@ -117,7 +118,8 @@ def coarse(run) -> tuple[str, str, str]:
     """(verdict, reason, message) of a `fiden.actions.GateRun`: what a proposing agent may learn of it.
     INSUFFICIENT_EVIDENCE is INCONCLUSIVE here; no number about any case is in the message."""
     v = run.verdict
-    names = [c.name for c in (run.checks or []) if not c.passed and c.status != "unverified"]
+    checks = run.checks or []
+    names = [c.name for c in checks if not c.passed and c.status not in ("unverified", "undecided")]
     if v == "ACCEPTED":
         return "ACCEPTED", "improved", REASONS["improved"]
     if v == "INSUFFICIENT_EVIDENCE":
@@ -125,7 +127,11 @@ def coarse(run) -> tuple[str, str, str]:
     if v == "INCONCLUSIVE":
         r = run.result
         runs = run.stopped in ("budget",) or (r is not None and r.inconclusive)
-        reason = "runs_incomplete" if runs else "not_shown_better"
+        # the test split showed it better and only a guard too small to decide held it back
+        # (`fiden.evals.guards`): says so, with no number about any case
+        guard = (any(c.status == "undecided" and c.name.startswith("guard") for c in checks)
+                 and any(c.name == "test improvement" and c.passed for c in checks))  # fmt: skip
+        reason = "runs_incomplete" if runs else "guard_undecided" if guard else "not_shown_better"
         message = REASONS[reason]
         if run.stopped == "budget":
             message = "the gate needs more agent runs than max_runs allows; nothing was run"

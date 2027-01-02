@@ -24,8 +24,8 @@ GITHUB_LIMIT = COMMENT_LIMIT
 ICON = {"ACCEPTED": "✅", "REJECTED": "❌", "INCONCLUSIVE": "⚠️", "INSUFFICIENT_EVIDENCE": "⚠️"}
 WHY = {
     "ACCEPTED": "better on held-out test cases, with no guard regressions.",
-    "REJECTED": "shown worse on held-out test cases, or not safe (a guard, a must-pass case, or an integrity "
-    "check failed). Don't merge.",
+    "REJECTED": "shown worse on held-out test cases, or not safe (a guard shown worse, a must-pass case, or an "
+    "integrity check failed). Don't merge.",
     "INCONCLUSIVE": "no verdict: some test cases could not be scored (model budget, outage), or too many "
     "tool calls ran live instead of replaying. Re-run the gate once that is fixed.",
     "INSUFFICIENT_EVIDENCE": "the test split could not have shown any change to be better (too few test "
@@ -33,6 +33,9 @@ WHY = {
 }
 UNDECIDED_WHY = ("not shown better, and not shown worse: the test cases can't tell. This is no evidence "
                  "against the change, and none for it: don't merge on it; see what would settle it.")  # fmt: skip
+GUARD_WHY = ("shown better on held-out test cases, but a guard suite has too few cases to rule out harm or "
+             "show it. This is no evidence against the change: don't merge on it yet; add the guard cases "
+             "below and gate again.")  # fmt: skip
 SPENT_WHY = ("not run: this candidate's earlier looks on these test cases spent its alpha, so a new look could "
              "not accept it. Why, and what can be done, is below.")  # fmt: skip
 UNVERIFIED_WHY = ("no verdict: the change's local model is served at a URL, so fiden could not check "
@@ -54,6 +57,8 @@ def why(comp: Comparison) -> str:
     held = [c for c in comp.checks if not c.get("passed")]
     if comp.verdict == "INCONCLUSIVE" and held and all(c.get("status") == "unverified" for c in held):
         return UNVERIFIED_WHY
+    if comp.undecided and comp.settle.get("kind") == "guard":
+        return GUARD_WHY
     if comp.undecided:
         return UNDECIDED_WHY
     if comp.verdict == "INSUFFICIENT_EVIDENCE" and comp.settle.get("kind") == "alpha":
@@ -219,7 +224,7 @@ def stats_table(comp: Comparison, t: Text) -> list[str]:
         else:
             out.append(_paired_row(f"test {t(comp.measure, 40)}", p, comp, note))
     for g in comp.guards:
-        state = " ✅" if g.passed else " ❌" if g.passed is False else ""
+        state = " ✅" if g.passed else " ❔ undecided" if g.undecided else " ❌" if g.passed is False else ""
         if g.paired is not None and v2:
             q = g.paired
             out.append(f"| guard: {t(g.name, 40)}{state} | {fmt.score(q.baseline, comp.top)} | "

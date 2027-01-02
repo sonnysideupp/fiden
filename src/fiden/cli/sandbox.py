@@ -80,8 +80,10 @@ def cmd_sandbox(a) -> int:
             "fiden sandbox fidelity needs the project (its build and scorer): pass it or set project"
         )
     if a.action == "fidelity":
-        from fiden.sandbox.fidelity import measure
+        from fiden.evals.gate import GatePolicy
+        from fiden.sandbox.fidelity import measure, under_floor
 
+        floor = GatePolicy().min_fidelity
         rep = measure(sb, project.build, project.scorer, cases=_cases(project), release=a.release, limit=a.n,
                       workers=project.workers)  # fmt: skip
         if a.json:
@@ -92,9 +94,8 @@ def cmd_sandbox(a) -> int:
                 print(f"  {n} not reproduced, first diverging at: {kind}")
             for r in [r for r in rep.rows if not r["reproduced"]][:5]:
                 print(f"    {r['case']}: {r['divergence']['detail'][:200]}")
-        from fiden.evals.gate import GatePolicy
-
-        floor = GatePolicy().min_fidelity
+            if rep.runs and (rep.low or 0) < floor:
+                print(f"a gate in this sandbox has no verdict: {under_floor(rep.to_dict(rows=False), floor)}")
         return 0 if rep.runs and (rep.low or 0) >= floor else 2
     if a.action == "sync":
         from fiden.sandbox.fidelity import measure

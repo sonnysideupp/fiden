@@ -205,6 +205,10 @@ class PowerOut(BaseModel):
     power: dict[str, Any]
     advice: str | None
     note: str | None
+    guards: list[dict[str, Any]] = Field(default_factory=list, description="Each guard suite: its groups, how "
+                                         "many worse groups it absorbs, and whether one worse group already "
+                                         "fails it (tight: a candidate that breaks any of its cases is "
+                                         "INCONCLUSIVE, not ACCEPTED).")  # fmt: skip
 
 
 class ProjectOut(BaseModel):

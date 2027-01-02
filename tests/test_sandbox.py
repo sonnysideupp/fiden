@@ -648,3 +648,17 @@ def test_full_recording_covers_async_tools():
 
     t = asyncio.run(main())
     assert t.spans[0].attrs["io"]["complete"] and "eve@example.com" not in json.dumps(t.spans[0].to_dict())
+
+
+def test_a_fidelity_under_the_floor_for_want_of_groups_says_how_many_would_clear_it(tmp_path):
+    """12 of 12 runs of a new release reproduced (11 groups): 95% CI 74%-100%, under the 80% floor only
+    because the interval is wide (docs/guides/sandbox.md). The check says so, and how many groups clear it."""
+    sb = _sandbox_with_score(tmp_path, low=0.741)
+    sb.manifest["fidelity"].update({"share": 1.0, "runs": 12, "groups": 11, "high": 1.0})
+    base, cand, cases = _gate_runs(sb)
+    r = gate(base, cand, cases, fidelity=sb.fidelity_state())
+    check = {c.name: c for c in r.checks}["sandbox fidelity"]
+    assert r.verdict == "INCONCLUSIVE" and not check.passed
+    assert "only because 11 case groups are too few to show it" in check.detail
+    assert "about 16 groups reproduced at that rate would" in check.detail
+    assert fid.groups_to_clear(1.0, 0.8) == 16 and fid.groups_to_clear(0.75, 0.8) is None

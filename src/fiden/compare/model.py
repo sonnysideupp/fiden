@@ -273,6 +273,11 @@ class Guard:
     paired: Paired | None
     passed: bool | None
     detail: str = ""
+    status: str = ""  # "undecided": too few guard groups to rule out harm or show it (`fiden.evals.guards`)
+
+    @property
+    def undecided(self) -> bool:
+        return self.passed is False and self.status == "undecided"
 
 
 @dataclass
@@ -346,6 +351,10 @@ class ModelUse:
 
 # what a verdict says about the change, beside it: worse (or not safe), or can't tell either way
 # (ACCEPTED needs no gloss: it says better)
+# gate.json's `inconclusive.kind` for evidence that settles nothing: on the test split ("evidence"), or only
+# on a guard too small to rule out harm ("guard", `fiden.evals.guards`)
+UNDECIDED_KINDS: tuple[str | None, ...] = ("evidence", "guard")
+
 FINDING = {
     "REJECTED": "worse or not safe",
     "INCONCLUSIVE": "can't tell",
@@ -475,7 +484,7 @@ class Comparison:
     @property
     def undecided(self) -> bool:
         """INCONCLUSIVE because the evidence settles nothing (not because runs were left unscored)."""
-        return self.verdict == "INCONCLUSIVE" and self.settle.get("kind") == "evidence"
+        return self.verdict == "INCONCLUSIVE" and self.settle.get("kind") in UNDECIDED_KINDS
 
     @property
     def settle_lines(self) -> list[str]:
@@ -851,7 +860,7 @@ def build(
     for name, d in sorted((gate.get("guards") or {}).items()):
         chk = by_check.get(f"guard: {name}")
         guards.append(Guard(name, Paired.from_dict(d), chk.get("passed") if chk else None,
-                            chk.get("detail", "") if chk else ""))  # fmt: skip
+                            chk.get("detail", "") if chk else "", chk.get("status", "") if chk else ""))  # fmt: skip
     from fiden.evals.costs import LABELS as COST_LABELS
 
     costs = [
@@ -875,12 +884,12 @@ def build(
         # the harm line says what the test split showed; the failed improvement test restates it the other way
         why = [w for w in why if not w.startswith("test improvement:")]
     settle = gate.get("inconclusive") if isinstance(gate.get("inconclusive"), dict) else {}
-    shown = set(settle.get("lines") or []) if settle.get("kind") == "evidence" else set()
+    shown = set(settle.get("lines") or []) if settle.get("kind") in UNDECIDED_KINDS else set()
     why = [w for w in why if w not in shown]  # what would settle it is shown on its own
     if (
         gate.get("reason")
         and gate.get("verdict") == "INCONCLUSIVE"
-        and settle.get("kind") != "evidence"  # what would settle it is shown on its own
+        and settle.get("kind") not in UNDECIDED_KINDS  # what would settle it is shown on its own
         # the reason joins the failed no-verdict checks: add it only when none of them is listed already
         and not any(w.split(":")[0] and w.split(":")[0] in gate["reason"] for w in why)
     ):

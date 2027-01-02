@@ -283,6 +283,7 @@ def _guard_cards(c: Comparison) -> str:
     k, unit = fmt.score_scale(c.top)
     for g in c.guards:
         state = ('<span class="state good">✓ pass</span>' if g.passed else
+                 '<span class="state warn">? undecided</span>' if g.undecided else
                  '<span class="state bad">✗ fail</span>' if g.passed is False else "")  # fmt: skip
         body = ""
         if g.paired is not None:

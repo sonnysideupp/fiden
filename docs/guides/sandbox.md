@@ -127,10 +127,12 @@ shows what fidelity reports when it is not pinned: not reproduced, first divergi
 guards, all runs in the sandbox:
 
 ```
-REJECTED
+INCONCLUSIVE
   PASS  test improvement: Δ +0.643 over 14 groups, one-sided 95% bounds [+0.444, +0.833]; stratified permutation p=5e-05
   PASS  case regressions: 0 of 21 cases flagged worse
-  FAIL  guard: templated test: Δ +0.250, CI [-0.250, +0.625], n=8
+  UNDECIDED guard: templated test: Δ +0.250, CI [-0.250, +0.625], n=8; not shown non-inferior or worse: [...]
+        8 groups are too few to decide this guard, which is no evidence of harm; about 48 groups (40 more
+        guard groups) coming out like these would show it non-inferior, 80% of the time
   PASS  guard: hand-written test: Δ +0.625, CI [+0.250, +1.000], n=8
   PASS  replay fidelity: base 0% (0 of 49), candidate 0% (0 of 21) of replayable calls ran live
   PASS  sandbox fidelity: reproduces production in 100% of 69 runs (95% CI 93%-100%), measured on release nfl-v1;
@@ -146,11 +148,17 @@ o.ats_winner = 'CLE')` over `nfl.game_odds`. It is new SQL, answered from real d
 own rolled-back transaction, and it passes. The retrieval of examples, which the base config never
 made, ran live (the 37 live calls).
 
-The verdict is still REJECTED, and the sandbox is not why. The templated-test guard has only 8
-cases, and its interval (Δ +0.25, CI −0.25 to +0.63) cannot rule out harm. The sandbox made the
-comparison possible: plain replay gave the candidate 3 of 12 where it really got 11, and exact
-matching made every gate INCONCLUSIVE. What is left is a question of evidence, answered by more
-guard cases (`fiden power --plan`), not by a better sandbox.
+The verdict is INCONCLUSIVE, and the sandbox is not why. The templated-test guard has only 8 cases.
+The candidate made 3 of them better and 1 worse, and an interval on 8 groups (Δ +0.25, CI −0.25 to
++0.63) can neither rule out a drop past the guard's 0.02 margin nor show one. That is too little
+evidence, not harm: on 8 pass/fail groups, one group worse with none better already fails the
+margin. fiden 0.2.0 before this fix reported it as REJECTED ("not safe"); the gate now says the guard
+is UNDECIDED and how many guard cases would decide it (about 48), and `fiden doctor` and `fiden
+power` warn about both 8-case guards before any run. The sandbox made the comparison possible:
+plain replay gave the candidate 3 of 12 where it really got 11, and exact matching made every gate
+INCONCLUSIVE. What is left is a question of evidence, answered by more guard cases, not by a better
+sandbox. The verdict above is the gate's decision on the same 74 cached runs, read again with the
+fixed rule; no agent ran.
 
 **Sync after a release.** The candidate shipped as release `nfl-v2` and served 12 runs. Syncing
 the sandbox with that traffic, then measuring again:
@@ -165,5 +173,7 @@ The new release and the new tool (the example retrieval `nfl-v1` never made) mar
 stale. Until the score is measured again, any gate in this sandbox is INCONCLUSIVE. On the 12 `nfl-v2` runs, the
 score was 12 of 12 reproduced, **95% CI 74%-100%**. That lower bound is under the gate's 80% floor,
 so a gate on this score alone would be INCONCLUSIVE: twelve runs of a new release are not yet
-evidence that the sandbox mirrors it. Measure on more of the new release's traffic (`-n`) before
-gating against it.
+evidence that the sandbox mirrors it. The check says it is the interval, not the sandbox: "its lower
+bound 74% is under the 80% floor only because 11 case groups are too few to show it: the measured
+100% clears the floor, and about 16 groups reproduced at that rate would". Measure on more of the new
+release's traffic (`-n`) before gating against it.

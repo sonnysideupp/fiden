@@ -25,6 +25,7 @@ import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from fiden import history
 from fiden.attribution import breakdown, history_errors, not_scored
@@ -978,6 +979,15 @@ def _next_step(project, policy, base_run, test, looks: GateLooks, result, contin
         return {"action": "re-run the unscored cases", "kind": "unscored", "amount": None, "runs": runs,
                 "command": "fiden gate --continue {gate}",
                 "line": f"re-run the unscored cases (~{runs} runs): fiden gate --continue {{gate}}"}  # fmt: skip
+    settle = result.undecided if result is not None else None
+    if settle is not None and settle.get("kind") == "guard":
+        # the test split showed the change better; only guard suites too small to rule out harm stand in the
+        # way: more of their cases decide it, and the re-gate reads the test split's cached runs again
+        trials = {g.name: g.trials or project.trials or 1 for g in project.guards}
+        more = {k: v["more"] for k, v in settle["guards"].items() if v.get("more")}
+        runs = sum(2 * n * trials.get(k, 1) for k, n in more.items())
+        return {"action": "add guard cases", "kind": "guard", "amount": sum(more.values()) or None,
+                "runs": runs or None, "command": "", "line": settle["next_step"]}  # fmt: skip
     if base_run is None or not base_run.scores():
         return None
     if looks.continuation_alpha <= 1e-12:  # paired-v2's test spends the whole level: nothing to continue with
@@ -1436,6 +1446,14 @@ class PowerCheck:
     fingerprint: str
     note: str | None = None
     pinned: bool = False  # the cases pin their splits: no fractions to suggest
+    # what each guard suite can absorb before it fails non-inferiority (`fiden.evals.guards.tolerance`)
+    guards: list = field(default_factory=list)
+
+    @property
+    def tight_guards(self) -> list:
+        """Guard suites one worse group (and none better) fails: too small to rule out harm for a
+        candidate that changes their cases (the gate is then INCONCLUSIVE, never REJECTED for them)."""
+        return [g for g in self.guards if g.tight]
 
     @property
     def can_decide(self) -> str:
@@ -1473,6 +1491,7 @@ class PowerCheck:
             "power": self.power.to_dict(),
             "advice": self.advice,
             "note": self.note,
+            "guards": [g.to_dict() for g in self.guards],
             "summary": self.summary(),
         }
 
@@ -1480,8 +1499,13 @@ class PowerCheck:
 def power_check(project: Project, policy: GatePolicy | None = None, design: str | None = None) -> PowerCheck:
     """Could a gate on this project accept anything, and what gain would it detect? Reads only what
     earlier runs left (the gate's saved base results, the result cache); runs nothing."""
+    from fiden.evals.guards import tolerance
+
     check = _power_check(project, policy)
     _detection(check.power, project, policy or GatePolicy(), design)
+    check.guards = [
+        tolerance(g.name, len({c.group for c in g.cases}), policy or GatePolicy()) for g in project.guards
+    ]
     return check
 
 
@@ -1515,7 +1539,7 @@ def _power_check(project: Project, policy: GatePolicy | None = None) -> PowerChe
     fp = project_fingerprint(project, test)
     groups = len({c.group for c in test})
     total = len({c.group for c in splits.train + splits.val + test})
-    info = dict(test_groups=groups, total_groups=total, splits=splits.summary(), fingerprint=fp,
+    info: dict[str, Any] = dict(test_groups=groups, total_groups=total, splits=splits.summary(), fingerprint=fp,
                 pinned=splits.pinned)  # fmt: skip
     known = opt.known_power(fp, test)
     if known is not None:
@@ -1819,6 +1843,11 @@ def continue_gate(
     if verdict not in ("INSUFFICIENT_EVIDENCE", "INCONCLUSIVE"):
         raise ValueError(f"the gate in {gate_dir} is {verdict}: only an INSUFFICIENT_EVIDENCE or INCONCLUSIVE "
                          "gate can be continued (continuing a decided gate would be re-running until it passes)")  # fmt: skip
+    if (data.get("inconclusive") or {}).get("kind") == "guard":
+        raise ValueError(f"the gate in {gate_dir} showed the change better on its test split; only a guard suite too "
+                         f"small to rule out harm left it INCONCLUSIVE: {data['inconclusive'].get('next_step', '')}. "
+                         "Add the guard cases and run fiden gate again (a continuation grows the test split, "
+                         "not a guard)")  # fmt: skip
     looks = gate_looks(project.workdir, ev["gate"], policy.alpha)
     if not looks.looks:
         raise ValueError(

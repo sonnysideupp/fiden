@@ -20,7 +20,10 @@ nondeterminism; a tool call with other arguments), so a low score says what to r
 and on which release, the share of this gate's tool calls each backend answered. The verdict is
 INCONCLUSIVE when the score was never measured, is stale (`fiden.sandbox.sync`), its lower bound is
 under `GatePolicy.min_fidelity`, or more than `GatePolicy.max_simulated_rate` of the gate's tool calls
-were simulated by a model."""
+were simulated by a model. A lower bound under the floor whose measured share is above it is too few
+groups, not a poor sandbox: the check says so and how many groups would clear the floor
+(`groups_to_clear`), as an undecided guard says how many guard cases would decide it
+(`fiden.evals.guards`)."""
 
 from __future__ import annotations
 
@@ -31,10 +34,11 @@ import json
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from statistics import NormalDist
 from typing import Any
 
 from fiden.evals.cases import Case
-from fiden.evals.stats import cluster_share
+from fiden.evals.stats import cluster_share, wilson
 from fiden.sandbox.normalize import digest
 from fiden.tracing.codec import OpaqueValue, decode, plain
 from fiden.tracing.production import production
@@ -300,9 +304,7 @@ def check(traces: Iterable[Trace], state: dict | None, min_fidelity: float, max_
                 f"(95% CI {score.get('low', 0):.0%}-{score.get('high', 0):.0%}), measured {score.get('measured_at')}"
                 + (f" on release {score['release']}" if score.get("release") else ""))  # fmt: skip
         if (score.get("low") or 0.0) < min_fidelity:
-            problems.append(f"its lower bound {score.get('low', 0):.0%} is under the {min_fidelity:.0%} floor "
-                            "(GatePolicy.min_fidelity): the sandbox does not reproduce production reliably enough "
-                            "for a verdict; `fiden sandbox fidelity` names where replays diverge")  # fmt: skip
+            problems.append(under_floor(score, min_fidelity))
     if stale:
         problems.append(
             "stale: " + "; ".join(stale[:3]) + " (run `fiden sandbox sync`, then `fiden sandbox fidelity`)"
@@ -323,6 +325,32 @@ def check(traces: Iterable[Trace], state: dict | None, min_fidelity: float, max_
     return not problems, detail, summary
 
 
+def groups_to_clear(share: float, floor: float, confidence: float = 0.95, limit: int = 4096) -> int | None:
+    """About how many case groups, reproduced at `share`, put the fidelity interval's lower bound at
+    `floor` or above (the Wilson bound on one observation per group, which `cluster_share` never goes
+    above), or None when `share` itself is not above the floor."""
+    if share <= floor:
+        return None
+    z = NormalDist().inv_cdf(1 - (1 - confidence) / 2)
+    return next((g for g in range(1, limit + 1) if wilson(round(share * g), g, z)[0] >= floor), None)
+
+
+def under_floor(score: dict, floor: float) -> str:
+    """Why a fidelity whose lower bound is under the floor leaves no verdict, and what would fix it. When
+    the measured share clears the floor, the interval is only too wide: too few groups were measured,
+    which says nothing against the sandbox, and more of them decide it."""
+    low, share = score.get("low") or 0.0, score.get("share") or 0.0
+    groups = score.get("groups") or score.get("runs") or 0
+    head = f"its lower bound {low:.0%} is under the {floor:.0%} floor (GatePolicy.min_fidelity)"
+    need = groups_to_clear(share, floor)
+    if need is None:
+        return (f"{head}: the sandbox does not reproduce production reliably enough for a verdict; `fiden sandbox "
+                "fidelity` names where replays diverge")  # fmt: skip
+    return (f"{head} only because {groups} case groups are too few to show it: the measured {share:.0%} clears "
+            f"the floor, and about {need} groups reproduced at that rate would; measure it on production runs of "
+            "more distinct cases (`fiden sandbox fidelity -n N`, once there is that much traffic)")  # fmt: skip
+
+
 def line(summary: dict) -> str:
     """One line for a verdict made in a sandbox: its fidelity and what served the gate's tool calls."""
     score = summary.get("score") or {}
@@ -341,4 +369,14 @@ def line(summary: dict) -> str:
     return f"sandbox {head}{stale}; tool calls served: {served}{tail}"
 
 
-__all__ = ["FidelityReport", "check", "divergence", "latest_release", "line", "measure", "sandbox_calls"]
+__all__ = [
+    "FidelityReport",
+    "check",
+    "divergence",
+    "groups_to_clear",
+    "latest_release",
+    "line",
+    "measure",
+    "sandbox_calls",
+    "under_floor",
+]

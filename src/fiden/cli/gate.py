@@ -356,6 +356,8 @@ def cmd_power(a) -> int:
     print(check.summary())
     if check.note:
         print(f"  note: {check.note}")
+    for g in check.guards:  # what each guard can absorb before it leaves a gate INCONCLUSIVE
+        print(f"  {'warning: ' if g.tight else ''}{g.line()}")
     return {"no": 3, "unlikely": 3}.get(check.can_decide, 0)
 
 

@@ -39,8 +39,9 @@ mirrored.
 The reports show the p-value of the side the change moved to ("permutation p=0.0001 (one-sided,
 worse)"). A look whose interval still holds the gain the change was planned for (`--effect`, or a
 continuation's target) is INCONCLUSIVE rather than REJECTED: an underpowered look is not evidence
-against the change. Per-case regressions, a must-pass stratum, a guard and the integrity checks reject
-on their own, as above.
+against the change. Per-case regressions, a must-pass stratum, a guard shown worse beyond its margin
+and the integrity checks reject on their own, as above; a guard too small to rule out harm or show it
+does not ([guard suites](#guard-suites)).
 
 paired-v2's tests live in `fiden.evals.paired` (`relabel_test`) and `fiden.evals.design` (`compare`),
 paired-v1's in `fiden.evals.stats` (`paired_compare`, `shows_improvement`, `sign_test_greater`), and
@@ -130,6 +131,67 @@ The margin cuts the A/A false-accept rate by a factor of about 6 to 12. On small
 power (fix 0.2: 94% to 79%). Pooling a drifted base still breaks the level with a margin, which is
 why pooling stays off by default. The adaptive-overfitting simulations, where an agent queries the
 gate repeatedly, are in [the sealed gate](sealed-gate.md#measured).
+
+## Guard suites
+
+A guard suite protects what the optimizer is not targeting (another component, the end-to-end task,
+safety cases). Each guard must be **non-inferior**: the paired bootstrap 95% CI of its per-group
+difference has its lower bound at or above −`GatePolicy.guard_margin` (0.02). A guard that is not
+non-inferior is one of two things (`fiden.evals.guards`):
+
+- **shown worse** beyond its margin (REJECTED): the CI's upper bound is below −0.02 and the exact
+  one-sided sign test on its worse vs better groups is significant at 0.05 (paired-v1's harm rule,
+  with the margin). A guard with unscored cases fails too: a candidate that crashes on guard cases must
+  not pass on the rest.
+- **undecided** (INCONCLUSIVE, shown as UNDECIDED): neither. On 8 pass/fail groups one group worse
+  with none better already fails the margin, so a candidate that changes any guard case can fail it
+  for want of cases, not for harm. The check says about how many guard groups, coming out as these
+  did, would decide it 80% of the time (a normal approximation of the guard's own rules). When the
+  test split showed the change better, `gate.json`'s `inconclusive.kind` is `guard` and the next step
+  is to add those cases and gate again: the test split's runs come from the result cache, so the
+  re-gate reads the same look instead of spending a new one.
+
+fiden 0.2.0 before this fix read every guard that was not shown non-inferior as REJECTED ("not
+safe"). On the NFL SQL agent ([the sandbox guide](../guides/sandbox.md#the-nfl-agent-end-to-end)) a
+candidate that fixed 13 of 21 test cases (p = 5e-05) and broke none was REJECTED because its 8-case
+templated guard came out 3 better and 1 worse (Δ +0.25, CI −0.25 to +0.63); it is now INCONCLUSIVE,
+with "about 48 groups (40 more guard groups)". `fiden power`, the MCP `power_check` and `fiden doctor`
+warn before any run about a guard that one worse group fails (at the default margin a guard of about
+150 groups survives one).
+
+**Measured.** `python scripts/guard_sim.py --sims 1000 --processes 4` runs each gate through
+`fiden.evals.gate.gate` (paired-v2): the test split is gate_v2_sim's synthetic profile (101 cases in
+79 groups, 2 trials a case and arm), the guard has n cases of the same mix run once a side (as
+`fiden gate` runs a guard: flaky cases flip at random), and the candidate leaves the guard unchanged
+or breaks a share of each guard case's passing runs. The same script against the code before the fix
+(`PYTHONPATH=<checkout>/src`) gives the "before" column. 1,000 gates a cell; intervals in
+`guard_sim`'s output are Wilson 95%.
+
+| scenario | guard cases | ACCEPTED (before = after) | REJECTED before | REJECTED after |
+|---|---|---|---|---|
+| test A/A, guard unchanged | 8 / 30 / 100 / 300 | 2.4 / 0.3 / 0.4 / 0.8% | 43 / 92 / 91 / 87% | 1.8 / 3.7 / 2.0 / 2.2% |
+| test +fix 0.35, guard unchanged | 8 / 30 / 100 / 300 | 57 / 7.8 / 8.9 / 14% | 43 / 92 / 91 / 86% | 0.0 / 1.7 / 0.7 / 0.0% |
+| test +fix 0.35, guard churn (break 0.1, fix 0.1) | 8 / 30 / 100 / 300 | 45 / 5.5 / 2.0 / 3.9% | 55 / 95 / 98 / 96% | 0.1 / 2.2 / 3.9 / 1.0% |
+| test +fix 0.35, guard broken 0.1 | 8 / 30 / 100 / 300 | 42 / 2.1 / 0.2 / 0.1% | 58 / 98 / 99.8 / 99.9% | 0.1 / 6.2 / 13 / 25% |
+| test +fix 0.35, guard broken 0.3 | 8 / 30 / 100 / 300 | 19 / 0 / 0 / 0% | 81 / 100 / 100 / 100% | 0.4 / 32 / 91 / 100% |
+| test A/A, guard broken 0.3 | 8 / 30 / 100 / 300 | 1.3 / 0 / 0 / 0% | 81 / 100 / 100 / 100% | 2.2 / 33 / 91 / 100% |
+
+Every gate that is not ACCEPTED or REJECTED is INCONCLUSIVE, which a CI gate fails as well.
+
+- **ACCEPTED is unchanged in every cell** (the same count of the same seeded gates): passing a guard is the rule it was, so the
+  fix cannot turn an undecided guard into an accept. The published false-accept rates above (and in
+  [the sealed gate](sealed-gate.md#measured)) do not involve guards and were re-run unchanged.
+- **An unchanged guard no longer rejects.** Before, a flaky guard run once a side rejected 43 to 92% of
+  gates, real gains and A/A alike: its flips alone put the CI's lower bound past −0.02. Now 0 to 3.7%
+  are REJECTED, about what the test split's own harm rule rejects in an A/A gate.
+- **A broken guard is REJECTED when its cases can show it**: breaking 30% of passing guard runs is
+  REJECTED 91 to 100% of the time from 100 guard cases. A smaller break, or a smaller guard, is
+  INCONCLUSIVE instead of REJECTED: it was not shown.
+- **What the fix does not change** (open issues the table shows): a guard run once a side on a flaky
+  agent rarely passes at margin 0.02 at any realistic size (a real gain next to an unchanged guard is
+  ACCEPTED 8 to 14% of the time at 30 to 300 guard cases), and a guard of 8 cases passes whenever no
+  group came out worse, so it lets 42% of gates through with 10% of its passing runs broken. Run
+  guards with more trials (`Suite(trials=...)`) and more cases; `fiden doctor` names the ones at risk.
 
 ## Infra noise
 

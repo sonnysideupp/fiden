@@ -14,7 +14,8 @@ A candidate passes only if every check holds:
   not of the change, so a limit on that share blocked real gains and grew stricter as the test set
   grew. With one run per case on a side no single case can be flagged; the improvement test (and
   `harm`) is then what rejects a net loss;
-- every guard suite (other components, end-to-end, safety) is non-inferior;
+- every guard suite (other components, end-to-end, safety) is non-inferior: its bootstrap CI's lower
+  bound at or above -`guard_margin` (`fiden.evals.guards`);
 - the cases and scorers it was judged on are byte-for-byte the ones fixed before optimizing
   (an optimizer that can rewrite its tests will "pass" them);
 - the runs replayed cleanly enough to trust: at most `max_replay_miss_rate` (10%) of replayable calls
@@ -42,7 +43,9 @@ The gate answers one of three things (`GateResult.finding`), decided in one plac
   `PairedV2.harm_alpha`, half the gate's alpha by default: stricter than acceptance, since a false
   "worse" kills a change that may be fine; paired-v1: the CI's upper bound below 0 and the one-sided sign test on worse vs better groups
   significant. Or a must-pass or per-case regression test, which are significance tests, flags
-  a case), a guard is not shown non-inferior, or an integrity check fails (the tests changed, the
+  a case), a guard is shown worse beyond its tolerance (its CI's upper bound below -`guard_margin`
+  and the sign test on its worse vs better groups significant) or left cases unscored, or an
+  integrity check fails (the tests changed, the
   test set is used up, a model trained on the cases that judge it, a continuation that shows it
   worse or rules out the effect it was planned for);
 - inconclusive (INCONCLUSIVE, or INSUFFICIENT_EVIDENCE when no change could have been accepted):
@@ -50,9 +53,12 @@ The gate answers one of three things (`GateResult.finding`), decided in one plac
   stop because the improvement test could not pass, a confidence interval that still holds the gain
   the change was planned or measured to make, even when an early look or the e-process read the
   groups so far as worse, or a continuation with no alpha left to accept with) is no evidence against
-  it: `GateResult.undecided` says so, with the smallest gain the test split detects (the plan `fiden power
-  --plan` makes, from the base config's runs), about how many groups would settle a gain the size of the observed one (and
-  of `effect`, when one was measured elsewhere), and the next step. So are runs that left test cases
+  it, nor is a guard suite too small to rule out harm or show it (UNDECIDED: not shown non-inferior,
+  not shown worse; gate.json's `inconclusive.kind` is "guard" when the test split showed the change
+  better, with how many guard groups would decide it): `GateResult.undecided` says so, with the
+  smallest gain the test split detects (the plan `fiden power --plan` makes, from the base config's
+  runs), about how many groups would settle a gain the size of the observed one (and of `effect`,
+  when one was measured elsewhere), and the next step. So are runs that left test cases
   unscored, ran live or hit infra errors: re-running them finishes the gate.
 Only ACCEPTED exits 0, so nothing unproven merges by default."""
 
@@ -72,12 +78,13 @@ from fiden.attribution import ErrorRules
 from fiden.evals import exclusion
 from fiden.evals.cases import Case
 from fiden.evals.evidence import EvidenceStore, config_hash  # noqa: F401 - config_hash: its old home
+from fiden.evals.guards import groups_needed, guard_check, undecided_line
 from fiden.evals.paired import PermTest
 from fiden.evals.power import Power, best_case
 from fiden.evals.runner import RunResult
 from fiden.evals.scoring import Scorer, check_scale
 from fiden.evals.sequential import EarlyStop
-from fiden.evals.stats import PairedResult, paired_compare, shows_improvement, sign_alpha
+from fiden.evals.stats import PairedResult, paired_compare, paired_diffs, shows_improvement, sign_alpha
 from fiden.provenance import error_rules_version
 
 _DATA = (str, int, float, bool, type(None), tuple, list, dict, set, frozenset)
@@ -325,14 +332,19 @@ class Check:
     detail: str
     # "" for a check that was decided; "unverified": it could not be checked (never passed: the gate
     # can't be ACCEPTED, and with nothing else failing it is INCONCLUSIVE); "trusted": unverified, and
-    # passed because the user said to trust it (`--trust-unverified-model`)
+    # passed because the user said to trust it (`--trust-unverified-model`); "undecided": a guard neither
+    # shown non-inferior nor shown worse (never passed; it never rejects: INCONCLUSIVE, see
+    # `fiden.evals.guards`)
     status: str = ""
 
     @property
     def label(self) -> str:
-        """PASS, FAIL, UNVERIFIED, or TRUSTED (passed without being verified)."""
+        """PASS, FAIL, UNVERIFIED, TRUSTED (passed without being verified), or UNDECIDED (a guard too
+        small to rule out harm or show it, `fiden.evals.guards`)."""
         if self.status == "unverified":
             return "UNVERIFIED"
+        if self.status == "undecided":
+            return "UNDECIDED"
         if self.status == "trusted":
             return "TRUSTED"
         return "PASS" if self.passed else "FAIL"
@@ -381,6 +393,8 @@ class GateResult:
     settle_from: Callable[[], dict] | None = field(default=None, repr=False, compare=False)
     # runs made in a sandbox: its measured fidelity and what served this gate's tool calls (fiden.sandbox)
     fidelity: dict = field(default_factory=dict)
+    # guards neither shown non-inferior nor shown worse (`fiden.evals.guards`): name -> what would decide it
+    guard_undecided: dict = field(default_factory=dict)
 
     @property
     def rejected(self) -> bool:
@@ -392,12 +406,24 @@ class GateResult:
 
     @property
     def undecided(self) -> dict | None:
-        """Not shown better, not shown worse: the evidence settles nothing (`settle`), or None."""
+        """Not shown better, not shown worse: the evidence settles nothing (`settle`), or None. When the
+        test split showed the change better and only a guard is undecided (too few guard groups to rule
+        out harm, `fiden.evals.guards`), what would decide the guard; when neither is settled, both."""
         if self.accepted or self.inconclusive or self.rejected or self.insufficient:
             return None
+        from fiden.evals.guards import undecided_evidence as guard_evidence
+
+        guards = guard_evidence(self.guard_undecided) if self.guard_undecided else None
+        if guards is not None and primary_check_passed(self.checks):
+            return {"kind": "guard", **guards}
         if not self.settle and self.settle_from is not None:
             self.settle, self.settle_from = self.settle_from(), None
-        return self.settle or {"why": "not shown better or worse"}
+        settle = self.settle or {"why": "not shown better or worse"}
+        if guards is None:
+            return settle
+        return {**settle, "guards": guards["guards"],
+                "lines": [*settle.get("lines", []), f"and for the guards: {guards['next_step']}"],
+                "why": "; ".join([settle["why"], guards["why"]])}  # fmt: skip
 
     @property
     def finding(self) -> str:
@@ -414,7 +440,8 @@ class GateResult:
         undecided = self.evidence.get("decision") == "continue"
         if not undecided and (self.power is None or self.power.possible is not False):
             return False
-        return all(c.passed or c.name == "test improvement" or c.status == "unverified" for c in self.checks)
+        return all(c.passed or c.name == "test improvement" or c.status in ("unverified", "undecided")
+                   for c in self.checks)  # fmt: skip
 
     @property
     def reason(self) -> str | None:
@@ -470,7 +497,7 @@ class GateResult:
         if self.verdict == "INSUFFICIENT_EVIDENCE":
             return {"kind": "power", "why": self.power.summary() if self.power is not None else "",
                     "next_step": "add test cases the base config fails"}  # fmt: skip
-        return {"kind": "evidence", **(self.undecided or {})}
+        return {"kind": "evidence", **(self.undecided or {})}  # kind "guard": only a guard is undecided
 
 
 # the checks a failure of which says nothing against the candidate by itself: the evidence was too
@@ -480,9 +507,11 @@ _STATISTICAL = ("test improvement", "few regressions")
 
 
 def _decides_against(c: Check) -> bool:
-    """A failed check that rejects the candidate whatever more groups would show: a guard, a
-    significance test that flags cases (must-pass, per-case regressions), an integrity check."""
-    return not c.passed and c.status != "unverified" and c.name not in _STATISTICAL and not _no_verdict(c)
+    """A failed check that rejects the candidate whatever more groups would show: a guard shown worse
+    beyond its tolerance (an undecided one does not), a significance test that flags cases (must-pass,
+    per-case regressions), an integrity check."""
+    return (not c.passed and c.status not in ("unverified", "undecided") and c.name not in _STATISTICAL
+            and not _no_verdict(c))  # fmt: skip
 
 
 # failing any leaves no verdict
@@ -783,6 +812,7 @@ def gate(
             paired, baseline, candidate, test, cases, policy, primary, scale
         )
     guard_results = {}
+    guard_status: dict[str, dict] = {}  # undecided guards: what would decide each
     empty = []
     for name, (_, _, g_cases) in (guards or {}).items():
         if not g_cases:  # a guard with no cases protects nothing: it must not pass for want of evidence
@@ -794,24 +824,20 @@ def gate(
         r = paired_compare(ga.base, ga.candidate, _groups(g_cases), confidence=guard_policy.confidence)
         guard_results[name] = r
         g_missing = {side: len(v) for side, v in ga.missing.items()}  # unscored (not excluded) cases
-        detail = f"Δ {r.delta:+.3f}, CI [{r.ci_low:+.3f}, {r.ci_high:+.3f}], n={r.n}"
-        if ga.as_losses:
-            detail += (
-                f"; {len(ga.as_losses)} the candidate's runs of which hit an infra error counted as losses"
-            )
-        if any(g_missing.values()):  # a candidate that crashes on guard cases must not pass on the rest
-            detail = (
-                ", ".join(f"{side}: {n} of {len(g_cases)} unscored" for side, n in g_missing.items() if n)
-                + "; "
-                + detail
-            )
-        checks.append(
-            Check(
-                f"guard: {name}",
-                r.ci_low >= -guard_policy.guard_margin and not any(g_missing.values()),
-                detail,
-            )
-        )
+        extra = (f"; {len(ga.as_losses)} the candidate's runs of which hit an infra error counted as losses"
+                 if ga.as_losses else "")  # fmt: skip
+        lo, hi = guard_scales.get(name, (0.0, 1.0))
+        _, g_diffs, _, _ = paired_diffs(ga.base, ga.candidate, _groups(g_cases))
+        g_diffs = [d / ((hi - lo) or 1.0) for d in g_diffs]
+        chk = guard_check(name, r, g_diffs, guard_policy, g_missing, len(g_cases), extra)
+        checks.append(chk)
+        if chk.status == "undecided":
+            need = groups_needed(g_diffs, guard_policy)
+            guard_status[name] = {"groups": r.n, "delta": r.delta, "ci": [r.ci_low, r.ci_high],
+                                  "groups_needed": need["groups"] if need else None,
+                                  "more": need["more"] if need else None,
+                                  "to_show": need["to_show"] if need else None,
+                                  "why": undecided_line(name, r, g_diffs, guard_policy)}  # fmt: skip
     if expected_fingerprint is not None and (actual_fingerprint is not None or scorer is not None):
         actual = actual_fingerprint if actual_fingerprint is not None else fingerprint(cases, scorer)
         checks.append(
@@ -899,6 +925,7 @@ def gate(
         harm=harm,
         settle_from=settle,
         fidelity=sandbox[1] if sandbox is not None else {},
+        guard_undecided=guard_status,
     )
 
 

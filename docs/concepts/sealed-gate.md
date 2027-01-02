@@ -65,7 +65,13 @@ The possible answers are:
 |---|---|
 | ACCEPTED | `improved` |
 | REJECTED | `shown_worse`, `guard_failed`, `training_data`, `tampered`, `budget_spent` |
-| INCONCLUSIVE | `not_shown_better`, `insufficient_evidence`, `runs_incomplete`, `stale_base`, `store_unavailable`, `gate_failed` |
+| INCONCLUSIVE | `not_shown_better`, `guard_undecided`, `insufficient_evidence`, `runs_incomplete`, `stale_base`, `store_unavailable`, `gate_failed` |
+
+`guard_failed` is a guard shown worse beyond its tolerance (or one that left cases unscored).
+`guard_undecided` is a change the gate set showed better next to a guard suite too small to rule out
+harm or show it ([gate statistics](gate-statistics.md#guard-suites)): adding guard cases decides it.
+Like every reason it carries no number; which guard and how many cases it needs are in
+`fiden seal report`, for a person.
 
 A sealed gate never returns a score, an interval, a per-case row, a check's detail or a held-out
 case. Every bit of those is a bit an adaptive agent can fit the test set to. The MCP server answers

@@ -660,6 +660,28 @@ break is listed under "Breaking changes").
 
 ### Fixed
 
+- **A guard suite too small to rule out harm made the gate REJECTED.** On the NFL SQL agent's sandbox
+  gate, a candidate that fixed 13 of 21 test cases (Δ +0.643, permutation p = 5e-05) and broke none
+  was REJECTED because its 8-case templated-test guard came out 3 better, 1 worse (Δ +0.25, CI −0.25
+  to +0.63): on 8 pass/fail groups one worse group already fails the 0.02 non-inferiority margin, so
+  the interval could not rule out harm, and a guard that was not shown non-inferior read as "not
+  safe". A guard now rejects only when it is shown worse beyond its margin (its CI's upper bound below
+  −margin and the sign test on its worse vs better groups significant at 0.05), or leaves cases
+  unscored. A guard shown neither non-inferior nor worse is UNDECIDED: the gate is INCONCLUSIVE (exit
+  2; `gate.json` `inconclusive.kind` `guard`), says how many guard groups would decide it ("about 48
+  groups (40 more guard groups) ... would show it non-inferior, 80% of the time") and that the re-gate
+  reads the test split's cached runs again instead of spending a new look; `fiden gate --continue`
+  says to add guard cases instead. The sealed gate answers INCONCLUSIVE `guard_undecided`
+  (`guard_failed` is now a guard shown worse). The rule for passing a guard is unchanged, so nothing
+  that was not ACCEPTED is ACCEPTED now: see the measured table in
+  [gate statistics](docs/concepts/gate-statistics.md#guard-suites). `fiden power`, the MCP
+  `power_check` and `fiden doctor` warn, before any run, about a guard that one worse group fails (and
+  say about how many groups absorb one: about 150 at the default margin). `fiden compare`, the PR
+  comment and report.html show an undecided guard as UNDECIDED, not FAIL.
+- A sandbox fidelity whose interval was under the 80% floor only because few case groups were
+  measured (12 of 12 runs of a new release reproduced, 95% CI 74%-100%) read like a poor sandbox. The
+  check and `fiden sandbox fidelity` now say when the measured share clears the floor and the interval
+  is only too wide, and about how many groups would clear it (16 there).
 - A wrong-typed value in `fiden.toml` (`project = 5`, a table where a string goes) crashed with exit
   70; it is a usage error naming every bad key (exit 64).
 - An unreachable platform's final message keeps the specific cause ("could not resolve the host").

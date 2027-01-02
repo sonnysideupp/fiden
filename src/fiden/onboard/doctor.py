@@ -12,6 +12,8 @@ read into a message. The checks:
 - **models**: the model providers fiden can use (keys present, the `claude` CLI on PATH), and
   whether the model fiden.toml names has what it needs;
 - **project**: whether the project loads, with its cases and splits;
+- **guard suites**: each guard suite's size against its non-inferiority margin: a guard that one worse
+  group fails can't rule out harm for a candidate that changes its cases (`fiden.evals.guards`);
 - **replay coverage**: how many recorded tool calls a gate could replay (`fiden.tracing.coverage`);
 - **test-set ledger**: how many looks the test set has left before the gate stops trusting it;
 - **held-out cases**: an unsealed project's test cases and expected outcomes are in the repository,
@@ -78,6 +80,7 @@ class Doctor:
         self.platforms()
         self.models(st)
         project = self.load_project(st)
+        self.guards(project)
         self.replay(st)
         if project is not None and getattr(project, "sealed", None) is not None:
             self.sealed(st, project)
@@ -223,6 +226,30 @@ class Doctor:
         else:
             self.add("project", PASS, detail)
         return project
+
+    def guards(self, project) -> None:
+        """Each guard suite's size against its non-inferiority margin (`fiden.evals.guards.tolerance`):
+        one that a single worse group fails can't rule out harm for a candidate that changes its cases."""
+        if project is None or not project.guards:
+            return
+        from fiden.evals.gate import GatePolicy
+        from fiden.evals.guards import tolerance
+
+        policy = GatePolicy()
+        tol = [tolerance(g.name, len({c.group for c in g.cases}), policy) for g in project.guards]
+        detail = "; ".join(t.line() for t in tol)
+        tight = [t for t in tol if t.tight or not t.groups]
+        if not tight:
+            self.add("guard suites", PASS, detail)
+            return
+        size = (
+            f" (about {tight[0].to_absorb_one} groups survive one worse group)"
+            if tight[0].to_absorb_one
+            else ""
+        )
+        self.add("guard suites", WARN, detail,
+                 f"add cases to {', '.join(repr(t.name) for t in tight)}{size}; until then a candidate that "
+                 "breaks any of their cases gets INCONCLUSIVE, with the guard cases that would decide it")  # fmt: skip
 
     def replay(self, st) -> None:
         path = self.traces or (
