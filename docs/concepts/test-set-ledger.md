@@ -38,6 +38,46 @@ than even chance of one false accept. So fiden counts looks.
   (or `all`) also needs `--spend-test-look`; it says before it runs that a candidate config spends
   a look, and after, how many the test set has had.
 
+## The val check
+
+Validation costs no look, so a candidate config goes there first. `fiden gate --candidate` and the
+MCP `gate` tool (sealed or not) refuse, before anything runs and without spending a look, a
+candidate that has no recorded validation result on the current code, or whose validation mean is
+below the base config's:
+
+```
+$ fiden gate --candidate real.json
+fiden gate: refused, nothing was run: the candidate has no recorded validation result on this code, and a gate would spend one of the test set's limited looks (3 of 3 sealed queries left) on a candidate nobody checked. Check it on validation first, which spends no look: fiden eval --split val --config real.json (it scores the base config too). --skip-val-check gates it anyway.
+$ fiden eval --split val --config real.json
+...
+  val check: passed: validation mean base 0.0%, candidate 100.0%, +100.0 pts over 21 cases
+  the gate may judge it now: fiden gate --candidate real.json
+```
+
+- **What counts.** A result is kept for a config on a code version, scored on the whole validation
+  split as it is now: the config as the result cache reads it, the code version runs are keyed on
+  (an edit to the agent's code or prompts is a new version), and the split's cases and scorer. A
+  result from before any of those changed (a `fiden seal refresh`, which retires cases to
+  validation, changes the split) does not count; evaluate again. Results are kept in
+  `.fiden/val_evals.jsonl`.
+- **Who records.** `fiden eval --split val` (the default split) and MCP `evaluate` on val record
+  every run. On a candidate they also score the base config, when its result is not recorded yet
+  (usually from the result cache), and print how the two compare. `fiden optimize`, and `fiden
+  loop` through it, record the base config and the best candidate they found, so `fiden gate
+  --candidate` on what they wrote passes.
+- **Worse** is a lower mean score than the base config's on the same cases; a tie passes. It is the
+  base config (the sealed gate's champion) the gate compares with too.
+- **The override.** `--skip-val-check` (MCP `skip_val_check=true`) gates the candidate anyway;
+  gate.json (and the MCP result) records the check as `val_check`: its status, both sides'
+  validation numbers, and `"skipped": true`.
+- **Where it does not apply.** A project with no validation split (`fiden doctor` warns: "val
+  check"); a code change (`fiden gate --base/--head`, since `fiden eval` scores one checkout; evaluate
+  the head on validation first); a component gate (`--component`); and `fiden gate --continue`,
+  whose look is already spent. `fiden optimize`, `fiden improve` and `fiden loop` gate what their own
+  validation chose, so they never ask.
+
+## What doctor shows
+
 `fiden doctor` shows the looks used and left:
 
 ```

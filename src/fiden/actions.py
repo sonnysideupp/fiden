@@ -244,6 +244,8 @@ class GateRun:
     local_usage: dict = field(default_factory=dict)
     # the gate's design (fiden.evals.design): its name, every choice planned, and what it found
     design: dict = field(default_factory=dict)
+    # the val check before it (fiden.evals.valcheck): set by the callers that make one (`fiden gate`, MCP)
+    val_check: dict = field(default_factory=dict)
 
     @property
     def next_step(self) -> dict | None:
@@ -325,7 +327,8 @@ class GateRun:
                 **({"warnings": self.warnings} if self.warnings else {}),
                 **({"next_step": self.next_step} if self.next_step else {}),
                 **({"models": self.models, "local_usage": self.local_usage} if self.models else {}),
-                **({"design": self.design} if self.design else {})}  # fmt: skip
+                **({"design": self.design} if self.design else {}),
+                **({"val_check": self.val_check} if self.val_check else {})}  # fmt: skip
 
     def summary(self) -> str:
         if self.result is None and self.verdict == "INSUFFICIENT_EVIDENCE" and self.power is not None:
@@ -1459,7 +1462,24 @@ def run_eval(
         flaky=run.flaky,
         **({"test_looks": [x["look"] for x in run.looks]} if run.looks else {}),
     )
+    if split == "val":  # what the gate's val check reads (fiden.evals.valcheck)
+        from fiden.evals import valcheck
+
+        valcheck.record(project, config, result, "eval")
     return run
+
+
+def val_check_base(project: Project, config: dict, **eval_kw) -> EvalRun | None:
+    """After a candidate's evaluation on validation: the base config's, when the val check
+    (`fiden.evals.valcheck`) has none recorded on this code, so the check can compare the two
+    (its runs usually come from the result cache). None when there is nothing to run."""
+    from fiden.evals import valcheck
+
+    if not project.splits().val or valcheck.config_id(config) == valcheck.config_id(project.base_config):
+        return None
+    if valcheck.latest(project, dict(project.base_config)) is not None:
+        return None
+    return run_eval(project, dict(project.base_config), "val", **eval_kw)
 
 
 def _spend_eval_look(

@@ -62,6 +62,8 @@ INSTRUCTIONS = """fiden certifies changes to an AI agent's config and prompts on
 Work in this order: power_check (can a gate decide at all?), failure_clusters and show_trace (what
 fails, and why), show_project (the base config and the parameters a candidate may change), then
 write a candidate as changes to the base config, evaluate it on validation, and gate it once.
+The gate refuses, spending nothing, a candidate with no evaluate(split="val") result on the current
+code or one worse than the base config's there: evaluate it on val first (free of test looks).
 Only a gate verdict of ACCEPTED is evidence of an improvement; REJECTED and INCONCLUSIVE both mean
 no. A gate answers with its verdict and a coarse reason only: no scores, no test cases. list_issues and show_issue read the production Issues inbox
 (fiden monitor keeps it); update_issue changes one (confirm=true). evaluate and gate run the agent: they need confirm=true and a
@@ -1087,7 +1089,10 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         """Score a candidate (default: the base config) on the train or validation split, in the
         background; returns a run id. show_report gives its pass rate and failure types, and
         failure_clusters / show_trace read its traces by run_id. Use it to try ideas before the gate:
-        each gate on a new candidate uses up one of the test set's limited judgments."""
+        each gate on a new candidate uses up one of the test set's limited judgments, and the gate
+        refuses a candidate until evaluate on val has recorded its result on the current code and
+        found it no worse than the base config (on val, a candidate's run also scores the base config
+        when its result is not recorded yet: the result's val_check says how they compare)."""
         st = settings()
         spend_first("evaluate", confirm)
         p = open_project(st, project)
@@ -1095,6 +1100,12 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         config = full(p, changes)
         cases = p.splits()[split]
         needed = len(cases) * p.trials * (1 + repeat_failures)
+        from fiden.evals import valcheck
+
+        base_too = (split == "val" and valcheck.config_id(config) != valcheck.config_id(p.base_config)
+                    and valcheck.latest(p, dict(p.base_config)) is None)  # fmt: skip
+        if base_too:  # the base config on val too, for the gate's val check (usually from the cache)
+            needed += len(cases) * p.trials
         spend_check("evaluate", needed, confirm, max_runs)
         scrub = _Scrub(st)
 
@@ -1113,12 +1124,25 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                 p, config, split, repeat_failures=repeat_failures, on_trace=keep, run_id=run_id
             )
             store.save_all(t for t in run.traces if t.trace_id not in saved)  # cached runs
+            vc = base_run = None
+            if split == "val" and valcheck.config_id(config) != valcheck.config_id(p.base_config):
+                base_run = actions.val_check_base(p, config)  # the base config's, when none is recorded
+                vc = valcheck.check(p, config)
+            base_line = (f"; the base config too, for the val check: {base_run.runs} runs made, "
+                         f"{base_run.cached} cached" if base_run is not None else "")  # fmt: skip
             lo, hi = wilson(run.passed, run.n)
             clusters = [c.model_dump() for c in _clusters(run.clusters[:10], scrub, 3)]
             return {
                 "summary": f"{split}: {run.passed}/{run.n} passed = {run.passed / max(run.n, 1):.1%} "
                 f"(95% CI {lo:.1%}-{hi:.1%}); {_n(len(run.clusters), 'failure type')}; "
-                f"{run.runs} runs made, {run.cached} cached",
+                f"{run.runs} runs made, {run.cached} cached{base_line}"
+                + (f"; {vc.line()}" if vc is not None else ""),
+                **({"val_check": vc.to_dict()} if vc is not None else {}),
+                **(
+                    {"base_runs": {"runs": base_run.runs, "cached": base_run.cached}}
+                    if base_run is not None
+                    else {}
+                ),
                 "split": split,
                 "change": actions.change_of(p, config),
                 "passed": run.passed,
@@ -1163,6 +1187,14 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
                 "the same alpha). Default false: stop only once the fixed gate's verdict is certain."
             ),
         ] = False,
+        skip_val_check: Annotated[
+            bool,
+            Field(
+                description="Gate a candidate with no recorded validation result on this code, or a worse one than "
+                "the base config's. Default false: the gate refuses such a candidate before it spends a look, "
+                'and says to run evaluate(split="val") first. Recorded with the verdict.'
+            ),
+        ] = False,
         project: ProjectArg = None,
     ) -> Annotated[CallToolResult, StartedOut]:
         """The held-out gate: base config against the candidate on the test cases and every guard suite,
@@ -1170,7 +1202,10 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         candidate's test groups run in batches that stop once the verdict is certain. The result is a
         verdict and a coarse reason, nothing more: ACCEPTED (the only one that supports claiming an
         improvement), REJECTED or INCONCLUSIVE. Every gate uses up one of the test set's limited
-        queries, so gate a candidate once, after evaluating it on validation."""
+        queries, so gate a candidate once, after evaluating it on validation: by default the gate refuses,
+        spending nothing, a candidate without a recorded evaluate(split="val") result on this code, or whose
+        validation mean is below the base config's (skip_val_check=true overrides that, on the record)."""
+        from fiden.evals import valcheck
         from fiden.sealed.gate import coarse, request
 
         st = settings()
@@ -1184,28 +1219,34 @@ def build_server(settings_path: str | Path | None = None, root: str | Path | Non
         expected = expected_fingerprint or (
             actions.fingerprint_beside(resolve(candidate_file, st)) if candidate_file else None
         )
+        sealed = p.sealed is not None
+        try:  # before anything runs: a refused gate spends no look
+            vc = valcheck.require(p, config, skip=skip_val_check, mcp=True,
+                                  looks=valcheck.sealed_looks(st) if sealed else "")  # fmt: skip
+        except valcheck.ValCheckRefused as exc:
+            raise ToolError(str(exc)) from None
         needed = actions.gate_runs(p)
         spend_check("the gate", needed, confirm, max_runs)
-        sealed = p.sealed is not None
 
         def work(run_id: str) -> dict:
             if sealed:  # in the sealed gate's own process: this one never holds a held-out case
                 v = request(st, mode="config", project=project, candidate=change, max_runs=max_runs, run_id=run_id,
                             early_stop="sequential" if sequential else "exact")  # fmt: skip
-                return {**v.to_dict(), "change": change, "summary": v.line()}
+                return {**v.to_dict(), "change": change, "summary": v.line(), "val_check": vc.to_dict()}
             run = actions.run_gate(p, config, expected_fingerprint=expected, run_id=run_id,
                                    early_stop="sequential" if sequential else "exact",
                                    policy=GatePolicy.from_settings(st))  # fmt: skip
             verdict, reason, message = coarse(run)
             line = f"{verdict}: {reason.replace('_', ' ')}: {message}"
             return {"verdict": verdict, "reason": reason, "message": message, "change": change, "sealed": False,
-                    "summary": line}  # fmt: skip
+                    "summary": line, "val_check": vc.to_dict()}  # fmt: skip
 
         params = {
             "change": change,
             "max_runs": max_runs,
             "expected_fingerprint": expected,
             "sequential": sequential,
+            "skip_val_check": skip_val_check,
         }
         rec = start(st, "gate", params, work)
         line = (f"gate {rec['id']} started ({needed} runs at most); "

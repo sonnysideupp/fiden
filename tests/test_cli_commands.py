@@ -104,7 +104,13 @@ REAL = {
         "config: {tmp}/opt/config.json",
     ),  # fmt: skip
     "simplify": (["simplify", "{spec}", "--candidate", "{candidate}", "--max-runs", "20"], 0, "simplified:"),
-    "gate": (["gate", "{spec}", "--candidate", "{candidate}", "--out", "{tmp}/g", "--quiet"], 0, "gate run"),
+    # a fresh work dir has no validation result of the candidate, so the gate would refuse it (exit 64,
+    # test_val_check.py); the module's fixture gates it after `fiden optimize` recorded one
+    "gate": (
+        ["gate", "{spec}", "--candidate", "{candidate}", "--out", "{tmp}/g", "--quiet", "--skip-val-check"],
+        0,
+        "gate run",
+    ),
     "compare": (["compare", "{gate}"], 0, "latency counts past"),
     "fingerprint": (["fingerprint", "{spec}"], 0, ""),
     # an empty directory has no fiden.toml, so nothing is sealed; the human-only ones refuse without a TTY

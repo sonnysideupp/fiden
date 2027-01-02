@@ -12,6 +12,8 @@ read into a message. The checks:
 - **models**: the model providers fiden can use (keys present, the `claude` CLI on PATH), and
   whether the model fiden.toml names has what it needs;
 - **project**: whether the project loads, with its cases and splits;
+- **val check**: whether the gate's val check applies (it needs a validation split): without one a
+  candidate config is gated with nothing checked first (`fiden.evals.valcheck`);
 - **guard suites**: each guard suite's size against its non-inferiority margin: a guard that one worse
   group fails can't rule out harm for a candidate that changes its cases (`fiden.evals.guards`);
 - **replay coverage**: how many recorded tool calls a gate could replay (`fiden.tracing.coverage`);
@@ -80,6 +82,7 @@ class Doctor:
         self.platforms()
         self.models(st)
         project = self.load_project(st)
+        self.val_check(project)
         self.guards(project)
         self.replay(st)
         if project is not None and getattr(project, "sealed", None) is not None:
@@ -230,6 +233,18 @@ class Doctor:
         else:
             self.add("project", PASS, detail)
         return project
+
+    def val_check(self, project) -> None:
+        """Whether the gate's val check (`fiden.evals.valcheck`) applies: it needs a validation split."""
+        if project is None:
+            return
+        if project.splits().val:
+            self.add("val check", PASS, "a candidate config reaches the gate only after `fiden eval --split val` "
+                     "shows it no worse than the base config (--skip-val-check overrides)")  # fmt: skip
+        else:
+            self.add("val check", WARN, "the project has no validation split, so the gate's val check does not "
+                     "apply: a candidate goes to the gate, and spends a look, with nothing checked first",
+                     "add cases, so the split has validation cases (fiden tests generate, fiden tests draft)")  # fmt: skip
 
     def guards(self, project) -> None:
         """Each guard suite's size against its non-inferiority margin (`fiden.evals.guards.tolerance`):

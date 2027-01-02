@@ -51,8 +51,8 @@ same tools over HTTP.
 | `failure_clusters` | Failure types, largest first: counts, case ids, example trace ids, and the span evidence that separates them from passing runs. |
 | `show_trace` | One run as readable lines, spans trimmed; `raw=true` returns all of it. |
 | `show_project` | The base config, the parameters a candidate may change, and the gate's run count. |
-| `evaluate` | Score a candidate on `train` or `val` (never `test`). |
-| `gate` | The held-out gate for one candidate, the same procedure and verdict as `fiden gate`, answered as a verdict and a coarse reason. |
+| `evaluate` | Score a candidate on `train` or `val` (never `test`). On `val` it records the result for the gate's val check, and scores the base config too when its result is not recorded yet. |
+| `gate` | The held-out gate for one candidate, the same procedure and verdict as `fiden gate`, answered as a verdict and a coarse reason. It refuses, spending nothing, a candidate with no recorded `evaluate(split="val")` result on the current code or a worse one than the base config's ([the val check](../concepts/test-set-ledger.md#the-val-check)); `skip_val_check=true` gates it anyway, on the record. |
 | `show_report`, `list_runs` | Gate, optimize and eval reports and their history; `wait_seconds` waits for a running run. |
 | `judge_audit`, `judge_agreement` | Is the LLM judge shown the facts the agent saw, and does it agree with people's labels? |
 | `optimize_dry_run` | The most agent runs `fiden optimize` could take, by phase, and the cost per run from cached runs. |
@@ -90,10 +90,16 @@ A session on `examples/tiny_sql_agent` (summaries as the agent sees them):
   trace 9b2f02d0abf04190 (tiny-sql:primary) failed, 3 spans, 0.0s, case count-0-Engineering
 > show_project()
   tiny-sql: 3 parameters a candidate may change (instructions, few_shot_k, max_attempts); ...
-> evaluate(candidate={'few_shot_k': 4}, confirm=True, max_runs=14)
-  evaluate abf164ce3a4c started on val (14 runs at most); read it with show_report(...)
+> gate(candidate={'few_shot_k': 4}, confirm=True, max_runs=26)
+  Error executing tool gate: the gate refused, nothing was run: the candidate has no recorded
+  validation result on this code, and a gate would spend one of the test set's limited looks on a
+  candidate nobody checked. Check it on validation first, which spends no look: ...
+> evaluate(candidate={'few_shot_k': 4}, confirm=True, max_runs=28)
+  evaluate abf164ce3a4c started on val (28 runs at most); read it with show_report(...)
 > show_report(run_id='abf164ce3a4c', wait_seconds=60)
-  val: 10/14 passed = 71.4% (95% CI 45.4%-88.3%); 1 failure type; 14 runs made, 0 cached
+  val: 10/14 passed = 71.4% (95% CI 45.4%-88.3%); 1 failure type; 14 runs made, 0 cached; the base
+  config too, for the val check: 14 runs made, 0 cached; val check: passed: validation mean base
+  28.6%, candidate 71.4%, +42.9 pts over 14 cases
 > gate(candidate={'few_shot_k': 4})
   Error executing tool gate: the gate runs the agent up to 26 times, spending its model calls (and
   an LLM judge's). Call again with confirm=true and max_runs=26 (or more) to start it.

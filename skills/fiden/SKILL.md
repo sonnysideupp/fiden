@@ -46,9 +46,16 @@ for a Python agent or, through a local HTTP server, an agent in any language.
      `fiden gate --base main --head <branch>` runs each commit's own code on the base's test set.
      Never edit the test cases, the scorer or the guard suites in that branch: the gate refuses a
      head whose test set differs from the base's.
-4. **Try it on validation.** Call `evaluate(candidate=..., split="val", confirm=true, max_runs=...)`
-   and compare it with the base config's validation run. Iterate here: drop ideas that do not beat
-   the base on validation. Validation runs cost the agent's calls but spend none of the test set.
+4. **Try it on validation, always before the gate.** Call
+   `evaluate(candidate=..., split="val", confirm=true, max_runs=...)`. It also scores the base config
+   on validation when that is not recorded yet, and its report's `val_check` compares the two.
+   Iterate here: drop ideas that do not beat the base on validation. Validation runs cost the
+   agent's calls but spend none of the test set.
+   - The gate refuses, spending nothing, a candidate with no recorded validation result on the
+     current code, or one worse than the base config there. Evaluate it on val again after any edit
+     to the agent's code or prompts. Do not pass `skip_val_check=true` (CLI `--skip-val-check`) to
+     get around a refusal: it spends a scarce test look on a candidate validation says will lose.
+     Only the user may ask for it.
 5. **Gate once.** Call `gate(candidate=..., confirm=true, max_runs=N)`, where N is `gate_runs` from
    `show_project` (the refusal message also states it). Then call
    `show_report(run_id=..., wait_seconds=300)` until the status is `done`.
@@ -93,8 +100,8 @@ for a Python agent or, through a local HTTP server, an agent in any language.
 | `failure_clusters` | Failure types with counts, cases, example trace ids and evidence | no |
 | `show_trace` | One run as readable, trimmed, redacted lines (`raw=true` for all of it) | no |
 | `show_project` | The base config, the parameters a candidate may change, and the gate's run count | no |
-| `evaluate` | Score a candidate on train or val, in the background | yes |
-| `gate` | The held-out gate for one candidate, in the background | yes |
+| `evaluate` | Score a candidate on train or val, in the background; on val, the gate's val check | yes |
+| `gate` | The held-out gate for one candidate, in the background (after `evaluate` on val) | yes |
 | `show_report` | A run's status and report; `wait_seconds` waits for it to finish | no |
 | `list_runs` | Recent gate, optimize and eval runs with their ids and verdicts | no |
 | `judge_audit` | Does the LLM judge see the facts the agent saw? (no labels) | no |
@@ -111,6 +118,6 @@ facts, or disagrees with people, makes every verdict suspect. Check them when fa
 | power | `fiden power` (exit 3: the gate can't decide) |
 | failures | `fiden clusters traces.jsonl`, `fiden show traces.jsonl --failed --limit 3` |
 | project | `fiden splits`, and read the project file's `SearchSpace` |
-| validation | `fiden eval --config cand.json --split val` (cand.json holds the changes) |
-| gate | `fiden gate --candidate cand.json --out gate-out` (exit 0 is ACCEPTED, and nothing else is) |
+| validation | `fiden eval --config cand.json --split val` (cand.json holds the changes; it prints the val check) |
+| gate | `fiden gate --candidate cand.json --out gate-out` (exit 0 is ACCEPTED, and nothing else is; exit 64 with "refused" until the validation run above passes) |
 | gate a code change | `fiden gate --base main --head <branch> --out gate-out` (same exit codes) |

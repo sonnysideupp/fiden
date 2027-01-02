@@ -104,11 +104,14 @@ A change is a JSON file with the keys it changes (`my_change.json`):
 ```bash
 fiden doctor --project fiden_project.py:project
 fiden eval fiden_project.py:project --repeat-failures 2
+fiden eval fiden_project.py:project --config my_change.json
 fiden gate fiden_project.py:project --candidate my_change.json
 ```
 
 `fiden eval` shows the base config failing on validation (its replies are too long for the scorer);
-the gate runs the change on the held-out test split and prints ACCEPTED (exit 0) with the
+`fiden eval --config my_change.json` scores the change there too, next to the base config: the gate refuses, spending
+nothing, a change with no validation result or a worse one than the base config's (the
+[val check](../concepts/test-set-ledger.md#the-val-check)). The gate runs the change on the held-out test split and prints ACCEPTED (exit 0) with the
 permutation test and its bounds behind it. With fewer cases it would say INSUFFICIENT_EVIDENCE (exit
 3) rather than guess: `fiden power fiden_project.py:project` says whether a gate can decide, and
 `fiden tests generate` / `fiden tests draft` help write more cases.

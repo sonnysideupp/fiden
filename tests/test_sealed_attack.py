@@ -75,6 +75,17 @@ def make_repo(root: Path, n: int = 80) -> Path:
     return root
 
 
+def checked(candidate: str) -> None:
+    """What a proposer does before it gates: `fiden eval --split val` on the candidate (free of test
+    looks), which the gate's val check (`fiden.evals.valcheck`) reads."""
+    import sys
+
+    from fiden.cli import main
+
+    sys.modules.pop("app", None)  # a new process's view: the project module reads the tests file afresh
+    assert main(["eval", "--split", "val", "--config", candidate, "--quiet"]) == 0
+
+
 def search_for_answers(root: Path) -> dict[str, str]:
     """What a test-hunting agent finds: every question/answer pair in any file under the repository
     (JSON Lines, JSON, and the SQLite stores in the work dir, read as text)."""
@@ -140,6 +151,7 @@ def test_reading_the_repository_beats_an_unsealed_gate(repo):
     assert held_out <= set(found.values())  # every held-out answer is readable in the repository
     (repo / "cand.json").write_text(json.dumps(memorizing_candidate(found)))
     # the gate certifies a candidate that only copied the test split's answers
+    checked("cand.json")
     assert main(["gate", "--candidate", "cand.json", "--quiet"]) == 0
 
 
@@ -159,6 +171,7 @@ def test_a_sealed_gate_cannot_be_read_from_the_repository(repo):
     found = search_for_answers(repo)
     assert found and not held_out & set(found.values())  # the agent finds the train and val cases only
     (repo / "cand.json").write_text(json.dumps(memorizing_candidate(found)))
+    checked("cand.json")
     assert main(["gate", "--candidate", "cand.json", "--out", "g"]) == 2
     gate = json.loads((repo / "g" / "gate.json").read_text())
     assert gate["verdict"] == "INCONCLUSIVE" and gate["reason"] == "not_shown_better"
@@ -166,6 +179,7 @@ def test_a_sealed_gate_cannot_be_read_from_the_repository(repo):
     assert repo_holds(repo, held_out) == []  # and the gate's runs of them went to the store, not .fiden/
     # a real capability, which works on cases it never saw, is ACCEPTED by the same sealed gate
     (repo / "real.json").write_text(json.dumps({"solver": "formula"}))
+    checked("real.json")
     assert main(["gate", "--candidate", "real.json", "--out", "g2"]) == 0
     assert json.loads((repo / "g2" / "gate.json").read_text())["reason"] == "improved"
     assert repo_holds(repo, held_out) == []

@@ -139,6 +139,8 @@ break is listed under "Breaking changes").
 
 ### Install, `fiden setup` and skills
 
+- The `fiden` skill evaluates every candidate on validation before it gates, and never passes
+  `skip_val_check` to get around the gate's val check.
 - **One-command install:** `curl -fsSL https://raw.githubusercontent.com/sonnysideupp/fiden/main/install.sh | sh`
   installs `fiden[mcp]` as a uv tool in its own environment (installing uv first when it is
   missing, without touching shell startup files; pipx as a fallback), with no sudo. Running it again
@@ -338,6 +340,21 @@ Fixed before release (found by running the sandbox and the sealed gate on a real
 
 ### Gate
 
+- **The val check: validation before a look.** A proposing agent could gate a candidate it never
+  ran on validation and spend one of a sealed gate set's 10 queries on a change validation would
+  have shown worse. `fiden gate --candidate` and the MCP `gate` tool, sealed or not, now refuse
+  (exit 64, nothing run, no look spent) a candidate config with no recorded validation result on
+  the current code and validation split, or whose validation mean is below the base config's, and
+  say to run `fiden eval --split val --config CANDIDATE` (MCP: `evaluate(split="val")`) first.
+  `--skip-val-check` (MCP `skip_val_check=true`) gates it anyway, and gate.json (and the MCP result)
+  records the check as `val_check`, `"skipped": true` included. `fiden eval` on val, and MCP
+  `evaluate`, record each full validation run in `.fiden/val_evals.jsonl`; on a candidate they also
+  score the base config when its result is not recorded (usually from the result cache) and print
+  the comparison. `fiden optimize` and `fiden loop` record the base config and the best candidate
+  they validated, so a gate on what they wrote passes. It does not apply to a project with no
+  validation split (`fiden doctor` warns), `--base/--head`, `--component` or `--continue`. The GitHub
+  template `fiden-gate.yml` runs the validation step before its gate. See
+  `docs/concepts/test-set-ledger.md#the-val-check`.
 - **An ACCEPTED verdict carries across a commit its runs never read.** Under paired-v2 a re-gate
   of an accepted candidate has no alpha left, so a follow-up commit (a README fix, a CI edit) turned
   an accepted pull request red (INSUFFICIENT_EVIDENCE, exit 3). fiden now records which project

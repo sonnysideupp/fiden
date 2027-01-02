@@ -112,7 +112,33 @@ def cmd_eval(a) -> int:
             f"  {c.size:4d}  [{c.error_class}] {c.label}"
             + (f"  (fails {c.fail_rate:.0%} of runs)" if c.fail_rate is not None else "")
         )
+    if a.split == "val":
+        _val_check(a, project, config, wait)
     return 0
+
+
+def _val_check(a, project, config: dict, wait) -> None:
+    """A candidate on validation: the base config's result beside it (scored now when none is
+    recorded), and whether the gate's val check passes (`fiden.evals.valcheck`)."""
+    from fiden.actions import full_config, val_check_base
+    from fiden.evals import valcheck
+
+    config = full_config(project, config)  # as run_eval recorded it
+    if valcheck.config_id(config) == valcheck.config_id(project.base_config):
+        return
+    if valcheck.latest(project, dict(project.base_config)) is None and not a.quiet:
+        print("NOTE  scoring the base config on val too, for the gate's val check (cached runs are free)",
+              file=sys.stderr)  # fmt: skip
+    with contextlib.nullcontext() if a.no_cache else _cached_on_interrupt(project.workdir):
+        val_check_base(project, config, cache=not a.no_cache, usage_wait=wait, progress=not a.quiet)
+    vc = valcheck.check(project, config)
+    print(f"  {vc.line()}")
+    if vc.status == "passed":
+        print(f"  the gate may judge it now: fiden gate --candidate {a.config}")
+    elif vc.status == "worse":
+        print(
+            f"  a gate would most likely reject it: improve it on validation first ({valcheck.FLAG} gates it anyway)"
+        )
 
 
 def _cost_line(traces) -> str:

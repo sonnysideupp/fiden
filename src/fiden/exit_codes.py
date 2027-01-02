@@ -12,6 +12,7 @@
           (EX_USAGE)
           (`fiden train run`: a refusal: changed rows, no backend library, too little free disk)
           (`fiden plugins --check`: a plugin that does not load)
+          (`fiden gate`: the val check refused a candidate config; nothing was run, no look spent)
     70    internal error: fiden or the project's code crashed; the traceback is on stderr (EX_SOFTWARE)
           (a service fiden talks to could not be reached: a network failure, one line)
           (`fiden train run`: training started and failed; a one-line reason, no traceback)

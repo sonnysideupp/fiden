@@ -287,10 +287,14 @@ async def test_runs_need_confirm_and_a_budget_that_covers_them(client, ws, sizes
     fix = {"few_shot_k": 4}
     assert "confirm=true" in await refused(client, "gate", candidate=fix)  # before the project is loaded
     assert "confirm=true" in await refused(client, "gate", candidate=fix, max_runs=n)
-    assert f"max_runs={n}" in await refused(client, "gate", candidate=fix, confirm=True)
+    # no validation result recorded for it: refused before the budget is even asked for
+    unchecked = await refused(client, "gate", candidate=fix, confirm=True, max_runs=n)
+    assert 'evaluate(candidate=..., split="val")' in unchecked and "skip_val_check=true" in unchecked
+    skip = {"skip_val_check": True}
+    assert f"max_runs={n}" in await refused(client, "gate", candidate=fix, confirm=True, **skip)
     assert f"more than max_runs={n - 1}" in await refused(client, "gate", candidate=fix, confirm=True,
-                                                          max_runs=n - 1)  # fmt: skip
-    gate = {"confirm": True, "max_runs": n}
+                                                          max_runs=n - 1, **skip)  # fmt: skip
+    gate = {"confirm": True, "max_runs": n, **skip}
     assert "changes nothing" in await refused(client, "gate", candidate={}, **gate)
     assert "outside the search space" in await refused(client, "gate", candidate={"few_shot_k": 3}, **gate)
     assert "not an optimizable parameter" in await refused(
@@ -301,17 +305,25 @@ async def test_runs_need_confirm_and_a_budget_that_covers_them(client, ws, sizes
     )  # the validation split, once each
     assert f"{2 * val} agent runs" in await refused(client, "evaluate", repeat_failures=1, confirm=True,
                                                      max_runs=val)  # fmt: skip
+    # a candidate on val scores the base config too while its val result is not recorded
+    assert f"{2 * val} agent runs" in await refused(
+        client, "evaluate", candidate=fix, confirm=True, max_runs=val
+    )
     assert history.load(ws / ".fiden") == ran and not (ws / ".fiden" / "mcp").exists()
 
 
 @pytest.mark.anyio
 async def test_evaluate_runs_in_the_background_and_its_traces_can_be_read(client, ws, sizes):
     val = sizes["val"]
-    started = await call(client, "evaluate", candidate={"few_shot_k": 4}, confirm=True, max_runs=val)
+    started = await call(client, "evaluate", candidate={"few_shot_k": 4}, confirm=True, max_runs=2 * val)
     assert started["status"] == "running" and started["change"] == {"few_shot_k": 4}
     report = await finished(client, started["run_id"])
     d = report["details"]
     assert report["kind"] == "eval" and d["split"] == "val" and d["n"] == d["runs"] == val
+    # the base config was scored too, so the gate's val check can compare the two
+    assert d["base_runs"]["runs"] + d["base_runs"]["cached"] == val
+    assert d["val_check"]["status"] == "passed" and d["val_check"]["delta"] > 0
+    assert "val check: passed" in report["summary"]
     kept = TraceStore(Path(d["traces"])).load()
     passed = sum(bool(t.passed) for t in kept)
     assert len(kept) == val and d["passed"] == passed and 0 < passed < val
@@ -323,31 +335,47 @@ async def test_evaluate_runs_in_the_background_and_its_traces_can_be_read(client
     clusters = await call(client, "failure_clusters", run_id=started["run_id"])
     assert clusters["traces"] == val and clusters["failed"] == val - passed
     assert (await call(client, "show_trace", trace_id=kept[0].trace_id, run_id=started["run_id"]))["spans"]
-    rec = history.load(ws / ".fiden", "eval")[-1]
-    assert rec["id"] == started["run_id"] and rec["passed"] == passed  # the record `fiden eval` writes
+    recs = history.load(ws / ".fiden", "eval")
+    rec = next(r for r in recs if r["id"] == started["run_id"])
+    assert rec["passed"] == passed  # the record `fiden eval` writes
+    assert [r["split"] for r in recs[-2:]] == ["val", "val"]  # and the base config's, recorded as its own
 
 
 @pytest.mark.anyio
 async def test_gate_gives_the_verdict_the_cli_gives(client, ws, sizes):
-    n = sizes["gate"]
+    n, val = sizes["gate"], sizes["val"]
+    # the order an agent works in: evaluate on val (free of test looks), then gate once
+    checked = await call(client, "evaluate", candidate={"few_shot_k": 4}, confirm=True, max_runs=2 * val)
+    await finished(client, checked["run_id"])
     accepted = await call(client, "gate", candidate={"few_shot_k": 4}, confirm=True, max_runs=n)
     report = await finished(client, accepted["run_id"])
     assert report["verdict"] == "ACCEPTED" and report["summary"].startswith("ACCEPTED: improved")
     d = report["details"]
     assert d["change"] == {"few_shot_k": 4} and d["reason"] == "improved"
+    assert d["val_check"]["status"] == "passed" and not d["val_check"]["skipped"]
     # a verdict and a coarse reason, never a score, an interval, a check's detail or a test case: every bit of
     # those the proposing agent sees is a bit it can fit the test set to
     assert not {"cases", "changed_cases", "primary", "checks", "power", "design", "errors", "runs"} & set(d)
-    assert "ci" not in json.dumps(d).lower().replace("since", "")
+    assert "ci" not in json.dumps({k: v for k, v in d.items() if k != "val_check"}).lower().replace(
+        "since", ""
+    )
     (ws / "cand.json").write_text(json.dumps({"max_attempts": 3}))
-    # a change that is not shown better is not shown worse either: INCONCLUSIVE
-    undecided = await call(client, "gate", candidate_file="cand.json", confirm=True, max_runs=n)
+    # a change that is not shown better is not shown worse either: INCONCLUSIVE (gated unchecked, on the record)
+    undecided = await call(client, "gate", candidate_file="cand.json", confirm=True, max_runs=n,
+                           skip_val_check=True)  # fmt: skip
     report = await finished(client, undecided["run_id"])
     assert report["verdict"] == "INCONCLUSIVE" and report["details"]["reason"] == "not_shown_better"
+    assert report["details"]["val_check"] == {
+        "status": "missing",
+        "skipped": True,
+        "base": report["details"]["val_check"]["base"],
+    }
 
     from fiden.cli import main
 
-    assert main(["gate", "--candidate", str(ws / "cand.json"), "--quiet"]) == 2  # the CLI agrees
+    assert (
+        main(["gate", "--candidate", str(ws / "cand.json"), "--quiet", "--skip-val-check"]) == 2
+    )  # the CLI agrees
     runs = await call(client, "list_runs", kind="gate")
     assert [r["verdict"] for r in runs["runs"]] == ["INCONCLUSIVE", "INCONCLUSIVE", "ACCEPTED"]
     assert {accepted["run_id"], undecided["run_id"]} <= {r["id"] for r in runs["runs"]}
@@ -362,7 +390,7 @@ async def test_gate_gives_the_verdict_the_cli_gives(client, ws, sizes):
 @pytest.mark.anyio
 async def test_a_changed_test_set_is_rejected_before_anything_runs(client, ws, sizes):
     started = await call(client, "gate", candidate={"few_shot_k": 4}, confirm=True, max_runs=sizes["gate"],
-                         expected_fingerprint="0000000000000000")  # fmt: skip
+                         expected_fingerprint="0000000000000000", skip_val_check=True)  # fmt: skip
     report = await finished(client, started["run_id"])
     assert report["verdict"] == "REJECTED" and report["details"]["reason"] == "tampered"
     assert "edits the tests" in report["summary"]

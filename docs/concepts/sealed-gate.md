@@ -120,7 +120,10 @@ run directory outside the repository.
 The decision rule for a sealed gate adds three things to paired-v2 ([gate statistics](gate-statistics.md)):
 
 - **A query budget per gate set (default 10).** Every gate that runs the set counts, whatever its
-  verdict and whether or not its runs were cached. When the budget is spent, every gate is REJECTED
+  verdict and whether or not its runs were cached. So a candidate config is checked on validation
+  first: a gate refuses, spending no query, one whose validation result is not recorded on this code
+  or is worse than the base config's ([the val check](test-set-ledger.md#the-val-check);
+  `--skip-val-check` overrides). When the budget is spent, every gate is REJECTED
   with `budget_spent`. `fiden seal refresh NEW_CASES.jsonl` then seals a new gate set and retires
   the spent one to `fiden/retired.jsonl`. Retired cases are pinned to validation there: they judged
   candidates, so they are never trained on. The budget lives in the signed manifest. An agent

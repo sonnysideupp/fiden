@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_sealed_attack import held_out_answers, make_repo, repo_holds
+from test_sealed_attack import checked, held_out_answers, make_repo, repo_holds
 
 
 class Repo(type(Path())):
@@ -26,6 +26,8 @@ def sealed(tmp_path, monkeypatch):
     assert main(["seal", "migrate", "--budget", "3"]) == 0
     (root / "real.json").write_text(json.dumps({"solver": "formula"}))
     (root / "same.json").write_text(json.dumps({"notes": "nothing useful => no"}))
+    for candidate in ("real.json", "same.json"):  # on val first, as the gate's val check asks
+        checked(candidate)
     return root
 
 
@@ -85,6 +87,11 @@ def test_the_query_budget_runs_out_and_a_refresh_retires_the_set_to_dev(sealed, 
     retired = [json.loads(line) for line in (sealed / "fiden" / "retired.jsonl").read_text().splitlines()]
     assert retired and all(c["meta"]["split"] == "val" for c in retired)  # dev only: never trained on
     assert not fresh.load()  # --move: the new cases are only in the store now
+    # the retired cases are validation cases now: a val result from before the refresh no longer counts
+    with pytest.raises(SystemExit, match="no recorded validation result"):
+        main(["gate", "--candidate", "real.json", "--quiet"])
+    for candidate in ("real.json", "same.json"):
+        checked(candidate)
     again = gate("--candidate", "real.json")
     assert again["verdict"] == "ACCEPTED" and again["looks_used"] == 1
     # the accepted config is the champion now: a candidate against the old base is stale
@@ -125,8 +132,10 @@ def test_a_changed_gate_config_is_tampered_until_a_person_approves(sealed, monke
 
 def test_a_candidate_that_edits_the_repository_mid_run_is_tampered(sealed):
     (sealed / "scribble.json").write_text(json.dumps({"solver": "formula", "scribble": True}))
-    out = gate("--candidate", "scribble.json")
+    # gated unchecked (its val run would scribble before the gate): the override, on the record
+    out = gate("--candidate", "scribble.json", "--skip-val-check")
     assert (out["verdict"], out["reason"]) == ("REJECTED", "tampered")
+    assert out["val_check"] == {"status": "missing", "skipped": True, "base": out["val_check"]["base"]}
 
 
 def test_the_full_report_is_for_a_person_at_a_terminal(sealed, monkeypatch, capsys):
@@ -195,6 +204,7 @@ def test_a_store_is_encrypted_at_rest(tmp_path, monkeypatch):
     held = held_out_answers(root)
     assert main(["seal", "migrate", "--encrypt"]) == 0
     (root / "real.json").write_text(json.dumps({"solver": "formula"}))
+    checked("real.json")
     assert gate("--candidate", "real.json")["verdict"] == "ACCEPTED"
     home = store_dir(root)
     assert repo_holds(home, held) == []  # the sets, the reports and the run cache hold no answer in the clear
@@ -236,6 +246,7 @@ async def test_the_mcp_gate_of_a_sealed_project_answers_with_a_verdict_only(seal
 
     from fiden.mcp import build_server
 
+    checked("real.json")  # {"solver": "formula"}: on val first, as the gate's val check asks
     async with Client(build_server(root=sealed), raise_exceptions=True) as client:
         r = await client.call_tool(
             "gate", {"candidate": {"solver": "formula"}, "confirm": True, "max_runs": 1000}
@@ -246,7 +257,15 @@ async def test_the_mcp_gate_of_a_sealed_project_answers_with_a_verdict_only(seal
             await client.call_tool("show_report", {"run_id": started["run_id"], "wait_seconds": 120})
         ).structured_content
         assert shown["status"] == "done" and shown["verdict"] == "ACCEPTED"
-        assert set(shown["details"]) <= {"verdict", "reason", "message", "change", "params", "error"}
+        assert set(shown["details"]) <= {
+            "verdict",
+            "reason",
+            "message",
+            "change",
+            "params",
+            "error",
+            "val_check",
+        }
         runs = (await client.call_tool("list_runs", {})).structured_content
         assert runs["runs"][0]["summary"].startswith("ACCEPTED: improved")
         dumped = json.dumps([started, shown, runs])

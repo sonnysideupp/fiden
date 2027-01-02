@@ -126,6 +126,16 @@ jobs:
           path: .fiden/cache
           key: fiden-${{ github.base_ref }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fiden-${{ github.base_ref }}-
+      - name: Check on validation
+        # free of test looks: the gate refuses (exit 64, nothing run) a candidate with no validation
+        # result on this code, or a worse one than the base config's (docs/concepts/test-set-ledger.md)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: | # a project with no validation split fails here, and its gate needs no val check
+          if ! "$FIDEN" eval "$PROJECT" --split val --config "$CANDIDATE" --max-wait "$FIDEN_MAX_WAIT" --quiet; then
+            echo "::warning title=fiden val check::the validation run failed; the gate says whether it needs one"
+          fi
       - name: Gate
         id: gate
         env:

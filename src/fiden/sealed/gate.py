@@ -147,7 +147,8 @@ def coarse(run) -> tuple[str, str, str]:
 
 def coarse_record(d: dict) -> dict:
     """A gate's record as a proposing agent may see it (`agent_view` of gate.json, a `GateRun.to_dict`,
-    a history record): the verdict, a coarse reason and its message, and the change it judged."""
+    a history record): the verdict, a coarse reason and its message, the change it judged, and the val
+    check before it (`fiden.evals.valcheck`)."""
     if d.get("reason") in REASONS and d.get("verdict") in VERDICTS:  # coarse already
         verdict, reason = d.get("verdict"), d["reason"]
         message = d.get("message") or REASONS[reason]
@@ -169,6 +170,8 @@ def coarse_record(d: dict) -> dict:
     out = {"verdict": verdict, "reason": reason, "message": message}
     if "change" in d:
         out["change"] = d["change"]
+    if isinstance(d.get("val_check"), dict):  # validation numbers only: the split proposers see anyway
+        out["val_check"] = d["val_check"]
     return out
 
 

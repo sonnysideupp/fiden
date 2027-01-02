@@ -88,6 +88,20 @@ def test_the_pin_is_the_base_commits(gate, tmp_path):
     assert _pinned(tmp_path) == "fiden==0.3.1" and log == []
 
 
+def test_the_candidate_is_checked_on_validation_before_the_gate(gate, tmp_path):
+    """The gate's val check (docs/concepts/test-set-ledger.md): the step before the gate records the
+    candidate's validation result; a failed validation run warns and leaves the gate to say why."""
+    names = [s.get("name") for s in gate["jobs"]["gate"]["steps"]]
+    assert names.index("Check on validation") == names.index("Gate") - 1
+    out, log = _run(gate, "Check on validation", tmp_path, job="gate")
+    assert out.returncode == 0, out.stderr
+    assert log == ["fiden", "eval", "app/fiden_project.py:project", "--split", "val", "--config", "agent_config.json",
+                   "--max-wait", "30m", "--quiet"]  # fmt: skip
+    (tmp_path / "uv.log").unlink()
+    out, _ = _run(gate, "Check on validation", tmp_path, gate_code=64, job="gate")
+    assert out.returncode == 0 and "::warning title=fiden val check::" in out.stdout
+
+
 def test_the_gate_command(gate, tmp_path):
     out, log = _run(gate, "Gate", tmp_path, {"FINGERPRINT": "fp123"}, gate_code=1, job="gate")
     assert out.returncode == 0, out.stderr  # the verdict job decides; this step records the code

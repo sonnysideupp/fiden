@@ -489,6 +489,14 @@ class Optimizer(EvalRuntime):
             return self.run_candidate(cand, val, "val"), None
         return self.sequential(cand, val, incumbent, "val", stop_on_win=True)
 
+    @staticmethod
+    def _record_val(p, config: dict, result: RunResult | None) -> None:
+        """A config's result on the whole validation split, for the gate's val check
+        (`fiden.evals.valcheck`): a partial one (validation stopped early) is not recorded."""
+        from fiden.evals import valcheck
+
+        valcheck.record(p, config, result, "optimize")
+
     def complete(self, cand: Evaluated, val: list[Case]) -> None:
         """A partial validation run that won becomes the incumbent: finish it, so later candidates are
         compared against every validation case."""
@@ -744,6 +752,7 @@ class Optimizer(EvalRuntime):
                 "finished runs are cached"
             )  # fmt: skip
         state.log(f"base config: train {_pct(state.best.result)}, val {_pct(state.best.val)}")
+        self._record_val(p, base.config, state.best.val)
         if self.preflight != "off" and power is None:  # no earlier gate to go by: estimate from train + val
             power = self.estimated_power(state.best.result, state.best.val, splits)
             if power.unlikely:
@@ -875,6 +884,10 @@ class Optimizer(EvalRuntime):
 
         best_cfg = state.best.config
         best_code = self._code_record(state.best.candidate)
+        if state.best.key != base.key and state.best.candidate.code is None:
+            self._record_val(
+                p, best_cfg, state.best.val
+            )  # so `fiden gate --candidate` on it passes its val check
         base_test = best_test = gate_result = None
         guard_runs: dict[str, tuple[RunResult, RunResult]] = {}
         self._charge = ("gate", "gate")

@@ -82,6 +82,7 @@ def cmd_gate(a) -> int:
         expected = fingerprint_beside(a.candidate)
     policy = GatePolicy.from_settings(_settings(a))
     sink = gate_sink(a, _settings(a))  # --push: missing keys fail before anything runs
+    vc = _val_check(a, project, candidate)  # before anything runs: a refusal spends no look
     if getattr(a, "test_set", None):  # a test-set version (fiden tests generate --to-power)
         from fiden.evals.testsets import test_cases
 
@@ -96,12 +97,37 @@ def cmd_gate(a) -> int:
                        **extra)  # fmt: skip
     except ValueError as exc:  # the candidate changes something the search space doesn't declare
         raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
+    run.val_check = vc.to_dict()
     code = _report_gate(a, project.name, project.base_config, run, policy, expected)
     gate_writeback(
         a, project.name, run, sink
     )  # --out: gate_run.json; --push: the run and verdict, written back
     _print_next(a, run)
     return code
+
+
+def _val_check(a, project, candidate: dict, looks: str = ""):
+    """The val check (`fiden.evals.valcheck`) of a config candidate, before its gate spends a look:
+    refused (exit 64, nothing run) unless it passes, does not apply, or --skip-val-check is given."""
+    from fiden.actions import full_config
+    from fiden.evals import valcheck
+
+    if getattr(a, "component", None):
+        vc = valcheck.not_applicable("a component gate (--component); fiden eval scores the whole agent")
+    else:
+        try:
+            config = full_config(project, candidate)
+        except ValueError as exc:  # the candidate changes something the search space doesn't declare
+            raise SystemExit(f"fiden: {a.candidate}: {exc}") from None
+        try:
+            vc = valcheck.require(project, config, skip=a.skip_val_check, candidate=a.candidate, looks=looks)
+        except valcheck.ValCheckRefused as exc:
+            raise SystemExit(str(exc)) from None
+    if not vc.ok:
+        print(f"WARN  {vc.line()}")
+    elif not a.quiet:
+        print(f"NOTE  {vc.line()}")
+    return vc
 
 
 def _sealed(a) -> bool:
@@ -137,6 +163,7 @@ def _gate_sealed(a) -> int:
                          "(any change between two commits)")  # fmt: skip
     st = _settings(a)
     candidate = read_json(a.candidate, "--candidate") if a.candidate else None
+    vc = _sealed_val_check(a, st, candidate)
     if a.expect_fingerprint and not a.quiet:
         print("NOTE  --expect-fingerprint: the sealed gate holds the run to what a person approved instead")
     if not a.quiet:
@@ -157,8 +184,8 @@ def _gate_sealed(a) -> int:
 
         out = output_dir(a.out)
         (out / "gate.json").write_text(json.dumps({**verdict.to_dict(), "accepted": verdict.verdict == "ACCEPTED",
-                                                   "candidate": candidate, "base": a.base,
-                                                   "head": a.head}, indent=2, default=str))  # fmt: skip
+                                                   "candidate": candidate, "base": a.base, "head": a.head,
+                                                   "val_check": vc.to_dict()}, indent=2, default=str))  # fmt: skip
     if getattr(a, "comment", None):
         from fiden.compare.markdown import ICON, MARKER
 
@@ -166,6 +193,23 @@ def _gate_sealed(a) -> int:
                                    f"{verdict.reason.replace('_', ' ')}: {verdict.message}\n\n"
                                    "Judged on sealed held-out cases; the detail is kept from proposing agents.\n")  # fmt: skip
     return verdict.exit_code
+
+
+def _sealed_val_check(a, st, candidate: dict | None):
+    """The sealed gate's val check, in this (the caller's) process, whose project holds the
+    validation split but no sealed case. A project that does not load as sealed (a tampered
+    fiden.toml) is not checked here: the sealed gate answers for it, spending nothing."""
+    from fiden.evals import valcheck
+    from fiden.sealed.store import SealedError
+
+    if a.base:
+        return valcheck.not_applicable("a code change (--base/--head); fiden eval scores one checkout, "
+                                       "so evaluate the head on val first")  # fmt: skip
+    try:
+        project = _project(a)
+    except SealedError:
+        return valcheck.not_applicable("the sealed store could not be read here; the sealed gate says why")
+    return _val_check(a, project, candidate or {}, looks=valcheck.sealed_looks(st))
 
 
 def _print_next(a, run, gate_dir: str | None = None) -> None:
@@ -241,6 +285,11 @@ def _gate_change(a) -> int:
                       **_design(a))  # fmt: skip
     except (ChangeError, ValueError) as exc:
         raise SystemExit(f"fiden: {exc}") from None
+    from fiden.evals import valcheck
+
+    run.val_check = valcheck.not_applicable(
+        "a code change (--base/--head); fiden eval scores one checkout"
+    ).to_dict()
     for line in change_lines(run.diff):
         print(line)
     # the base side is the reference: its fingerprint is the one the head is checked against
@@ -447,6 +496,10 @@ def register(sub) -> None:
                    help="pass the training-data check for a local model whose training data can't be checked "
                         "(served at a URL, or an adapter registered by hand) as trusted, not verified; without "
                         "it such a gate is never ACCEPTED")  # fmt: skip
+    p.add_argument("--skip-val-check", action="store_true",
+                   help="gate a candidate config with no recorded validation result on this code, or a worse one "
+                        "than the base config's (by default the gate refuses, spending no look: run `fiden eval "
+                        "--split val --config CANDIDATE` first); recorded in gate.json")  # fmt: skip
     p.add_argument("--quiet", action="store_true",
                    help="no progress lines, and only the verdict, its summary and the checks that did not pass "
                         "(no case table, DESIGN or TIME lines; --out keeps everything)")  # fmt: skip
