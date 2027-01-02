@@ -276,7 +276,6 @@ Fixed before release (found by running the sandbox and the sealed gate on a real
   a project naming another is refused (`WorkdirConflict`) with both paths.
 - `fiden seal status` printed `Read(/abs/**)`, which Claude Code anchors at the project: it matched
   nothing. Rules are now `Read(//abs/**)` or `Read(~/...)`.
-
 - **`fiden.sandbox`: an environment per case, compiled from production traces.** Each tool is served
   by a `ToolPolicy` listing backends from the fidelity ladder. `Real(adapter, handler)` runs the call
   against real state copied per run and discarded after: `Transaction` (a rolled-back transaction on

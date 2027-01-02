@@ -23,7 +23,6 @@ finds them and says what to deny.
 from __future__ import annotations
 
 import gzip
-import html
 import json
 import os
 import re
@@ -32,6 +31,8 @@ import sys
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from fiden.text import html_text
 
 MIN_NEEDLE = 6
 CHUNK = 8 << 20
@@ -65,7 +66,7 @@ def needles(cases) -> list[bytes]:
             once,
             json.dumps(s, ensure_ascii=False)[1:-1],
             json.dumps(once)[1:-1],
-            html.escape(s),
+            html_text(s),
         ):
             out.add(form.encode())
     return sorted(out, key=len)
