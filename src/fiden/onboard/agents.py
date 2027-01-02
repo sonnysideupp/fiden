@@ -88,7 +88,7 @@ def _digest(contents: Mapping[str, bytes]) -> str:
 @dataclass
 class Change:
     agent: str
-    what: str  # "skill", "mcp", "command"
+    what: str  # "skill", "mcp", "command", "deny"
     path: Path
     status: str  # added, updated, unchanged, removed, absent, kept, manual, failed
     note: str = ""
@@ -625,6 +625,59 @@ class Plan:
     dry_run: bool = False
     skills: bool = True
     mcp: bool = True
+    # a sealed project's Claude Code read-deny rules (`fiden.sealed.manage.deny_rules`): written to
+    # .claude/settings.local.json, so an agent working here cannot read the held-out answers
+    deny: list[str] = field(default_factory=list)
+
+
+def deny_entry(path: Path, rules: list[str], remove: bool = False) -> tuple[str | None, str]:
+    """The text `path` (Claude Code settings) should hold with `rules` in `permissions.deny` (removed
+    with `remove`), or None when nothing changes; and the status word. Other rules and settings are
+    kept. Raises Unsafe for a file with comments (rewriting it would drop them)."""
+    snippet = json.dumps({"permissions": {"deny": rules}}, indent=2)
+    doc, text = _parse_json(path, snippet)
+    if text.strip() and _blank_comments(text) != text:
+        raise Unsafe(f"{path.name} has comments, which fiden would drop", snippet)
+    perms = doc.get("permissions", {})
+    deny = perms.get("deny", []) if isinstance(perms, dict) else None
+    if not isinstance(deny, list):
+        raise Unsafe(f"permissions.deny in {path.name} is not a list", snippet)
+    if remove:
+        kept = [r for r in deny if r not in rules]
+        if len(kept) == len(deny):
+            return None, "absent"
+        new, status = kept, "removed"
+    else:
+        missing = [r for r in rules if r not in deny]
+        if not missing:
+            return None, "unchanged"
+        new, status = deny + missing, "added" if not deny else "updated"
+    doc.setdefault("permissions", {})["deny"] = new
+    return json.dumps(doc, indent=2, ensure_ascii=False) + "\n", status
+
+
+def _exclude_from_git(root: Path, rel: str) -> None:
+    """Keep a local file out of git (`.git/info/exclude`), as Claude Code does for the ones it writes."""
+    info = root / ".git" / "info"
+    if not (root / ".git").is_dir():
+        return
+    f = info / "exclude"
+    lines = f.read_text().splitlines() if f.exists() else []
+    if rel not in lines:
+        info.mkdir(parents=True, exist_ok=True)
+        f.write_text("\n".join([*lines, rel]) + "\n")
+
+
+def _deny(plan: Plan, env: Env, backed: set[Path]) -> Change:
+    path = env.root / ".claude" / "settings.local.json"
+    try:
+        new, status = deny_entry(path, plan.deny, remove=plan.uninstall)
+    except Unsafe as exc:
+        return Change("claude-code", "deny", path, "manual", str(exc), exc.snippet)
+    status = _apply(path, new, status, env, env.root, plan, backed)
+    if new is not None and not plan.dry_run and not plan.uninstall:
+        _exclude_from_git(env.root, ".claude/settings.local.json")
+    return Change("claude-code", "deny", path, status, "read: " + ", ".join(plan.deny))
 
 
 def _apply(path: Path, new: str | None, status: str, env: Env, base: Path, plan: Plan,
@@ -813,7 +866,23 @@ def run(plan: Plan, env: Env) -> list[Change]:
             changes.append(
                 Change(agent, "mcp", path, _apply(path, new, status, env, base, plan, backed), note)
             )
+    if plan.deny and "claude-code" in plan.agents and not plan.glob:
+        changes.append(_deny(plan, env, backed))
     return changes
+
+
+def sealed_deny(root: Path) -> list[str]:
+    """The read-deny rules of the sealed project at `root`, if it is one (else [])."""
+    from fiden import settings as settings_mod
+    from fiden.sealed import manage
+    from fiden.sealed.store import SealedError, for_settings
+
+    try:
+        st = settings_mod.load(start=root)
+        store = for_settings(st) if st.path is not None else None
+    except (SealedError, ValueError, OSError):
+        return []
+    return manage.deny_rules(st, store) if store is not None else []
 
 
 def _empty(fmt: str, text: str | None) -> bool:
@@ -903,7 +972,8 @@ def cmd_setup(a) -> int:
         )
         return 1
     plan = Plan(sorted(set(agents), key=list(AGENTS).index), glob=a.glob, uninstall=a.uninstall, force=a.force,
-                dry_run=a.dry_run, skills=not a.no_skills, mcp=not a.no_mcp)  # fmt: skip
+                dry_run=a.dry_run, skills=not a.no_skills, mcp=not a.no_mcp,
+                deny=[] if a.glob else sealed_deny(env.root))  # fmt: skip
     changes = run(plan, env)
     print(report(changes, plan, env))
     print(next_steps(plan, changes), end="" if plan.uninstall or plan.dry_run else "\n")

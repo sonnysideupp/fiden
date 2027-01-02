@@ -45,6 +45,7 @@
 
     [sealed]                           # the held-out cases live outside the repo (fiden seal migrate)
     id = "s-0123456789abcdef"          # the sealed store, under $FIDEN_SEALED_HOME
+    scan = ["~/.my_eval_runs"]         # other dirs that may hold held-out answers: fiden doctor reads them
 
     [errors]                           # what counts as a tool error (fiden.attribution.ErrorRules)
     error_patterns = ["no data recorded"]   # tool outputs matching these are error results
@@ -305,7 +306,7 @@ _KEYS: dict[str, set[str]] = {
     "monitor": MONITOR_KEYS,
     "optimize": {"code"},
     "privacy": {"pii", "patterns", "user_ids"},
-    "sealed": {"id"},
+    "sealed": {"id", "scan"},
 }  # fmt: skip
 
 
@@ -494,6 +495,9 @@ def load(start: str | Path | None = None, path: str | Path | None = None) -> Set
     sealed = data.get("sealed", {})
     if not isinstance(sealed.get("id", ""), str):
         raise ValueError(f"{file}: sealed.id must be a string, the store id `fiden seal migrate` wrote")
+    scan = sealed.get("scan", [])
+    if not isinstance(scan, list) or not all(isinstance(x, str) for x in scan):
+        raise ValueError(f"{file}: sealed.scan must be a list of paths (strings)")
     name = data.get("name")
     if name is not None and (not isinstance(name, str) or not name.strip()):
         raise ValueError(f"{file}: name must be a non-empty string")

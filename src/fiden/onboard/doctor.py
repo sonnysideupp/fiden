@@ -30,7 +30,7 @@ import os
 import shutil
 import sqlite3
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -408,26 +408,86 @@ class Doctor:
             )
             return
         _, dropped = sealed_gate.leaked(project, cases)
-        files = readable_files(root, cases, skip=[store.home])
-        if not dropped and not files:
-            self.add(
-                "held-out cases", PASS, f"none of the {len(cases)} sealed cases is readable in the repository"
-            )
+        from fiden.sealed import leaks
+
+        found = leaks.needles(cases)
+        seen = leaks.scan([root], found, skip=[store.home], relative_to=root)
+        outside = [d for d in (Path(project.workdir).resolve(), *manage.scan_dirs(st))
+                   if not d.is_relative_to(root) and not d.is_relative_to(store.home)]  # fmt: skip
+        seen.add(leaks.scan(outside, found, skip=[store.home]))
+        self._agent_transcripts(root, found, store, manage)
+        self._agent_access(st, store, manage)
+        if not dropped and not seen.hits:
+            where = "the repository" + (f" or {', '.join(str(d) for d in outside)}" if outside else "")
+            self.add("held-out cases", PASS if not seen.unreadable else WARN,
+                     f"none of the {len(cases)} sealed cases is readable in {where} ({seen.summary()})",
+                     "make the files listed readable (or remove them), so doctor can check them" if seen.unreadable else "")  # fmt: skip
             return
         what = []
         if dropped:
             what.append(
                 f"{len(dropped)} sealed cases are also project cases (the gate and the audit leave them out)"
             )
-        if files:
+        if seen.hits:
             shown = (
-                ", ".join(files[:5])
+                ", ".join(seen.hits[:5])
                 if manage.human()
-                else f"{len(files)} files (run fiden doctor in a terminal to list them)"
+                else f"{len(seen.hits)} files (run fiden doctor in a terminal to list them)"
             )
             what.append(f"expected outcomes of sealed cases are in {shown}")
-        self.add("held-out cases", WARN, "; ".join(what),
+        self.add("held-out cases", WARN, "; ".join(what) + f" ({seen.summary()})",
                  "delete them from the repository (the sealed store keeps them), or fiden seal refresh to retire them")  # fmt: skip
+
+    def _agent_transcripts(self, root: Path, found, store, manage) -> None:
+        """Coding agents' transcripts of sessions in this repository that hold a sealed case."""
+        from fiden.sealed import leaks
+
+        places = leaks.agent_places(root)
+        if not places:
+            return
+        hits, read = [], []
+        for place in places:
+            sc = leaks.scan(place.scan, found, skip=[store.home])
+            read.append(f"{place.agent} {sc.files:,} files ({sc.bytes / 1e6:,.1f} MB)")
+            if sc.hits:
+                hits.append((place.agent, sc.hits))
+        if not hits:
+            self.add("agent transcripts", PASS, "no coding-agent transcript of this repository holds a sealed case "
+                     f"(read {'; '.join(read)})")  # fmt: skip
+            return
+        if manage.human():
+            detail = "; ".join(f"{agent}: {', '.join(files[:3])}" for agent, files in hits)
+        else:
+            detail = (
+                "; ".join(f"{agent}: {len(files)} files" for agent, files in hits)
+                + " (run in a terminal to list them)"
+            )
+        self.add("agent transcripts", WARN,
+                 f"expected outcomes of sealed cases are in coding agents' transcripts, which the agents can read: {detail}",
+                 "delete those sessions' transcripts (they read the held-out cases); fiden seal refresh if an agent "
+                 "may have used them; and deny agents read access: fiden setup")  # fmt: skip
+
+    def _agent_access(self, st, store, manage) -> None:
+        """Whether Claude Code is told not to read what holds held-out answers."""
+        root = Path(st.root)
+        if not (root / ".claude").exists() and not self.which("claude"):
+            return
+        have: set[str] = set()
+        for name in ("settings.json", "settings.local.json"):
+            f = root / ".claude" / name
+            try:
+                doc = json.loads(f.read_text()) if f.exists() else {}
+            except ValueError:
+                continue
+            have.update(((doc.get("permissions") or {}).get("deny") or []) if isinstance(doc, dict) else [])
+        missing = [r for r in manage.deny_rules(st, store) if r not in have]
+        if missing:
+            self.add("agent access", WARN, f"Claude Code may read what holds held-out answers: {len(missing)} deny "
+                     f"rules missing ({', '.join(missing[:3])})", "fiden setup (writes them to .claude/settings.local.json)")  # fmt: skip
+        else:
+            self.add(
+                "agent access", PASS, "Claude Code is denied reading the sealed store and agent transcripts"
+            )
 
     def cache(self, st, project) -> None:
         workdir = (
@@ -489,54 +549,3 @@ class Doctor:
                      "move the damaged file aside (mv FILE FILE.bad): fiden rebuilds caches, at the cost of re-running")  # fmt: skip
         else:
             self.add("cache", PASS, f"{workdir}: " + ("; ".join(notes) or "empty"))
-
-
-_SKIP_DIRS = {
-    ".git",
-    ".venv",
-    "venv",
-    "node_modules",
-    "__pycache__",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".pytest_cache",
-}
-
-
-def readable_files(root: Path, cases, skip: Sequence[Path] = (), limit: int = 20_000_000) -> list[str]:
-    """Files under `root` whose bytes hold an expected outcome of `cases` (each string of 6 characters or
-    more in a case's `expected`), relative to `root`."""
-    needles: set[bytes] = set()
-
-    def walk(v) -> None:
-        if isinstance(v, str) and len(v.strip()) >= 6:
-            needles.add(v.strip().encode())
-        elif isinstance(v, dict):
-            for x in v.values():
-                walk(x)
-        elif isinstance(v, list | tuple):
-            for x in v:
-                walk(x)
-
-    for c in cases:
-        walk(c.expected)
-    if not needles:
-        return []
-    skipped = [Path(p).resolve() for p in skip]
-    out = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        here = Path(dirpath)
-        dirnames[:] = [
-            d for d in dirnames if d not in _SKIP_DIRS and not any((here / d).resolve() == s for s in skipped)
-        ]
-        for name in filenames:
-            f = here / name
-            try:
-                if f.is_symlink() or f.stat().st_size > limit:
-                    continue
-                data = f.read_bytes()
-            except OSError:
-                continue
-            if any(n in data for n in needles):
-                out.append(str(f.relative_to(root)))
-    return sorted(out)

@@ -340,3 +340,169 @@ def test_a_work_dir_named_once_or_the_same_twice_is_used(
     monkeypatch.chdir(root)
     project = actions.configured_project(settings_mod.load(start=root))
     assert Path(project.workdir) == root / "data" / "fiden"
+
+
+# -- migrate purges held-out runs from every fiden cache in the work dir ------------------------------
+def test_migrate_moves_held_out_runs_out_of_the_sandbox_and_every_work_dir_file(tmp_path, monkeypatch):
+    from test_sealed_attack import repo_holds
+
+    from fiden import actions
+    from fiden import settings as settings_mod
+    from fiden.cli import main
+    from fiden.evals.runner import evaluate
+    from fiden.sandbox import Sandbox
+    from fiden.sealed.store import for_settings
+
+    root = make_repo(tmp_path / "repo")
+    monkeypatch.chdir(root)
+    held = held_out_answers(root)
+    project = actions.configured_project(settings_mod.load(start=root))
+    test_ids = {c.id for c in project.splits().test}
+    # production traffic of every case, answered: the sandbox built from it holds the held-out answers
+    prod = evaluate(
+        project.build, {**project.base_config, "solver": "formula"}, project.cases, project.scorer
+    ).traces
+    sb = Sandbox(root / ".fiden" / "sandbox")
+    sb.add(prod)
+    sb.save()
+    (root / ".fiden" / "gate-old").mkdir()
+    (root / ".fiden" / "gate-old" / "report.html").write_text(
+        f"<td>{sorted(held)[0]}</td>"
+    )  # an unsealed gate's report
+    assert repo_holds(root, held)
+    assert main(["seal", "migrate"]) == 0
+    assert repo_holds(root, held) == []
+    kept = [
+        json.loads(line)["case_id"]
+        for line in (root / ".fiden" / "sandbox" / "runs.jsonl").read_text().splitlines()
+    ]
+    assert kept and not set(kept) & test_ids  # the train and val runs stay, the held-out ones left
+    assert (
+        not {v["case"] for v in Sandbox(root / ".fiden" / "sandbox").manifest["traces"].values()} & test_ids
+    )
+    work = for_settings(settings_mod.load(start=root)).workdir
+    moved = [
+        json.loads(line)["case_id"] for line in (work / "sandbox" / "runs.jsonl").read_text().splitlines()
+    ]
+    assert set(moved) == test_ids & {t.case_id for t in prod}
+    assert (work / "from-workdir" / ".fiden" / "gate-old" / "report.html").exists()
+
+
+# -- leaks: scanned whole, everywhere an agent could read them -----------------------------------------
+def test_the_leak_scan_reads_large_files_sqlite_and_escaped_json_and_says_what_it_read(tmp_path):
+    import os
+    import sqlite3
+
+    from fiden.evals.cases import Case
+    from fiden.sealed import leaks
+
+    answer = 'say "yes" - café'
+    found = leaks.needles([Case("c", {}, {"answer": answer})])
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "big.log").write_bytes(b"x" * (25 << 20) + answer.encode())  # over the old 20 MB limit
+    split = leaks.CHUNK - 4  # the answer straddles two chunks
+    (d / "split.bin").write_bytes(b"y" * split + answer.encode() + b"z" * 10)
+    con = sqlite3.connect(d / "runs.sqlite")
+    con.execute("CREATE TABLE runs (trace TEXT)")
+    con.execute("INSERT INTO runs VALUES (?)", (json.dumps({"expected": {"answer": answer}}),))
+    con.commit()
+    con.close()
+    (d / "transcript.jsonl").write_text(
+        json.dumps({"tool_result": json.dumps({"answer": answer})}) + "\n"
+    )  # twice escaped
+    (d / "clean.txt").write_text("nothing here")
+    locked = d / "locked.txt"
+    locked.write_text(answer)
+    os.chmod(locked, 0)
+    try:
+        sc = leaks.scan([d], found, relative_to=d)
+    finally:
+        os.chmod(locked, 0o600)
+    assert sc.hits == ["big.log", "runs.sqlite", "split.bin", "transcript.jsonl"]
+    if os.geteuid() != 0:
+        assert sc.unreadable == ["locked.txt"] and "1 could not be read (locked.txt)" in sc.summary()
+    assert sc.files == 5 and sc.bytes > 25 << 20 and "MB" in sc.summary()
+
+
+def test_deny_rules_are_absolute_or_home_relative_never_project_anchored(tmp_path, monkeypatch):
+    from fiden.sealed import leaks
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home" / ".claude" / "projects").mkdir(parents=True)
+    assert leaks.deny_rule(tmp_path / "home" / ".claude" / "projects") == "Read(~/.claude/projects/**)"
+    assert leaks.deny_rule(Path("/opt/sealed")) == "Read(//opt/sealed/**)"
+    assert leaks.claude_code_key(Path("/Users/a/my_repo.v2")) == "-Users-a-my-repo-v2"
+
+
+def _transcripts(home: Path, root: Path, answer: str) -> None:
+    """A Claude Code session and a Codex session in `root` that read a held-out answer, and a Codex
+    session in another repository that did too (not this repository's)."""
+    from fiden.sealed import leaks
+
+    cc = home / ".claude" / "projects" / leaks.claude_code_key(root.resolve())
+    cc.mkdir(parents=True)
+    (cc / "s1.jsonl").write_text(
+        json.dumps({"type": "user", "content": f"the tests file says {answer}"}) + "\n"
+    )
+    day = home / ".codex" / "sessions" / "2027" / "01" / "01"
+    day.mkdir(parents=True)
+    for name, cwd in (("rollout-a.jsonl", str(root.resolve())), ("rollout-b.jsonl", "/elsewhere")):
+        meta = {"type": "session_meta", "payload": {"cwd": cwd}}
+        (day / name).write_text(json.dumps(meta) + "\n" + json.dumps({"output": answer}) + "\n")
+
+
+def test_doctor_finds_held_out_answers_in_coding_agent_transcripts(sealed, tmp_path, monkeypatch, capsys):
+    from fiden.cli import main
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
+    _transcripts(home, sealed, sorted(sealed.held)[0])
+    (sealed / ".claude").mkdir()
+    evals = tmp_path / "eval-runs"  # an eval harness's own run dir, outside the repository
+    evals.mkdir()
+    (evals / "suite_meta.json").write_text(json.dumps({"c": {"expected": sorted(sealed.held)[1]}}))
+    with open(sealed / "fiden.toml", "a") as f:
+        f.write(f'scan = ["{evals}"]\n')  # (fiden.toml ends in its [sealed] table)
+    main(["doctor"])
+    out = capsys.readouterr().out
+    assert "agent transcripts: expected outcomes of sealed cases are in coding agents' transcripts" in out
+    assert "Claude Code: 1 files; Codex: 1 files" in out  # the other repository's session is not this one's
+    assert "WARN  agent access: Claude Code may read what holds held-out answers" in out
+    held_line = next(line for line in out.splitlines() if "held-out cases:" in line)
+    assert "expected outcomes of sealed cases are in 1 files" in held_line and "(read " in held_line
+    assert f"[sealed] scan: {evals}" in (main(["seal", "status"]) or capsys.readouterr().out)
+
+
+def test_seal_status_and_setup_deny_the_store_and_the_transcripts(sealed, tmp_path, monkeypatch, capsys):
+    from fiden.cli import main
+    from fiden.sealed.store import home as sealed_home
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
+    _transcripts(home, sealed, "nothing held out")
+    store_rule = f"Read(/{sealed_home().as_posix()}/**)"
+    assert main(["seal", "status"]) == 0
+    out = capsys.readouterr().out
+    assert (
+        json.dumps(store_rule) in out
+        and '"Read(~/.claude/projects/**)"' in out
+        and '"Read(~/.codex/sessions/**)"' in out
+    )
+    settings = sealed / ".claude" / "settings.local.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"permissions": {"deny": ["Read(./.env)"]}, "model": "x"}))
+    assert main(["setup", "--agent", "claude-code", "--no-skills", "--no-mcp"]) == 0
+    out = capsys.readouterr().out
+    assert "deny" in out and store_rule in out  # what it wrote, printed
+    deny = json.loads(settings.read_text())["permissions"]["deny"]
+    assert deny[0] == "Read(./.env)" and store_rule in deny and "Read(~/.claude/projects/**)" in deny
+    assert json.loads(settings.read_text())["model"] == "x"
+    assert main(["setup", "--agent", "claude-code", "--no-skills", "--no-mcp"]) == 0
+    assert "unchanged" in capsys.readouterr().out
+    main(["doctor"])
+    assert "PASS  agent access: Claude Code is denied reading" in capsys.readouterr().out
+    assert main(["setup", "--agent", "claude-code", "--no-skills", "--no-mcp", "--uninstall"]) == 0
+    assert json.loads(settings.read_text())["permissions"]["deny"] == ["Read(./.env)"]

@@ -59,6 +59,7 @@ class Sealed:
         default_factory=list
     )  # sealed case ids the project defines outside the tests file
     purged: dict[str, int] = field(default_factory=dict)
+    swept: list[str] = field(default_factory=list)  # work-dir files moved to the store: they held answers
     looks: int = 0
 
     def lines(self) -> list[str]:
@@ -72,6 +73,9 @@ class Sealed:
             out.append(
                 "removed from the work dir: " + ", ".join(f"{n} {k}" for k, n in self.purged.items() if n)
             )
+        if self.swept:
+            out.append(f"moved {len(self.swept)} more work-dir files that held held-out answers to the store's work dir "
+                       f"(e.g. {', '.join(self.swept[:3])})")  # fmt: skip
         if self.in_code:
             out.append(f"WARN {len(self.in_code)} sealed cases are defined in the project's code, not the tests file: "
                        "a coding agent can still read them there, so the gate leaves them out until they are "
@@ -173,6 +177,74 @@ def _purge_workdir(workdir: Path, ids: set[str], store: Store) -> dict[str, int]
     return out
 
 
+def _split_jsonl(path: Path, dest: Path, held) -> int:
+    """Move the lines of `path` that `held(record)` says are held-out to `dest` (appended); atomic."""
+    from fiden import jsonl
+
+    if not path.exists():
+        return 0
+    keep, moved = [], []
+    for line in jsonl.lines(path):
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            keep.append(line)
+            continue
+        (moved if held(rec) else keep).append(line)
+    if moved:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with open(dest, "a") as f:
+            f.write("".join(m if m.endswith("\n") else m + "\n" for m in moved))
+        jsonl.replace_all(path, keep)
+    return len(moved)
+
+
+def _purge_sandbox(path: Path, ids: set[str], store: Store) -> dict[str, int]:
+    """A sandbox's production runs and recordings of held-out cases (`fiden.sandbox`: runs.jsonl,
+    fixtures.jsonl, the manifest's index, the fidelity report's rows) move to the store's work dir."""
+    out: dict[str, int] = {}
+    if not (path / "manifest.json").exists() or not ids:
+        return out
+    dest = store.workdir / "sandbox"
+    out["sandbox runs of held-out cases"] = _split_jsonl(path / "runs.jsonl", dest / "runs.jsonl",
+                                                         lambda r: r.get("case_id") in ids)  # fmt: skip
+    out["sandbox recordings of held-out cases"] = _split_jsonl(path / "fixtures.jsonl", dest / "fixtures.jsonl",
+                                                               lambda r: r.get("case_id") in ids)  # fmt: skip
+    mf = json.loads((path / "manifest.json").read_text())
+    traces = mf.get("traces") or {}
+    mf["traces"] = {k: v for k, v in traces.items() if (v or {}).get("case") not in ids}
+    if len(mf["traces"]) != len(traces):
+        mf.setdefault("stale", []).append(
+            "held-out cases sealed: their runs left the sandbox (measure it again)"
+        )
+        (path / "manifest.json").write_text(json.dumps(mf, indent=2, sort_keys=True, default=str))
+    report = path / "fidelity.json"
+    if report.exists():
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(report), dest / "fidelity.json")
+        out["sandbox fidelity reports"] = 1
+    return out
+
+
+def _sweep(dirs: list[Path], cases: list[Case], store: Store) -> list[str]:
+    """Move every file under `dirs` (fiden's work dirs) that still holds an expected outcome of a
+    held-out case to the store's work dir (`from-workdir/`, same relative path): gate reports,
+    job traces, monitor files. Returns what moved."""
+    from fiden.sealed import leaks
+
+    found = leaks.needles(cases)
+    moved = []
+    for d in dirs:
+        if not d.exists():
+            continue
+        for rel in leaks.scan([d], found, skip=[store.home], relative_to=d).hits:
+            target = store.workdir / "from-workdir" / d.name / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(d / rel), target)
+            moved.append(str(d / rel))
+    return moved
+
+
 def migrate(settings, *, encrypt: bool = False, margin: float | None = None, budget: int | None = None,
             audit_share: float | None = None, store_id: str | None = None) -> Sealed:  # fmt: skip
     """Seal `settings`' project: its test split moves into a new store (see the module doc)."""
@@ -228,11 +300,32 @@ def migrate(settings, *, encrypt: bool = False, margin: float | None = None, bud
     register(Path(settings.root), store.id)
     out.gate, out.gate_groups = len(gate_cases), len({c.group for c in gate_cases})
     out.audit, out.audit_groups = len(audit_cases), len({c.group for c in audit_cases})
+    ids = {c.id for c in held}
     with store.working(encrypt):
-        out.purged = _purge_workdir(Path(project.workdir), {c.id for c in held}, store)
+        workdir = Path(project.workdir)
+        out.purged = _purge_workdir(workdir, ids, store)
+        dirs = [workdir]
+        sb = _sandbox_path(project, workdir)
+        if sb is not None:
+            out.purged.update(_purge_sandbox(sb, ids, store))
+            if not sb.resolve().is_relative_to(workdir.resolve()):
+                dirs.append(sb)
+        swept = _sweep(dirs, held, store)
+        if swept:
+            out.purged["other files holding held-out answers"] = len(swept)
+            out.swept = swept
     removed = _expectation_ids(held)
     out.in_code = sorted(c.id for c in held if str(c.meta.get("expectation")) not in removed)
     return out
+
+
+def _sandbox_path(project, workdir: Path) -> Path | None:
+    """The project's sandbox directory: its recordings' when they are a Sandbox, else the work dir's."""
+    from fiden.sandbox.sync import sandbox_of
+
+    sb = sandbox_of(project)
+    path = Path(sb.path) if sb is not None else workdir / "sandbox"
+    return path if (path / "manifest.json").exists() else None
 
 
 def read_cases(path: Path) -> tuple[list[Case], set[str]]:
@@ -473,9 +566,45 @@ def status(settings) -> list[str]:
             out.append(
                 f"  audit: {gap['accepted']} accepted changes measured (run this in a terminal to see the gap)"
             )
-    out.append(f"  sandbox: deny a coding agent read access to {store.home} (Claude Code: "
-               f'permissions.deny ["Read({store.home}/**)"] in .claude/settings.json)')  # fmt: skip
+    out.append("  deny coding agents read access to what holds held-out answers:")
+    for why, paths in deny_paths(settings, store).items():
+        out.append(f"    {why}: {', '.join(str(p) for p in paths)}")
+    rules = ", ".join(json.dumps(r) for r in deny_rules(settings, store))
+    out.append(f"  Claude Code: permissions.deny [{rules}] in .claude/settings.local.json (fiden setup writes "
+               "them); add sandbox.enabled so its shell commands are held to them too. Other agents: run them "
+               "in a sandbox that hides these paths")  # fmt: skip
     return out
+
+
+def scan_dirs(settings) -> list[Path]:
+    """`[sealed] scan` in fiden.toml: other places that may hold held-out answers (an eval harness's
+    own run dir), `~` expanded, relative paths beside fiden.toml."""
+    root = Path(settings.root)
+    return [
+        (root / Path(p).expanduser()).resolve()
+        for p in (getattr(settings, "sealed", None) or {}).get("scan") or []
+    ]
+
+
+def deny_paths(settings, store: Store) -> dict[str, list[Path]]:
+    """What a coding agent working in this repository must not read, by why: the sealed home (the
+    store and the gate's work dir with its runs of held-out cases), `[sealed] scan`, and every coding
+    agent's transcript store (a session that once read a held-out case keeps it verbatim)."""
+    from fiden.sealed import leaks
+
+    out: dict[str, list[Path]] = {"the sealed store and the gate's runs": [store.home]}
+    if extra := scan_dirs(settings):
+        out["[sealed] scan"] = extra
+    for place in leaks.agent_places(Path(settings.root)):
+        out[f"{place.agent} transcripts"] = place.deny
+    return out
+
+
+def deny_rules(settings, store: Store) -> list[str]:
+    """Claude Code `permissions.deny` rules for `deny_paths`."""
+    from fiden.sealed import leaks
+
+    return leaks.deny_rules(p for ps in deny_paths(settings, store).values() for p in ps)
 
 
 def report(settings, run_id: str | None = None) -> dict:
