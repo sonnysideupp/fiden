@@ -28,7 +28,7 @@ import os
 import shutil
 import sqlite3
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -365,8 +365,12 @@ class Doctor:
         if gap is not None and gap["alarm"]:
             self.add("audit gap", WARN, f"over {gap['accepted']} accepted changes, the gate set's gains are larger "
                      "than the audit set's: the gate set is being overfit", "fiden seal refresh NEW_CASES.jsonl")  # fmt: skip
+        # every held-out set an agent must not read: the gate set decides, and the audit set checks it
+        audit = Store.active(body, "audit")
         try:
-            cases, _ = store.read_set(gate.name, body)
+            cases = [
+                c for s in (gate, audit) if s is not None and s.cases for c in store.read_set(s.name, body)[0]
+            ]
         except SealedError as exc:
             self.add(
                 "held-out cases", FAIL, str(exc).removeprefix("fiden: "), "restore the store from a backup"
@@ -381,7 +385,9 @@ class Doctor:
             return
         what = []
         if dropped:
-            what.append(f"{len(dropped)} sealed cases are also project cases (the gate leaves them out)")
+            what.append(
+                f"{len(dropped)} sealed cases are also project cases (the gate and the audit leave them out)"
+            )
         if files:
             shown = (
                 ", ".join(files[:5])
@@ -466,7 +472,7 @@ _SKIP_DIRS = {
 }
 
 
-def readable_files(root: Path, cases, skip: list[Path] = (), limit: int = 20_000_000) -> list[str]:
+def readable_files(root: Path, cases, skip: Sequence[Path] = (), limit: int = 20_000_000) -> list[str]:
     """Files under `root` whose bytes hold an expected outcome of `cases` (each string of 6 characters or
     more in a case's `expected`), relative to `root`."""
     needles: set[bytes] = set()
@@ -485,12 +491,12 @@ def readable_files(root: Path, cases, skip: list[Path] = (), limit: int = 20_000
         walk(c.expected)
     if not needles:
         return []
-    skip = [Path(p).resolve() for p in skip]
+    skipped = [Path(p).resolve() for p in skip]
     out = []
     for dirpath, dirnames, filenames in os.walk(root):
         here = Path(dirpath)
         dirnames[:] = [
-            d for d in dirnames if d not in _SKIP_DIRS and not any((here / d).resolve() == s for s in skip)
+            d for d in dirnames if d not in _SKIP_DIRS and not any((here / d).resolve() == s for s in skipped)
         ]
         for name in filenames:
             f = here / name

@@ -153,25 +153,36 @@ def test_nothing_here_runs_a_sealed_case(sealed):
         main(["gate", "--candidate", "real.json", "--test-set", "x.jsonl"])
 
 
-def test_doctor_warns_while_held_out_cases_are_readable(tmp_path, monkeypatch, capsys):
+def sealed_answers(root, role: str) -> list[str]:
+    """The expected answers in the store's active `role` set ("gate" or "audit")."""
+    from fiden import settings as settings_mod
+    from fiden.sealed.store import Store, for_settings
+
+    store = for_settings(settings_mod.load(start=root))
+    body = store.manifest()
+    return sorted(c.expected["answer"] for c in store.read_set(Store.active(body, role).name, body)[0])
+
+
+@pytest.mark.parametrize("role", ["gate", "audit"])
+def test_doctor_warns_while_held_out_cases_are_readable(tmp_path, monkeypatch, capsys, role):
     from fiden.cli import main
 
     root = make_repo(tmp_path / "repo")
     monkeypatch.chdir(root)
     main(["doctor"])
     assert "WARN  held-out cases: the test split's" in capsys.readouterr().out  # unsealed: in the repo
-    held = held_out_answers(root)
     assert main(["seal", "migrate"]) == 0
     sys.modules.pop("app", None)  # a new process's view: the project module reads the tests file afresh
     capsys.readouterr()
     main(["doctor"])
     out = capsys.readouterr().out
     assert "PASS  held-out cases: none of the" in out, out
-    leak = sorted(held)[0]
-    (root / "notes.md").write_text(f"the answer is {leak}\n")  # an agent copied one back in
+    # an agent copied one back in: from the set that decides, or from the audit set that checks it
+    leak = sealed_answers(root, role)[0]
+    (root / "notes.md").write_text(f"the answer is {leak}\n")
     main(["doctor"])
     out = capsys.readouterr().out
-    assert "WARN  held-out cases: expected outcomes of sealed cases are in 1 files" in out
+    assert "WARN  held-out cases: expected outcomes of sealed cases are in 1 files" in out, out
     assert leak not in out  # not even the file list without a TTY
 
 

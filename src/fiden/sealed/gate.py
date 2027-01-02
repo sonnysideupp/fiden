@@ -181,7 +181,7 @@ def request(settings, *, mode: str, project: str | None = None, candidate: dict 
     (`candidate` is changes to the base config) or "change" (`base`/`head` refs)."""
     from fiden import history
 
-    req = {"mode": mode, "settings": str(settings.path) if settings.path else None, "root": str(settings.root),
+    req: dict[str, Any] = {"mode": mode, "settings": str(settings.path) if settings.path else None, "root": str(settings.root),
            "project": project, "candidate": candidate, "base": base, "head": head, "max_runs": max_runs,
            "trials": trials, "early_stop": early_stop, "max_wait": max_wait, "no_wait": no_wait,
            "concurrency": concurrency, "copy_ignored": list(copy_ignored or []),
@@ -368,6 +368,10 @@ def _judge(ctx: _Ctx) -> SealedVerdict:
     champion = body.get("champion") or {}
     audit_set = Store.active(body, "audit")
     audit_cases = store.read_set(audit_set.name, body)[0] if audit_set is not None and audit_set.cases else []
+    # an audit case the repository holds was readable too: it would shrink the very gap the audit measures
+    audit_cases, audit_dropped = leaked(project, audit_cases)
+    if audit_dropped:
+        ctx.report["audit_dropped"] = [{"case": c, "why": why} for c, why in audit_dropped]
     audit: dict | None = None
     if req.get("mode") == "change":
         run, audit = _change(ctx, project, kept, dropped, gate.name, audit_cases, common)
@@ -524,7 +528,7 @@ def _change(ctx: _Ctx, project, kept: list, dropped, gate_name: str, audit_cases
         if run.verdict == "ACCEPTED" and audit_cases:
             audit.update(_audit(b_project, h_project, b_project.base_config, run.candidate, audit_cases, run))
 
-    run = certify(req.get("base"), req.get("head") or "HEAD", spec, start=st.root, workdir=store.workdir,
+    run = certify(str(req["base"]), req.get("head") or "HEAD", spec, start=st.root, workdir=store.workdir,
                   copy_ignored=req.get("copy_ignored") or (), limits=st.concurrency, prepare=prepare,
                   refuse=refuse, then=then, **common)  # fmt: skip
     return run, (audit or None)

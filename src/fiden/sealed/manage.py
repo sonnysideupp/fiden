@@ -116,7 +116,10 @@ def _remove_expectations(path: Path, ids: set[str]) -> list[dict]:
             except ValueError:
                 keep.append(line)
                 continue
-            (moved if rec.get("id") in ids else keep).append(rec if rec.get("id") in ids else line)
+            if rec.get("id") in ids:
+                moved.append(rec)
+            else:
+                keep.append(line)
         jsonl.replace_all(path, keep)
     return moved
 
@@ -197,7 +200,7 @@ def migrate(settings, *, encrypt: bool = False, margin: float | None = None, bud
     out = Sealed(store, looks=prior)
     moved = _remove_expectations(Path(settings.tests), _expectation_ids(held))
     out.moved_expectations = len({m["id"] for m in moved})
-    by_id = {}
+    by_id: dict[str, list[dict]] = {}
     for m in moved:
         by_id.setdefault(m["id"], []).append(m)
 
@@ -331,7 +334,8 @@ def refresh(settings, path: Path, *, move: bool = False, budget: int | None = No
 
         before = load_cases(retired_path) if retired_path.exists() else []
         have = {c.id for c in before}
-        val = [dataclasses.replace(c, meta={**c.meta, "split": "val", "retired_from": old.name})
+        retired_from = old.name if old is not None else None
+        val = [dataclasses.replace(c, meta={**c.meta, "split": "val", "retired_from": retired_from})
                for c in spent if c.id not in have]  # fmt: skip
         save_cases(before + val, retired_path)
     if move:
@@ -405,8 +409,9 @@ def audit_gap(audits: list[dict]) -> dict | None:
     if len(gaps) >= 2:
         se = statistics.stdev(gaps) / math.sqrt(len(gaps))
         t = _t_quantile(0.95, len(gaps) - 1)
-        out["low"], out["high"] = mean - t * se, mean + t * se
-        out["alarm"] = len(gaps) >= 3 and out["low"] > 0
+        low, high = mean - t * se, mean + t * se
+        out["low"], out["high"] = low, high
+        out["alarm"] = len(gaps) >= 3 and low > 0
     return out
 
 
