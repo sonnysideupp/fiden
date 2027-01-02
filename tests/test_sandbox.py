@@ -662,3 +662,51 @@ def test_a_fidelity_under_the_floor_for_want_of_groups_says_how_many_would_clear
     assert "only because 11 case groups are too few to show it" in check.detail
     assert "about 16 groups reproduced at that rate would" in check.detail
     assert fid.groups_to_clear(1.0, 0.8) == 16 and fid.groups_to_clear(0.75, 0.8) is None
+
+
+# -- responses cut by an exporter's size cap never become fixtures ------------------------------------
+def _exported(i, text, release="v1"):
+    """A production run as a platform exported it: one search call whose result is `text`."""
+    from fiden.tracing.codec import encode
+    from fiden.tracing.span import Span, Trace
+
+    t = Trace(f"t{i}", "run", encode({"q": i}), case_id=f"c{i}", start=float(i), end=float(i))
+    t.spans.append(
+        Span(f"s{i}", None, "search", "tool", encode({"q": i}), encode(text), start=float(i), end=float(i))
+    )
+    t.meta["production"] = {"deploy": release}
+    return t
+
+
+def test_results_an_exporter_cut_at_one_length_never_become_fixtures(tmp_path):
+    from fiden.sandbox.fixtures import compile_traces
+    from fiden.tracing.coverage import coverage
+
+    cut = [_exported(i, (f"row {i} " * 1000)[:2000]) for i in range(3)]  # three results stop at 2,000
+    assert coverage(cut).caps == [2000]
+    compiled = compile_traces(cut)
+    assert compiled.fixtures == [] and compiled.skipped == {
+        "result cut at the size cap (2,000 characters)": 3
+    }
+    sb = Sandbox(tmp_path / "sb")
+    assert sb.add(cut)["fixtures"] == 0 and sb.manifest["caps"] == [2000]
+
+
+def test_a_cap_seen_only_once_more_traffic_arrives_withdraws_the_earlier_fixtures(tmp_path):
+    sb = Sandbox(tmp_path / "sb")
+    first = [_exported(i, (f"row {i} " * 1000)[:2000]) for i in range(2)]  # two: not yet evidence of a cap
+    assert sb.add(first)["fixtures"] == 2
+    sb.save()
+    sb = Sandbox(tmp_path / "sb")
+    added = sb.add([_exported(2, ("row 2 " * 1000)[:2000]), _exported(3, "a short whole answer")])
+    assert added["fixtures"] == 1 and added["withdrawn"] == 2  # the third shows the cap: all three go
+    assert [f.trace_id for f in sb.fixtures] == ["t3"]
+    assert sb.manifest["tools"]["search"]["fixtures"] == 1
+    assert sb.manifest["skipped"] == {"result cut at the size cap (2,000 characters)": 3}
+
+
+def test_results_of_one_length_recorded_whole_by_fiden_are_served(tmp_path):
+    runs = [_exported(i, (f"row {i} " * 1000)[:2000]) for i in range(3)]
+    for t in runs:
+        t.spans[0].attrs["io"] = {"complete": True}  # fd.record_tools kept them whole: no cap cut them
+    assert Sandbox(tmp_path / "sb").add(runs)["fixtures"] == 3

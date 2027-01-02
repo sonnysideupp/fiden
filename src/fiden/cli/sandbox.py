@@ -51,6 +51,9 @@ def cmd_sandbox(a) -> int:
         print(f"{added['runs']} production runs, {added['fixtures']} recordings added to {sb.path}")
         for why, n in sorted(added["skipped"].items(), key=lambda kv: -kv[1]):
             print(f"  {n} calls not served back: {why}")
+        if added.get("withdrawn"):
+            print(f"  {added['withdrawn']} earlier recordings withdrawn: with this traffic they show a size cap "
+                  f"at {', '.join(f'{c:,}' for c in sb.manifest.get('caps') or [])} characters")  # fmt: skip
         _print_tools(sb)
         if not sb.manifest.get("fidelity"):
             print("next: fiden sandbox fidelity (replays the production config on these runs)")

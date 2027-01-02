@@ -36,7 +36,15 @@ from pathlib import Path
 from typing import Any
 
 from fiden.sandbox.backends import Backend, Call, Fake, Live, Real, RunState, backend
-from fiden.sandbox.fixtures import Fixture, FixtureIndex, compile_traces, state_key, write_key
+from fiden.sandbox.fixtures import (
+    Fixture,
+    FixtureIndex,
+    caps_of,
+    compile_traces,
+    complete,
+    state_key,
+    write_key,
+)
 from fiden.sandbox.normalize import Normalizer, by_name, digest, name_of
 from fiden.text import clip
 from fiden.tracing.capture import ToolRecording
@@ -183,9 +191,13 @@ class Sandbox:
         `fiden.sandbox.sync`, which calls this."""
         known = self.manifest["traces"]
         new = [t for t in traces if t.trace_id not in known]
-        compiled = compile_traces(new, self.policy)
-        self.fixtures.extend(compiled.fixtures)
+        # a size cap shows only across many results: judge it over every run the sandbox holds
+        caps = caps_of([*self.runs().values(), *new]) if new else list(self.manifest.get("caps") or [])
+        compiled = compile_traces(new, self.policy, caps=caps)
         tools = self.manifest["tools"]
+        withdrawn = self._withdraw_cut(caps) if new else 0
+        self.manifest["caps"] = caps
+        self.fixtures.extend(compiled.fixtures)
         for name, info in compiled.tools.items():
             row = tools.setdefault(name, {"kind": info["kind"], "calls": 0, "fixtures": 0, "shapes": {},
                                           "first_seen": None})  # fmt: skip
@@ -221,7 +233,33 @@ class Sandbox:
         self.manifest["built_at"] = self.manifest["built_at"] or _iso(_now())
         self._changed()
         return {"runs": len(new), "fixtures": len(compiled.fixtures), "skipped": dict(compiled.skipped),
-                "tools": sorted(compiled.tools)}  # fmt: skip
+                "tools": sorted(compiled.tools), "withdrawn": withdrawn}  # fmt: skip
+
+    def _withdraw_cut(self, caps: list[int]) -> int:
+        """Remove the fixtures a size cap that new traffic revealed had cut (they were never whole);
+        they are counted under `skipped`, as if never compiled. Returns how many."""
+        fresh = set(caps) - set(self.manifest.get("caps") or [])
+        if not fresh:
+            return 0
+        runs = self.runs()
+        keep, gone = [], 0
+        for f in self.fixtures:
+            span = (
+                next((s for s in runs[f.trace_id].spans if s.span_id == f.span_id), None)
+                if f.trace_id in runs
+                else None
+            )
+            ok, why = complete(span, fresh) if span is not None else (True, "")
+            if ok:
+                keep.append(f)
+                continue
+            gone += 1
+            self.manifest["skipped"][why] = self.manifest["skipped"].get(why, 0) + 1
+            row = self.manifest["tools"].get(f.tool)
+            if row is not None:
+                row["fixtures"] = max(0, row.get("fixtures", 0) - 1)
+        self.fixtures = keep
+        return gone
 
     # -- serving ---------------------------------------------------------------------------------------
     def own_runs(self, case: Any) -> tuple[str, ...]:

@@ -126,6 +126,21 @@ def is_cut(text: str) -> bool:
     return bool(_CUT.search(text[-200:]))
 
 
+def size_caps(texts: Iterable[str]) -> list[int]:
+    """The length at which a size cap cut results, if these results show one: several different
+    results stop at exactly one length, and nothing recorded is longer (the same result fetched three
+    times has one length too, and says nothing)."""
+    distinct = {text for text in texts if text and len(text) >= _MIN_CAP}
+    lengths = Counter(len(text) for text in distinct)
+    longest = max(lengths, default=0)
+    return [longest] if lengths.get(longest, 0) >= _MIN_CAPPED else []
+
+
+def call_text(s: Span) -> str | None:
+    """A tool call's result as the text a cap would have cut (None for an error or no result)."""
+    return None if s.error else _text(s.output)
+
+
 def coverage(traces: Iterable[Trace], examples: int = 5) -> Coverage:
     traces = list(traces)
     out = Coverage(traces=len(traces))
@@ -134,15 +149,10 @@ def coverage(traces: Iterable[Trace], examples: int = 5) -> Coverage:
         spans = [s for s in t.spans if s.kind in REPLAYABLE_KINDS]
         out.with_tools += bool(spans)
         for s in spans:
-            calls.append((t, s, None if s.error else _text(s.output)))
+            calls.append((t, s, call_text(s)))
             if s.replay:
                 out.replay[s.replay] += 1
-    # a cap: several different results stop at exactly one length, and nothing recorded is longer
-    # (the same result fetched three times has one length too, and says nothing)
-    distinct = {text for _, _, text in calls if text and len(text) >= _MIN_CAP}
-    lengths = Counter(len(text) for text in distinct)
-    longest = max(lengths, default=0)
-    out.caps = [longest] if lengths.get(longest, 0) >= _MIN_CAPPED else []
+    out.caps = size_caps(text for _, _, text in calls if text)
     caps = set(out.caps)
     for t, s, text in calls:
         out.calls += 1

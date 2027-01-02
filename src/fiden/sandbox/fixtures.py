@@ -7,7 +7,13 @@ from (trace, span, case, release, time) and the *shape* of the response (its str
 values: keys, types, tags), which is how a changed tool is noticed (`fiden.sandbox.sync`).
 
 Only calls recorded whole become fixtures: a response cut by a size cap, a call with no recorded
-result, and a response a model simulated are counted (`Compiled.skipped`) and never served. Copies of
+result, and a response a model simulated are counted (`Compiled.skipped`) and never served. A cut is
+what `fiden.tracing.coverage` calls one: a truncation marker at the end, or several different results
+that stop at exactly one length with nothing longer (an exporter's or a platform's cap, `size_caps`).
+That second rule needs the other results, so it is applied over every run the sandbox holds
+(`Sandbox.add` passes `caps`), and a cap that only shows once more traffic arrives withdraws the
+fixtures it cut. A call fiden recorded itself (`fd.record_tools`: `attrs["io"]`) says whether it is
+whole, and that is taken as it is. Copies of
 recorded sub-steps (`attrs.replayed`) and calls that were themselves served from a recording are left
 out: their source is the fixture.
 
@@ -25,7 +31,7 @@ from typing import Any
 from fiden.sandbox.normalize import canonical, digest, exact
 from fiden.text import clip
 from fiden.tracing.codec import OpaqueValue, decode, plain
-from fiden.tracing.coverage import REPLAYABLE_KINDS, is_cut
+from fiden.tracing.coverage import REPLAYABLE_KINDS, call_text, is_cut, size_caps
 from fiden.tracing.production import production
 from fiden.tracing.span import Span, Trace
 
@@ -122,10 +128,27 @@ def _text(value: Any) -> str | None:
     return value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
 
 
-def complete(s: Span) -> tuple[bool, str]:
-    """Whether a recorded call can be served back whole, and why not."""
+def _io_says(s: Span) -> dict | None:
+    """fiden's own record of whether it kept the call whole (`fd.record_tools`), if it made one."""
     io = s.attrs.get("io") if isinstance(s.attrs, dict) else None
-    if isinstance(io, dict) and "complete" in io and not io.get("args_only"):
+    return io if isinstance(io, dict) and "complete" in io and not io.get("args_only") else None
+
+
+def cap_reason(length: int) -> str:
+    return f"result cut at the size cap ({length:,} characters)"
+
+
+def caps_of(traces: Iterable[Trace]) -> list[int]:
+    """The size cap these runs' tool results show (`fiden.tracing.coverage.size_caps`), if any."""
+    return size_caps(text for t in traces for s in t.spans if s.kind in REPLAYABLE_KINDS
+                     if (text := call_text(s)))  # fmt: skip
+
+
+def complete(s: Span, caps: Iterable[int] = ()) -> tuple[bool, str]:
+    """Whether a recorded call can be served back whole, and why not. `caps`: lengths at which a size
+    cap cut results (`caps_of` over the runs it came with)."""
+    io = _io_says(s)
+    if io is not None:
         return (bool(io["complete"]), str(io.get("reason") or "cut at the size cap"))
     if s.inputs is None:
         return False, "no arguments recorded"
@@ -136,6 +159,8 @@ def complete(s: Span) -> tuple[bool, str]:
         return False, "no result recorded"
     if is_cut(text):
         return False, "result cut short"
+    if len(text) in set(caps):
+        return False, cap_reason(len(text))
     try:
         decode(s.output)
     except OpaqueValue:
@@ -152,9 +177,13 @@ def tool_spans(t: Trace, names: set[str] | None = None) -> list[Span]:
     return sorted(out, key=lambda s: s.start)
 
 
-def compile_traces(traces: Iterable[Trace], policy: Callable[[str], Any] | None = None) -> Compiled:
+def compile_traces(traces: Iterable[Trace], policy: Callable[[str], Any] | None = None,
+                   caps: Iterable[int] | None = None) -> Compiled:  # fmt: skip
     """Fixtures from recorded runs. `policy(tool)` is the sandbox's policy for a tool (its
-    `normalizer`, `effects` and state `domain`); default: exact arguments, a read, one domain."""
+    `normalizer`, `effects` and state `domain`); default: exact arguments, a read, one domain. `caps`:
+    the size caps to apply (default: the ones these runs show, `caps_of`)."""
+    traces = list(traces)
+    cap_set = set(caps_of(traces) if caps is None else caps)
     out = Compiled()
     for t in traces:
         release = production(t).release
@@ -166,7 +195,7 @@ def compile_traces(traces: Iterable[Trace], policy: Callable[[str], Any] | None 
             if s.replay in SERVED_MARKS:
                 out.skipped["served, not recorded"] += 1
                 continue
-            ok, why = complete(s)
+            ok, why = complete(s, cap_set)
             if not ok:
                 out.skipped[why] += 1
                 continue
@@ -237,5 +266,5 @@ class FixtureIndex:
         return self.by_key.get((tool, key), 0) - len(self.by.get((tool, key, state), []))
 
 
-__all__ = ["Compiled", "Fixture", "FixtureIndex", "compile_traces", "complete", "shape_digest", "shape_of",
-           "state_key", "tool_spans", "write_key"]  # fmt: skip
+__all__ = ["Compiled", "Fixture", "FixtureIndex", "cap_reason", "caps_of", "compile_traces", "complete",
+           "shape_digest", "shape_of", "state_key", "tool_spans", "write_key"]  # fmt: skip
